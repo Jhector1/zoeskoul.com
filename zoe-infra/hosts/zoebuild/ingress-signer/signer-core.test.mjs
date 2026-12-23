@@ -119,10 +119,12 @@ test("uses bounded idle budgets for exact long-running routes", async () => {
   const base = "/api/build/projects/project123";
   assert.equal(upstreamIdleTimeoutMs("PATCH",base+"/source"),300_000);
   for (const path of [base+"/source/other",base+"/sources","/api/build/projects/foreign/path/source"]) assert.equal(upstreamIdleTimeoutMs("PATCH",path),30_000);
-  for (const method of ["GET","POST","DELETE"]) assert.equal(upstreamIdleTimeoutMs(method,base+"/source"),30_000);
+  assert.equal(upstreamIdleTimeoutMs("GET",base+"/source"),300_000);
+  for (const method of ["POST","DELETE"]) assert.equal(upstreamIdleTimeoutMs(method,base+"/source"),30_000);
 
   for (const suffix of [
     "/preview/development/start",
+    "/assistant/verify-build",
     "/media/generate",
     "/media/video"
   ]) {

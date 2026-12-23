@@ -83,6 +83,11 @@ describe("Detached saved-source authority",()=>{
     expect(result && Buffer.from(result).equals(media)).toBe(true);
     expect(prisma.buildProject.findFirst).toHaveBeenLastCalledWith({where:{id:"project-1",status:{not:"archived"},codeProject:{archivedAt:null,ownerId:"owner-1",currentVersion:8}},select:{id:true}});
   });
+  it("verifies attestations without allocating an aggregate response, and still fails closed",async()=>{
+    expect(await readCurrentDetachedTanstackSavedPreviewMedia({actorKey,request:detached.request,mode:"attest"})).toEqual(new Uint8Array(0));
+    vi.mocked(createOwnedDetachedReactPreviewSourceFromSavedSource).mockResolvedValueOnce({...detached,binaryFiles:detached.binaryFiles.map(f=>({...f,data:Buffer.alloc(media.length).toString("base64")}))});
+    expect(await readCurrentDetachedTanstackSavedPreviewMedia({actorKey,request:detached.request,mode:"attest"})).toBeNull();
+  });
   it("rejects foreign actor, altered text, omitted media and wrong checksums",async()=>{
     expect(await readCurrentDetachedTanstackSavedPreviewMedia({actorKey:`u:${"b".repeat(64)}`,request:detached.request})).toBeNull();
     expect(createOwnedDetachedReactPreviewSourceFromSavedSource).not.toHaveBeenCalled();

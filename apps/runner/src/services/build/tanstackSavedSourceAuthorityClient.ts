@@ -4,6 +4,10 @@ import type {BrowserFailureObservation} from "@zoeskoul/build-executor-contracts
 import { parseDetachedTanstackBuildRequest, splitDetachedTanstackBuildRequest, type ProductionBuildJobRequestV1 } from "@zoeskoul/build-executor-contracts";
 import { resolveDetachedTanstackBuildSource, isResolvedDetachedTanstackSource } from "./tanstackDetachedMedia.js";
 
+// Full saved-source verification can involve many immutable R2 objects. This
+// deadline applies only to source read/attest, not DB or commerce authority.
+export const SAVED_SOURCE_AUTHORITY_HTTP_MS = 60_000;
+
 type AuthorityOptions = Readonly<{endpoint?: string; secret?: string; fetchImpl?: typeof fetch;publicationRuntime?:true}>;
 
 function authorityConnection(actorKey: string, options: AuthorityOptions) {
@@ -52,11 +56,18 @@ export async function assertCurrentTanstackSavedSourceAtZoeBuild(
     ? {actorKey,request:splitDetachedTanstackBuildRequest(request).request,detachedMedia:"attest"}
     : {actorKey,request};
 
+  const signal = AbortSignal.timeout(SAVED_SOURCE_AUTHORITY_HTTP_MS);
+  const started = performance.now();
+  let status: number | null = null;
   try {
-    const res = await postPrivateAuthority(connection,body,AbortSignal.timeout(10_000),options);
+    const res = await postPrivateAuthority(connection,body,signal,options);
+    status = res.status;
     if (!res.ok || (await res.json() as {ok?:unknown})?.ok !== true)
       throw new Error("Saved-source authority rejected the request.");
   } catch {
+    console.warn("[ZOE-SAVED-SOURCE-AUTHORITY]", {mode:"attest", status,
+      reason:signal.aborted?"deadline":status===null?"transport":"response-rejected",
+      elapsedMs:Math.round(performance.now()-started)});
     throw new Error("Saved-source authority rejected the request.");
   }
 }
@@ -70,12 +81,22 @@ export async function resolveCurrentDetachedTanstackSavedSourceAtZoeBuild(
   const request = parseDetachedTanstackBuildRequest(input);
   const connection = authorityConnection(actorKey,options);
   const expected = request.binaryManifest.reduce((sum,file)=>sum+file.sizeBytes,0);
-  const signal = AbortSignal.timeout(10_000);
-  const res = await postPrivateAuthority(connection,{actorKey,request,detachedMedia:"read"},signal,options);
+  const signal = AbortSignal.timeout(SAVED_SOURCE_AUTHORITY_HTTP_MS);
+  const started = performance.now();
+  let res: Response;
+  try {
+    res = await postPrivateAuthority(connection,{actorKey,request,detachedMedia:"read"},signal,options);
+  } catch (error) {
+    console.warn("[ZOE-SAVED-SOURCE-AUTHORITY]", {mode:"read", status:null,
+      reason:signal.aborted?"deadline":"transport",elapsedMs:Math.round(performance.now()-started)});
+    throw error;
+  }
   if (res.status !== 200 || res.headers.get("content-type") !== "application/octet-stream" ||
       res.headers.get("content-length") !== String(expected) ||
       (res.headers.get("content-encoding") && res.headers.get("content-encoding") !== "identity")) {
     await res.body?.cancel().catch(()=>undefined);
+    console.warn("[ZOE-SAVED-SOURCE-AUTHORITY]", {mode:"read",status:res.status,
+      reason:"response-rejected",elapsedMs:Math.round(performance.now()-started)});
     throw new Error("Detached saved-source authority rejected the request.");
   }
   // Consume in manifest order. Do not retain a second, aggregate raw-media
@@ -130,6 +151,8 @@ export async function resolveCurrentDetachedTanstackSavedSourceAtZoeBuild(
     signal.throwIfAborted();
     return resolved;
   } catch (error) {
+    console.warn("[ZOE-SAVED-SOURCE-AUTHORITY]", {mode:"read",status:res.status,
+      reason:signal.aborted?"deadline":"body-rejected",elapsedMs:Math.round(performance.now()-started)});
     await reader?.cancel().catch(()=>undefined);
     throw error;
   } finally { reader?.releaseLock(); }

@@ -135,7 +135,7 @@ export async function handlePrivateRunnerAuthority(req: Request) {
       const bytes = await readCurrentDetachedTanstackSavedPreviewMedia({actorKey:input.actorKey, request:input.request, mode,
         reportStage: (value) => { stage = value; },reportCache: value=>{cacheStats=value;}});
       if (bytes === null) { status = 409; return respond(false, status); }
-      mediaBytes = bytes.byteLength;
+      mediaBytes = mode === "read" ? bytes.byteLength : null;
       status = 200;
       // Repeat the full owner/revision/dependency/byte verification, but do
       // not send the media again for pre-launch and post-readiness checks.
@@ -146,7 +146,9 @@ export async function handlePrivateRunnerAuthority(req: Request) {
       }});
     } catch { status = 503; return respond(false, status); }
     finally {
-      if (process.env.NODE_ENV === "development") {
+      // Failures and slow source operations are actionable in production. All
+      // fields are bounded categories, counts and durations; no IDs or bytes.
+      if (status !== 200 || performance.now() - started >= 5_000 || process.env.NODE_ENV === "development") {
         console.info("[ZOE-SOURCE-AUTHORITY]", JSON.stringify({mode, stage, status, mediaBytes, cacheStats,
           elapsedMs: Math.round(performance.now() - started)}));
       }

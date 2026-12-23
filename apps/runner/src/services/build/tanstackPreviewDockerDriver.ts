@@ -340,6 +340,7 @@ export function makeTanstackPreviewDockerDriver(
         // lock before installing. Project source is materialized only after the
         // cache publisher releases its source boundary, before preview code executes.
         workspaceDir = await createWorkspace(starterMiss ? starterMiss.files : [...request.files, ...(request.binaryFiles ?? [])], {
+          sourcePolicy:"zoebuild-build",
           onWorkspaceAllocated: async (allocated) => {
             // Durable identity precedes creation; even an in-flight write or
             // failed rollback leaves a precise recovery record.

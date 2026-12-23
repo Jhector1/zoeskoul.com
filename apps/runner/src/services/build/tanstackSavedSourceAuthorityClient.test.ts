@@ -2,7 +2,7 @@ import {PublicationRuntimeAuthorityTimeout} from "./publicationRuntimeAuthorityB
 import { createHash } from "node:crypto";
 import { splitDetachedTanstackBuildRequest } from "@zoeskoul/build-executor-contracts";
 import { describe, expect, it, vi } from "vitest";
-import { assertCurrentTanstackSavedSourceAtZoeBuild, resolveCurrentDetachedTanstackSavedSourceAtZoeBuild, requestStandaloneDevelopmentMigrationAuthority, requestStandaloneDatabaseVerificationAuthority, requestStandaloneDatabaseRuntimeAuthority, DatabaseRuntimeAuthorizationDenied, requestCandidateCommerceAuthority } from "./tanstackSavedSourceAuthorityClient.js";
+import { SAVED_SOURCE_AUTHORITY_HTTP_MS, assertCurrentTanstackSavedSourceAtZoeBuild, resolveCurrentDetachedTanstackSavedSourceAtZoeBuild, requestStandaloneDevelopmentMigrationAuthority, requestStandaloneDatabaseVerificationAuthority, requestStandaloneDatabaseRuntimeAuthority, DatabaseRuntimeAuthorizationDenied, requestCandidateCommerceAuthority } from "./tanstackSavedSourceAuthorityClient.js";
 
 const endpoint = "https://zoebuild.example.test/api/internal/build/preview-source-authority";
 const secret = "s".repeat(40);
@@ -51,6 +51,15 @@ const detached=splitDetachedTanstackBuildRequest(source).request;
 const raw=(body:Uint8Array,length=bytes.length)=>new Response(new Uint8Array(body),{headers:{"content-type":"application/octet-stream","content-length":String(length)}});
 const read=(fetchImpl:typeof fetch,input:unknown=detached)=>resolveCurrentDetachedTanstackSavedSourceAtZoeBuild(actor,input,{endpoint,secret,fetchImpl});
 describe("Detached saved-source network client",()=>{
+  it("uses a bounded source-specific deadline for both read and attest", async()=>{
+    const spy=vi.spyOn(AbortSignal,"timeout");
+    try {
+      await read(vi.fn(async()=>raw(bytes)) as typeof fetch);
+      await invoke(vi.fn(async()=>new Response('{"ok":true}')) as typeof fetch);
+      expect(spy.mock.calls).toEqual([[SAVED_SOURCE_AUTHORITY_HTTP_MS],[SAVED_SOURCE_AUTHORITY_HTTP_MS]]);
+      expect(SAVED_SOURCE_AUTHORITY_HTTP_MS).toBeGreaterThan(10_000);
+    } finally {spy.mockRestore();}
+  });
   it("sends only the manifest and reconstructs exact bytes",async()=>{
     const mock=vi.fn(async()=>raw(bytes));
     const result=await read(mock as typeof fetch);

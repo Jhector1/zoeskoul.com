@@ -125,6 +125,7 @@ async function executeTanstackWorkerBuildCore<S extends StandaloneMigrationExecu
   let dependencyLease: DependencyLayerLease | null = registered
     ? (await timed("registered-dependency-lookup",()=>previewDependencyLayerStore.lookup(registered.key))).lease : null;
   const workspaceDir = await timed("workspace",()=>createWorkspace(registered && !dependencyLease ? registered.files : [...request.files, ...(request.binaryFiles ?? [])], {
+    sourcePolicy:"zoebuild-build",
     ...(journal ? {onWorkspaceAllocated: (dir:string) => journal.write({workspaceDir:dir})} : {}),
   })).catch(error=>{
     // No execution container exists yet. Return the acquired lease even if

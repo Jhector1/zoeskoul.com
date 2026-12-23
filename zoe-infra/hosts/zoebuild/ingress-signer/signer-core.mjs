@@ -25,10 +25,10 @@ const HOP_FIELDS = new Set([
 // Keep ordinary ingress bounded while allowing known
 // long-running build operations their execution budget.
 export function upstreamIdleTimeoutMs(method, pathname) {
-  // A bounded source commit may verify and persist managed binary objects before replying.
-  if (method === "PATCH" && /^\/api\/build\/projects\/[A-Za-z0-9_-]{1,128}\/source$/.test(pathname)) return 300_000;
+  // A bounded source read or commit may verify managed binary objects before replying.
+  if ((method === "PATCH" || method === "GET") && /^\/api\/build\/projects\/[A-Za-z0-9_-]{1,128}\/source$/.test(pathname)) return 300_000;
   if (method === "POST" &&
-      /^\/api\/build\/projects\/[A-Za-z0-9_-]{1,128}\/(?:preview\/development\/start|media\/generate|media\/video)$/.test(pathname)) {
+      /^\/api\/build\/projects\/[A-Za-z0-9_-]{1,128}\/(?:preview\/development\/start|assistant\/verify-build|media\/generate|media\/video)$/.test(pathname)) {
     return 300_000;
   }
   return 30_000;

@@ -207,6 +207,7 @@ export async function executeDependencyLockBootstrap(
         path: file.path,
         content: file.content,
       })),
+      {sourcePolicy:"zoebuild-build"},
     );
 
     let container: Awaited<ReturnType<typeof docker.createContainer>> | null =

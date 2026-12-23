@@ -29,6 +29,7 @@ export async function warmRegisteredFullStackAtStartup(): Promise<"not-applicabl
   await journal.write();
   try {
     const workspaceDir = await createWorkspace([...profile.files], {
+      sourcePolicy:"zoebuild-build",
       onWorkspaceAllocated: async allocated => journal.write({workspaceDir:allocated}),
     });
     const prepared = await prepareTanstackPreviewDependencies({

@@ -10,6 +10,8 @@ import {
   reserveWorkspaceRootCapacity,
   assertWorkspaceRootHasCapacity,
   type NormalizedWorkspaceEntry,
+  type WorkspaceSourcePolicy,
+  WorkspaceSourceAdmissionError,
 } from "./workspacePolicy.js";
 import { ensureWorkspaceWritableForShellUser } from "./workspacePermissions.js";
 import { ensureManagedWorkspaceDirectory, workspaceFileMode, verifyPrivateWorkspaceRoot } from "./workspaceFilesystemPolicy.js";
@@ -96,7 +98,7 @@ async function writeInitialEntries(
 
 export async function createWorkspace(
   files: WorkspaceSyncEntry[],
-  options: Readonly<{ onWorkspaceAllocated?: (workspaceDir: string) => Promise<void> }> = {},
+  options: Readonly<{ onWorkspaceAllocated?: (workspaceDir: string) => Promise<void>; sourcePolicy?: WorkspaceSourcePolicy }> = {},
 ) {
   const rootBase = env.workspaceRoot;
 
@@ -122,7 +124,7 @@ export async function createWorkspace(
     await ensureWorkspaceRoot(rootBase);
     timings.rootReadyMs=Date.now()-checkpoint;checkpoint=Date.now();
     stage="entry-normalization";
-    const normalized=normalizeWorkspaceEntries(files??[],{dropRunnerManaged:true});
+    const normalized=normalizeWorkspaceEntries(files??[],{dropRunnerManaged:true, ...(options.sourcePolicy ? {sourcePolicy:options.sourcePolicy} : {})});
     timings.normalizeMs=Date.now()-checkpoint;checkpoint=Date.now();
     // Reserve only normalized source bytes. The root is still reconciled in
     // full; the reservation remains held through writes and cleanup.
@@ -166,6 +168,7 @@ export async function createWorkspace(
   } catch (err) {
     console.warn("RUNNER workspace creation failed", {
       stage,
+      category: err instanceof WorkspaceSourceAdmissionError ? err.category : "other",
       elapsedMs: Date.now() - started,
     });
     if(root && allocated)await fs.rm(root,{recursive:true,force:true}).catch(()=>{});
@@ -200,7 +203,7 @@ export async function completeRegisteredStarterWorkspace(input: Readonly<{
       !expected.has("package.json") || !expected.has("pnpm-lock.yaml"))
     throw new Error("Invalid registered starter dependency files.");
   // Apply the same complete workspace quotas as the normal initial writer.
-  const normalized = normalizeWorkspaceEntries(input.files, {dropRunnerManaged:true});
+  const normalized = normalizeWorkspaceEntries(input.files, {dropRunnerManaged:true, sourcePolicy:"zoebuild-build"});
   if (normalized.some(file => file.kind !== "file" || file.storage !== "text"))
     throw new Error("Registered starter source must be text-only.");
   const remaining = normalized.filter(file => !expected.has(file.path));

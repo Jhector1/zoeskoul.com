@@ -109,7 +109,7 @@ export async function readCurrentDetachedTanstackSavedPreviewMedia(input: Readon
       const bytes = Buffer.from(pinned.data, "base64");
       if (bytes.length !== descriptor.sizeBytes ||
           `sha256:${createHash("sha256").update(bytes).digest("hex")}` !== descriptor.checksum) return null;
-      chunks.push(bytes);
+      if (input.mode !== "attest") chunks.push(bytes);
     }
     // Recheck current ownership and source head after potentially slow R2 reads.
     input.reportStage?.("head_recheck");
@@ -119,7 +119,9 @@ export async function readCurrentDetachedTanstackSavedPreviewMedia(input: Readon
     if (!head) return null;
     cache.commitVerifiedRead();
     input.reportCache?.(cache.stats());
-    const result = new Uint8Array(Buffer.concat(chunks));
+    // Attestation callers require only success; all byte and head checks above
+    // still run. Do not allocate an aggregate media buffer for a boolean reply.
+    const result = input.mode === "attest" ? new Uint8Array(0) : Buffer.concat(chunks);
     input.reportStage?.("verified");
     return result;
   } catch { return null; }

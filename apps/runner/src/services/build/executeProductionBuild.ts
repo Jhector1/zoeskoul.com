@@ -659,6 +659,7 @@ export async function executeProductionBuild(
             file.content,
         }),
       ),
+      {sourcePolicy:"zoebuild-build"},
     );
 
   await ensureWorkspaceWritableForShellUser(

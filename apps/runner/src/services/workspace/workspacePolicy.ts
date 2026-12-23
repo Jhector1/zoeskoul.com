@@ -12,6 +12,7 @@ import {
   workspaceBase64DecodedByteLength,
 } from "@zoeskoul/code-contracts";
 import { env } from "../../lib/env.js";
+import { ZOEBUILD_PROJECT_LIMITS } from "@zoeskoul/build-executor-contracts";
 import {
   isRunnerManagedDirPath,
   isRunnerManagedFilePath,
@@ -80,13 +81,14 @@ export function sortWorkspaceEntries<T extends { path: string; kind?: string }>(
   });
 }
 
-function decodeBase64Strict(value: unknown, relPath: string) {
+function decodeBase64Strict(value: unknown, relPath: string, assertSize?: (size: number) => void) {
   const source = normalizeWorkspaceBase64(value);
   const expectedBytes = workspaceBase64DecodedByteLength(value);
   if (source == null || expectedBytes == null) {
     throw new Error(`Invalid base64 content: ${relPath}`);
   }
 
+  assertSize?.(expectedBytes);
   const bytes = Buffer.from(source, "base64");
   if (
     bytes.byteLength !== expectedBytes ||
@@ -98,26 +100,49 @@ function decodeBase64Strict(value: unknown, relPath: string) {
   return bytes;
 }
 
+// Only internal trusted build materializers select this profile. Generic learner
+// workspaces and file operations retain their existing environment quotas.
+export type WorkspaceSourcePolicy = "zoebuild-build";
+
+export class WorkspaceSourceAdmissionError extends Error {
+  constructor(readonly category: "entries" | "files" | "depth" | "binary-file" | "binary-total" | "binary-count" | "text-file" | "text-total" | "workspace-total", message: string) {
+    super(message);
+  }
+}
+
 export function normalizeWorkspaceEntries(
   files: WorkspaceSyncEntry[],
-  args: { dropRunnerManaged?: boolean } = {},
+  args: { dropRunnerManaged?: boolean; sourcePolicy?: WorkspaceSourcePolicy } = {},
 ): NormalizedWorkspaceEntry[] {
   if (!Array.isArray(files)) {
     throw new Error("files must be an array.");
   }
 
-  if (files.length > env.maxEntries) {
-    throw new Error(`Workspace limit reached: max ${env.maxEntries} entries.`);
+  const build = args.sourcePolicy === "zoebuild-build";
+  const limits = build ? {
+    maxEntries: ZOEBUILD_PROJECT_LIMITS.maxNodes,
+    maxFiles: ZOEBUILD_PROJECT_LIMITS.maxFiles,
+    maxFileBytes: ZOEBUILD_PROJECT_LIMITS.maxTextFileBytes,
+    maxTotalBytes: ZOEBUILD_PROJECT_LIMITS.maxWorkspaceBytes,
+    maxBinaryFileBytes: ZOEBUILD_PROJECT_LIMITS.maxBinaryFileBytes,
+    maxBinaryTotalBytes: ZOEBUILD_PROJECT_LIMITS.maxWorkspaceBytes,
+    maxWorkspaceBytes: ZOEBUILD_PROJECT_LIMITS.maxWorkspaceBytes,
+  } : env;
+  if (files.length > limits.maxEntries) {
+    throw new WorkspaceSourceAdmissionError("entries", `Workspace limit reached: max ${limits.maxEntries} entries.`);
   }
 
   let fileCount = 0;
   let textBytes = 0;
   let binaryBytes = 0;
+  let binaryCount = 0;
   const seenPaths = new Set<string>();
 
   const normalized = files
     .map<NormalizedWorkspaceEntry | null>((entry): NormalizedWorkspaceEntry | null => {
       const relPath = assertSafeWorkspacePath(entry?.path ?? "");
+      if (build && relPath.split("/").length > ZOEBUILD_PROJECT_LIMITS.maxDepth)
+        throw new WorkspaceSourceAdmissionError("depth", "Workspace path depth limit reached.");
 
       if (
         args.dropRunnerManaged &&
@@ -139,8 +164,8 @@ export function normalizeWorkspaceEntries(
       }
 
       fileCount += 1;
-      if (fileCount > env.maxFiles) {
-        throw new Error(`Workspace limit reached: max ${env.maxFiles} files.`);
+      if (fileCount > limits.maxFiles) {
+        throw new WorkspaceSourceAdmissionError("files", `Workspace limit reached: max ${limits.maxFiles} files.`);
       }
 
       const capability = resolveWorkspaceFileCapability(relPath);
@@ -155,10 +180,19 @@ export function normalizeWorkspaceEntries(
           );
         }
 
-        const bytes = decodeBase64Strict((entry as any)?.data, relPath);
-        if (bytes.byteLength > env.maxBinaryFileBytes) {
-          throw new Error(
-            `Workspace binary file too large: ${relPath} exceeds ${(env.maxBinaryFileBytes / 1024 / 1024).toFixed(1)} MB.`,
+        binaryCount += 1;
+        if (build && binaryCount > ZOEBUILD_PROJECT_LIMITS.maxManagedBinaryFiles)
+          throw new WorkspaceSourceAdmissionError("binary-count", "Workspace binary file count limit reached.");
+        // Reject oversized canonical base64 before allocating its decoded bytes.
+        const bytes = decodeBase64Strict((entry as any)?.data, relPath, decodedLength => {
+          if (decodedLength > limits.maxBinaryFileBytes)
+            throw new WorkspaceSourceAdmissionError("binary-file", `Workspace binary file too large: ${relPath} exceeds ${(limits.maxBinaryFileBytes / 1024 / 1024).toFixed(1)} MB.`);
+          if (build && textBytes + binaryBytes + decodedLength > limits.maxWorkspaceBytes)
+            throw new WorkspaceSourceAdmissionError("workspace-total", "Workspace combined source byte limit reached.");
+        });
+        if (bytes.byteLength > limits.maxBinaryFileBytes) {
+          throw new WorkspaceSourceAdmissionError("binary-file",
+            `Workspace binary file too large: ${relPath} exceeds ${(limits.maxBinaryFileBytes / 1024 / 1024).toFixed(1)} MB.`,
           );
         }
 
@@ -188,9 +222,9 @@ export function normalizeWorkspaceEntries(
         }
 
         binaryBytes += bytes.byteLength;
-        if (binaryBytes > env.maxBinaryTotalBytes) {
-          throw new Error(
-            `Workspace binary limit reached: max ${(env.maxBinaryTotalBytes / 1024 / 1024).toFixed(1)} MB.`,
+        if (binaryBytes > limits.maxBinaryTotalBytes) {
+          throw new WorkspaceSourceAdmissionError("binary-total",
+            `Workspace binary limit reached: max ${(limits.maxBinaryTotalBytes / 1024 / 1024).toFixed(1)} MB.`,
           );
         }
 
@@ -213,16 +247,18 @@ export function normalizeWorkspaceEntries(
 
       const content = String((entry as any)?.content ?? "");
       const bytes = Buffer.byteLength(content, "utf8");
-      if (bytes > env.maxFileBytes) {
-        throw new Error(
-          `Workspace file too large: ${relPath} exceeds ${(env.maxFileBytes / 1024).toFixed(0)} KB.`,
+      if (bytes > limits.maxFileBytes) {
+        throw new WorkspaceSourceAdmissionError("text-file",
+          `Workspace file too large: ${relPath} exceeds ${(limits.maxFileBytes / 1024).toFixed(0)} KB.`,
         );
       }
 
       textBytes += bytes;
-      if (textBytes > env.maxTotalBytes) {
-        throw new Error(
-          `Workspace text limit reached: max ${(env.maxTotalBytes / 1024 / 1024).toFixed(1)} MB.`,
+      if (build && textBytes + binaryBytes > limits.maxWorkspaceBytes)
+        throw new WorkspaceSourceAdmissionError("workspace-total", "Workspace combined source byte limit reached.");
+      if (textBytes > limits.maxTotalBytes) {
+        throw new WorkspaceSourceAdmissionError("text-total",
+          `Workspace text limit reached: max ${(limits.maxTotalBytes / 1024 / 1024).toFixed(1)} MB.`,
         );
       }
 

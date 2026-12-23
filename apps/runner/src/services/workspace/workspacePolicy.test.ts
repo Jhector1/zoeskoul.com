@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import { env } from "../../lib/env.js";
+import { ZOEBUILD_PROJECT_LIMITS } from "@zoeskoul/build-executor-contracts";
 import {
   isAllowedWorkspaceFile,
   normalizeWorkspaceEntries,
@@ -203,5 +205,32 @@ describe("workspacePolicy", () => {
         mimeType: "text/plain",
       },
     ]);
+  });
+});
+
+
+describe("trusted ZoeBuild source materialization", () => {
+  const profile = {sourcePolicy:"zoebuild-build" as const};
+  it("admits a project above legacy text and binary caps without changing the default", () => {
+    const bytes=Buffer.alloc(9*1024*1024, 1);
+    const source=[{path:"public/media/document.pdf", encoding:"base64" as const,
+      data:bytes.toString("base64"), mimeType:"application/pdf", sizeBytes:bytes.length},
+      {path:"src/large.ts",content:"x".repeat(600*1024)}];
+    expect(normalizeWorkspaceEntries(source,profile)).toHaveLength(2);
+    // Test the generic lane using its actual configured text limit, not assumed defaults.
+    if (env.maxBinaryFileBytes < bytes.length) expect(()=>normalizeWorkspaceEntries(source)).toThrow(/binary file too large/i);
+    expect(()=>normalizeWorkspaceEntries([{path:"large.ts",content:"x".repeat(env.maxFileBytes+1)}])).toThrow(/file too large/i);
+  });
+  it("uses the canonical per-file, combined and depth bounds",()=>{
+    const p=ZOEBUILD_PROJECT_LIMITS;
+    expect(()=>normalizeWorkspaceEntries([{path:"a.ts",content:"x".repeat(p.maxTextFileBytes+1)}],profile)).toThrow(/file too large/i);
+    const text="x".repeat(p.maxTextFileBytes);
+    const files=Array.from({length:Math.floor(p.maxWorkspaceBytes/p.maxTextFileBytes)+1},(_,i)=>({path:`f${i}.ts`,content:text}));
+    expect(()=>normalizeWorkspaceEntries(files,profile)).toThrow(/combined source byte limit/i);
+    const media = Buffer.from([1]);
+    // The canonical limit is shared by text and binary, not two independent allowances.
+    const fullText=Array.from({length:Math.ceil(p.maxWorkspaceBytes/p.maxTextFileBytes)},(_,i)=>({path:`t${i}.ts`,content:"x".repeat(Math.min(p.maxTextFileBytes,p.maxWorkspaceBytes-i*p.maxTextFileBytes))}));
+    expect(()=>normalizeWorkspaceEntries([...fullText,{path:"public/media/a.pdf",encoding:"base64",data:media.toString("base64"),mimeType:"application/pdf",sizeBytes:media.length}],profile)).toThrow(/combined source byte limit/i);
+    expect(()=>normalizeWorkspaceEntries([{path:"d/".repeat(p.maxDepth)+"a.ts",content:"x"}],profile)).toThrow(/depth limit/i);
   });
 });
