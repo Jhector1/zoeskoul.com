@@ -18,7 +18,7 @@ export function supportRouteAllowed(method:string,path:string):boolean{
   }
   if(read&&(path==="/"||path==="/projects"||/^\/(en|fr|ht|es)(?:\/projects(?:\/[A-Za-z0-9_-]{1,128})?)?$/.test(path)||path.startsWith("/_next/")||/^\/(?:favicon\.ico|robots\.txt|[^/]+\.(?:png|svg|ico|woff2?))$/.test(path)))return true;
   if(method==="POST"&&["/api/auth/support/enter","/api/auth/support/exit","/api/auth/support/extend","/api/auth/handoff/renew"].includes(path))return true;
-  if(read&&["/api/app-session","/api/billing/credits","/api/billing/resource-usage"].includes(path))return true;
+  if(read&&["/api/app-session","/api/billing/credits","/api/billing/resource-usage","/api/billing/native-storage"].includes(path))return true;
   if(read&&path==="/api/build/preview-sessions")return true;
   if(path==="/api/build/projects")return read||method==="POST";
   if(path==="/api/build/projects/import"||path==="/api/build/plan")return method==="POST";

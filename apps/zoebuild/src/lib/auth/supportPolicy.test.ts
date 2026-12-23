@@ -10,6 +10,11 @@ describe("delegated workspace route scope",()=>{
       ["POST",base+"/custom-domain"],["GET",base+"/database-status"],["GET",base+"/database-browser"],["POST",base+"/database-browser"],["GET",base+"/seo"],["PATCH",base+"/seo"],["POST","/api/auth/support/exit"],["POST","/api/auth/support/extend"],
     ])expect(supportRouteAllowed(method!,path!)).toBe(true);
   });
+  it("allows only read-only storage capacity in delegated sessions",()=>{
+    for(const method of ["GET","HEAD"])expect(supportRouteAllowed(method,"/api/billing/native-storage")).toBe(true);
+    for(const method of ["POST","PUT","PATCH","DELETE"])expect(supportRouteAllowed(method,"/api/billing/native-storage")).toBe(false);
+    for(const method of ["GET","HEAD","POST"])expect(supportRouteAllowed(method,"/api/billing/native-storage/reclaim")).toBe(false);
+  });
   it("allows real encoded Next.js workspace chunks in delegated sessions",()=>{
     const chunk="/_next/static/chunks/app/%5Blocale%5D/projects/%5BbuildProjectId%5D/page-2d7d8e1de0cac19c.js";
     for(const method of ["GET","HEAD"]){
