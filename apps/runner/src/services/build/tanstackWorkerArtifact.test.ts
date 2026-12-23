@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { readTanstackWorkerArtifact } from "./tanstackWorkerArtifact";
+import { readTanstackWorkerArtifact, TANSTACK_WORKER_ARTIFACT_LIMITS } from "./tanstackWorkerArtifact";
 
 const roots: string[] = [];
 afterEach(async () => { await Promise.all(roots.splice(0).map((root) => fs.rm(root, { recursive: true, force: true }))); });
@@ -65,7 +65,7 @@ describe("TanStack Worker artifact attestation", () => {
   });
   it("rejects oversized artifacts before reading their bytes", async () => {
     const root = await fixture();
-    await fs.truncate(path.join(root, "dist/client/assets/app.js"), 13 * 1024 * 1024);
+    await fs.truncate(path.join(root, "dist/client/assets/app.js"), TANSTACK_WORKER_ARTIFACT_LIMITS.fileBytes + 1);
     await expect(readTanstackWorkerArtifact(root)).rejects.toThrow(/limits/);
   });
 });
