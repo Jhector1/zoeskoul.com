@@ -2472,6 +2472,7 @@ export default function ProjectBuilderShell(props: {
             projectActionsDisabled={codeDirty||backgroundActive||assistantChecking||applyingFileEdit||applyingPlan||Boolean(pendingWatchHandoff||pendingFileEdit||pendingPlan||historySwitch)}
             onMetadataChange={value=>setEditorProject(current=>({...current,...value}))}
             project={editorProject}
+            sourceVersion={previewSourceVersion}
             candidateHostname={commerceCandidate}
             commerceEnabled={commerceEnabled}
             shopifyConnectable={shopifyConnectable}

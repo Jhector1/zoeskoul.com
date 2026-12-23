@@ -17,7 +17,8 @@ import {compileInitialAdditiveMigrations,compileOnlineProductionMigrations} from
 import {applyProductionInitialMigration,applyProductionOnlineMigration} from "./standaloneProductionInitialMigration";
 import {parseExpectedMigrationHistory,reconcileProductionMigrationHistory,reopenProductionMigrationRuntime,verifyOpenProductionMigrationRuntime} from "./standaloneVerificationMigrationJournal";
 import {invokeHostedPrivateRuntime,type HostedDependencySource} from "./privatePublishControl";
-import {encodeFencedOperation} from "./hostedFencedProtocol";
+import {encodeFencedOperationHeader} from "./hostedFencedProtocol";
+import {snapshotHostedBundle,type HostedBundle} from "./verifiedHostedBundle";
 import {readSupersessionPredecessor} from "./hostedPublicationSupersession";
 import {hostedPublicationRequiresDatabase} from "./hostedPublicationArchitecture";
 
@@ -141,11 +142,11 @@ export async function prepareOwnedHostedProductionDatabase(client:PrismaClient,i
 
 /** Bind the host's immutable admission to the completed database preparation.
  * The existing platform journal and selected owner remain the authority. */
-export async function admitPreparedHostedProductionRuntime(client:PrismaClient,input:Input,ref:TanstackPublishArtifactReference,bytes:Uint8Array,hostname:string,databaseRequired:boolean){
+export async function admitPreparedHostedProductionRuntime(client:PrismaClient,input:Input,ref:TanstackPublishArtifactReference,bytes:HostedBundle,hostname:string,databaseRequired:boolean){
  const {ownerId,projectId,operationId,target}=input;
  const {pending}=hostedPreparationScope(client,input,process.env);
  need(ref.ownerId===ownerId&&ref.buildProjectId===projectId&&ref.sourceVersion===target.sourceVersion&&ref.artifactSha256===target.artifactHash&&ref.objectSha256===target.objectSha256&&SHA.test(ref.snapshotSha256));
- encodeFencedOperation(input,bytes);
+ encodeFencedOperationHeader(input,bytes);
  const authorize=async()=>{
   if(!await pending(databaseRequired))return false;
   const project=await client.buildProject.findFirst({where:{id:projectId,stackId:"tanstack-start-v1",status:{not:"archived"},codeProject:{ownerId,currentVersion:target.sourceVersion,archivedAt:null},hostedHostname:{is:{hostname}}},select:{id:true}});
@@ -168,15 +169,15 @@ export async function admitPreparedHostedProductionRuntime(client:PrismaClient,i
  * publication. The original verified bundle and dependency source are required;
  * the immutable host admission must already exist for this exact operation.
  * No provider replay after an unknown outcome, no credentials and no activation. */
-export async function dispatchPreparedHostedPrivateRuntime(client:PrismaClient,input:Input,ref:TanstackPublishArtifactReference,bytes:Uint8Array,dependencies:HostedDependencySource){
+export async function dispatchPreparedHostedPrivateRuntime(client:PrismaClient,input:Input,ref:TanstackPublishArtifactReference,bytes:HostedBundle,dependencies:HostedDependencySource){
  const {ownerId,projectId,operationId}=input;
  const target=Object.freeze({...input.target});
  const intent=Object.freeze({...input,target});
  const {pending}=hostedPreparationScope(client,intent,process.env);
  need(ref.kind==="node-server-bundle-v1"&&ref.ownerId===ownerId&&ref.buildProjectId===projectId&&ref.sourceVersion===target.sourceVersion&&ref.artifactSha256===target.artifactHash&&ref.objectSha256===target.objectSha256&&SHA.test(ref.snapshotSha256)&&ref.objectKey===`published-artifacts/${ownerId}/${projectId}/${target.sourceVersion}/${target.artifactHash}/${target.objectSha256}`&&typeof dependencies==="function"&&process.env.ZOEBUILD_RUNTIME_DEPENDENCY_EXPORT==="1");
  // Validate the exact immutable artifact before consuming the dispatch claim.
- encodeFencedOperation(intent,bytes);
- const payload=Buffer.from(bytes);
+ encodeFencedOperationHeader(intent,bytes);
+ const payload=snapshotHostedBundle(bytes);
  const preparedMeta={kind:PROVIDER,ownerId,operationId,deploymentId:target.deploymentId,snapshotSha256:ref.snapshotSha256,artifactHash:target.artifactHash,objectSha256:target.objectSha256,databaseRequired:false,history:[],binding:null,runtime:"not-admitted"};
  const prepared=async()=>await pending(false)&&!!await client.buildRun.findFirst({where:{id:`hosted-db:${operationId}`,buildProjectId:projectId,operation:"migrate",provider:PROVIDER,sourceVersion:target.sourceVersion,status:"succeeded",completedAt:{not:null},meta:{equals:preparedMeta}},select:{id:true}});
  need(await prepared());
@@ -210,7 +211,7 @@ export type HostedDatabaseRuntimeReceipt=Readonly<{state:"private-runtime-ready"
  * relay on failed authorization. Never serialize this object into a BuildRun,
  * browser response, command arguments, model context or application source. */
 export type HostedDatabaseRuntimeDispatch=(input:Readonly<{
- credential:DevelopmentDatabaseCredential;transport:StandaloneDatabaseTransport;bytes:Uint8Array;
+ credential:DevelopmentDatabaseCredential;transport:StandaloneDatabaseTransport;bytes:HostedBundle;
  authorize:()=>Promise<boolean>;
 }>)=>Promise<HostedDatabaseRuntimeReceipt>;
 
@@ -219,14 +220,14 @@ export type HostedDatabaseRuntimeDispatch=(input:Readonly<{
  * A consumed claim stays pending after an ambiguous error; do not reopen or
  * resend a secret blindly. The host adapter and renewable authorization poll
  * must be connected before calling this from the public publishing path. */
-export async function dispatchPreparedHostedDatabaseRuntime(client:PrismaClient,input:Input,ref:TanstackPublishArtifactReference,bytes:Uint8Array,dispatch:HostedDatabaseRuntimeDispatch,env:Readonly<Record<string,string|undefined>>=process.env):Promise<HostedDatabaseRuntimeReceipt>{
+export async function dispatchPreparedHostedDatabaseRuntime(client:PrismaClient,input:Input,ref:TanstackPublishArtifactReference,bytes:HostedBundle,dispatch:HostedDatabaseRuntimeDispatch,env:Readonly<Record<string,string|undefined>>=process.env):Promise<HostedDatabaseRuntimeReceipt>{
  const {ownerId,projectId,operationId}=input;
  const target=Object.freeze({...input.target});
  const intent=Object.freeze({...input,target});
  const {pending}=hostedPreparationScope(client,intent,env);
  need(env.ZOEBUILD_RUNTIME_DEPENDENCY_EXPORT==="1"&&typeof dispatch==="function"&&ref.kind==="node-server-bundle-v1"&&ref.ownerId===ownerId&&ref.buildProjectId===projectId&&ref.sourceVersion===target.sourceVersion&&ref.artifactSha256===target.artifactHash&&ref.objectSha256===target.objectSha256&&SHA.test(ref.snapshotSha256)&&ref.objectKey===`published-artifacts/${ownerId}/${projectId}/${target.sourceVersion}/${target.artifactHash}/${target.objectSha256}`);
- encodeFencedOperation(intent,bytes);
- const payload=Buffer.from(bytes);
+ encodeFencedOperationHeader(intent,bytes);
+ const payload=snapshotHostedBundle(bytes);
  need(await pending(true));
  const transport=configuredStandaloneDatabaseTransport(env);need(transport);
  const admin=configuredStandaloneDatabaseAdmin(env);
@@ -289,7 +290,7 @@ export async function dispatchPreparedHostedDatabaseRuntime(client:PrismaClient,
 /** Connect the exact existing runtime claim to the production SSH adapter.
  * Durable grant renewal belongs to the independent worker, not this request.
  * The host waits for the independent grant writer, not a request-owned lease. */
-export async function dispatchOwnedHostedDatabasePrivateRuntime(client:PrismaClient,input:Input,ref:TanstackPublishArtifactReference,bytes:Uint8Array,dependencies:HostedDependencySource){
+export async function dispatchOwnedHostedDatabasePrivateRuntime(client:PrismaClient,input:Input,ref:TanstackPublishArtifactReference,bytes:HostedBundle,dependencies:HostedDependencySource){
  const {projectHostedProductionRuntimeGrant}=await import("./hostedProductionRuntimeGrant");
  const {invokeHostedDatabasePrivateRuntime}=await import("./privatePublishControl");
  return dispatchPreparedHostedDatabaseRuntime(client,input,ref,bytes,async dispatch=>{
@@ -303,11 +304,11 @@ export async function dispatchOwnedHostedDatabasePrivateRuntime(client:PrismaCli
  * Verify the exact durable private-runtime receipt before provider commit.
  * The existing journal CAS records the provider acknowledgement; no public
  * URL or route permission is inferred from this internal commit. */
-export async function commitPreparedHostedProductionRuntime(client:PrismaClient,input:Input,ref:TanstackPublishArtifactReference,bytes:Uint8Array){
+export async function commitPreparedHostedProductionRuntime(client:PrismaClient,input:Input,ref:TanstackPublishArtifactReference,bytes:HostedBundle){
  const {ownerId,projectId,operationId,target}=input;
  const {pending}=hostedPreparationScope(client,input,process.env);
  need(ref.ownerId===ownerId&&ref.buildProjectId===projectId&&ref.sourceVersion===target.sourceVersion&&ref.artifactSha256===target.artifactHash&&ref.objectSha256===target.objectSha256&&SHA.test(ref.snapshotSha256));
- encodeFencedOperation(input,bytes);
+ encodeFencedOperationHeader(input,bytes);
  const row=await client.buildRun.findFirst({where:{id:`hosted-runtime:${operationId}`,buildProjectId:projectId,operation:"deploy",provider:RUNTIME_PROVIDER,sourceVersion:target.sourceVersion,status:"succeeded",errorCode:null,completedAt:{not:null}},select:{meta:true}});
  const m=row?.meta;need(m&&typeof m==="object"&&!Array.isArray(m));
  const db=m.databaseRequired===true;

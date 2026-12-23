@@ -15,6 +15,7 @@ import {
   createCloudflareR2PublishBundleStore,
   type BuildMediaR2Configuration,
   type BuildMediaPrivateObjectStore,
+  type BuildPublishBundleStore,
   type BuildThumbnailObjectStore,
 } from "@zoeskoul/build-application";
 
@@ -64,7 +65,7 @@ export function createZoeBuildPrivateR2ThumbnailStore(): BuildThumbnailObjectSto
 }
 
 /** A separately provisioned private bucket for executable release bundles. */
-export function createZoeBuildPrivateR2PublishBundleStore(): BuildMediaPrivateObjectStore {
+export function createZoeBuildPrivateR2PublishBundleStore(): BuildPublishBundleStore {
   return createCloudflareR2PublishBundleStore(readPrivateR2Configuration("zoebuild-publish-r2.json"));
 }
 

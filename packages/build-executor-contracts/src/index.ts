@@ -34,26 +34,16 @@ export const BUILD_EXECUTOR_LIMITS = {
 export type BuildExecutorTextFile = Readonly<{ path: string; content: string }>;
 /** Hydrated binary bytes. The legacy JSON parser still admits only images;
  * detached native media uses a separate, bounded metadata envelope. */
-export const NATIVE_AV_MIME_BY_EXTENSION = {
-  ".mp4":"video/mp4", ".webm":"video/webm", ".mp3":"audio/mpeg",
-  ".m4a":"audio/mp4", ".wav":"audio/wav", ".ogg":"audio/ogg", ".oga":"audio/ogg",
-  ".aac":"audio/aac", ".flac":"audio/flac",
-} as const;
-export type NativeAvMime = (typeof NATIVE_AV_MIME_BY_EXTENSION)[keyof typeof NATIVE_AV_MIME_BY_EXTENSION];
-export function isNativeAvMime(mime:string):mime is NativeAvMime {
-  return (Object.values(NATIVE_AV_MIME_BY_EXTENSION) as readonly string[]).includes(mime);
-}
-/** Native AV is served only as non-hidden public assets, never executable source. */
-export function detachedNativeAvMime(path:string):NativeAvMime|undefined {
-  const ext=/\.[^./]+$/.exec(path)?.[0]?.toLowerCase();
-  if(!ext||!path.startsWith("public/")||path.split("/").some(part=>part.startsWith(".")))return undefined;
-  return Object.hasOwn(NATIVE_AV_MIME_BY_EXTENSION,ext)?NATIVE_AV_MIME_BY_EXTENSION[ext as keyof typeof NATIVE_AV_MIME_BY_EXTENSION]:undefined;
-}
+import {detachedNativeAvMime,type NativeAvMime} from "@zoeskoul/build-contracts";
+export {NATIVE_AV_MIME_BY_EXTENSION,isNativeAvMime,detachedNativeAvMime,nativeAvMimeForExtension,NATIVE_AV_DECODE_PROFILES,ZOEBUILD_NATIVE_AV_DECODE_LIMITS} from "@zoeskoul/build-contracts";
+export type {NativeAvMime,NativeAvDecodeProfile} from "@zoeskoul/build-contracts";
+import {websitePassiveAssetMime,type WebsitePassiveAssetMime} from "@zoeskoul/build-contracts";
+export {websitePassiveAssetMime,isWebsitePassiveAssetMime,WEBSITE_PASSIVE_ASSET_MIME_BY_EXTENSION} from "@zoeskoul/build-contracts";
 export type BuildExecutorBinaryFile = Readonly<{
   path: string;
   encoding: "base64";
   data: string;
-  mimeType: "image/png" | "image/jpeg" | "image/webp" | "image/avif" | NativeAvMime;
+  mimeType: "image/png" | "image/jpeg" | "image/webp" | "image/avif" | NativeAvMime | WebsitePassiveAssetMime;
   sizeBytes: number;
   checksum: string;
 }>;
@@ -284,6 +274,12 @@ export function hasValidBoundedBase64Syntax(data: string): boolean {
   return !/[^A-Za-z0-9+/]/.test(data.slice(0, data.length - padding));
 }
 
+/** Legacy inline and detached inventory share the same passive asset policy.
+ * Native AV remains detached-only. Existing live mutation rules are unchanged. */
+export function trustedInlineBinaryMime(path:string):BuildExecutorBinaryFile["mimeType"]|undefined {
+  const ext=/\.[^./]+$/.exec(path)?.[0]?.toLowerCase();
+  return websitePassiveAssetMime(path)??(ext?IMAGE_MIME_BY_EXTENSION[ext]:undefined);
+}
 function parseBinaryFiles(value: unknown, text: readonly BuildExecutorTextFile[]): BuildExecutorBinaryFile[] {
   if (!Array.isArray(value) || value.length > BUILD_EXECUTOR_BINARY_LIMITS.files ||
       text.length + value.length > BUILD_EXECUTOR_LIMITS.files) {
@@ -302,8 +298,7 @@ function parseBinaryFiles(value: unknown, text: readonly BuildExecutorTextFile[]
     const key = name.toLocaleLowerCase("en-US");
     if (seen.has(key)) throw new BuildExecutorContractError("Duplicate trusted file path.");
     seen.add(key);
-    const extension = /\.[^.\/]+$/.exec(name)?.[0]?.toLowerCase();
-    const allowedMime = extension && IMAGE_MIME_BY_EXTENSION[extension];
+    const allowedMime = trustedInlineBinaryMime(name);
     if (!allowedMime || file.mimeType !== allowedMime || file.encoding !== "base64" ||
         typeof file.data !== "string" || typeof file.checksum !== "string" ||
         !/^sha256:[a-f0-9]{64}$/.test(file.checksum) ||
@@ -465,7 +460,7 @@ export function parseDetachedTanstackBuildRequest(value: unknown, allowUncommitt
   let textBytes = 0;
   for (const file of base.files) {
     addPath(file.path);
-    if (/\.(?:png|jpe?g|webp|avif|mp4|webm|mp3|m4a|wav|ogg|oga|aac|flac)$/i.test(file.path))
+    if (trustedInlineBinaryMime(file.path) || /\.(?:mp4|webm|mp3|m4a|wav|ogg|oga|aac|flac)$/i.test(file.path))
       throw new BuildExecutorContractError("Unhydrated detached media source.");
     textBytes += utf8ByteLength(file.content);
   }
@@ -476,8 +471,7 @@ export function parseDetachedTanstackBuildRequest(value: unknown, allowUncommitt
       throw new BuildExecutorContractError("Invalid detached media descriptor.");
     const path = safeRelativePath(item.path);
     addPath(path);
-    const ext = /\.[^./]+$/.exec(path)?.[0]?.toLowerCase();
-    const mime = detachedNativeAvMime(path) ?? (ext ? IMAGE_MIME_BY_EXTENSION[ext] : undefined);
+    const mime = detachedNativeAvMime(path) ?? trustedInlineBinaryMime(path);
     if (!mime || item.mimeType !== mime || typeof item.checksum !== "string" ||
         !/^sha256:[a-f0-9]{64}$/.test(item.checksum) || !Number.isSafeInteger(item.sizeBytes) ||
         Number(item.sizeBytes) < 1 || Number(item.sizeBytes) > DETACHED_TANSTACK_BINARY_LIMITS.fileBytes)

@@ -1,6 +1,6 @@
 import "server-only";
 import {createHash} from "node:crypto";
-import {assertPrivateProjectFile,assertBuildMediaImageSignature,BUILD_MEDIA_LIMITS,R2_ORIGINAL_RANGE_BYTES} from "@zoeskoul/build-application";
+import {inspectPrivateProjectFile,isWebsiteLibraryFileMime,PROJECT_FILE_MAX_BYTES,BuildMediaStorageError,assertBuildMediaImageSignature,BUILD_MEDIA_LIMITS,R2_ORIGINAL_RANGE_BYTES} from "@zoeskoul/build-application";
 import {createZoeBuildOriginalMultipartStore} from "./cloudflareR2MediaServer";
 import {createDurableOriginalMultipart,type MultipartScope} from "./durableOriginalMultipart";
 import {createPrismaOriginalMultipartJournal,promoteInspectedOriginalMultipart} from "./prismaOriginalMultipartJournal";
@@ -10,6 +10,7 @@ import {inspectMultipartRaster} from "./privateMultipartRaster";
 import {inspectLargeOriginalMultipart} from "./inspectOriginalMultipart";
 import {verifyOriginalMultipartObject} from "./verifyOriginalMultipartObject";
 import {MediaHttpError} from "./privateMediaTransport";
+import {inspectWebsiteLibraryFile} from "./inspectWebsiteLibraryFile";
 
 /** Internal composition only. No HTTP/browser feature activation in this patch. */
 export function createOwnedOriginalMultipartService(){
@@ -24,6 +25,7 @@ export async function promoteOwnedBoundedOriginalMultipart(scope:MultipartScope,
  const s=await journal.withLocked(scope,assetId,async tx=>tx.session);
  if((s.phase!=="verified"&&s.phase!=="ready")||!s.uploadId)throw new MediaHttpError(409,"BUILD_MEDIA_MULTIPART_CONFLICT");
  const identity={key:s.key,writeId:s.writeId,uploadId:s.uploadId,byteLength:s.byteLength};
+ if(isWebsiteLibraryFileMime(s.mimeType)&&(s.kind!=="file"||s.byteLength>PROJECT_FILE_MAX_BYTES))throw new BuildMediaStorageError("BUILD_PROJECT_FILE_INVALID");
  if(s.byteLength>BUILD_MEDIA_LIMITS.imageBytes){
   const read=async(start:number,end:number)=>{await check();return store.readRange({key:s.key,writeId:s.writeId,byteLength:s.byteLength,start,end});};
   if(await store.committedIdentity(identity)!=="matching")throw new MediaHttpError(409,"BUILD_MEDIA_MULTIPART_CONFLICT");
@@ -44,7 +46,7 @@ export async function promoteOwnedBoundedOriginalMultipart(scope:MultipartScope,
  if(await store.committedIdentity(identity)!=="matching")throw new MediaHttpError(409,"BUILD_MEDIA_MULTIPART_CONFLICT");
  if(createHash("sha256").update(bytes).digest("hex")!==s.sha256)throw Error("BUILD_MEDIA_MULTIPART_DIGEST_MISMATCH");
  let metadata:{width:number|null;height:number|null;durationMs:number|null};
- if(s.kind==="file"){assertPrivateProjectFile(bytes,s.name,s.mimeType);metadata={width:null,height:null,durationMs:null};}
+ if(s.kind==="file"){await inspectPrivateProjectFile(bytes,s.name,s.mimeType,inspectWebsiteLibraryFile);metadata={width:null,height:null,durationMs:null};}
  else if(s.kind==="video"){const video=inspectPrivateMp4(bytes,"uploaded");metadata={width:video.width,height:video.height,durationMs:video.durationMs};}
  else{assertBuildMediaImageSignature(bytes,s.mimeType);const image=await inspectPrivateOriginalRaster(Buffer.from(bytes),s.mimeType);metadata={width:image.width,height:image.height,durationMs:null};}
  await check();

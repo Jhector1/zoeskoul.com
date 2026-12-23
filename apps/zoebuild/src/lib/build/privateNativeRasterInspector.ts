@@ -12,7 +12,7 @@ const MAX_DIMENSION=ZOEBUILD_MEDIA_LIMITS.imageDimension;
 function reject():never {throw new ManagedBinaryRevisionError("MANAGED_NATIVE_RASTER_DECODE_INVALID");}
 
 /** Full bounded pixel decode. Store the original validated bytes, not a conversion.
- * Only still JPEG/WebP; never accept SVG, AVIF, video or animated images here. */
+ * Only still JPEG/WebP/AVIF; never accept SVG, video or animated images here. */
 export async function inspectPrivateNativeRaster(bytes:Uint8Array,mimeType:string):Promise<Readonly<{
   mimeType:string; width:number; height:number;
 }>> {
@@ -23,7 +23,8 @@ export async function inspectPrivateNativeRaster(bytes:Uint8Array,mimeType:strin
     const image=sharp(Buffer.from(bytes),{failOn:"warning",limitInputPixels:MAX_PIXELS,sequentialRead:true});
     const info=await image.metadata();
     const width=info.width, height=info.height;
-    if (info.format !== (mimeType === "image/jpeg" ? "jpeg" : "webp") ||
+    const correctFormat=mimeType==="image/avif"?info.format==="heif"&&info.compression==="av1":info.format===(mimeType==="image/jpeg"?"jpeg":"webp");
+    if (!correctFormat ||
         (info.pages ?? 1)!==1 || !width || !height ||
         width>MAX_DIMENSION || height>MAX_DIMENSION || width*height>MAX_PIXELS) reject();
     const decoded=await image.toColourspace("srgb").ensureAlpha().raw().toBuffer({resolveWithObject:true});

@@ -49,13 +49,18 @@ export const ZOEBUILD_MEDIA_LIMITS = Object.freeze({
 } as const);
 
 /** Metadata may describe streamed private originals larger than a buffered request.
- * Receipts retain the existing narrower generated-video client boundary. */
+ * Receipts retain the existing narrower generated-video client boundary.
+ * New buffered ingestion uses the stricter origin-specific provider or upload
+ * budget; do not use metadata admission to authorize new buffered writes. */
 export function isZoeBuildMediaByteLengthAllowed(input: Readonly<{
   kind: unknown; origin: unknown; visibility: unknown; mimeType: unknown; byteLength: unknown;
-}>, lane: "metadata" | "receipt" | "buffered-image" = "metadata"): boolean {
+}>, lane: "metadata" | "receipt" | "buffered-image" | "buffered-video" = "metadata"): boolean {
   const {kind, origin, visibility, mimeType, byteLength} = input;
   if (typeof byteLength !== "number" || !Number.isSafeInteger(byteLength) || byteLength < 1) return false;
   if (lane === "buffered-image") return kind === "image" && byteLength <= (origin === "generated" ? ZOEBUILD_MEDIA_LIMITS.restrictedImageBytes : ZOEBUILD_MEDIA_LIMITS.imageBytes);
+  if (lane === "buffered-video") return kind === "video" && visibility === "private" && mimeType === "video/mp4" &&
+    ((origin === "generated" && byteLength <= ZOEBUILD_MEDIA_LIMITS.generatedVideoBytes) ||
+     (origin === "uploaded" && byteLength <= ZOEBUILD_PROJECT_LIMITS.maxBinaryFileBytes));
   if (origin === "uploaded" && (kind === "file" || kind === "video" || (kind === "image" && visibility === "private" && mimeType !== "image/avif"))) return true;
   if (kind === "image") return byteLength <= ZOEBUILD_MEDIA_LIMITS.restrictedImageBytes;
   if (kind === "video") return byteLength <= (lane === "receipt" ? ZOEBUILD_MEDIA_LIMITS.imageBytes : ZOEBUILD_MEDIA_LIMITS.videoBytes);
@@ -80,9 +85,9 @@ export const ZOEBUILD_HOSTING_LIMITS = Object.freeze({
   // Compiled server/client artifacts and their encoded publication object.
   // The private publication smoke probe also uses the per-file byte cap.
   publicationArtifactFiles: 1_000,
-  publicationArtifactFileBytes: 12 * 1024 * 1024,
-  publicationArtifactTotalBytes: 32 * 1024 * 1024,
-  publicationObjectBytes: 56 * 1024 * 1024,
+  publicationArtifactFileBytes: 32 * 1024 * 1024,
+  publicationArtifactTotalBytes: 64 * 1024 * 1024,
+  publicationObjectBytes: 96 * 1024 * 1024,
 } as const);
 /** Private preview HTTP worker transport. The request budget is shared with
  * edge ingress; response and framing budgets remain independent of published

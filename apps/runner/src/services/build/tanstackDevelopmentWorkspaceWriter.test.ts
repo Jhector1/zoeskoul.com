@@ -571,6 +571,21 @@ describe("detached video-bearing workspace inventory",()=>{
     expect((await fs.readFile(video)).equals(raw[0]!)).toBe(true);
     expect((await fs.stat(video)).mtimeMs).toBe(before.mtimeMs);
   });
+  it("retains unchanged font and favicon bytes during ordinary source edits",async()=>{
+    const {resolved,raw,binaries}=await candidate();
+    const bytes=Buffer.from("trusted detached fixture bytes");
+    const assets=[binary("public/fonts/site.woff2","font/woff2",bytes),binary("public/favicon.ico","image/x-icon",bytes)];
+    const source={...resolved,binaryFiles:[...binaries,...assets]};
+    const {request}=splitDetachedTanstackBuildRequest(source);
+    const next=await resolveDetachedTanstackBuildSource(request,async(_source,desc)=>{
+      const i=binaries.findIndex(f=>f.path===desc.path);return i>=0?raw[i]!:bytes;
+    });
+    for(const asset of assets){
+      const target=path.join(workspaceDir,asset.path);await fs.mkdir(path.dirname(target),{recursive:true});await fs.writeFile(target,bytes);
+    }
+    await update({next});
+    for(const asset of assets)expect(await fs.readFile(path.join(workspaceDir,asset.path))).toEqual(bytes);
+  });
   it("retains native image mutation with the same detached inventory",async()=>{
     const {resolved,raw,binaries}=await candidate();
     const target=path.join(workspaceDir,binaries[2]!.path);

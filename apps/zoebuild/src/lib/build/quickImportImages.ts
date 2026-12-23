@@ -1,5 +1,6 @@
 import "server-only";
-import {isNativeAvMime} from "@zoeskoul/build-executor-contracts";
+import {isNativeAvMime,isWebsitePassiveAssetMime} from "@zoeskoul/build-executor-contracts";
+import {inspectPrivateWebsitePassiveAsset} from "./privateWebsitePassiveAssetInspector";
 import {inspectQuickImportAv} from "./quickImportAvInspector";
 import {isDeepStrictEqual} from "node:util";
 import type {PrismaClient} from "@zoeskoul/db";
@@ -29,6 +30,7 @@ export async function validateQuickImportImages(workspace:WorkspaceStateV2):Prom
       if(!path)throw Error("Missing path");
       validateManagedBinaryPath(path,node.binary.mimeType);
       if(node.binary.mimeType==="image/png")inspectPrivatePng(bytes);
+      else if(isWebsitePassiveAssetMime(node.binary.mimeType))await inspectPrivateWebsitePassiveAsset(bytes,node.binary.mimeType);
       else if(isNativeAvMime(node.binary.mimeType))await inspectQuickImportAv(bytes,node.binary.mimeType);
       else await inspectPrivateNativeRaster(bytes,node.binary.mimeType);
     }catch{throw new QuickImportError("Invalid or unsupported media: "+(path??node.name));}
@@ -61,7 +63,7 @@ export async function syncQuickImportImages(input:{
   if(head?.kind!=="legacy"||!isDeepStrictEqual(head.workspace,quickImportTextBase(workspace)))throw Error("ZIP_MANAGED_BASE_INVALID");
   const uploader=createDurableManagedBinaryUploader({scope,baseVersion:1,client,general:true,
     store:createZoeBuildPrivateR2ObjectStore(),...(supportActor?{admitBeyondCapacity:true}:{}),
-    inspectPng:async bytes=>inspectPrivatePng(bytes),inspectRaster:inspectPrivateNativeRaster,inspectAv:inspectQuickImportAv});
+    inspectPng:async bytes=>inspectPrivatePng(bytes),inspectRaster:inspectPrivateNativeRaster,inspectAv:inspectQuickImportAv,inspectPassiveAsset:inspectPrivateWebsitePassiveAsset});
   return prepareAndCommitManagedBinaryRevision({scope,baseVersion:1,previous:{...scope,sourceVersion:1,bindings:[]},
     workspace,port,journal:uploader.journal,allowNativeAvImports:true,
     upload:async request=>{

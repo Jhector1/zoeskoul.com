@@ -58,14 +58,19 @@ def status(cfg):
     s = checked_runtime(cfg).read()
     return {'fence': s['fence'], 'acknowledgement': ack(s)}
 
-def read_publish_stream(cfg,stream):
-    """Read the existing ZBHOST1 payload after its magic, leaving the dependency stream."""
+def read_publish_header(cfg,stream):
+    """Read the exact ZBHOST1 length and intent without consuming bundle bytes."""
     line=stream.readline(32)
     require(line.endswith(b'\n') and line[:-1].isdigit() and len(line)<=16,'INVALID_BUNDLE_LENGTH')
     n=int(line[:-1]);require(0<n<=runtime_core.MAX_OBJECT,'INVALID_BUNDLE_LENGTH')
     header=stream.readline(LIMIT+2)
     require(header.endswith(b'\n') and len(header)<=LIMIT+1,'INVALID_FRAME')
     op=runtime_core.unique_json(header[:-1]);intent(op,cfg['projectId']);require(op['action']=='publish','INVALID_STREAM_ACTION')
+    return op,n
+
+def read_publish_stream(cfg,stream):
+    """Compatibility reader for the development provider."""
+    op,n=read_publish_header(cfg,stream)
     raw=read_exact(stream,n)
     require(runtime_core.sha(raw)==op['target']['objectSha256'],'BUNDLE_DIGEST_MISMATCH')
     return op,raw

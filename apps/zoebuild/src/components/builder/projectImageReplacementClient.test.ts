@@ -17,3 +17,8 @@ describe("shared replacement client",()=>{
   const signal=new AbortController().signal;assert.deepEqual(await listReplacementCandidates("project_test",{nodeId:"node_test",baseVersion:5},null,signal,transport),await listReplacementCandidates("project_test",{sourceAssetId},null,signal,transport));
  });
 });
+
+it("accepts native library replacement choices via the existing receipt and rejects unsupported media",()=>{
+ for(const mimeType of ["video/mp4","audio/mp4","video/webm","font/woff2"])assert.equal(readReplacementPage({...page,mimeType}).mimeType,mimeType);
+ for(const mimeType of ["text/html","application/pdf","application/octet-stream"])assert.throws(()=>readReplacementPage({...page,mimeType}));
+});

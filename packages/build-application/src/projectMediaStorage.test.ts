@@ -167,6 +167,12 @@ describe("generated private video storage",()=>{
     const h=harness(),v=input(h);
     expect(await ingestPrivateBuildMediaVideo({...v,inspector:{async inspect(){return {mimeType:"video/mp4" as const,width:640,height:360,durationMs:5000};}}})).toMatchObject({width:640,height:360});
   });
+  it("rejects over-budget generated video before decoding or acquiring a hold",async()=>{
+    const h=harness(),v=input(h);
+    const bytes=new Uint8Array(ZOEBUILD_MEDIA_LIMITS.generatedVideoBytes+1);
+    await expect(ingestPrivateBuildMediaVideo({...v,bytes,inspector:{async inspect(){throw Error("INSPECTOR_MUST_NOT_RUN");}}})).rejects.toThrow("BUILD_MEDIA_SIZE_INVALID");
+    expect(h.puts).toBe(0);expect(h.pending.size).toBe(0);expect(h.rows.size).toBe(0);
+  });
   it("rejects a failed inspector, forged ownership and oversized input before writes",async()=>{
     const h=harness(),v=input(h);
     await expect(ingestPrivateBuildMediaVideo({...v,inspector:{async inspect(){throw Error("invalid");}}})).rejects.toThrow();

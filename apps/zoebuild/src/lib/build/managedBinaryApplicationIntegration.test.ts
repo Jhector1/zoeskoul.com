@@ -2,6 +2,8 @@
  * a simulated private R2 object store. Never run writes on an application DB. */
 import {afterAll, beforeAll, beforeEach, afterEach, describe, expect, it, vi} from "vitest";
 import {createHash} from "node:crypto";
+import {websitePassiveAssetMime} from "@zoeskoul/build-executor-contracts";
+import {websitePassiveAssetFixtures} from "./websitePassiveAssetFixtures.testdata";
 import type {WorkspaceStateV2} from "@zoeskoul/learner-workspace/ide/types";
 import type {BuildMediaPrivateObjectStore} from "@zoeskoul/build-application";
 vi.mock("server-only",()=>({}));
@@ -111,7 +113,7 @@ describe.skipIf(!enabled)("AI4B4E2G canonical application save and load rehearsa
     expect(imageData((await get(f.buildProjectId,owner))?.workspace)).toBe(blue);
     expect(mock.put).toHaveBeenCalledTimes(3);
   },20000);
-  it("uploads a decodable native PNG, atomically saves source and restores bytes through the central loader",async()=>{
+  it("uploads decodable native media on the first managed save and restores exact bytes through the central loader",async()=>{
     const f=await fixture("upload");
     const result=await save(f.buildProjectId,1,workspace(red));
     expect(result).toMatchObject({sourceVersion:2,changed:true});expect(mock.put).toHaveBeenCalledTimes(1);
@@ -124,6 +126,58 @@ describe.skipIf(!enabled)("AI4B4E2G canonical application save and load rehearsa
     expect(JSON.stringify(loaded)).not.toContain("project-media/");
     const intent=await prisma.buildManagedBinaryUploadIntent.findFirstOrThrow({where:{buildProjectId:f.buildProjectId}});expect(intent.state).toBe("committed");
     const noOp=await save(f.buildProjectId,2,loaded!.workspace);expect(noOp).toMatchObject({sourceVersion:2,changed:false});expect(mock.put).toHaveBeenCalledTimes(1);
+    // Exercise the ordinary editor ingress (not ZIP import) on a fresh text head.
+    const mixed=await fixture("ordinary_folder_media");
+    const source=workspace();
+    const sharp=(await import("sharp")).default;
+    const jpeg=await sharp({create:{width:8,height:6,channels:3,background:"#123456"}}).jpeg().toBuffer();
+    const webp=await sharp({create:{width:8,height:6,channels:3,background:"#123456"}}).webp().toBuffer();
+    // A real bounded PCM WAV with a valid 0.1-second stream.
+    const wav=Buffer.alloc(44+1600);wav.write("RIFF",0);wav.writeUInt32LE(wav.length-8,4);
+    wav.write("WAVEfmt ",8);wav.writeUInt32LE(16,16);wav.writeUInt16LE(1,20);
+    wav.writeUInt16LE(1,22);wav.writeUInt32LE(8000,24);wav.writeUInt32LE(16000,28);
+    wav.writeUInt16LE(2,32);wav.writeUInt16LE(16,34);wav.write("data",36);wav.writeUInt32LE(1600,40);
+    const avif=await sharp({create:{width:8,height:6,channels:3,background:"#123456"}}).avif().toBuffer();
+    const nativeAssets:readonly (readonly [string,string,Buffer])[]=[
+      ["hero.jpg","image/jpeg",jpeg],["detail.webp","image/webp",webp],["sample.wav","audio/wav",wav],["detail.avif","image/avif",avif],
+      ...Object.entries(websitePassiveAssetFixtures).map(([ext,data])=>{
+        const name="sample."+ext;
+        return [name,websitePassiveAssetMime(name)!,Buffer.from(data,"base64")] as const;
+      })
+    ];
+    for(const [name,mimeType,bytes] of nativeAssets){
+      source.nodes.push({id:"native_"+name.replace(".","_"),kind:"file",name,parentId:"ai4b4e2g_public",content:"",createdAt:1,updatedAt:1,
+        binary:{encoding:"base64",data:bytes.toString("base64"),mimeType,sizeBytes:bytes.length,checksum:"sha256:"+createHash("sha256").update(bytes).digest("hex")}});
+    }
+    mock.put.mockClear();
+    await expect(save(mixed.buildProjectId,1,source,other)).resolves.toBeNull();
+    expect(mock.put).not.toHaveBeenCalled();
+    await expect(save(mixed.buildProjectId,1,source)).resolves.toMatchObject({sourceVersion:2,changed:true});
+    expect(mock.put).toHaveBeenCalledTimes(nativeAssets.length);
+    const manifest2=await prisma.buildManagedBinaryRevision.findUniqueOrThrow({where:{buildProjectId_sourceVersion:{buildProjectId:mixed.buildProjectId,sourceVersion:2}}});
+    expect(manifest2.manifest).toMatchObject({bindings:expect.arrayContaining([
+      ...nativeAssets.map(([name])=>expect.objectContaining({path:"public/"+name}))
+    ])});
+    const restored=(await get(mixed.buildProjectId))!.workspace;
+    for(const node of source.nodes)if(node.kind==="file"&&node.binary){
+      expect(restored.nodes.find(n=>n.id===node.id)).toMatchObject({binary:node.binary});
+      expect(JSON.stringify((await head(mixed.codeProjectId)).workspace)).not.toContain(node.binary.data);
+    }
+    await expect(save(mixed.buildProjectId,2,restored)).resolves.toMatchObject({sourceVersion:2,changed:false});
+    expect(mock.put).toHaveBeenCalledTimes(nativeAssets.length);
+    const changedWav=Buffer.from(wav);changedWav.writeInt16LE(123,44);
+    const audio=restored.nodes.find(n=>n.kind==="file"&&n.name==="sample.wav");
+    if(audio?.kind!=="file"||!audio.binary)throw Error("missing native audio fixture");
+    const originalAudio=structuredClone(audio.binary);
+    const replacementAudio={...audio.binary,data:changedWav.toString("base64"),checksum:"sha256:"+createHash("sha256").update(changedWav).digest("hex")};
+    const replacement={...restored,nodes:restored.nodes.map(n=>n.id===audio.id?{...audio,binary:replacementAudio,updatedAt:audio.updatedAt+1}:n)};
+    await expect(save(mixed.buildProjectId,2,replacement)).resolves.toMatchObject({sourceVersion:3,changed:true});
+    expect(mock.put).toHaveBeenCalledTimes(nativeAssets.length+1);
+    const current=(await get(mixed.buildProjectId))!.workspace;
+    expect(current.nodes.find(n=>n.id===audio.id)).toMatchObject({name:"sample.wav",binary:replacementAudio});
+    const prior=await historicalRead({client:prisma,ownerId:owner,buildProjectId:mixed.buildProjectId,sourceVersion:2,legacyWorkspace:null});
+    expect(prior.nodes.find(n=>n.id===audio.id)).toMatchObject({name:"sample.wav",binary:originalAudio});
+    expect((await prisma.buildManagedBinaryUploadIntent.findMany({where:{buildProjectId:mixed.buildProjectId,mimeType:"audio/wav"}})).map(row=>row.state)).toEqual(["committed","committed"]);
   },20000);
   it("renames, replaces and deletes bindings while earlier revisions keep their original bytes",async()=>{
     const f=await fixture("lifecycle");await save(f.buildProjectId,1,workspace(red));

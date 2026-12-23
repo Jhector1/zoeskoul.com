@@ -1,8 +1,8 @@
 import { isZoeBuildMediaByteLengthAllowed } from "@zoeskoul/build-application/project-file-types";
 import {ZOEBUILD_PROJECT_LIMITS} from "@zoeskoul/build-executor-contracts";
 /** Strict, untrusted JSON decoder for owner-authorized asset API results. */
-import {PROJECT_FILE_MIME_BY_EXTENSION,projectFileMimeForName,PROJECT_FILE_MAX_BYTES,type ProjectFileMime,isBuildMediaRasterProcessingEligible,BUILD_MEDIA_LIMITS} from "@zoeskoul/build-application/project-file-types";
-import {parseFileOrganization,isProjectAssetNameForMime,isProjectFolderId,isProjectTrashTimestamp,type FileOrganization} from "@/lib/build/projectFileOrganizationContract";
+import {PROJECT_FILE_MIME_BY_EXTENSION,projectFileMimeForName,isWebsiteLibraryFileMime,PROJECT_FILE_MAX_BYTES,type ProjectFileMime,isBuildMediaRasterProcessingEligible,BUILD_MEDIA_LIMITS} from "@zoeskoul/build-application/project-file-types";
+import {parseFileOrganization,isProjectAssetNameForMime,isProjectFolderId,isProjectTrashTimestamp,parseSourceBackedFileInventory,type SourceBackedFileInventory,type FileOrganization} from "@/lib/build/projectFileOrganizationContract";
 import {largeOriginalMime,multipartOriginalMime} from "@/lib/build/originalMultipartPolicy";
 import {uploadMultipartProjectOriginal,type ProjectUploadProgress} from "./projectMultipartClient";
 export type PrivateProjectImage = Readonly<{
@@ -41,7 +41,7 @@ export function privateMediaPath(buildProjectId:string,assetId?:string):string {
   return `${base}/${encodeURIComponent(assetId)}`;
 }
 
-export function readPrivateProjectMediaPage(value:unknown,buildProjectId:string):{items:readonly PrivateProjectMedia[];nextCursor:string|null} {
+export function readPrivateProjectMediaPage(value:unknown,buildProjectId:string):{items:readonly PrivateProjectMedia[];nextCursor:string|null;sourceFiles?:SourceBackedFileInventory} {
   if(!value || typeof value!=="object" || Array.isArray(value))throw Error("INVALID_MEDIA_RESPONSE");
   const data=value as Record<string,unknown>;
   if(data.ok!==true || !Array.isArray(data.items) || data.items.length>40)throw Error("INVALID_MEDIA_RESPONSE");
@@ -55,6 +55,7 @@ export function readPrivateProjectMediaPage(value:unknown,buildProjectId:string)
     if(typeof row.id!=="string" || !ASSET_ID.test(row.id) || seen.has(row.id) ||
        !((row.kind==="image"&&["generated","uploaded"].includes(String(row.origin))&&VALID_MIMES.has(String(row.mimeType)))||(row.kind==="video"&&row.mimeType==="video/mp4"&&((row.origin==="generated"&&row.originalFileName===undefined)||(row.origin==="uploaded"&&isProjectAssetNameForMime(row.originalFileName,"video/mp4"))))||(row.kind==="file"&&row.origin==="uploaded"&&typeof row.originalFileName==="string"&&projectFileMimeForName(row.originalFileName)!==null&&projectFileMimeForName(row.originalFileName)===row.mimeType&&row.width===null&&row.height===null&&row.altText===null)) ||
        !isZoeBuildMediaByteLengthAllowed({kind:row.kind,origin:row.origin,visibility:"private",mimeType:row.mimeType,byteLength:row.byteLength}, "receipt") ||
+       (row.kind==="file"&&isWebsiteLibraryFileMime(String(row.mimeType))&&(row.byteLength as number)>PROJECT_FILE_MAX_BYTES) ||
        (row.width!==null && (!Number.isSafeInteger(row.width) || (row.width as number)<1)) ||
        (row.height!==null && (!Number.isSafeInteger(row.height) || (row.height as number)<1)) ||
        (row.altText!==null && (typeof row.altText!=="string" || row.altText.length>BUILD_MEDIA_LIMITS.altTextChars)) ||
@@ -72,7 +73,9 @@ export function readPrivateProjectMediaPage(value:unknown,buildProjectId:string)
     if(row.kind==="file")return {...shared,kind:"file",origin:"uploaded",mimeType:row.mimeType as ProjectFileMime,originalFileName:row.originalFileName as string,width:null,height:null,altText:null};
     return row.kind==="video"?{...shared,kind:"video",origin:row.origin as PrivateProjectVideo["origin"],mimeType:"video/mp4",...(typeof row.originalFileName==="string"?{originalFileName:row.originalFileName}:{})}:{...shared,kind:"image",origin:row.origin as PrivateProjectImage["origin"],mimeType:row.mimeType as PrivateProjectImage["mimeType"]};
   });
-  return {items,nextCursor:data.nextCursor as string|null};
+  const sourceFiles=data.sourceFiles===undefined?undefined:parseSourceBackedFileInventory(data.sourceFiles);
+  if(sourceFiles===null)throw Error("INVALID_SOURCE_FILE_INVENTORY");
+  return {items,nextCursor:data.nextCursor as string|null,...(sourceFiles?{sourceFiles}:{})};
 }
 
 export function readPrivateMediaPage(value:unknown,buildProjectId:string):PrivateProjectImagePage {
@@ -154,5 +157,5 @@ export async function uploadPrivateProjectAsset(projectId:string,file:File,signa
   if(kind==="image")return uploadPrivateProjectImage(projectId,file,signal,transport,folderId);
   if(kind==="video")return uploadPrivateProjectVideo(projectId,file,signal,transport,folderId);
   if(kind==="file")return uploadPrivateProjectFile(projectId,file,signal,transport,folderId);
-  throw Error("Choose a supported PNG, JPEG, WebP, MP4 video or document.");
+  throw Error("Choose a supported image, video, audio, font, icon or document.");
 }

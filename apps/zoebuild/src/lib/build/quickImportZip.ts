@@ -1,5 +1,6 @@
 import { readBoundedRequestBody } from "../commerce/readBoundedRequestBody";
-import {detachedNativeAvMime} from "@zoeskoul/build-executor-contracts";
+import {detachedNativeAvMime,websitePassiveAssetMime} from "@zoeskoul/build-executor-contracts";
+import {assertWebsitePassiveAssetStructure} from "./websitePassiveAssetStructure";
 import {assertZipAvSignature} from "./quickImportAvSignature";
 import JSZip from "jszip";
 import { Readable } from "node:stream";
@@ -15,7 +16,7 @@ export const IMPORT_MAX_ZIP_BYTES = ZOEBUILD_PROJECT_LIMITS.maxZipBytes;
 const ZIP_MAX_ENTRIES = ZOEBUILD_PROJECT_LIMITS.maxZipEntries;
 const ZIP_MAX_DECLARED_EXPANDED_BYTES = ZOEBUILD_PROJECT_LIMITS.maxZipDeclaredExpandedBytes;
 const ZIP_MAX_EXPANSION_RATIO = ZOEBUILD_PROJECT_LIMITS.maxZipExpansionRatio;
-const IMAGE_MIMES = new Set(["image/png", "image/jpeg", "image/webp"]);
+const IMAGE_MIMES = new Set(["image/png", "image/jpeg", "image/webp", "image/avif"]);
 const MAX_FILES = Math.min(ZOEBUILD_PROJECT_LIMITS.maxImportFiles, ZOEBUILD_PROJECT_LIMITS.maxFiles);
 const ignored = new Set(["node_modules", ".git", ".ssh", ".next", ".output", ".tanstack", ".vite", ".turbo", "dist", "__macosx", ".ds_store", ".npmrc", ".pnpmfile.cjs", "pnpm-workspace.yaml", "pnpm-lock.yaml", "package-lock.json", "yarn.lock", PROJECT_DEPENDENCY_APPROVAL_PATH, "routetree.gen.ts"]);
 export class QuickImportError extends Error {}
@@ -96,10 +97,11 @@ export async function parseQuickImportZip(bytes: Buffer): Promise<{workspace: Wo
     seen.add(path.toLowerCase());
     const capability=resolveWorkspaceFileCapability(path);
     const av=detachedNativeAvMime(path);
-    const image=capability?.storage==="binary" && (IMAGE_MIMES.has(capability.mimeType)||av===capability.mimeType);
-    if (capability?.storage!=="text" && !image) fail("Unsupported file: "+path+". ZIP supports text, PNG/JPEG/WebP and supported audio/video under public/.");
+    const passive=websitePassiveAssetMime(path);
+    const image=capability?.storage==="binary" && (IMAGE_MIMES.has(capability.mimeType)||av===capability.mimeType||passive===capability.mimeType);
+    if (capability?.storage!=="text" && !image) fail("Unsupported file: "+path+". ZIP supports text, PNG/JPEG/WebP/AVIF/GIF/ICO, WOFF/WOFF2/TTF/OTF and supported audio/video under public/.");
     if (image && ++binaryCount > ZOEBUILD_PROJECT_LIMITS.maxManagedBinaryFiles) fail(`ZIP contains too many media files (maximum ${ZOEBUILD_PROJECT_LIMITS.maxManagedBinaryFiles}).`);
-    return { entry, path, capability, av, image };
+    return { entry, path, capability, av, passive, image };
   });
   function assertNodeCapacity() {
     if (nodes.length >= ZOEBUILD_PROJECT_LIMITS.maxNodes) fail("Source has too many nodes.");
@@ -117,7 +119,7 @@ export async function parseQuickImportZip(bytes: Buffer): Promise<{workspace: Wo
     nodes.push({id,kind:"folder",name,parentId,createdAt:now,updatedAt:now});
     return id;
   }
-  for (const { entry, path, capability, av, image } of admitted) {
+  for (const { entry, path, capability, av, passive, image } of admitted) {
     const maxFileBytes=image?BUILD_SOURCE_WORKSPACE_POLICY.maxUploadFileBytes:BUILD_SOURCE_WORKSPACE_POLICY.maxFileContentBytes;
     const chunks: Buffer[] = [];
     let length = 0;
@@ -141,7 +143,7 @@ export async function parseQuickImportZip(bytes: Buffer): Promise<{workspace: Wo
     const id = randomUUID();
     assertNodeCapacity();
     if(image && capability?.storage==="binary"){
-      try { if(av)assertZipAvSignature(bytes,capability.mimeType);else assertBuildMediaImageSignature(bytes,capability.mimeType); } catch { fail((av?"Invalid audio/video: ":"Invalid image: ")+path); }
+      try { if(passive)assertWebsitePassiveAssetStructure(bytes,capability.mimeType);else if(av)assertZipAvSignature(bytes,capability.mimeType);else assertBuildMediaImageSignature(bytes,capability.mimeType); } catch { fail((av?"Invalid audio/video: ":"Invalid image: ")+path); }
       nodes.push({id,kind:"file",name,parentId,content:"",createdAt:now,updatedAt:now,binary:{
         encoding:"base64",data:bytes.toString("base64"),mimeType:capability.mimeType,sizeBytes:bytes.length,
         checksum:"sha256:"+createHash("sha256").update(bytes).digest("hex"),

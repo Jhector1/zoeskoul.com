@@ -451,6 +451,13 @@ def require_current_admission(committed,effective,project,root):
     require(read_config()==committed and effective_admission(committed,project,root)==effective,'HOSTING_ADMISSION_CHANGED')
 
 
+def check_staging_capacity(cfg,root):
+    # The global capacity lock serializes these unnamed spools. Reserve the
+    # maximum decoded artifact plus filesystem overhead before consuming it.
+    disk=os.statvfs(root);budget=cfg.get('resourceBudget',{})
+    require(disk.f_frsize>0 and disk.f_bavail*disk.f_frsize>=budget.get('reserveDiskMiB',0)*MIB+runtime_core.MAX_TOTAL+2*disk.f_frsize and disk.f_favail>=budget.get('reserveInodes',0)+1,'HOSTING_RESOURCE_DISK_HEADROOM')
+
+
 def prepare(cfg,project,base,parent,root,d,stream):
     committed=cfg;cfg=effective_admission(committed,project,root)
     entry=cfg['projects'][project]
@@ -461,9 +468,15 @@ def prepare(cfg,project,base,parent,root,d,stream):
         handoff=database_runtime.read_handoff(stream,entry)
         first=stream.readline(state_io.LIMIT+2)
     require(first==state_io.STREAM_MAGIC,'HOSTING_DEPENDENCY_STREAM_REQUIRED')
-    op,raw=state_io.read_publish_stream({'projectId':project},stream)
+    op,length=state_io.read_publish_header({'projectId':project},stream)
     require(op==entry['operation'],'HOSTING_OPERATION_NOT_ADMITTED')
-    identity,files=runtime_core.validate_bundle(raw,op['target']['objectSha256'])
+    with capacity_lock(base):
+        check_staging_capacity(cfg,root)
+        with runtime_core.staged_bundle(root,stream,op['target']['objectSha256'],length) as (identity,files):
+            return prepare_staged(committed,cfg,entry,project,parent,root,d,stream,op,identity,files,handoff)
+
+
+def prepare_staged(committed,cfg,entry,project,parent,root,d,stream,op,identity,files,handoff):
     require(identity['projectId']==project and identity['sourceVersion']==op['target']['sourceVersion'] and identity['artifactSha256']==op['target']['artifactHash'] and identity['snapshotSha256']==entry['snapshotSha256'],'HOSTING_ARTIFACT_NOT_ADMITTED')
     deps=identity['runtimeDependencies']
     require(deps['treeBytes']<=MAX_DEPENDENCY_BYTES and deps['treeEntries']<=MAX_DEPENDENCY_ENTRIES,'HOSTING_DEPENDENCY_CAPACITY')
@@ -472,37 +485,36 @@ def prepare(cfg,project,base,parent,root,d,stream):
     origin=app_http.application_origin(entry['host'],cfg['publicDomain'])
     # One lock orders all capacity reservations; the existing project lock
     # prevents changing the activation fence while preparing a candidate.
-    with capacity_lock(base):
-        state=state_io.checked_runtime(pcfg)
-        with state.locked() as directory:
-            observed=state._read(directory)
-            require(observed['fence']==op['expectedGeneration'],'HOSTING_PUBLICATION_FENCE_CHANGED')
-            previous=committed['projects'][project]
-            if reuses_committed_static(previous,entry,observed):
-                # No new container or dependency materialization. Keep all
-                # inventory checks, and verify both the wire and retained tree.
-                check_capacity(committed,parent,d,admission_only=True,reuse_existing=True)
-                require_current_admission(committed,cfg,project,root)
-                verify_stream(deps,stream)
-                info,db=verify_retained_runtime(cfg,project,root,d,identity,files)
-                require(db is None,'HOSTING_COMMIT_DB_UNEXPECTED')
-                with contextlib.redirect_stdout(sys.stderr):runtime_core.smoke(d,info['Name'][1:],files,hosted_origin=origin)
-                require_current_admission(committed,cfg,project,root)
-                return {'state':'private-runtime-ready','projectId':project,'operationId':op['operationId'],'objectSha256':identity['objectSha256'],'publicRouting':False,'databaseAdmitted':False}
-            # Verified artifact paths may create additional directories; count
-            # path components conservatively rather than just regular files.
-            entries=deps['treeEntries']+sum(len(path.split('/')) for path in files)+64
-            check_capacity(cfg,parent,d,database_required=handoff is not None,material_bytes=deps['treeBytes']+sum(map(len,files.values())),material_entries=entries)
-            # Recheck the exact host admission and root-owned policy before materialization.
+    state=state_io.checked_runtime(pcfg)
+    with state.locked() as directory:
+        observed=state._read(directory)
+        require(observed['fence']==op['expectedGeneration'],'HOSTING_PUBLICATION_FENCE_CHANGED')
+        previous=committed['projects'][project]
+        if reuses_committed_static(previous,entry,observed):
+            # No new container or dependency materialization. Keep all
+            # inventory checks, and verify both the wire and retained tree.
+            check_capacity(committed,parent,d,admission_only=True,reuse_existing=True)
             require_current_admission(committed,cfg,project,root)
-            with contextlib.redirect_stdout(sys.stderr):
-                if handoff is None:receipt=runtime_core._prepare_verified_release(d,cfg['image'],cfg['revision'],identity,files,stream,hosted_origin=origin,inspect_container=inspect_exact)
-                else:
-                    image_id=runtime_core.verify_image(d,cfg['image'],cfg['revision'],production=True)
-                    db=database_runtime.DatabaseRuntime(root,entry,handoff,d,cfg['image'],image_id)
-                    db.wait_binding()
-                    receipt=runtime_core._prepare_verified_release(d,cfg['image'],cfg['revision'],identity,files,stream,hosted_origin=origin,inspect_container=inspect_exact,database_runtime=db)
-            write_lifecycle(root/receipt['objectSha256'],'running',op,'prepared')
+            verify_stream(deps,stream)
+            info,db=verify_retained_runtime(cfg,project,root,d,identity,files)
+            require(db is None,'HOSTING_COMMIT_DB_UNEXPECTED')
+            with contextlib.redirect_stdout(sys.stderr):runtime_core.smoke(d,info['Name'][1:],files,hosted_origin=origin)
+            require_current_admission(committed,cfg,project,root)
+            return {'state':'private-runtime-ready','projectId':project,'operationId':op['operationId'],'objectSha256':identity['objectSha256'],'publicRouting':False,'databaseAdmitted':False}
+        # Verified artifact paths may create additional directories; count
+        # path components conservatively rather than just regular files.
+        entries=deps['treeEntries']+sum(len(path.split('/')) for path in files)+64
+        check_capacity(cfg,parent,d,database_required=handoff is not None,material_bytes=deps['treeBytes']+sum(runtime_core.file_size(files,path) for path in files),material_entries=entries)
+        # Recheck the exact host admission and root-owned policy before materialization.
+        require_current_admission(committed,cfg,project,root)
+        with contextlib.redirect_stdout(sys.stderr):
+            if handoff is None:receipt=runtime_core._prepare_verified_release(d,cfg['image'],cfg['revision'],identity,files,stream,hosted_origin=origin,inspect_container=inspect_exact)
+            else:
+                image_id=runtime_core.verify_image(d,cfg['image'],cfg['revision'],production=True)
+                db=database_runtime.DatabaseRuntime(root,entry,handoff,d,cfg['image'],image_id)
+                db.wait_binding()
+                receipt=runtime_core._prepare_verified_release(d,cfg['image'],cfg['revision'],identity,files,stream,hosted_origin=origin,inspect_container=inspect_exact,database_runtime=db)
+        write_lifecycle(root/receipt['objectSha256'],'running',op,'prepared')
     # No active pointer, routing grant, credentials or DB publication receipt.
     return {'state':'private-runtime-ready','projectId':project,'operationId':op['operationId'],'objectSha256':receipt['objectSha256'],'publicRouting':False,'databaseAdmitted':handoff is not None}
 
@@ -517,7 +529,13 @@ def commit(cfg,project,base,root,d,stream):
     op=entry['operation'];target=op['target']
     header=stream.readline(state_io.LIMIT+2)
     require(header.endswith(b'\n') and len(header)<=state_io.LIMIT+1 and runtime_core.unique_json(header)==op,'HOSTING_COMMIT_INTENT')
-    raw=stream.read(runtime_core.MAX_OBJECT+1);identity,files=runtime_core.validate_bundle(raw,target['objectSha256'])
+    with capacity_lock(base):
+        check_staging_capacity(cfg,root)
+        with runtime_core.staged_bundle(root,stream,target['objectSha256']) as (identity,files):
+            return commit_staged(committed,cfg,entry,project,root,d,op,target,identity,files)
+
+
+def commit_staged(committed,cfg,entry,project,root,d,op,target,identity,files):
     require(identity['projectId']==project and identity['sourceVersion']==target['sourceVersion'] and identity['artifactSha256']==target['artifactHash'] and identity['snapshotSha256']==entry['snapshotSha256'],'HOSTING_COMMIT_ARTIFACT')
     directory=root/target['objectSha256'];origin=app_http.application_origin(entry['host'],cfg['publicDomain']);pcfg={'projectId':project,'image':cfg['image'],'revision':cfg['revision']}
     def prepared(expected):
@@ -529,10 +547,9 @@ def commit(cfg,project,base,root,d,stream):
         require_current_admission(committed,cfg,project,root)
         runtime_core.sync_directory(directory);runtime_core.sync_directory(root)
         return expected
-    with capacity_lock(base):
-        result=state_io.checked_runtime(pcfg).apply(op,prepared)
-        reclaim_inactive_static_releases(cfg,project,root,d,target['objectSha256'],op)
-        return result
+    result=state_io.checked_runtime(pcfg).apply(op,prepared)
+    reclaim_inactive_static_releases(cfg,project,root,d,target['objectSha256'],op)
+    return result
 
 
 def verify_static_container(info,directory,receipt,image_id):

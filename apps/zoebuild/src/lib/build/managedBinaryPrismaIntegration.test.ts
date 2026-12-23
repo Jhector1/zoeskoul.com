@@ -149,6 +149,29 @@ describe.skipIf(!enabled)("AI4B4E2E actual Prisma transaction against isolated t
     expect(image.binary?.checksum).toBe(`sha256:${sha}`);
   }, 20000);
 
+  it("binds a ready catalog original without creating a second native intent and retains historical reads", async () => {
+    const fixture=await addProject("catalog_original");
+    // Only the isolated test fixture is changed: use a real library authority
+    // instead of the synthetic native upload intent created by addProject.
+    await prisma.buildManagedBinaryUploadIntent.delete({where:{assetId:fixture.assetId}});
+    const assetId="asset_"+createHash("sha256").update(fixture.scope.buildProjectId).digest("hex").slice(0,32);
+    const key=`project-media/${owner}/${fixture.scope.buildProjectId}/${assetId}/${sha}`;
+    const revision={...fixture.revision,bindings:fixture.revision.bindings.map(b=>({...b,assetId,objectKey:key}))};
+    await prisma.buildMediaAsset.create({data:{...fixture.scope,id:assetId,objectKey:key,sha256:sha,mimeType:"image/png",byteLength:BigInt(png.length),kind:"image",origin:"uploaded",visibility:"private",state:"ready",width:1,height:1,originalFileName:"hero.png"}});
+    const snapshot=await strip({scope:fixture.scope,revision,sourceVersion:2,workspace:workspace()});
+    const {createPrismaManagedBinaryPort}=await import("./prismaManagedBinaryPort");
+    const catalogPort=createPrismaManagedBinaryPort(prisma,{general:true,allowCatalogVariants:true});
+    const request={...prepared(fixture),revision,snapshot};
+    await expect(port.commitOwnedRevision(request)).rejects.toThrow("MANAGED_DB_ORIGINAL_AUTHORITY_INVALID");
+    expect(await catalogPort.commitOwnedRevision(request)).toEqual({kind:"committed",sourceVersion:2});
+    expect(await prisma.buildManagedBinaryUploadIntent.count({where:{assetId}})).toBe(0);
+    await prisma.buildMediaAsset.update({where:{id:assetId},data:{trashedAt:new Date()}});
+    expect((await catalogPort.readOwnedRevision({scope:fixture.scope,sourceVersion:2}))?.kind).toBe("managed");
+    await prisma.buildMediaAsset.update({where:{id:assetId},data:{state:"pending"}});
+    await expect(catalogPort.readOwnedRevision({scope:fixture.scope,sourceVersion:2})).rejects.toThrow("MANAGED_DB_ORIGINAL_AUTHORITY_INVALID");
+    await prisma.buildMediaAsset.update({where:{id:assetId},data:{state:"ready"}});
+  },20000);
+
   it("keeps historical inline revisions readable and denies cross-owner reads", async () => {
     const scope = { ownerId: owner, buildProjectId: "ai4b4e2e_build_success" };
     const legacy = await port.readOwnedRevision({ scope, sourceVersion: 1 });

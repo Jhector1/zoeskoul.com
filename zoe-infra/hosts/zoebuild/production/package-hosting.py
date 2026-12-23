@@ -67,7 +67,14 @@ def contents():
 # never included in a normal controller archive or imported by a runtime.
 RECOVERED_MANIFEST_SHA = '7bcea012fa2874d6ae74e371f6081629f34e7e8f2a22a1709b5bb6febcee2d82'
 STATIC_REUSE_PREDECESSOR_MANIFEST_SHA = 'f3274e45073629ca1b996814a8e165eecd683bb8d94c9c07e47abf1ffcfe22f7'
+STAGED_RECEIVER_PREDECESSOR_MANIFEST_SHA = 'bcdba81d5c6cee2ab16793c007f5e1e4020d25407a8a5310082b6289998a5284'
+STAGED_RECEIVER_PREDECESSOR_OVERRIDES = {
+    'controller/publication_runtime.py': 'publication_runtime.7c1e217e.py',
+    'controller/publication_state.py': 'publication_state.096190ab.py',
+    'controller/production_runtime.py': 'production_runtime.3c231750.py',
+}
 STATIC_REUSE_PREDECESSOR_OVERRIDES = {
+    **STAGED_RECEIVER_PREDECESSOR_OVERRIDES,
     'controller/dependency_transfer.py': 'dependency_transfer.62895020.py',
     'controller/production_runtime.py': 'production_runtime.50eb44fa.py',
 }
@@ -109,6 +116,12 @@ def static_reuse_predecessor_contents(files):
     return historical_contents(files, 'CONTROLLER.f3274e45.sha256',
                                STATIC_REUSE_PREDECESSOR_MANIFEST_SHA,
                                STATIC_REUSE_PREDECESSOR_OVERRIDES)
+
+
+def staged_receiver_predecessor_contents(files):
+    return historical_contents(files, 'CONTROLLER.bcdba81d.sha256',
+                               STAGED_RECEIVER_PREDECESSOR_MANIFEST_SHA,
+                               STAGED_RECEIVER_PREDECESSOR_OVERRIDES)
 
 
 def retained_contents(files, gateway_source):
@@ -226,6 +239,9 @@ def main():
             predecessor = static_reuse_predecessor_contents(files)
             self_test(predecessor, archive(predecessor))
             print('STATIC_REUSE_PREDECESSOR_CLOSURE=PASS OFFLINE_ONLY=YES')
+            staged_predecessor=staged_receiver_predecessor_contents(files)
+            self_test(staged_predecessor, archive(staged_predecessor))
+            print('STAGED_RECEIVER_PREDECESSOR_CLOSURE=PASS OFFLINE_ONLY=YES')
     print(f'HOSTING_CONTROLLER_SOURCE={len(CONTROLLER_FILES)}/{len(CONTROLLER_FILES)}_PASS')
     print('HOSTING_BUNDLE_SHA256=' + hashlib.sha256(data).hexdigest())
     if args.output is not None:

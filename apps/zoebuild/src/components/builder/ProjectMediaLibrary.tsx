@@ -8,13 +8,14 @@ import {canCancelPendingProjectUpload,cancelMultipartProjectOriginal,purgeComple
 import {privateMediaPath,readPrivateProjectMediaPage,uploadPrivateProjectAsset,projectUploadKind,isOriginalOnlyImage,PROJECT_UPLOAD_ACCEPT,ZOE_IMAGE_ATTACHMENT_TYPES,type PrivateProjectMedia} from "./projectMediaClient";
 import ShopifyMediaLibrary from "./ShopifyMediaLibrary";
 import {listProjectFolders,changeProjectFileOrganization} from "./projectFileOrganizationClient";
-import {isProjectFolderName,isProjectAssetNameForMime,projectAssetDefaultName,type ProjectFileFolder,type TrashedProjectFileFolder,type FileOrganization,type FileOrganizationCommand} from "@/lib/build/projectFileOrganizationContract";
+import {isProjectFolderName,isProjectAssetNameForMime,projectAssetDefaultName,type ProjectFileFolder,type TrashedProjectFileFolder,type FileOrganization,type FileOrganizationCommand,type SourceBackedFileInventory} from "@/lib/build/projectFileOrganizationContract";
 import {SHOPIFY_PUBLISH_SHOP} from "@/lib/commerce/shopifyFilePublishContract";
 import styles from "./ProjectMediaLibrary.module.css";
 import {ZoeFileAction,ZoeFileDownload,ZoeFileGlyph} from "./ZoeFileAction";
 import ZoeProjectPopup from "./ZoeProjectPopup";
 import ProjectDocumentPreview,{canPreviewProjectDocument} from "./ProjectDocumentPreview";
 import ProjectImageViewer from "./ProjectImageViewer";
+import {supportsOriginalMediaReplacement} from "@/lib/build/managedImageReplacementCommand";
 import ProjectImageReplacementPopup,{ProjectImageReplacementActivity} from "./ProjectImageReplacementPopup";
 import ProjectFileFolderPicker from "./ProjectFileFolderPicker";
 import {formatNativeStorageBytes} from "@/lib/billing/nativeStorageDisplay";
@@ -29,12 +30,13 @@ function ProjectImageThumbnail({asset,compact=false}:{asset:PrivateProjectMedia;
 }
 
 /** Project-owned images, shared by Code and ZoeAI chat. Never injects an R2/public URL. */
-type Props={buildProjectId:string;context:"code"|"chat"|"manage";replacementBlocked?:boolean};
+type Props={buildProjectId:string;context:"code"|"chat"|"manage";replacementBlocked?:boolean;sourceVersion?:number};
 export default function ProjectMediaLibrary(props:Props){return <ProjectMediaLibraryBody key={props.buildProjectId} {...props}/>;}
-function ProjectMediaLibraryBody({buildProjectId,context,replacementBlocked=false}:Props) {
+function ProjectMediaLibraryBody({buildProjectId,context,replacementBlocked=false,sourceVersion}:Props) {
   const inline=context==="manage";
   const [open,setOpen]=useState(inline);
   const [replacementAsset,setReplacementAsset]=useState<PrivateProjectMedia|null>(null);
+  const [sourceReplacement,setSourceReplacement]=useState<{nodeId:string;baseVersion:number}|null>(null);
   const [query,setQuery]=useState("");
   const [selectedIds,setSelectedIds]=useState<ReadonlySet<string>>(()=>new Set());
   const clearSelection=()=>setSelectedIds(new Set());
@@ -68,6 +70,8 @@ function ProjectMediaLibraryBody({buildProjectId,context,replacementBlocked=fals
   const label=(asset:PrivateProjectMedia)=>asset.organization?.displayName??projectAssetDefaultName(asset);
   const [kind,setKind]=useState<"all"|"image"|"video"|"file">("all");
   const [items,setItems]=useState<readonly PrivateProjectMedia[]>([]);
+  const [sourceFiles,setSourceFiles]=useState<SourceBackedFileInventory|null>(null);
+  const [sourceFileCount,setSourceFileCount]=useState(40);
   const [tab,setTab]=useState<"project"|"shopify">("project");
   const [publishAsset,setPublishAsset]=useState<string|null>(null);
   const [publishShop,setPublishShop]=useState("");
@@ -107,6 +111,7 @@ function ProjectMediaLibraryBody({buildProjectId,context,replacementBlocked=fals
       if(requestEpoch.current!==epoch)return;
       setItems(previous=>replace?page.items:[...previous,...page.items.filter(i=>!previous.some(old=>old.id===i.id))]);
       setNextCursor(page.nextCursor);
+      if(replace){setSourceFiles(page.sourceFiles??null);setSourceFileCount(40);}
     } catch(e) {
       if(requestEpoch.current===epoch)setError(e instanceof Error?e.message:"Unable to list project media.");
     } finally {if(requestEpoch.current===epoch)setBusy(false);}
@@ -189,12 +194,12 @@ function ProjectMediaLibraryBody({buildProjectId,context,replacementBlocked=fals
   const drop=(event:DragEvent,folderId:string|null)=>{if(!canDrop(folderId))return;event.preventDefault();event.stopPropagation();const source=dragging.current;clearDrag();if(source)void mutateOrganization({action:"organizeAsset",assetId:source.id,expected:source.expected,next:{...source.expected,folderId}});};
   useEffect(()=>{
     if(!open){requestEpoch.current++;return;}
-    setItems([]);setNextCursor(null);setStatus(null);
+    setItems([]);setSourceFiles(null);setSourceFileCount(40);setNextCursor(null);setStatus(null);
     void load(null,true);
     const refresh=(event:Event)=>{if(event instanceof CustomEvent&&event.detail?.buildProjectId===buildProjectId)void load(null,true);};
     window.addEventListener(ZOE_MEDIA_UPDATED,refresh);
     return ()=>{requestEpoch.current++;window.removeEventListener(ZOE_MEDIA_UPDATED,refresh);};
-  },[open,buildProjectId,load]);
+  },[open,buildProjectId,load,sourceVersion]);
 
   const upload=async (file:File|undefined)=>{
     if(!file)return;
@@ -222,6 +227,10 @@ function ProjectMediaLibraryBody({buildProjectId,context,replacementBlocked=fals
     try{const response=await fetch(`/api/build/projects/${encodeURIComponent(buildProjectId)}/commerce/providers/shopify/connection`,{method:"PATCH",credentials:"same-origin",cache:"no-store",headers:{"Content-Type":"application/json"},body:JSON.stringify({method:"files.publish",shop:publishShop,confirmed:true,input:{assetId:publishAsset}})});const payload=await response.json();if(!response.ok||payload?.ok!==true){setError(payload?.code==="SHOPIFY_CONTENT_SCOPE_REQUIRED"?"Reconnect Shopify with Files publishing access.":`Upload not confirmed. Inspect Shopify Files before trying again; an earlier request may have completed.${typeof payload?.filename==="string"?` Search: ${payload.filename}`:""}${typeof payload?.operationId==="string"?` Receipt: ${payload.operationId}`:""}`);return;}setStatus(`Shopify file: ${payload.result.id} (${payload.result.status}). Search: ${payload.result.filename}. ${payload.replayed===true?"Previous receipt; check current status in Files.":"Check Files for readiness."} Receipt: ${payload.operationId}. Original retained privately.`);setPublishAsset(null);}
     catch{setError("Upload outcome unknown. Inspect Shopify Files before trying again.");}finally{setPublishing(false);}
   };
+  const visibleSourceFiles=inline&&!trash&&!parentId?(sourceFiles?.files??[]).filter(file=>{
+    const fileKind=file.mimeType.startsWith("image/")?"image":file.mimeType.startsWith("video/")?"video":"file";
+    return (kind==="all"||kind===fileKind)&&`${file.path} ${file.mimeType}`.toLowerCase().includes(query.trim().toLowerCase());
+  }):[];
   const visible=items.filter(asset=>(inline||!isOriginalOnlyImage(asset))&&(kind==="all"||asset.kind===kind)&&`${inline?label(asset):asset.kind==="file"?asset.originalFileName:asset.altText??""} ${asset.altText??""} ${asset.id} ${asset.origin} ${asset.mimeType}`.toLowerCase().includes(query.trim().toLowerCase()));
   const visibleFolders=inline?folders.filter(folder=>folder.name.toLowerCase().includes(query.trim().toLowerCase())):[];
   const selectableIds=[...visibleFolders.map(folder=>folder.id),...visible.filter(asset=>!!asset.organization).map(asset=>asset.id)];
@@ -308,7 +317,16 @@ function ProjectMediaLibraryBody({buildProjectId,context,replacementBlocked=fals
         {status?<p className={styles.status} role="status">{status}</p>:null}
         {error?<p className={styles.error} role="alert">{error}</p>:null}
         {busy&&items.length===0?<p className={styles.status} role="status">Loading media…</p>:null}
-        {!busy&&!folderBusy&&items.length===0&&folders.length===0&&!error?<p className={styles.note}>{inline?(trash?"Trash is empty.":"No files or folders in this location."):"No media saved to this project yet."}</p>:null}
+        {!busy&&!folderBusy&&items.length===0&&folders.length===0&&!sourceFiles?.files.length&&!error?<p className={styles.note}>{inline?(trash?"Trash is empty.":"No files or folders in this location."):"No media saved to this project yet."}</p>:null}
+        {inline&&!trash&&!parentId&&sourceFiles&&sourceFiles.files.length>0?<section aria-label="Saved application assets">
+          <div className={styles.toolbar}><strong>Application assets</strong><span className={styles.cardMeta}>Source v{sourceFiles.sourceVersion} · {sourceFiles.files.length} files</span></div>
+          <p className={styles.note}>Files saved from Code. Replace supported images and MP4 videos here without changing application paths. Other files can be edited in Code. Library-only replacement does not change saved source.</p>
+          {visibleSourceFiles.slice(0,sourceFileCount).map(file=><div key={file.nodeId} className={styles.fileRow}>
+            <span className={styles.fileThumb}><ZoeFileGlyph name="file"/></span><div className={styles.fileInfo}><span className={styles.cardLabel} title={file.path}>{file.path}</span><span className={styles.cardMeta}>{file.mimeType} · {formatNativeStorageBytes(String(file.byteLength))}</span></div>
+            {file.path.startsWith("public/")&&supportsOriginalMediaReplacement(file.mimeType)?<ZoeFileAction label={`Replace ${file.path}`} tip="Replace asset in application" icon="replace" disabled={organizing||uploading||replacementBlocked} onClick={()=>setSourceReplacement({nodeId:file.nodeId,baseVersion:sourceFiles.sourceVersion})}/>:null}
+          </div>)}
+          {visibleSourceFiles.length>sourceFileCount?<button type="button" className={styles.button} onClick={()=>setSourceFileCount(count=>count+40)}>More application assets</button>:null}
+        </section>:null}
         {visible.length===0&&items.length>0?<p className={styles.note}>No matching files on loaded pages.</p>:null}
         {visible.length>0?<div className={inline?styles.fileList:styles.grid}>
           {visible.map(asset=><div key={asset.id} className={inline?`${styles.fileRow} ${styles.selectableRow} ${selectedIds.has(asset.id)?styles.selectedRow:""}`:styles.card} draggable={inline&&!trash&&!organizing&&!uploading&&!!asset.organization} onDragStart={event=>{if(!inline||trash||organizing||uploading||!asset.organization){event.preventDefault();return;}dragging.current={id:asset.id,expected:asset.organization};event.dataTransfer.effectAllowed="move";event.dataTransfer.setData("application/x-zoebuild-project-file",asset.id);}} onDragEnd={clearDrag}>
@@ -320,7 +338,7 @@ function ProjectMediaLibraryBody({buildProjectId,context,replacementBlocked=fals
               </button>
               <div className={`${styles.rowActions} ${styles.hoverActions}`}>
                 <ZoeFileDownload href={`${asset.previewPath}?download=1`} label={`Download ${label(asset)}`}/>
-                {!trash&&asset.kind==="image"&&asset.organization?<ZoeFileAction label={`Replace ${label(asset)}`} tip="Replace image" icon="replace" disabled={organizing||uploading||replacementBlocked} onClick={()=>setReplacementAsset(asset)}/>:null}
+                {!trash&&(asset.kind==="image"||asset.kind==="video"||supportsOriginalMediaReplacement(asset.mimeType))&&asset.organization?<ZoeFileAction label={`Replace ${label(asset)}`} tip="Replace asset" icon="replace" disabled={organizing||uploading||replacementBlocked} onClick={()=>setReplacementAsset(asset)}/>:null}
               </div>
             </>:<>
               <a className={styles.button} href={asset.previewPath} target="_blank" rel="noopener noreferrer" aria-label={asset.kind==="file"?`Download ${asset.originalFileName}`:`Open private ${asset.kind} ${asset.id.slice(-8)}`}>
@@ -360,6 +378,7 @@ function ProjectMediaLibraryBody({buildProjectId,context,replacementBlocked=fals
   return <div className={styles.root} data-zoebuild-project-media={context}>
     {inline?<>{content}
       <ProjectImageReplacementActivity projectId={buildProjectId}/>
+      {sourceReplacement?<ProjectImageReplacementPopup key={sourceReplacement.nodeId} projectId={buildProjectId} selection={sourceReplacement} blocked={replacementBlocked} onDismiss={()=>setSourceReplacement(null)}/>:null}
       {replacementAsset?<ProjectImageReplacementPopup key={replacementAsset.id} projectId={buildProjectId} selection={{sourceAssetId:replacementAsset.id}} libraryAsset={replacementAsset} libraryMultipart={multipartAvailable===true} blocked={replacementBlocked} onLibrarySaved={message=>{setUploadName(label(replacementAsset));setUploadNotice({kind:"success",message});clearSelection();}} onDismiss={()=>setReplacementAsset(null)}/>:null}
       {fileDialog?.type==="preview"&&fileDialog.asset.kind==="image"&&!isOriginalOnlyImage(fileDialog.asset)?<ProjectImageViewer open title={popupTitle} previewPath={fileDialog.asset.previewPath} altText={fileDialog.asset.altText} details={`${fileDialog.asset.mimeType} · ${formatNativeStorageBytes(String(fileDialog.asset.byteLength))}`} onDismiss={dismissFileDialog}/>:null}
       {fileDialog&&!(fileDialog.type==="preview"&&fileDialog.asset.kind==="image"&&!isOriginalOnlyImage(fileDialog.asset))?<ZoeProjectPopup open title={popupTitle} onDismiss={dismissFileDialog} busy={organizing} wide={fileDialog.type==="preview"&&(fileDialog.asset.kind!=="file"||canPreviewProjectDocument(fileDialog.asset.mimeType))}>

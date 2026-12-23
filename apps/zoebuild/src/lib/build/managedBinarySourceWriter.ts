@@ -1,5 +1,6 @@
 import "server-only";
-import {isNativeAvMime} from "@zoeskoul/build-executor-contracts";
+import {WebsitePassiveAssetError} from "./websitePassiveAssetStructure";
+import {isNativeAvMime,isWebsitePassiveAssetMime} from "@zoeskoul/build-executor-contracts";
 
 import {createHash} from "node:crypto";
 import {isDeepStrictEqual} from "node:util";
@@ -24,7 +25,7 @@ import {hydrateVerifiedManagedBinaryWorkspace} from "./managedBinaryWorkspace";
 import {ManagedBinaryRevisionError} from "./managedBinaryRevision";
 import {generalManagedProjectEligible,managedBinaryWriteLane,managedBinaryCatalogProjectEnabled,managedBinaryCatalogWritesEnabled} from "./managedBinaryPrismaPolicy";
 
-import type {QuickSupportActor} from "./quickSupport";
+import {assertQuickSupportActor,type QuickSupportActor} from "./quickSupport";
 import type {ZoeAgentCommitScope} from "./zoeAgentCommitOutcome";
 import type {ManagedImageReplacementPromotion} from "./managedImageReplacementPromotion";
 import type {VerifiedManagedVariantNode} from "./managedBinaryStaging";
@@ -43,8 +44,9 @@ async function requireManagedWriteLane(client:PrismaClient,projectId:string,owne
 /** Reuse the actual source-save writer, validator and dependency invalidation.
  * Undefined means the selected legacy project has no managed PNGs and can use
  * the ordinary source writer. A failed managed operation NEVER falls back.
- * JPEG/WebP native uploads are admitted only in an existing managed project
- * within the exact local catalog rollout. Catalog derivatives remain pinned.
+ * Ordinary eligible source saves can establish a first managed revision using
+ * the same verified native raster/AV upload path as ZIP import. Catalog
+ * derivatives remain pinned; trusted promotions keep their existing rules.
  */
 export async function saveManagedBinarySource(
   client: PrismaClient,
@@ -97,8 +99,19 @@ export async function saveManagedBinarySource(
   const existing = initialPromotion ? (initialWorkspace ? {kind:"legacy" as const,workspace:initialWorkspace} : null) : await port.readOwnedRevision({scope,sourceVersion:input.baseVersion});
   if (!existing) throw Error("MANAGED_PILOT_BASE_NOT_FOUND");
   if(options.imageReplacement&&existing.kind!=="managed")throw new BuildSourceInputError("Managed image replacement requires a verified managed revision.");
+  // Only an ordinary revision-producing save may introduce raw native media.
+  // Do not change agent verification, catalog selections or dependency preparation.
+  const ordinarySourceImport = allowCatalogVariants && !initialPromotion &&
+    !trustedDependencyMode && !options.agentCommit && !options.imageReplacement &&
+    options.verifiedManagedVariants === undefined && options.createRevision !== false;
+  const supportImporter = ordinarySourceImport ? options.supportActor : undefined;
+  if (supportImporter) {
+    if (supportImporter.targetId !== scope.ownerId) throw Error("SUPPORT_ACCESS_DENIED");
+    await assertQuickSupportActor(client,supportImporter);
+  }
   const hasPng = parsed.nodes.some(node => node.kind === "file" && node.binary?.mimeType === "image/png");
-  const hasCatalogFormat = parsed.nodes.some(node => node.kind === "file" && node.binary && ["image/jpeg","image/webp","image/avif","video/mp4"].includes(node.binary.mimeType));
+  const hasCatalogFormat = parsed.nodes.some(node => node.kind === "file" && node.binary && (["image/jpeg","image/webp","image/avif","video/mp4"].includes(node.binary.mimeType) ||
+    (ordinarySourceImport && (isNativeAvMime(node.binary.mimeType)||isWebsitePassiveAssetMime(node.binary.mimeType)))));
   // Bootstrap must use a server-selected mode, not a browser-controlled clientInstanceId.
   const bootstrap = input.clientInstanceId === "zoebuild-lock-bootstrap";
   // The same catalog-verified selection can extend an existing managed head.
@@ -119,8 +132,12 @@ export async function saveManagedBinarySource(
   for (const node of parsed.nodes) {
     if (node.kind!=="file" || !node.binary) continue;
     const binary=node.binary;
-    if(isNativeAvMime(binary.mimeType)&&prior.has(node.id)&&!prior.get(node.id)?.variant)continue;
-    if (binary.mimeType !== "image/png" && !unsupported.has(binary.mimeType)) continue;
+    const old=prior.get(node.id);
+    // Non-ordinary callers may retain exact native AV, but cannot introduce new bytes.
+    if(isNativeAvMime(binary.mimeType)&&old&&!old.variant&&!ordinarySourceImport)continue;
+    if(isWebsitePassiveAssetMime(binary.mimeType)&&!ordinarySourceImport)continue;
+    if (binary.mimeType !== "image/png" && !unsupported.has(binary.mimeType) &&
+        !(ordinarySourceImport && (isNativeAvMime(binary.mimeType)||isWebsitePassiveAssetMime(binary.mimeType)))) continue;
     // Preserve the previous non-catalog MP4 admission behavior.
     if (binary.mimeType === "video/mp4" && !allowCatalogVariants) continue;
     if (binary.mimeType !== "image/png" && !allowCatalogVariants) {
@@ -132,10 +149,16 @@ export async function saveManagedBinarySource(
     }
     if (binary.mimeType === "image/png") continue;
     const binding=selected.get(node.id) ?? prior.get(node.id);
+    if (ordinarySourceImport && ((isNativeAvMime(binary.mimeType) && !binding?.variant)||
+      (isWebsitePassiveAssetMime(binary.mimeType)&&!binding?.variant))) continue;
     if (canAdmitManagedNativeRaster({mimeType:binary.mimeType,
-        scopedCatalog:allowCatalogVariants, managedHead:existing.kind === "managed",
+        scopedCatalog:allowCatalogVariants, managedHead:existing.kind === "managed", ordinarySourceImport,
         hasCatalogBinding:Boolean(binding?.variant), serverSelected:selected.has(node.id)})) continue;
-    if (!allowCatalogVariants || !binding?.variant || binding.sha256!==digest ||
+    // Original selections are accepted only by the trusted durable replacement
+    // writer. Exact retained originals also remain valid on unrelated edits.
+    const exactOriginal = binding && !binding.variant &&
+      (selected.has(node.id) ? Boolean(options.imageReplacement) : prior.has(node.id));
+    if (!allowCatalogVariants || (!binding?.variant && !exactOriginal) || binding?.sha256!==digest ||
         binding.mimeType!==binary.mimeType || binding.byteLength!==binary.sizeBytes) {
       throw new BuildSourceInputError("Managed source requires an exact verified catalog variant for non-PNG media.");
     }
@@ -188,21 +211,36 @@ export async function saveManagedBinarySource(
   }
   const uploader = createDurableManagedBinaryUploader({scope,baseVersion:input.baseVersion,client,store,initialPromotion,
     inspectPng:async bytes=>inspectPrivatePng(bytes),general,
-    inspectRaster:allowCatalogVariants && existing.kind === "managed"
+    ...(supportImporter?{admitBeyondCapacity:true as const}:{}),
+    inspectPassiveAsset:ordinarySourceImport ? async(bytes,mimeType)=>{
+      try{return await (await import("./privateWebsitePassiveAssetInspector")).inspectPrivateWebsitePassiveAsset(bytes,mimeType);}
+      catch{throw new BuildSourceInputError("Imported font or image failed safe asset validation. Existing source is unchanged.");}
+    }:undefined,
+    inspectAv:ordinarySourceImport ? async (bytes,mimeType) => {
+      try { return await (await import("./quickImportAvInspector")).inspectQuickImportAv(bytes,mimeType); }
+      catch { throw new BuildSourceInputError("Imported audio or video failed safe decoding. Existing source is unchanged."); }
+    } : undefined,
+    inspectRaster:allowCatalogVariants && (existing.kind === "managed" || ordinarySourceImport)
       ? async (bytes,mimeType) => (await import("./privateNativeRasterInspector")).inspectPrivateNativeRaster(bytes,mimeType)
       : undefined});
   let committed: Awaited<ReturnType<typeof prepareAndCommitManagedBinaryRevision>>;
   try {
     committed = await prepareAndCommitManagedBinaryRevision({scope,baseVersion:input.baseVersion,
       previous:existing.kind === "managed" ? existing.revision : {...scope,sourceVersion:input.baseVersion,bindings:[]},
-      workspace,verifiedVariants:options.verifiedManagedVariants,upload:uploader.upload,journal:uploader.journal,port});
+      workspace,verifiedVariants:options.verifiedManagedVariants,allowVerifiedOriginals:Boolean(options.imageReplacement),allowNativeAvImports:ordinarySourceImport,
+      upload:async request=>{
+        if(supportImporter)await assertQuickSupportActor(client,supportImporter);
+        return uploader.upload(request);
+      },journal:uploader.journal,port});
   } catch (error) {
     // R2 staging may see a stale base before the DB CAS, or the DB may reject
     // concurrent Serializable writes. Preserve the domain's conflict response.
     const current = await readHead();
     if (current && current.codeProject.currentVersion !== input.baseVersion) return conflict(current);
+    if (error instanceof WebsitePassiveAssetError)
+      throw new BuildSourceInputError("Imported font or image failed safe asset validation. Existing source is unchanged.");
     if (error instanceof ManagedBinaryRevisionError && error.code === "MANAGED_NATIVE_RASTER_DECODE_INVALID")
-      throw new BuildSourceInputError("JPEG or WebP image failed safe decoding. Existing source is unchanged.");
+      throw new BuildSourceInputError("JPEG, WebP or AVIF image failed safe decoding. Existing source is unchanged.");
     throw error;
   }
   const saved = await readHead();

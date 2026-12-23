@@ -1,10 +1,14 @@
 import {createHash} from "node:crypto";
+import {websitePassiveAssetFixtures} from "./websitePassiveAssetFixtures.testdata";
 import {describe,it,expect,vi} from "vitest";
 import type {WorkspaceStateV2} from "@zoeskoul/learner-workspace/ide/types";
 import {prepareManagedNativePlacement,prepareManagedNativeImageReplacement,readNativePlacementReferences} from "./managedBinaryNativePlacement";
 import {prepareAndCommitManagedBinaryRevision,loadHydratedManagedBinaryRevision,type ManagedBinaryAtomicCommit,type ManagedBinaryAtomicSourcePort} from "./managedBinaryCommit";
-import {replaceApplicationBinaryNodes} from "./projectApplicationBinary";
+import {applicationBinaryPath,replaceApplicationBinaryNodes} from "./projectApplicationBinary";
 import {copyPrivatePngIntoApplication} from "../../components/builder/projectMediaApplicationImport";
+import {assertManagedImageReplacementDelta} from "./managedImageReplacementPromotion";
+import {stripVerifiedManagedBinaryWorkspace} from "./managedBinaryWorkspace";
+import type {ManagedBinaryRevision,ServerVerifiedBinaryAsset} from "./managedBinaryRevision";
 const scope={ownerId:"owner_test",buildProjectId:"project_test"};
 const oldId=`asset_${"a".repeat(32)}`,newId=`asset_${"b".repeat(32)}`;
 const hash=(bytes:Uint8Array)=>createHash("sha256").update(bytes).digest("hex");
@@ -87,4 +91,86 @@ describe("shared exact-provenance image replacement candidate",()=>{
   expect(replaced.nodes.map(n=>[n.id,n.name,n.parentId])).toEqual(imported.nodes.map(n=>[n.id,n.name,n.parentId]));
   expect(replaced.activeFileId).toBe(imported.activeFileId);
  });
+});
+
+// Reuse already verified library originals, not a second native upload. The
+// in-memory port exercises the actual staging/hydration code; the DB authority
+// and concurrent purge fence are independently tested by V14K.
+function nativeFixture(mimeType="image/jpeg"){
+ const video=mimeType==="video/mp4",audio=mimeType==="audio/mp4",webm=mimeType==="video/webm",font=mimeType==="font/woff2",ext=video?"mp4":audio?"m4a":webm?"webm":font?"woff2":"jpg";
+ // Signature-shaped synthetic bytes; actual catalog admission is independently verified.
+ const oldBytes=font?Buffer.from(websitePassiveAssetFixtures.woff2,"base64"):video||audio||webm?Buffer.from("0000ftypisomOLD"):Buffer.from([255,216,255,1,217]),newBytes=font?Buffer.from(oldBytes):video||audio||webm?Buffer.from("0000ftypisomNEW"):Buffer.from([255,216,255,2,217]);
+ if(font)newBytes.writeUInt16BE(2,26); // WOFF2 minor version, not compressed table data.
+ const original=(assetId:string,bytes:Uint8Array):ServerVerifiedBinaryAsset=>({...scope,assetId,sha256:hash(bytes),objectKey:`project-media/${scope.ownerId}/${scope.buildProjectId}/${assetId}/${hash(bytes)}`,byteLength:bytes.length,mimeType});
+ const old=original(oldId,oldBytes),next=original(newId,newBytes),unrelated=original(`asset_${"e".repeat(32)}`,oldBytes);
+ const files=[{asset:old,id:"node_logo",name:`logo.${ext}`},{asset:old,id:"node_hero",name:`hero.${ext}`},{asset:unrelated,id:"node_other",name:`other.${ext}`}];
+ const workspace:WorkspaceStateV2={version:2,language:"web",stdin:"",leftPct:30,expanded:[],openTabs:["node_entry"],entryFileId:"node_entry",activeFileId:"node_entry",nodes:[{id:"node_entry",kind:"file",name:"index.tsx",parentId:null,content:`const media="/logo.${ext}";`,createdAt:1,updatedAt:1},{id:"node_public",kind:"folder",name:"public",parentId:null,createdAt:1,updatedAt:1},...files.map(f=>({id:f.id,kind:"file" as const,name:f.name,parentId:"node_public",content:"",createdAt:1,updatedAt:1,binary:{encoding:"base64" as const,mimeType:f.asset.mimeType,data:oldBytes.toString("base64"),sizeBytes:oldBytes.length,checksum:`sha256:${f.asset.sha256}`}}))]};
+ const previous:ManagedBinaryRevision={...scope,sourceVersion:5,bindings:files.map(f=>({...f.asset,nodeId:f.id,path:`public/${f.name}`}))};
+ const request={scope,previous,baseVersion:5,workspace,sourceAssetId:oldId,replacementAssetId:newId,variants:[],original:{asset:next,bytes:newBytes},timestamp:2};
+ const meta=(asset:ServerVerifiedBinaryAsset)=>({id:asset.assetId,sha256:asset.sha256,mimeType:asset.mimeType,folderId:null,displayName:null,originalFileName:null,updatedAt:"2026-12-22T00:00:00.000Z"});
+ const promotion={operationId:"12345678-1234-4234-8234-123456789abc",source:{...meta(old),native:true as const},replacement:meta(next)};
+ return {request,previous,workspace,old,next,oldBytes,newBytes,unrelated,promotion};
+}
+describe("exact native original replacement through the existing source writer",()=>{
+ for(const mime of ["image/jpeg","video/mp4","audio/mp4","video/webm","font/woff2"])it(`reuses a ${mime} library original for all linked nodes and hydrates old and new revisions`,async()=>{
+  const f=nativeFixture(mime),candidate=prepareManagedNativeImageReplacement(f.request);
+  const initial=await stripVerifiedManagedBinaryWorkspace({scope,revision:f.previous,sourceVersion:5,workspace:f.workspace});
+  const records:ManagedBinaryAtomicCommit<WorkspaceStateV2>[]=[{scope,expectedBaseVersion:4,sourceVersion:5,revision:f.previous,snapshot:initial}];
+  const port:ManagedBinaryAtomicSourcePort<WorkspaceStateV2>={async commitOwnedRevision(value){records.push(value);return {kind:"committed",sourceVersion:value.sourceVersion};},async readOwnedRevision({sourceVersion}){const row=records.find(r=>r.sourceVersion===sourceVersion);return row?{kind:"managed",snapshot:row.snapshot,revision:row.revision}:null;}};
+  const upload=vi.fn(async()=>{throw Error("UNEXPECTED_UPLOAD");}),journal=vi.fn(async()=>{});
+  const write={scope,baseVersion:5,previous:f.previous,...candidate,upload,journal,port};
+  await expect(prepareAndCommitManagedBinaryRevision(write)).rejects.toThrow("MANAGED_BINARY_VARIANT_SELECTION_INVALID");
+  expect(await prepareAndCommitManagedBinaryRevision({...write,allowVerifiedOriginals:true})).toEqual({sourceVersion:6,stagedAssets:0});
+  const latest=records[1]!;
+  expect(latest.revision.bindings.map(b=>[b.nodeId,b.path,b.assetId])).toEqual(f.previous.bindings.map(b=>[b.nodeId,b.path,b.assetId===oldId?newId:b.assetId]));
+  assertManagedImageReplacementDelta({scope,baseVersion:5,previous:f.previous,next:latest.revision,before:initial.workspace,after:latest.snapshot.workspace,promotion:f.promotion});
+  const readObject=async(key:string)=>key===f.next.objectKey?f.newBytes:key===f.old.objectKey||key===f.unrelated.objectKey?f.oldBytes:null;
+  expect(await loadHydratedManagedBinaryRevision({scope,sourceVersion:5,port,readObject})).toEqual(f.workspace);
+  expect(await loadHydratedManagedBinaryRevision({scope,sourceVersion:6,port,readObject})).toEqual(candidate.workspace);
+  expect(upload).not.toHaveBeenCalled();expect(journal).not.toHaveBeenCalled();
+  expect(candidate.workspace.nodes.find(n=>n.id==="node_other")).toEqual(f.workspace.nodes.find(n=>n.id==="node_other"));
+  const partial={...latest.revision,bindings:latest.revision.bindings.map(b=>b.nodeId==="node_hero"?f.previous.bindings.find(p=>p.nodeId===b.nodeId)!:b)};
+  expect(()=>assertManagedImageReplacementDelta({scope,baseVersion:5,previous:f.previous,next:partial,before:initial.workspace,after:latest.snapshot.workspace,promotion:f.promotion})).toThrow();
+ });
+ for(const mime of ["image/jpeg","video/mp4","audio/mp4","video/webm","font/woff2"])it(`rejects omitted, corrupt, wrong-ID and cross-project ${mime} selections`,()=>{
+  const f=nativeFixture(mime);
+  for(const original of [undefined,{asset:f.next,bytes:f.oldBytes},{asset:f.old,bytes:f.oldBytes},{asset:{...f.next,ownerId:"other_owner"},bytes:f.newBytes}])
+   expect(()=>prepareManagedNativeImageReplacement({...f.request,original})).toThrow();
+ });
+ it("supports an original and its optimized profiles together, with one replacement identity",()=>{
+  const f=nativeFixture(),oldVariant=variant(oldId,"image-card-v1",1,f.old.sha256),newVariant=variant(newId,"image-card-v1",2,f.next.sha256);
+  const reference=`__zoebuild_media/v1/${oldId}/image-card-v1/${oldVariant.variant.sha256}.webp`;
+  const work={...f.workspace,nodes:f.workspace.nodes.map(n=>n.kind==="file"&&n.id==="node_entry"?{...n,content:`const img='${reference}';`}:n)};
+  const placed=prepareManagedNativePlacement({scope,workspace:work,variants:[{reference:readNativePlacementReferences(work)[0]!,...oldVariant}],timestamp:1});
+  const managed=placed.verifiedVariants[0]!;
+  const prior={...f.previous,bindings:[...f.previous.bindings,{...managed.asset,nodeId:managed.nodeId,path:applicationBinaryPath(placed.workspace,managed.nodeId)}]};
+  const request={...f.request,previous:prior,workspace:placed.workspace,variants:[newVariant]};
+  expect(prepareManagedNativeImageReplacement(request).verifiedVariants).toHaveLength(3);
+  expect(()=>prepareManagedNativeImageReplacement({...request,variants:[variant(newId,"image-card-v1",2,"f".repeat(64))]})).toThrow();
+ });
+});
+
+it("refuses a different-format original replacement for a native MP4",()=>{
+ const video=nativeFixture("video/mp4"),image=nativeFixture();
+ expect(()=>prepareManagedNativeImageReplacement({...video.request,original:image.request.original})).toThrow("MANAGED_REPLACEMENT_WORKSPACE_MISMATCH");
+});
+
+it("reuses cached verified MP4 and poster profiles together with the original, without changing paths",()=>{
+ const f=nativeFixture("video/mp4");
+ function videoVariant(asset:ServerVerifiedBinaryAsset,profileId:string,marker:number){
+  const mimeType=profileId==="video-poster-v1"?"image/jpeg":"video/mp4",ext=mimeType==="image/jpeg"?"jpg":"mp4";
+  const bytes=mimeType==="image/jpeg"?Buffer.from([255,216,255,marker,217]):Buffer.from(`0000ftypisom${marker}`);
+  const sha256=hash(bytes),identity=`project-media-variants/${scope.ownerId}/${scope.buildProjectId}/${asset.assetId}/${asset.sha256}/${profileId}`;
+  return {bytes,ext,variant:{...scope,identity,sourceAssetId:asset.assetId,sourceSha256:asset.sha256,profileId,objectKey:`${identity}/${sha256}`,sha256,mimeType,byteLength:bytes.length}};
+ }
+ const profiles=["video-mobile-v1","video-poster-v1"],old=profiles.map(p=>videoVariant(f.old,p,1)),next=profiles.map(p=>videoVariant(f.next,p,2));
+ const refs=old.map(v=>`__zoebuild_media/v1/${f.old.assetId}/${v.variant.profileId}/${v.variant.sha256}.${v.ext}`);
+ const workspace={...f.workspace,nodes:f.workspace.nodes.map(n=>n.kind==="file"&&n.id==="node_entry"?{...n,content:refs.map(r=>`'${r}';`).join("\n")}:n)};
+ const placed=prepareManagedNativePlacement({scope,workspace,variants:old.map((v,i)=>({...v,reference:readNativePlacementReferences(workspace)[i]!})),timestamp:1});
+ const prior={...f.previous,bindings:[...f.previous.bindings,...placed.verifiedVariants.map(v=>({...v.asset,nodeId:v.nodeId,path:applicationBinaryPath(placed.workspace,v.nodeId)}))]};
+ const request={...f.request,previous:prior,workspace:placed.workspace,variants:next};
+ const result=prepareManagedNativeImageReplacement(request);
+ expect(result.verifiedVariants).toHaveLength(4);
+ expect(result.workspace.nodes.map(n=>[n.id,n.name,n.parentId])).toEqual(placed.workspace.nodes.map(n=>[n.id,n.name,n.parentId]));
+ expect(()=>prepareManagedNativeImageReplacement({...request,variants:next.slice(0,1)})).toThrow("MANAGED_REPLACEMENT_VARIANTS_INCOMPLETE");
 });

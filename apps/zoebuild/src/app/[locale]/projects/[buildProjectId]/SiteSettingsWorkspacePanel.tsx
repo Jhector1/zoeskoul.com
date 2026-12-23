@@ -53,6 +53,7 @@ export default function SiteSettingsWorkspacePanel(props: {
   project: Readonly<{ buildProjectId: string; title: string; description: string|null; stackId: string | null }>;
   locale:string;
   projectActionsDisabled:boolean;
+  sourceVersion?:number;
   onMetadataChange:(value:{title:string;description:string|null})=>void;
   commerceEnabled: boolean;
   shopifyConnectable:boolean;
@@ -111,7 +112,7 @@ export default function SiteSettingsWorkspacePanel(props: {
             <h2>Files</h2>
             <p className={styles.filesIntro}>Private project files and media. Application source remains in Code.</p>
             <div className={styles.storageSummary}><NativeStoragePanel projectId={props.project.buildProjectId}/></div>
-            <ProjectMediaLibrary key={props.project.buildProjectId} buildProjectId={props.project.buildProjectId} context="manage" replacementBlocked={props.projectActionsDisabled}/>
+            <ProjectMediaLibrary key={props.project.buildProjectId} buildProjectId={props.project.buildProjectId} context="manage" replacementBlocked={props.projectActionsDisabled} sourceVersion={props.sourceVersion}/>
           </section>
         ) : section === "settings" ? (
           <ProjectSettingsPanel key={props.project.buildProjectId} project={props.project} locale={props.locale} projectActionsDisabled={props.projectActionsDisabled} onMetadataChange={props.onMetadataChange} onDomains={()=>navigate("domains")}/>

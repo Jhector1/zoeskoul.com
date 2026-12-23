@@ -6,7 +6,8 @@ import { pipeline } from "node:stream/promises";
 import { frameHostedDependencyStream, type HostedDependencySource } from "./hostedDependencyFrame";
 export type { HostedDependencySource } from "./hostedDependencyFrame";
 import { productionHostedScope, productionControlArgs } from "./hostedProductionPolicy";
-import {encodeFencedOperation} from "./hostedFencedProtocol";
+import {encodeFencedOperationHeader} from "./hostedFencedProtocol";
+import {snapshotHostedBundle,streamHostedBundle,type HostedBundle} from "./verifiedHostedBundle";
 import {isValidReservation} from "./hostedHostname";
 import type {PendingHostedPublication} from "./hostedPublicationRecovery";
 
@@ -17,7 +18,7 @@ async function runProductionControlCommand(operation:"fenced-ack"|"fenced-apply"
   if (!ID.test(hostedProject) || !["fenced-ack","fenced-apply","prepare-runtime","renew-runtime-grant","renew-route-grant","commit-runtime","admit-runtime","renewal-owner-status"].includes(operation)) throw new Error("Invalid hosted command");
   if(operation==="renewal-owner-status"&&(hostedProject!=="renewal-service"||bytes!==undefined||stream))throw Error("Invalid hosted renewal status command");
   if(operation==="admit-runtime"&&(!hostedProject||!productionArgs||!bytes||bytes.byteLength>65536||stream))throw Error("Invalid hosted admission command");
-  if(operation==="commit-runtime"&&(!hostedProject||!productionArgs||!bytes||bytes.byteLength>MAX_BYTES+16385||stream))throw Error("Invalid hosted commit command");
+  if(operation==="commit-runtime"&&(!hostedProject||!productionArgs||!stream||bytes!==undefined))throw Error("Invalid hosted commit command");
   if((operation==="renew-runtime-grant"||operation==="renew-route-grant")&&(!hostedProject||!productionArgs||!bytes||bytes.byteLength>65536||stream))throw Error("Invalid hosted grant command");
   if(operation==="prepare-runtime" && (!hostedProject||!productionArgs||!stream||bytes!==undefined)) throw new Error("Invalid private runtime command");
   return new Promise<string>((resolve,reject)=>{
@@ -60,20 +61,21 @@ export function parseHostedPrivateRuntimeReceipt(raw:string,input:PendingHostedP
 /** Internal first-publication transport only. The caller must first authorize
  * the exact durable preparation and claim; the host independently checks its
  * immutable admission. Nothing here activates a route or releases a secret. */
-export async function invokeHostedPrivateRuntime(ownerId:string,input:PendingHostedPublication & {ownerId:string},bytes:Uint8Array,source:HostedDependencySource):Promise<HostedPrivateRuntimeReceipt> {
+export async function invokeHostedPrivateRuntime(ownerId:string,input:PendingHostedPublication & {ownerId:string},bytes:HostedBundle,source:HostedDependencySource):Promise<HostedPrivateRuntimeReceipt> {
   const selected=productionHostedScope(input.projectId,ownerId,process.env);
   if(!selected||input.ownerId!==ownerId||input.action!=="publish"||input.expectedGeneration<0n||process.env.ZOEBUILD_RUNTIME_DEPENDENCY_EXPORT!=="1"||typeof source!=="function")throw Error("HOSTED_PRIVATE_RUNTIME_TRANSPORT_DENIED");
-  const frame=encodeFencedOperation(input,bytes);
-  const raw=await runProductionControlCommand("prepare-runtime",undefined,input.projectId,productionControlArgs(input.projectId,"prepare-runtime"),signal=>frameHostedDependencyStream(frame,bytes.byteLength,source,signal));
+  const bundle=snapshotHostedBundle(bytes);
+  const header=encodeFencedOperationHeader(input,bundle);
+  const raw=await runProductionControlCommand("prepare-runtime",undefined,input.projectId,productionControlArgs(input.projectId,"prepare-runtime"),signal=>frameHostedDependencyStream(header,bundle,source,signal));
   return parseHostedPrivateRuntimeReceipt(raw,input);
 }
 
 /** Immutable host admission from the already verified backend publication.
  * No image, domain, capacity, owner override or credential in the payload. */
-export async function invokeHostedRuntimeAdmission(ownerId:string,input:PendingHostedPublication & {ownerId:string},bytes:Uint8Array|undefined,hostname:string,snapshotSha256:string,databaseRequired:boolean,previousAdmission?:Readonly<{host:string;operation:{operationId:string;projectId:string;expectedGeneration:"0";action:"publish";target:import("./hostedPublicationRecovery").HostedPublicationTarget};snapshotSha256:string;databaseRequired:boolean}>):Promise<void>{
+export async function invokeHostedRuntimeAdmission(ownerId:string,input:PendingHostedPublication & {ownerId:string},bytes:HostedBundle|undefined,hostname:string,snapshotSha256:string,databaseRequired:boolean,previousAdmission?:Readonly<{host:string;operation:{operationId:string;projectId:string;expectedGeneration:"0";action:"publish";target:import("./hostedPublicationRecovery").HostedPublicationTarget};snapshotSha256:string;databaseRequired:boolean}>):Promise<void>{
  const selected=productionHostedScope(input.projectId,ownerId,process.env);
  if(!selected||input.ownerId!==ownerId||(input.action!=="publish"&&(input.action!=="rollback"||!databaseRequired))||input.expectedGeneration<0n||!input.target||!isValidReservation(hostname)||!HEX.test(snapshotSha256)||typeof databaseRequired!=="boolean")throw Error("HOSTED_RUNTIME_ADMISSION_DENIED");
- const encoded=Buffer.from(encodeFencedOperation(input,bytes));
+ const encoded=Buffer.from(encodeFencedOperationHeader(input,bytes));
  const operation=JSON.parse(encoded.subarray(0,encoded.indexOf(10)).toString("utf8"));
  const replacementAdmission={host:hostname,operation,snapshotSha256,databaseRequired};
  if(previousAdmission&&!(input.action==="publish"&&input.expectedGeneration===0n&&previousAdmission.host===hostname&&previousAdmission.databaseRequired===databaseRequired&&previousAdmission.operation.projectId===input.projectId&&previousAdmission.operation.operationId!==input.operationId&&previousAdmission.operation.target.sourceVersion<input.target.sourceVersion))throw Error("HOSTED_RUNTIME_SUPERSESSION_DENIED");
@@ -98,14 +100,15 @@ export async function invokeHostedRuntimeGrant(grant:import("./hostedProductionR
 export async function invokeHostedDatabasePrivateRuntime(ownerId:string,input:PendingHostedPublication & {ownerId:string},dispatch:Parameters<import("./hostedProductionDatabasePreparation").HostedDatabaseRuntimeDispatch>[0],source:HostedDependencySource):Promise<import("./hostedProductionDatabasePreparation").HostedDatabaseRuntimeReceipt>{
  const selected=productionHostedScope(input.projectId,ownerId,process.env),c=dispatch.credential,t=dispatch.transport;
  if(!selected||input.ownerId!==ownerId||input.action!=="publish"||input.expectedGeneration<0n||process.env.ZOEBUILD_RUNTIME_DEPENDENCY_EXPORT!=="1"||c.purpose!=="runtime"||!/^zb_[a-f0-9]{40}$/.test(c.database)||c.username!==c.database+"_r"||!HEX.test(c.password)||!await dispatch.authorize())throw Error("HOSTED_DATABASE_RUNTIME_TRANSPORT_DENIED");
- const frame=encodeFencedOperation(input,dispatch.bytes);
+ const bundle=snapshotHostedBundle(dispatch.bytes);
+ const header=encodeFencedOperationHeader(input,bundle);
  const handoff=Buffer.from(JSON.stringify({resourceId:c.resourceId,allocationId:c.allocationId,clusterSystemId:c.clusterSystemId,database:c.database,username:c.username,password:c.password,host:t.host,port:t.port,caPem:t.caPem})+"\n");
  if(handoff.byteLength>200000)throw Error("HOSTED_DATABASE_RUNTIME_HANDOFF_TOO_LARGE");
  try{
  const raw=await runProductionControlCommand("prepare-runtime",undefined,input.projectId,productionControlArgs(input.projectId,"prepare-runtime"),async function*(signal){
   if(!await dispatch.authorize())throw Error("HOSTED_DATABASE_RUNTIME_REVOKED");
   yield Buffer.from("ZBDB1\n");yield handoff;
-  yield*frameHostedDependencyStream(frame,dispatch.bytes.byteLength,async s=>{if(!await dispatch.authorize())throw Error("HOSTED_DATABASE_RUNTIME_REVOKED");return source(s);},signal);
+  yield*frameHostedDependencyStream(header,bundle,async s=>{if(!await dispatch.authorize())throw Error("HOSTED_DATABASE_RUNTIME_REVOKED");return source(s);},signal);
  });
  const r=JSON.parse(raw) as Record<string,unknown>;
  if(!r||r.databaseAdmitted!==true)throw Error("HOSTED_DATABASE_RUNTIME_RECEIPT_INVALID");
@@ -117,9 +120,14 @@ export async function invokeHostedDatabasePrivateRuntime(ownerId:string,input:Pe
 
 /** Exact retained candidate commit; the host issues its durable FencedState
  * acknowledgement. A private smoke receipt is never a substitute. */
-export async function invokeHostedRuntimeCommit(ownerId:string,input:PendingHostedPublication & {ownerId:string},bytes:Uint8Array){
+export async function invokeHostedRuntimeCommit(ownerId:string,input:PendingHostedPublication & {ownerId:string},bytes:HostedBundle){
  if(!productionHostedScope(input.projectId,ownerId,process.env)||input.ownerId!==ownerId||input.action!=="publish"||input.expectedGeneration<0n)throw Error("HOSTED_RUNTIME_COMMIT_DENIED");
- return runProductionControlCommand("commit-runtime",encodeFencedOperation(input,bytes),input.projectId,productionControlArgs(input.projectId,"commit-runtime"));
+ const bundle=snapshotHostedBundle(bytes);
+ const header=encodeFencedOperationHeader(input,bundle);
+ return runProductionControlCommand("commit-runtime",undefined,input.projectId,productionControlArgs(input.projectId,"commit-runtime"),async function*(signal){
+  if(signal.aborted)throw Error("HOSTED_BUNDLE_STREAM_CANCELLED");
+  yield header;yield* streamHostedBundle(bundle,signal);
+ });
 }
 
 /** Read the host's exclusive renewal owner through the same pinned SSH

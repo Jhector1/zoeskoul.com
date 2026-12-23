@@ -12,6 +12,7 @@ import {hasUnpublishedZoeMediaReferences} from "./zoeMediaPreviewReference";
 import {executeTrustedProductionBuildAtRunner} from "./buildExecutorValidation";
 import {createZoeBuildPrivateR2PublishBundleStore} from "./cloudflareR2MediaServer";
 import {stageTanstackPublishArtifact,type TanstackPublishArtifactReference} from "./tanstackPublishArtifact";
+import {readVerifiedHostedBundle} from "./verifiedHostedBundle";
 import {productionHostedConfig,productionHostedScope} from "./hostedProductionPolicy";
 import {reserveHostedHostname} from "./hostedHostname";
 import {publishFencedRelease,recoverFailedFencedRelease} from "./hostedFencedRelease";
@@ -359,7 +360,7 @@ export async function advanceHostedPublication(client:PrismaClient){
   await enterPhase("ARTIFACT_STORAGE");
   const ref=await stageTanstackPublishArtifact({ownerId:s.ownerId,request:saved.request,execution,store});
   need(ref.snapshotSha256===meta.snapshotSha256);
-  const bytes=await store.read(ref.objectKey);need(bytes&&hash(bytes)===ref.objectSha256);
+  const bytes=await readVerifiedHostedBundle(store,ref.objectKey,ref.objectSha256);need(bytes);
   await authorize();
   await enterPhase("HOSTED_RUNTIME");
   const record=await publishFencedRelease(client,{...s,hostname},expectedGeneration,ref,bytes,async signal=>{

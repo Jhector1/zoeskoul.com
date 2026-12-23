@@ -18,7 +18,7 @@ import {
   parseBuildMediaScope,
   type BuildMediaAsset,
   type BuildStoredAssetKind,
-  PROJECT_FILE_MAX_BYTES, projectFileMimeForName,
+  PROJECT_FILE_MAX_BYTES, projectFileMimeForName,isWebsiteLibraryFileMime,
   type BuildMediaProjectScope,
 } from "@zoeskoul/build-contracts";
 
@@ -205,7 +205,8 @@ export async function ingestPrivateBuildMediaVideo(input: Readonly<{
   inspector: {inspect(bytes: Uint8Array): Promise<Readonly<{mimeType: "video/mp4"; width: number; height: number; durationMs: number}>>};
 }> & ({origin?: "generated";providerId:string;modelId:string;originalFileName?:never}|{origin:"uploaded";providerId:null;modelId:null;originalFileName:string})): Promise<BuildMediaAsset> {
   const scope = await authorizeBuildMediaOwner(input);
-  if (!(input.bytes instanceof Uint8Array) || !input.bytes.length || input.bytes.length > PRIVATE_VIDEO_MAX_BYTES)
+  if (!(input.bytes instanceof Uint8Array) ||
+      !isZoeBuildMediaByteLengthAllowed({kind:"video",origin:input.origin??"generated",visibility:"private",mimeType:"video/mp4",byteLength:input.bytes.byteLength}, "buffered-video"))
     throw new BuildMediaStorageError("BUILD_MEDIA_SIZE_INVALID");
   const bytes = Uint8Array.from(input.bytes);
   const decoded = await input.inspector.inspect(bytes);
@@ -224,7 +225,7 @@ export async function ingestPrivateBuildMediaVideo(input: Readonly<{
  * Office/ZIP bytes are never expanded here. All files are served as attachments. */
 export function assertPrivateProjectFile(bytes: Uint8Array, name: string, mimeType: string): void {
   if (!(bytes instanceof Uint8Array) || !bytes.length || bytes.length > PROJECT_FILE_MAX_BYTES ||
-      projectFileMimeForName(name) !== mimeType) throw new BuildMediaStorageError("BUILD_PROJECT_FILE_INVALID");
+      projectFileMimeForName(name) !== mimeType || isWebsiteLibraryFileMime(mimeType)) throw new BuildMediaStorageError("BUILD_PROJECT_FILE_INVALID");
   if (mimeType === "application/pdf") {
     if (String.fromCharCode(...bytes.subarray(0,5)) !== "%PDF-") throw new BuildMediaStorageError("BUILD_PROJECT_FILE_INVALID");
   } else if (mimeType === "application/zip" || mimeType.startsWith("application/vnd.openxmlformats-officedocument.")) {
@@ -239,14 +240,24 @@ export function assertPrivateProjectFile(bytes: Uint8Array, name: string, mimeTy
     } catch { throw new BuildMediaStorageError("BUILD_PROJECT_FILE_INVALID"); }
   }
 }
+/** Decoder port for bounded native website attachments. No MIME-only or
+ * UTF-8 fallback for newly admitted binary types. Document callers need no port. */
+export type PrivateWebsiteFileInspector=(bytes:Uint8Array,mimeType:string)=>Promise<{mimeType:string}>;
+export async function inspectPrivateProjectFile(bytes:Uint8Array,name:string,mimeType:string,inspector?:PrivateWebsiteFileInspector):Promise<void>{
+  if(!isWebsiteLibraryFileMime(mimeType)){assertPrivateProjectFile(bytes,name,mimeType);return;}
+  if(!(bytes instanceof Uint8Array)||!bytes.length||bytes.length>PROJECT_FILE_MAX_BYTES||projectFileMimeForName(name)!==mimeType||!inspector)throw new BuildMediaStorageError("BUILD_PROJECT_FILE_INVALID");
+  const verified=await inspector(bytes,mimeType);
+  if(verified.mimeType!==mimeType)throw new BuildMediaStorageError("BUILD_PROJECT_FILE_INVALID");
+}
 export async function ingestPrivateBuildProjectFile(input: Readonly<{
   actorUserId:string; buildProjectId:string; ownership:BuildMediaOwnershipReader;
   assetId:string; originalFileName:string; mimeType:string; bytes:Uint8Array;
+  inspector?:PrivateWebsiteFileInspector;
   store:BuildMediaPrivateObjectStore; catalog:BuildMediaMetadataRepository;
 }>): Promise<BuildMediaAsset> {
   const scope=await authorizeBuildMediaOwner(input);
-  assertPrivateProjectFile(input.bytes,input.originalFileName,input.mimeType);
   const bytes=Uint8Array.from(input.bytes);
+  await inspectPrivateProjectFile(bytes,input.originalFileName,input.mimeType,input.inspector);
   const digest=await sha256(bytes);
   const asset=parseBuildMediaAsset({id:input.assetId,scope,kind:"file",origin:"uploaded",visibility:"private",state:"ready",
     originalFileName:input.originalFileName,sha256:digest,objectKey:buildMediaObjectKey(scope,input.assetId,digest),

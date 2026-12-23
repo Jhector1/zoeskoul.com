@@ -126,3 +126,14 @@ it("keeps upload status in a compact corner and allows folder browsing while the
  expect(replacement).toContain('action:"replaceLibraryImage"');
  expect(replacement).toContain('Saved source and published websites are unchanged.');
 });
+
+
+it("refreshes the existing Files inventory from the authoritative observed source version",()=>{
+ const shell=read('../../app/[locale]/projects/[buildProjectId]/ProjectBuilderShell.tsx');
+ const settings=read('../../app/[locale]/projects/[buildProjectId]/SiteSettingsWorkspacePanel.tsx');
+ expect(shell).toMatch(/<SiteSettingsWorkspacePanel[\s\S]*?sourceVersion=\{previewSourceVersion\}/);
+ expect(settings).toContain('sourceVersion={props.sourceVersion}');
+ expect(manager).toContain('[open,buildProjectId,load,sourceVersion]');
+ expect(manager).toContain('if(requestEpoch.current!==epoch)return;');
+ expect(manager).toContain('setSourceFiles(page.sourceFiles??null)');
+});

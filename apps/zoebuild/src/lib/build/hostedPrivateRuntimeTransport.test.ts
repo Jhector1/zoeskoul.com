@@ -6,7 +6,9 @@ import {test,vi} from "vitest";
 const h=vi.hoisted(()=>({spawn:vi.fn()}));
 vi.mock("server-only",()=>({}));
 vi.mock("node:child_process",()=>({spawn:h.spawn}));
-import {invokeHostedPrivateRuntime,parseHostedPrivateRuntimeReceipt,invokeHostedDatabasePrivateRuntime,invokeHostedRuntimeAdmission,invokeHostedRouteGrant} from "./privatePublishControl";
+import {invokeHostedPrivateRuntime,parseHostedPrivateRuntimeReceipt,invokeHostedDatabasePrivateRuntime,invokeHostedRuntimeAdmission,invokeHostedRouteGrant,invokeHostedRuntimeCommit} from "./privatePublishControl";
+import {VerifiedHostedBundle} from "./verifiedHostedBundle";
+import {encodeFencedOperation} from "./hostedFencedProtocol";
 const bytes=Buffer.from("fixture bundle"),objectSha256=createHash("sha256").update(bytes).digest("hex");
 const input={ownerId:"owner-123",operationId:"operation-123",projectId:"project-123",expectedGeneration:0n,action:"publish" as const,target:{deploymentId:"deployment-123",sourceVersion:1,artifactHash:"a".repeat(64),objectSha256}};
 const receipt={state:"private-runtime-ready",projectId:input.projectId,operationId:input.operationId,objectSha256,publicRouting:false,databaseAdmitted:false};
@@ -42,8 +44,12 @@ test("database runtime credential is carried only by the exact authenticated SSH
   child.stdin.on("data",(chunk:Buffer)=>chunks.push(Buffer.from(chunk)));child.stdin.on("finish",()=>setImmediate(()=>{child.stdout.write(JSON.stringify({...receipt,databaseAdmitted:true}));child.emit("close",0);}));return child;
  });
  const dispatch={credential:{purpose:"runtime",resourceId:"resource-123",allocationId:"a".repeat(32),clusterSystemId:"12345",database,username:database+"_r",password},transport:{host:"10.0.0.2",port:5432,caPem:"-----BEGIN CERTIFICATE-----"},bytes,authorize:async()=>true} as Parameters<typeof invokeHostedDatabasePrivateRuntime>[2];
- const result=await invokeHostedDatabasePrivateRuntime("owner-123",input,dispatch,async()=>new Response("dependency-fixture",{headers:{"content-type":"application/vnd.zoebuild.dependency-tree-v1"}}));
- const frame=Buffer.concat(chunks).toString();assert.ok(frame.startsWith("ZBDB1\n"));assert.equal(JSON.parse(frame.split("\n")[1]!).password,password);assert.ok(frame.includes("ZBHOST1\n"));assert.deepEqual(result,{...receipt,databaseAdmitted:true});assert.ok(!JSON.stringify(result).includes(password));
+ const verified=await VerifiedHostedBundle.read({read:async()=>{throw Error("buffered read forbidden");},async *readChunks(){yield bytes;}},`published-artifacts/owner-123/project-123/1/${input.target.artifactHash}/${objectSha256}`,objectSha256);
+ for(const bundle of [bytes,verified]){
+  chunks.length=0;
+  const result=await invokeHostedDatabasePrivateRuntime("owner-123",input,{...dispatch,bytes:bundle},async()=>new Response("dependency-fixture",{headers:{"content-type":"application/vnd.zoebuild.dependency-tree-v1"}}));
+  const frame=Buffer.concat(chunks).toString();assert.ok(frame.startsWith("ZBDB1\n"));assert.equal(JSON.parse(frame.split("\n")[1]!).password,password);assert.ok(frame.includes("ZBHOST1\n"));assert.ok(frame.endsWith("dependency-fixture"));assert.deepEqual(result,{...receipt,databaseAdmitted:true});assert.ok(!JSON.stringify(result).includes(password));
+ }
 }));
 
 test("host admission uses the pinned command and exact immutable operation only",async()=>configured(async()=>{
@@ -72,4 +78,20 @@ test("committed route grant is sent only to the restricted renewal command",asyn
  });
  await invokeHostedRouteGrant(grant);assert.deepEqual(JSON.parse(Buffer.concat(chunks).toString()),grant);
  await assert.rejects(invokeHostedRouteGrant({...grant,expiresAtMs:now-1}));assert.equal(h.spawn.mock.calls.length,1);
+}));
+
+test("verified R2 body reaches pinned prepare and commit as exact V1 wire bytes",async()=>configured(async()=>{
+ const original=Buffer.alloc(3*65536+7,23),digest=createHash("sha256").update(original).digest("hex"),intent={...input,target:{...input.target,objectSha256:digest}};
+ const key=`published-artifacts/owner-123/project-123/1/${intent.target.artifactHash}/${digest}`;let reads=0;
+ const verified=await VerifiedHostedBundle.read({read:async()=>{throw Error("buffered read forbidden");},async *readChunks(){reads++;yield original;}},key,digest);
+ const chunks:Buffer[]=[];let command="";
+ h.spawn.mockImplementation((_file:string,args:string[])=>{
+  command=args.at(-1)!;const child=Object.assign(new EventEmitter(),{stdin:new PassThrough(),stdout:new PassThrough(),kill:()=>{}});
+  child.stdin.on("data",(chunk:Buffer)=>{assert.ok(chunk.length<=65536);chunks.push(Buffer.from(chunk));});
+  child.stdin.on("finish",()=>setImmediate(()=>{child.stdout.write(command.startsWith("prepare-runtime")?JSON.stringify({...receipt,objectSha256:digest}):"fixture-ack");child.emit("close",0);}));return child;
+ });
+ const frame=encodeFencedOperation(intent,original);
+ await invokeHostedPrivateRuntime("owner-123",intent,verified,async()=>new Response("dependency-fixture",{headers:{"content-type":"application/vnd.zoebuild.dependency-tree-v1"}}));
+ assert.equal(command,"prepare-runtime project-123");assert.deepEqual(Buffer.concat(chunks),Buffer.concat([Buffer.from(`ZBHOST1\n${original.length}\n`),frame,Buffer.from("dependency-fixture")]));
+ chunks.length=0;assert.equal(await invokeHostedRuntimeCommit("owner-123",intent,verified),"fixture-ack");assert.equal(command,"commit-runtime project-123");assert.deepEqual(Buffer.concat(chunks),frame);assert.equal(reads,3);
 }));

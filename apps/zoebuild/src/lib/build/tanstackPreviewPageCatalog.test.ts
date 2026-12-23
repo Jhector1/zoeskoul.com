@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import type { WorkspaceSyncEntry } from "@zoeskoul/code-contracts";
 import { registeredTanstackPreviewRoutes } from "./tanstackPreviewPageCatalog";
+import { canNavigatePreviewRoute, isPreviewRouteTemplate, searchPreviewRoutes } from "@zoeskoul/learner-workspace/runner/remotePreview";
 
 const file = (path: string, content: string): WorkspaceSyncEntry => ({ kind: "file", path, content });
 const page = (url: string) => `import { createFileRoute } from "@tanstack/react-router";
@@ -31,11 +32,10 @@ describe("saved TanStack Start preview navigation", () => {
     ]);
   });
 
-  it("never advertises server endpoints, private files, dynamic routes, or unregistered pages", () => {
+  it("never advertises server endpoints, private files, or unregistered pages", () => {
     const binary = { kind: "file", path: "src/routes/index.tsx", encoding: "base64", mimeType: "image/png", data: "abcd", sizeBytes: 3 } as WorkspaceSyncEntry;
     expect(registeredTanstackPreviewRoutes([
       file("src/routes/api.orders.tsx", page("/api/orders")),
-      file("src/routes/$userId.tsx", page("/$userId")),
       file("src/routes/_layout/settings.tsx", page("/settings")),
       file("src/routes/__root.tsx", page("/")),
       file("src/routes/__internal.tsx", page("/__internal")),
@@ -48,10 +48,80 @@ describe("saved TanStack Start preview navigation", () => {
     ])).toEqual([]);
   });
 
+  it("lists deep static and dynamic routes, including directory layouts and pathless parents", () => {
+    const catalog = registeredTanstackPreviewRoutes([
+      file("src/routes/index.tsx", page("/")),
+      file("src/routes/path/route.tsx", page("/path")),
+      file("src/routes/path/index.tsx", page("/path/")),
+      file("src/routes/path/abc.tsx", page("/path/abc")),
+      file("src/routes/path/abc/$id/route.tsx", page("/path/abc/$id")),
+      file("src/routes/path/abc/$id/index.tsx", page("/path/abc/$id/")),
+      file("src/routes/path.abc.$id.cde.tsx", page("/path/abc/$id/cde")),
+      file("src/routes/_layout/account/$userId/settings.tsx", page("/_layout/account/$userId/settings")),
+      file("src/routes/path.abc.$id.wrong.tsx", page("/wrong")),
+      file("src/routes/api.$id.tsx", page("/api/$id")),
+    ]);
+    expect(catalog.map(item => item.path)).toEqual([
+      "/", "/account/:userId/settings", "/path", "/path/abc", "/path/abc/:id", "/path/abc/:id/cde",
+    ]);
+    expect(catalog.filter(isPreviewRouteTemplate).map(item => item.path)).toEqual([
+      "/account/:userId/settings", "/path/abc/:id", "/path/abc/:id/cde",
+    ]);
+    for (const path of ["/path/abc", "/path/abc/123", "/path/abc/123/cde", "/account/user-42/settings"])
+      expect(canNavigatePreviewRoute(catalog,path)).toBe(true);
+    for (const path of ["/path/abc/:id", "/path/abc/$id/cde", "/path/abc/123/wrong", "/path/abc/123/cde/extra",
+      "/path/abc/../cde", "/path/abc/%2f/cde", "//example.com", "https://example.com", "/api/123"])
+      expect(canNavigatePreviewRoute(catalog,path)).toBe(false);
+  });
+
+  it("searches complete nested paths and offers real parameter values as navigation targets", () => {
+    const catalog = registeredTanstackPreviewRoutes([
+      file("src/routes/path.tsx", page("/path")),
+      file("src/routes/path.abc.tsx", page("/path/abc")),
+      file("src/routes/path.abc.$id.tsx", page("/path/abc/$id")),
+      file("src/routes/path.abc.$id.cde.tsx", page("/path/abc/$id/cde")),
+    ]);
+    expect(searchPreviewRoutes(catalog,"abc").map(item=>item.path)).toEqual([
+      "/path/abc", "/path/abc/:id", "/path/abc/:id/cde",
+    ]);
+    expect(searchPreviewRoutes(catalog,"/path/abc/42/cde")).toEqual([
+      {path:"/path/abc/42/cde",label:"Open page"},
+      {path:"/path/abc/:id/cde",label:"Cde",parameterized:true},
+    ]);
+    expect(searchPreviewRoutes(catalog,"/path/abc/:id/cde")).toEqual([
+      {path:"/path/abc/:id/cde",label:"Cde",parameterized:true},
+    ]);
+    expect(searchPreviewRoutes(catalog,"/path/abc/../cde")).toEqual([]);
+    expect(searchPreviewRoutes(catalog,"/path/abc").filter(item=>item.path==="/path/abc")).toHaveLength(1);
+  });
+
+  it("advertises catch-all patterns without fabricating concrete pages", () => {
+    const catalog = registeredTanstackPreviewRoutes([
+      file("src/routes/$.tsx", page("/$")),
+      file("src/routes/docs/$.tsx", page("/docs/$")),
+      file("src/routes/api/$.tsx", page("/api/$")),
+    ]);
+    expect(catalog.map(item=>item.path)).toEqual(["/*", "/docs/*"]);
+    expect(canNavigatePreviewRoute(catalog,"/path/abc/123/cde")).toBe(true);
+    for (const path of ["/*", "/docs/*", "/api/private", "/API/private", "/__internal", "/%2e%2e", "//example.com"])
+      expect(canNavigatePreviewRoute(catalog,path)).toBe(false);
+  });
+
+  it("does not silently drop pages after the old 32-entry cutoff", () => {
+    const catalog = registeredTanstackPreviewRoutes(Array.from({length: 80}, (_,i) =>
+      file(`src/routes/path/page-${i}.tsx`, page(`/path/page-${i}`))));
+    expect(catalog).toHaveLength(80);
+    expect(catalog.some(item => item.path === "/path/page-79")).toBe(true);
+  });
+
   it("handles duplicate routes safely and reflects saved page deletions", () => {
     const home = file("src/routes/index.tsx", page("/"));
     const team = file("src/routes/team.tsx", page("/team"));
-    const duplicates = [file("src/routes/blog.tsx", page("/blog")), file("src/routes/blog/index.tsx", page("/blog/"))];
+    const parentAndIndex = [file("src/routes/blog.tsx", page("/blog")), file("src/routes/blog/index.tsx", page("/blog/"))];
+    const expected = [{ path: "/", label: "Home" }, { path: "/blog", label: "Blog" }, { path: "/team", label: "Team" }];
+    expect(registeredTanstackPreviewRoutes([home, team, ...parentAndIndex])).toEqual(expected);
+    expect(registeredTanstackPreviewRoutes([home, team, ...[...parentAndIndex].reverse()])).toEqual(expected);
+    const duplicates = [file("src/routes/blog.team.tsx", page("/blog/team")), file("src/routes/blog/team.tsx", page("/blog/team"))];
     expect(registeredTanstackPreviewRoutes([home, team, ...duplicates])).toEqual([
       { path: "/", label: "Home" }, { path: "/team", label: "Team" },
     ]);

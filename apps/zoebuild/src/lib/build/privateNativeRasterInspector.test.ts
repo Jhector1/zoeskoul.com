@@ -6,7 +6,7 @@ import {inspectPrivateNativeRaster} from "./privateNativeRasterInspector";
 import {canAdmitManagedNativeRaster} from "./managedNativeRasterPolicy";
 const image=()=>sharp({create:{width:8,height:6,channels:3,background:"#234567"}});
 describe("FAST15C1 native raster decoder",()=>{
-  it.each(["jpeg","webp"] as const)("fully decodes %s",async format=>{
+  it.each(["jpeg","webp","avif"] as const)("fully decodes %s",async format=>{
     const bytes=await image().toFormat(format).toBuffer();
     await expect(inspectPrivateNativeRaster(bytes,`image/${format}`)).resolves.toEqual({mimeType:`image/${format}`,width:8,height:6});
   });
@@ -25,10 +25,16 @@ describe("FAST15C1 native raster decoder",()=>{
 });
 describe("FAST15C1 scoped native admission",()=>{
   const scope={mimeType:"image/jpeg",scopedCatalog:true,managedHead:true,hasCatalogBinding:false,serverSelected:false};
-  it("admits only native JPEG and WebP for the scoped managed head",()=>{
+  it("admits only native JPEG, WebP and AVIF for the scoped managed head",()=>{
     expect(canAdmitManagedNativeRaster(scope)).toBe(true);
     expect(canAdmitManagedNativeRaster({...scope,mimeType:"image/webp"})).toBe(true);
-    for(const change of [{scopedCatalog:false},{managedHead:false},{hasCatalogBinding:true},{serverSelected:true},{mimeType:"video/mp4"},{mimeType:"image/avif"},{mimeType:"image/svg+xml"}])
+    expect(canAdmitManagedNativeRaster({...scope,mimeType:"image/avif"})).toBe(true);
+    const firstSave={...scope,managedHead:false,ordinarySourceImport:true};
+    expect(canAdmitManagedNativeRaster(firstSave)).toBe(true);
+    expect(canAdmitManagedNativeRaster({...firstSave,mimeType:"image/webp"})).toBe(true);
+    for(const change of [{scopedCatalog:false},{hasCatalogBinding:true},{serverSelected:true},{mimeType:"image/gif"},{mimeType:"video/mp4"}])
+      expect(canAdmitManagedNativeRaster({...firstSave,...change})).toBe(false);
+    for(const change of [{scopedCatalog:false},{managedHead:false},{hasCatalogBinding:true},{serverSelected:true},{mimeType:"video/mp4"},{mimeType:"image/gif"},{mimeType:"image/svg+xml"}])
       expect(canAdmitManagedNativeRaster({...scope,...change})).toBe(false);
   });
 });

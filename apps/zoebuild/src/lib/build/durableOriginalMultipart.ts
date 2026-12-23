@@ -1,6 +1,6 @@
 import "server-only";
 import {createHash,randomBytes} from "node:crypto";
-import {buildMediaObjectKey,planR2Multipart,r2MultipartPartBytes,projectFileMimeForName,type R2MultipartIdentity,type R2MultipartPart} from "@zoeskoul/build-application";
+import {isWebsiteLibraryFileMime,PROJECT_FILE_MAX_BYTES,buildMediaObjectKey,planR2Multipart,r2MultipartPartBytes,projectFileMimeForName,type R2MultipartIdentity,type R2MultipartPart} from "@zoeskoul/build-application";
 import {isProjectAssetNameForMime,isProjectFolderId} from "./projectFileOrganizationContract";
 import {verifyOriginalMultipartObject} from "./verifyOriginalMultipartObject";
 import type {createZoeBuildOriginalMultipartStore} from "./cloudflareR2MediaServer";
@@ -44,7 +44,7 @@ export function multipartAdmission(scope:MultipartScope,value:unknown):Multipart
    (v.folderId!==null&&!isProjectFolderId(v.folderId))||!isProjectAssetNameForMime(v.name,v.mimeType))throw invalid();
  try{planR2Multipart(v.byteLength);}catch{throw invalid();}
  const kind=v.mimeType==="video/mp4"?"video":imageMimes.includes(v.mimeType)?"image":projectFileMimeForName(v.name)===v.mimeType?"file":null;
- if(!kind)throw invalid();
+ if(!kind||(isWebsiteLibraryFileMime(v.mimeType)&&v.byteLength>PROJECT_FILE_MAX_BYTES))throw invalid();
  const assetId=`asset_${sha(JSON.stringify(["zoe-original-multipart-v1",scope.ownerId,scope.buildProjectId,v.requestId])).slice(0,32)}`;
  return {scope,assetId,key:buildMediaObjectKey(scope,assetId,v.sha256),writeId:randomBytes(16).toString("hex"),name:v.name,folderId:v.folderId,mimeType:v.mimeType,kind,byteLength:v.byteLength,sha256:v.sha256};
 }

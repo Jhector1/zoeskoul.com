@@ -33,8 +33,8 @@ export async function advanceDueManagedImageReplacements(){
    const specification=parseProjectSpecification(project.specification);
    const prepared=await prepareOwnedManagedImageReplacement({scope,baseVersion:m.baseVersion,sourceAssetId:m.sourceAssetId,replacementAssetId:m.replacementAssetId,operationId:m.operationId,ensureVariant:async profileId=>{
     await check();
-    const {readManagedReplacementAsset}=await import("./managedImageReplacementOrganization");
-    const [source,replacement]=await Promise.all([readManagedReplacementAsset(prisma,scope,m.sourceAssetId),readManagedReplacementAsset(prisma,scope,m.replacementAssetId)]);
+    const {readManagedReplacementAsset,readManagedReplacementSource}=await import("./managedImageReplacementOrganization");
+    const [source,replacement]=await Promise.all([readManagedReplacementSource(prisma,scope,m.sourceAssetId),readManagedReplacementAsset(prisma,scope,m.replacementAssetId)]);
     assertImageReplacementAdmission({operationId:m.operationId,source,replacement},scope,m.baseVersion,admitted);
     const {ensureZoePrivateMediaVariant}=await import("./zoeMediaOptimizationServer");
     const {localAgentImageOptimizer,localAgentImageVariantInspector}=await import("./zoeAgentImageExecution");

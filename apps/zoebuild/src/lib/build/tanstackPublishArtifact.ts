@@ -1,6 +1,6 @@
 import "server-only";
 import { createHash } from "node:crypto";
-import { PUBLISH_BUNDLE_BYTES_LIMIT, type BuildMediaPrivateObjectStore } from "@zoeskoul/build-application";
+import { PUBLISH_BUNDLE_BYTES_LIMIT, PUBLISH_UPLOAD_CHUNK_BYTES, type BuildMediaPrivateObjectStore, type BuildPublishBundleStore } from "@zoeskoul/build-application";
 import type { ProductionBuildJobRequestV1, TanstackWorkerBuildExecutionResponseV1 } from "@zoeskoul/build-executor-contracts";
 import { verifyTanstackWorkerBuildReceipt } from "./zoeTanstackWorkerReceipt";
 
@@ -34,7 +34,7 @@ export async function stageTanstackPublishArtifact(input: Readonly<{
   ownerId: string;
   request: ProductionBuildJobRequestV1;
   execution: TanstackWorkerBuildExecutionResponseV1;
-  store: BuildMediaPrivateObjectStore;
+  store: BuildMediaPrivateObjectStore & Partial<Pick<BuildPublishBundleStore,"readChunks" | "putChunksIfAbsent">>;
 }>): Promise<TanstackPublishArtifactReference> {
   const {request, execution, store, ownerId} = input;
   requireValid(ID.test(ownerId) && ID.test(request.buildProjectId));
@@ -53,15 +53,59 @@ export async function stageTanstackPublishArtifact(input: Readonly<{
     artifact:{type:artifact.type,serverOutputPath:artifact.serverOutputPath,assetsOutputPath:artifact.assetsOutputPath,
       entrypoint:artifact.entrypoint,sha256:artifact.sha256,totalBytes:artifact.totalBytes,
       files:artifact.files.map(file=>({path:file.path,encoding:file.encoding,data:file.data}))}};
-  const bytes = Buffer.from(JSON.stringify(bundle), "utf8");
-  requireValid(bytes.byteLength <= PUBLISH_BUNDLE_BYTES_LIMIT);
-  const objectSha256 = sha(bytes);
+  // Preserve the original V1 field order and JSON escaping. Receipt validation
+  // above proves file.data is canonical ASCII base64. Capture all metadata
+  // synchronously so the two passes cannot observe a changed execution object.
+  const {artifact: bundleArtifact, ...metadata} = bundle;
+  const {files, ...artifactMetadata} = bundleArtifact;
+  const prefix = JSON.stringify(metadata).slice(0,-1) + ',"artifact":' +
+    JSON.stringify(artifactMetadata).slice(0,-1) + ',"files":[';
+  const fileParts = files.map(({path, encoding, data}) => ({
+    prefix: JSON.stringify({path, encoding}).slice(0,-1) + ',"data":"', data,
+  }));
+  function* chunks(): Generator<Uint8Array> {
+    yield Buffer.from(prefix, "utf8");
+    for (const [index,file] of fileParts.entries()) {
+      yield Buffer.from((index ? "," : "") + file.prefix, "utf8");
+      for (let offset=0;offset<file.data.length;offset+=PUBLISH_UPLOAD_CHUNK_BYTES)
+        yield Buffer.from(file.data.slice(offset,offset+PUBLISH_UPLOAD_CHUNK_BYTES), "ascii");
+      yield Buffer.from('"}');
+    }
+    yield Buffer.from("]}}");
+  }
+  const objectHash = createHash("sha256");
+  let byteLength = 0;
+  for (const chunk of chunks()) {
+    byteLength += chunk.byteLength;
+    requireValid(byteLength <= PUBLISH_BUNDLE_BYTES_LIMIT);
+    objectHash.update(chunk);
+  }
+  const objectSha256 = objectHash.digest("hex");
   const identity = {ownerId,buildProjectId:request.buildProjectId,sourceVersion:request.sourceVersion,
     artifactSha256:receipt.artifactSha256,objectSha256};
   const key = objectKey(identity);
-  await store.putIfAbsent({key,bytes,mimeType:"application/json",sha256:objectSha256});
-  const readback = await store.read(key);
-  requireValid(readback && readback.byteLength === bytes.byteLength && sha(readback) === objectSha256);
+  if (store.putChunksIfAbsent) {
+    requireValid(store.readChunks);
+    await store.putChunksIfAbsent({key,byteLength,sha256:objectSha256,chunks:chunks()});
+  } else {
+    // Retained recovery uses a read-only compatibility port that compares exact
+    // V1 bytes and does not grant new write authority.
+    const bytes = Buffer.concat(Array.from(chunks()),byteLength);
+    await store.putIfAbsent({key,bytes,mimeType:"application/json",sha256:objectSha256});
+  }
+  if (store.readChunks) {
+    const readbackHash=createHash("sha256");let length=0;
+    for await(const chunk of store.readChunks(key)) {
+      length+=chunk.byteLength;
+      requireValid(length<=byteLength);
+      readbackHash.update(chunk);
+    }
+    requireValid(length===byteLength && readbackHash.digest("hex")===objectSha256);
+  } else {
+    // Compatibility with exact-retained-bundle recovery and existing ports.
+    const readback=await store.read(key);
+    requireValid(readback && readback.byteLength===byteLength && sha(readback)===objectSha256);
+  }
   return {kind:"node-server-bundle-v1",...identity,snapshotSha256,objectKey:key,
     artifactBytes:receipt.artifactBytes,artifactFiles:receipt.artifactFiles};
 }

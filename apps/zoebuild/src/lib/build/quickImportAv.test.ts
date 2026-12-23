@@ -48,4 +48,30 @@ describe("quick import native audio/video",()=>{
   const second=await stageCanonicalFullIDEImages({scope,baseVersion:2,previous:first.revision,nodes:parsed.workspace.nodes,upload:async()=>{throw Error("Unexpected re-upload");},journal:async()=>{}});
   expect(second.revision.bindings).toEqual(first.revision.bindings);
  });
+ it("replaces ordinary native AV at the same node and path through the existing staging port",async()=>{
+  const {workspace}=await parseQuickImportZip(await zip(file.path,wav));
+  const objects=new Map<string,Uint8Array>();let writes=0,journals=0;
+  const upload=async({bytes,mimeType}:{bytes:Uint8Array;mimeType:string})=>{
+   const assetId="asset_"+String(++writes).padStart(32,"0");
+   const sha256=createHash("sha256").update(bytes).digest("hex"),objectKey=`project-media/${scope.ownerId}/${scope.buildProjectId}/${assetId}/${sha256}`;
+   objects.set(objectKey,Uint8Array.from(bytes));return {...scope,assetId,objectKey,sha256,mimeType,byteLength:bytes.length};
+  };
+  const journal=async()=>{journals++;};
+  const first=await stageCanonicalFullIDEImages({scope,baseVersion:1,previous:{...scope,sourceVersion:1,bindings:[]},nodes:workspace.nodes,allowNativeAvImports:true,upload,journal});
+  const previous=structuredClone(first.revision),updated=Buffer.from(wav);updated[40]=1;
+  const nodes=workspace.nodes.map(n=>n.kind==="file"&&n.name==="music.wav"?{...n,binary:{...n.binary!,data:updated.toString("base64"),checksum:"sha256:"+createHash("sha256").update(updated).digest("hex")}}:n);
+  const request={scope,baseVersion:2,previous:first.revision,nodes,upload,journal};
+  // Internal preparation and other untrusted-to-introduce-AV lanes stay closed.
+  await expect(stageCanonicalFullIDEImages(request)).rejects.toThrow("MANAGED_BINARY_VARIANT_REPLACEMENT_UNVERIFIED");
+  expect(writes).toBe(1);expect(journals).toBe(1);
+  const second=await stageCanonicalFullIDEImages({...request,allowNativeAvImports:true});
+  expect(second.revision.bindings[0]).toMatchObject({nodeId:previous.bindings[0]!.nodeId,path:file.path,mimeType:file.mimeType});
+  expect(second.revision.bindings[0]!.assetId).not.toBe(previous.bindings[0]!.assetId);
+  expect(objects.get(previous.bindings[0]!.objectKey)).toEqual(Uint8Array.from(wav));
+  expect(objects.get(second.revision.bindings[0]!.objectKey)).toEqual(Uint8Array.from(updated));
+  expect(first.revision).toEqual(previous);expect(writes).toBe(2);expect(journals).toBe(2);
+  const corrupt=nodes.map(n=>n.kind==="file"&&n.name==="music.wav"?{...n,binary:{...n.binary!,data:Buffer.alloc(wav.length).toString("base64")}}:n);
+  await expect(stageCanonicalFullIDEImages({...request,nodes:corrupt,allowNativeAvImports:true})).rejects.toThrow("ZIP_AV_SIGNATURE_INVALID");
+  expect(writes).toBe(2);expect(journals).toBe(2);
+ });
 });

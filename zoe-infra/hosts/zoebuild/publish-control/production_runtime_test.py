@@ -64,9 +64,14 @@ class ProductionRuntime(unittest.TestCase):
             self.assertEqual(args[3],self.name);self.container=None;return SimpleNamespace(stdout=b'',returncode=0)
         raise AssertionError(args)
     def run_prepare(self,stream=None,smoke_error=None):
-        with patch.object(runtime,'read_config',return_value=self.cfg),patch.object(pilot,'command',side_effect=self.command),patch.object(pilot,'verify_image',return_value=self.image_id),patch.object(pilot,'smoke',side_effect=smoke_error) as smoke:
+        def verify_smoke(d,name,files,hosted_origin=None):
+            self.assertEqual((d,name,hosted_origin),(self.d,self.name,'https://fixture.example.com'))
+            self.assertIsInstance(files,pilot.StagedFiles)
+            self.assertEqual(dict(files),self.files)
+            if smoke_error:raise smoke_error
+        with patch.object(runtime,'read_config',return_value=self.cfg),patch.object(pilot,'command',side_effect=self.command),patch.object(pilot,'verify_image',return_value=self.image_id),patch.object(pilot,'smoke',side_effect=verify_smoke) as smoke:
             result=runtime.prepare(self.cfg,self.project,self.base,self.parent,self.root,self.d,stream or self.stream())
-            smoke.assert_called_once_with(self.d,self.name,self.files,hosted_origin='https://fixture.example.com')
+            smoke.assert_called_once()
             return result
     def static_rollout_fixture(self):
         import time

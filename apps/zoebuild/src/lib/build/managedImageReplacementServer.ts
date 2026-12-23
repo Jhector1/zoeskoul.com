@@ -1,6 +1,6 @@
 import "server-only";
 import {prisma} from "@zoeskoul/platform-server/prisma";
-import {readPrivateBuildMediaVariant,buildMediaOptimizationProfile,type BuildMediaOptimizationProfileId} from "@zoeskoul/build-application";
+import {readPrivateBuildMediaVariant,readPrivateBuildMedia,buildMediaOptimizationProfile,type BuildMediaOptimizationProfileId} from "@zoeskoul/build-application";
 import {createPrismaManagedBinaryPort} from "./prismaManagedBinaryPort";
 import {loadHydratedManagedBinaryRevision} from "./managedBinaryCommit";
 import {readManagedBinaryR2Object} from "./managedBinaryR2Read";
@@ -9,10 +9,12 @@ import {createPrismaBuildMediaVariantCatalog} from "./prismaBuildMediaVariantCat
 import {createZoeBuildPrivateR2ObjectStore,createZoeBuildPrivateR2VariantStore} from "./cloudflareR2MediaServer";
 import {requirePrivateMediaReadBudget} from "./privateBuildMediaHttp";
 import {prepareManagedNativeImageReplacement,readManagedImageReplacementBindings} from "./managedBinaryNativePlacement";
+import {replacementMediaKind} from "./managedImageReplacementCommand";
+import {managedSourceAssetIdentity} from "./managedSourceAssetLinks";
 import {ManagedBinaryRevisionError,type ManagedBinaryScope} from "./managedBinaryRevision";
 import {generalManagedProjectEligible,managedBinaryCatalogWritesEnabled} from "./managedBinaryPrismaPolicy";
 import {parseBuildWorkspaceMutation} from "./buildWorkspaceMutation";
-import {readManagedReplacementAsset} from "./managedImageReplacementOrganization";
+import {readManagedReplacementAsset,readManagedReplacementSource} from "./managedImageReplacementOrganization";
 import type {ManagedImageReplacementPromotion} from "./managedImageReplacementPromotion";
 
 /** Worker preparation only. Read or prepare exact metered immutable variants
@@ -29,24 +31,33 @@ export async function prepareOwnedManagedImageReplacement(input:Readonly<{scope:
  const existing=await port.readOwnedRevision({scope,sourceVersion:baseVersion});
  if(existing?.kind!=="managed")return fail("MANAGED_REPLACEMENT_LINKS_UNAVAILABLE");
  const linked=readManagedImageReplacementBindings({scope,previous:existing.revision,baseVersion,sourceAssetId});
- const [source,replacement]=await Promise.all([readManagedReplacementAsset(prisma,scope,sourceAssetId),readManagedReplacementAsset(prisma,scope,replacementAssetId)]);
- if(source.mimeType!==replacement.mimeType||source.sha256===replacement.sha256||linked.some(b=>b.variant?.sourceSha256!==source.sha256)||existing.revision.bindings.some(b=>b.variant?.sourceAssetId===replacementAssetId))return fail("MANAGED_REPLACEMENT_PROMOTION_ASSET_CHANGED");
+ const [source,replacement]=await Promise.all([readManagedReplacementSource(prisma,scope,sourceAssetId),readManagedReplacementAsset(prisma,scope,replacementAssetId)]);
+ if(source.mimeType!==replacement.mimeType||source.sha256===replacement.sha256||linked.some(b=>managedSourceAssetIdentity(b).sha256!==source.sha256)||existing.revision.bindings.some(b=>managedSourceAssetIdentity(b).assetId===replacementAssetId))return fail("MANAGED_REPLACEMENT_PROMOTION_ASSET_CHANGED");
  await requirePrivateMediaReadBudget(scope.ownerId,scope.buildProjectId);
  const before=await loadHydratedManagedBinaryRevision({scope,sourceVersion:baseVersion,port,readObject:readManagedBinaryR2Object});
  if(!before)return fail("MANAGED_REPLACEMENT_PROMOTION_BASE_CHANGED");
  const workspace=parseBuildWorkspaceMutation(before);
  const bound=createPrismaBuildMediaCatalog(),store=createZoeBuildPrivateR2ObjectStore(),variants=createPrismaBuildMediaVariantCatalog(),variantStore=createZoeBuildPrivateR2VariantStore();
  const selected:Parameters<typeof prepareManagedNativeImageReplacement>[0]["variants"][number][]=[];
- for(const id of new Set(linked.map(b=>b.variant!.profileId))){
-  if(buildMediaOptimizationProfile(id).sourceKind!=="image")return fail("MANAGED_REPLACEMENT_LINKS_INVALID");
+ const kind=replacementMediaKind(replacement.mimeType);
+ if(!kind)return fail("MANAGED_REPLACEMENT_LINKS_INVALID");
+ for(const id of new Set(linked.flatMap(b=>b.variant?[b.variant.profileId]:[]))){
+  if(buildMediaOptimizationProfile(id).sourceKind!==kind)return fail("MANAGED_REPLACEMENT_LINKS_INVALID");
   await requirePrivateMediaReadBudget(scope.ownerId,scope.buildProjectId);
   const read=()=>readPrivateBuildMediaVariant({actorUserId:scope.ownerId,buildProjectId:scope.buildProjectId,assetId:replacementAssetId,ownership:bound.ownership,catalog:bound.catalog,store,variants,variantStore,profileId:id as BuildMediaOptimizationProfileId});
   let row=await read();
-  if(!row&&input.ensureVariant){await input.ensureVariant(id as BuildMediaOptimizationProfileId);row=await read();}
+  if(!row&&kind==="image"&&input.ensureVariant){await input.ensureVariant(id as BuildMediaOptimizationProfileId);row=await read();}
   if(!row||row.variant.sourceSha256!==replacement.sha256)return fail("MANAGED_REPLACEMENT_VARIANTS_INCOMPLETE");
   selected.push(row);
  }
- const candidate=prepareManagedNativeImageReplacement({scope,previous:existing.revision,baseVersion,workspace,sourceAssetId,replacementAssetId,variants:selected,timestamp:Date.now()});
+ let original:Parameters<typeof prepareManagedNativeImageReplacement>[0]["original"];
+ if(linked.some(b=>!b.variant)){
+  await requirePrivateMediaReadBudget(scope.ownerId,scope.buildProjectId);
+  const row=await readPrivateBuildMedia({actorUserId:scope.ownerId,buildProjectId:scope.buildProjectId,assetId:replacementAssetId,ownership:bound.ownership,catalog:bound.catalog,store},kind);
+  if(!row||row.asset.sha256!==replacement.sha256||row.asset.mimeType!==replacement.mimeType)return fail("MANAGED_REPLACEMENT_PROMOTION_ASSET_CHANGED");
+  original={asset:{...scope,assetId:row.asset.id,objectKey:row.asset.objectKey,sha256:row.asset.sha256,mimeType:row.asset.mimeType,byteLength:row.asset.byteLength},bytes:row.bytes};
+ }
+ const candidate=prepareManagedNativeImageReplacement({scope,previous:existing.revision,baseVersion,workspace,sourceAssetId,replacementAssetId,variants:selected,original,timestamp:Date.now()});
  const promotion:ManagedImageReplacementPromotion={operationId,source,replacement};
  return {baseVersion,before:workspace,workspace:parseBuildWorkspaceMutation(candidate.workspace),verifiedVariants:candidate.verifiedVariants,promotion};
 }

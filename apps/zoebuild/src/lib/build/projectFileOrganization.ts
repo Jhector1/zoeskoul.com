@@ -3,6 +3,8 @@ import {randomUUID} from "node:crypto";
 import type {Prisma,PrismaClient} from "@zoeskoul/db";
 import {prisma} from "@zoeskoul/platform-server/prisma";
 import {requireWritableMediaProject} from "./prismaBuildMediaCatalog";
+import {readManagedBinaryRevisionInTransaction} from "./readManagedBinaryRevisionInTransaction";
+import {indexManagedSourceAssets} from "./managedSourceAssetLinks";
 import {MediaHttpError} from "./privateMediaTransport";
 import {parseFileOrganizationCommand,isProjectAssetNameForMime,isProjectFolderParent,isProjectFolderId,projectLibraryReplacementName,type FileOrganization} from "./projectFileOrganizationContract";
 export type OrganizationScope=Readonly<{ownerId:string;buildProjectId:string}>;
@@ -35,6 +37,15 @@ export async function organizeOwnedProjectFileInTransaction(tx:Prisma.Transactio
    const source=await tx.buildMediaAsset.findFirst({where:{...activeImages,id:command.sourceAssetId},select:assetSelect});
    const replacement=await tx.buildMediaAsset.findFirst({where:{...activeImages,id:command.replacementAssetId},select:assetSelect});
    if(!source||!replacement)throw notFound();
+   // This fallback is only for genuinely unlinked library assets. Never
+   // silently swap metadata for an asset used by the canonical saved source.
+   // Read in the same Serializable transaction as both organization writes.
+   const head=await readManagedBinaryRevisionInTransaction(tx,{scope});
+   if(!head)throw conflict();
+   if(head.kind==="managed"){
+    const links=indexManagedSourceAssets({scope,previous:head.revision,baseVersion:head.revision.sourceVersion}).byAssetId;
+    if(links.has(source.id)||links.has(replacement.id))throw new MediaHttpError(409,"MANAGED_REPLACEMENT_REQUIRES_SOURCE_COMMIT");
+   }
    if(!same(source,command.sourceExpected)||!same(replacement,command.replacementExpected)||source.folderId!==replacement.folderId)throw conflict();
    if(source.folderId!==null&&!await folderExists(source.folderId))throw notFound();
    let displayName:string;try{displayName=projectLibraryReplacementName(source,replacement);}catch{throw invalid();}

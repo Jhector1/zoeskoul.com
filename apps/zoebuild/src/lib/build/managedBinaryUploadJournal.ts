@@ -1,5 +1,5 @@
 import "server-only";
-import {isNativeAvMime} from "@zoeskoul/build-executor-contracts";
+import {isNativeAvMime,isWebsitePassiveAssetMime} from "@zoeskoul/build-executor-contracts";
 import { ZOEBUILD_PROJECT_LIMITS } from "@zoeskoul/build-executor-contracts";
 /**
  * AI4B4E2C: private R2 ingress that writes a durable, owner-scoped upload
@@ -48,6 +48,7 @@ export function createDurableManagedBinaryUploader(input: Readonly<{
   admitBeyondCapacity?: boolean;
   /** Real binary decoders from trusted server callers, never browser options. */
   inspectPng: (bytes: Uint8Array) => Promise<Readonly<{mimeType: string}>>;
+  inspectPassiveAsset?: (bytes:Uint8Array,mimeType:string)=>Promise<Readonly<{mimeType:string}>>;
   inspectAv?: (bytes: Uint8Array, mimeType: string) => Promise<Readonly<{mimeType: string}>>;
   inspectRaster?: (bytes: Uint8Array, mimeType: string) => Promise<Readonly<{mimeType: string}>>;
 }>): Readonly<{
@@ -75,14 +76,15 @@ export function createDurableManagedBinaryUploader(input: Readonly<{
     // Non-PNG ingress requires the explicit trusted scoped raster decoder.
     const raster = isManagedNativeRasterMime(request.mimeType) && input.inspectRaster;
     const av=isNativeAvMime(request.mimeType)&&input.inspectAv;
-    if ((request.mimeType !== "image/png" && !raster && !av) || !(request.bytes instanceof Uint8Array) ||
+    const passive=isWebsitePassiveAssetMime(request.mimeType)&&input.inspectPassiveAsset;
+    if ((request.mimeType !== "image/png" && !raster && !av && !passive) || !(request.bytes instanceof Uint8Array) ||
         !request.bytes.byteLength || request.bytes.byteLength > MAX_BYTES) {
       return fail("MANAGED_UPLOAD_UNSUPPORTED_OR_OVERSIZE");
     }
     validateManagedBinaryPath(request.path, request.mimeType);
     const bytes = Uint8Array.from(request.bytes);
-    if(!av)assertBuildMediaImageSignature(bytes, request.mimeType);
-    const inspected = av ? await av(bytes,request.mimeType) : raster ? await raster(bytes,request.mimeType) : await input.inspectPng(bytes);
+    if(!av&&!passive)assertBuildMediaImageSignature(bytes, request.mimeType);
+    const inspected = passive ? await passive(bytes,request.mimeType) : av ? await av(bytes,request.mimeType) : raster ? await raster(bytes,request.mimeType) : await input.inspectPng(bytes);
     if (inspected.mimeType !== request.mimeType) return fail("MANAGED_UPLOAD_DECODE_MISMATCH");
     const sha = await sha256(bytes);
     const assetId = `asset_${crypto.randomUUID().replaceAll("-", "")}`;

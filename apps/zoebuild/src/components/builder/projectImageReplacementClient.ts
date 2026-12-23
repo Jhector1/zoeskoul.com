@@ -1,15 +1,15 @@
-import {IMAGE_REPLACEMENT_ASSET,isReplacementOperationId,type ImageReplacementCommand,type ImageReplacementStatus} from "@/lib/build/managedImageReplacementCommand";
+import {replacementMediaKind,IMAGE_REPLACEMENT_ASSET,isReplacementOperationId,type ImageReplacementCommand,type ImageReplacementStatus} from "@/lib/build/managedImageReplacementCommand";
 import {privateMediaPath} from "./projectMediaClient";
 export const ZOE_MEDIA_REPLACEMENT_SAVED="zoebuild:managed-image-replacement-saved";
 export type ReplacementSelection={sourceAssetId:string;baseVersion?:number}|{nodeId:string;baseVersion:number};
 export type ReplacementPage=Readonly<{baseVersion:number;sourceAssetId:string;sourceName:string;mimeType:string;canUpload:boolean;items:readonly Readonly<{id:string;name:string}>[];nextCursor:string|null}>;
 const record=(v:unknown):Record<string,unknown>|null=>v&&typeof v==="object"&&!Array.isArray(v)?v as Record<string,unknown>:null;
 const asset=(v:unknown):v is string=>typeof v==="string"&&IMAGE_REPLACEMENT_ASSET.test(v);
-const name=(v:unknown):v is string=>typeof v==="string"&&v.length>0&&v.length<=240&&!/[\x00-\x1f]/.test(v);
+const name=(v:unknown,max=240):v is string=>typeof v==="string"&&v.length>0&&v.length<=max&&!/[\x00-\x1f]/.test(v);
 const version=(v:unknown):v is number=>typeof v==="number"&&Number.isSafeInteger(v)&&v>=1&&v<2147483647;
 export function readReplacementPage(value:unknown):ReplacementPage{
  const v=record(value);
- if(!v||v.ok!==true||!version(v.baseVersion)||!asset(v.sourceAssetId)||!name(v.sourceName)||typeof v.mimeType!=="string"||!["image/png","image/jpeg","image/webp","image/avif"].includes(v.mimeType)||typeof v.canUpload!=="boolean"||!Array.isArray(v.items)||v.items.length>40||(v.nextCursor!==null&&!asset(v.nextCursor)))throw Error("Replacement choices could not be verified.");
+ if(!v||v.ok!==true||!version(v.baseVersion)||!asset(v.sourceAssetId)||!name(v.sourceName,1024)||typeof v.mimeType!=="string"||!replacementMediaKind(v.mimeType)||typeof v.canUpload!=="boolean"||!Array.isArray(v.items)||v.items.length>40||(v.nextCursor!==null&&!asset(v.nextCursor)))throw Error("Replacement choices could not be verified.");
  const seen=new Set<string>();const items=v.items.map((entry:unknown)=>{const r=record(entry);if(!r||!asset(r.id)||r.id===v.sourceAssetId||seen.has(r.id)||!name(r.name))throw Error("Replacement choices could not be verified.");seen.add(r.id);return {id:r.id,name:r.name};});
  return {baseVersion:v.baseVersion,sourceAssetId:v.sourceAssetId,sourceName:v.sourceName,mimeType:v.mimeType,canUpload:v.canUpload,items,nextCursor:v.nextCursor};
 }
@@ -20,7 +20,7 @@ export function readReplacementStatus(value:unknown):ImageReplacementStatus{
 }
 export function replacementMessage(code:unknown):string{
  switch(code){
- case "MANAGED_REPLACEMENT_LINKS_UNAVAILABLE":return "This image has no verified library-to-source link. No source files were changed.";
+ case "MANAGED_REPLACEMENT_LINKS_UNAVAILABLE":return "This asset has no eligible verified source link. No source files were changed.";
  case "MANAGED_REPLACEMENT_PROMOTION_BASE_CHANGED":return "A newer source version is available. Reopen Replace after synchronization.";
  case "MANAGED_REPLACEMENT_PROMOTION_ASSET_CHANGED":case "MANAGED_REPLACEMENT_ORGANIZATION_CHANGED":case "MANAGED_REPLACEMENT_JOURNAL_CONFLICT":return "The selected files changed. Reopen Replace to review the current files.";
  case "MANAGED_REPLACEMENT_PROCESSING_LIMIT":return "This original exceeds the current replacement processing envelope. It remains available in Manage.";

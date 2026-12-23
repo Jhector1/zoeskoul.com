@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
+import { constants } from "node:fs";
 import path from "node:path";
 
 import { TANSTACK_WORKER_ARTIFACT_LIMITS, type TanstackWorkerArtifactV1 } from "@zoeskoul/build-executor-contracts";
@@ -29,7 +30,7 @@ export async function readTanstackWorkerArtifact(
   if (!distInfo.isDirectory() || distInfo.isSymbolicLink()) {
     throw new Error("TanStack Worker build requires a regular dist directory.");
   }
-  const collected: Array<{ path: string; data: Buffer }> = [];
+  const collected: Array<{ path: string; absolute: string; size: number; dev: number; ino: number; mtimeMs: number; ctimeMs: number }> = [];
   let totalBytes = 0;
   for (const output of ["server", "client"] as const) {
     const root = path.join(dist, output);
@@ -62,40 +63,63 @@ export async function readTanstackWorkerArtifact(
         if (collected.length >= TANSTACK_WORKER_ARTIFACT_LIMITS.files) {
           throw new Error("TanStack Worker artifact exceeds file-count limit.");
         }
-        const data = await fs.readFile(absolute);
-        if (data.byteLength !== info.size ||
-          data.byteLength > TANSTACK_WORKER_ARTIFACT_LIMITS.fileBytes) {
-          throw new Error("TanStack Worker artifact changed while being collected.");
-        }
-        totalBytes += data.byteLength;
-        collected.push({ path: relative, data });
+        totalBytes += info.size;
+        collected.push({ path: relative, absolute, size: info.size, dev: info.dev, ino: info.ino,
+          mtimeMs: info.mtimeMs, ctimeMs: info.ctimeMs });
       }
     }
   }
   const serverEntry = collected.find((item) => item.path === "server/server.js");
-  if (!serverEntry || !serverEntry.data.length) {
+  if (!serverEntry || !serverEntry.size) {
     throw new Error("TanStack Worker artifact is missing its executable server entrypoint.");
   }
   if (collected.some(item => item.path === "server/wrangler.json" || item.path === "server/index.js")) {
     throw new Error("Legacy Worker artifact is not a Node server bundle.");
   }
-  if (!collected.some((item) => item.path.startsWith("client/") && item.data.length)) {
+  if (!collected.some((item) => item.path.startsWith("client/") && item.size)) {
     throw new Error("TanStack Worker artifact has no client assets.");
   }
   collected.sort((a, b) => a.path.localeCompare(b.path, "en"));
   const hash = createHash("sha256");
+  // Keep only the encoded v1 response, not a second decoded artifact. The
+  // chunk size is divisible by three so concatenation is canonical base64.
+  const chunkBytes = 48 * 1024;
+  const scratch = Buffer.allocUnsafe(chunkBytes);
+  const files: TanstackWorkerArtifactV1["files"][number][] = [];
   for (const item of collected) {
-    hash.update(item.path, "utf8");
-    hash.update("\0");
-    hash.update(item.data);
-    hash.update("\0");
+    // The caller owns a completed isolated workspace. Refuse final-component
+    // symlinks, special files and metadata changes between enumeration/read.
+    const handle = await fs.open(item.absolute, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    const unchanged = (stat: Awaited<ReturnType<typeof handle.stat>>) =>
+      stat.isFile() && stat.size === item.size && stat.dev === item.dev && stat.ino === item.ino &&
+      stat.mtimeMs === item.mtimeMs && stat.ctimeMs === item.ctimeMs;
+    try {
+      if (!unchanged(await handle.stat())) throw new Error("TanStack Worker artifact changed while being collected.");
+      hash.update(item.path, "utf8").update("\0");
+      const chunks: string[] = [];
+      let offset = 0;
+      while (offset < item.size) {
+        const length = Math.min(chunkBytes, item.size - offset);
+        let filled = 0;
+        while (filled < length) {
+          const { bytesRead } = await handle.read(scratch, filled, length - filled, offset + filled);
+          if (!bytesRead) throw new Error("TanStack Worker artifact changed while being collected.");
+          filled += bytesRead;
+        }
+        const bytes = scratch.subarray(0, length);
+        hash.update(bytes);
+        chunks.push(bytes.toString("base64"));
+        offset += length;
+      }
+      if (!unchanged(await handle.stat())) throw new Error("TanStack Worker artifact changed while being collected.");
+      hash.update("\0");
+      files.push({ path: item.path, encoding: "base64", data: chunks.join("") });
+    } finally { await handle.close(); }
   }
   return {
     type: "node-server-bundle", serverOutputPath: "dist/server",
     assetsOutputPath: "dist/client", entrypoint: "server.js",
     sha256: hash.digest("hex"), totalBytes,
-    files: collected.map((item) => ({
-      path: item.path, encoding: "base64" as const, data: item.data.toString("base64"),
-    })),
+    files,
   };
 }

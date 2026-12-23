@@ -6,7 +6,7 @@ import { ZOEBUILD_MEDIA_LIMITS, isZoeBuildMediaByteLengthAllowed } from "./zoebu
  * run models, mark provider connections active or save generated application source.
  * Those require authenticated, server-side implementations in later AI4 waves.
  */
-import {PROJECT_FILE_MIMES, projectFileMimeForName} from "./projectFileTypes";
+import {PROJECT_FILE_MIMES, projectFileMimeForName,isWebsiteLibraryFileMime,PROJECT_FILE_MAX_BYTES} from "./projectFileTypes";
 
 /** Native short-MP4 dimension admission. The generated source lane retains its exact provider dimensions. */
 export function isPrivateVideoDimensions(origin:BuildMediaOrigin,width:number,height:number):boolean {
@@ -233,6 +233,7 @@ export function parseBuildMediaAsset(value: unknown, expectedScope: BuildMediaPr
   const mimeType = member(obj.mimeType, MIME[kind], "BUILD_MEDIA_MIME_INVALID");
   if (!isZoeBuildMediaByteLengthAllowed({kind, origin, visibility, mimeType, byteLength: obj.byteLength})) throw new BuildMediaContractError("BUILD_MEDIA_SIZE_INVALID");
   const byteLength = obj.byteLength as number;
+  if(kind==="file"&&isWebsiteLibraryFileMime(mimeType)&&byteLength>PROJECT_FILE_MAX_BYTES)throw new BuildMediaContractError("BUILD_MEDIA_SIZE_INVALID");
   const width = obj.width === null ? null : int(obj.width, 1, BUILD_MEDIA_LIMITS.imageDimension, "BUILD_MEDIA_DIMENSIONS_INVALID");
   const height = obj.height === null ? null : int(obj.height, 1, BUILD_MEDIA_LIMITS.imageDimension, "BUILD_MEDIA_DIMENSIONS_INVALID");
   if ((width === null) !== (height === null)) throw new BuildMediaContractError("BUILD_MEDIA_DIMENSIONS_INVALID");

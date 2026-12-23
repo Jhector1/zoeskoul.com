@@ -88,6 +88,7 @@ export async function prepareAndCommitManagedBinaryRevision<W extends ManagedWor
   previous: ManagedBinaryRevision;
   workspace: W;
   verifiedVariants?: readonly VerifiedManagedVariantNode[];
+  allowVerifiedOriginals?: boolean;
   allowNativeAvImports?: boolean;
   upload: PrivateStagingUpload;
   /** Must be durable; current staging implementation needs pre-PUT journaling before activation. */
@@ -102,6 +103,7 @@ export async function prepareAndCommitManagedBinaryRevision<W extends ManagedWor
     baseVersion: input.baseVersion,
     nodes: input.workspace.nodes,
     verifiedVariants: input.verifiedVariants,
+    allowVerifiedOriginals: input.allowVerifiedOriginals,
     allowNativeAvImports:input.allowNativeAvImports,
     upload: input.upload,
     journal: input.journal,

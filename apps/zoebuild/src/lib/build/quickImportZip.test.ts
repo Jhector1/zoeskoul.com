@@ -55,7 +55,8 @@ describe("quick ZIP import",()=>{
     expect(svg?.kind==="file"&&svg.binary).toBeUndefined();
   });
   it("rejects unsupported binaries and oversized raster files",async()=>{
-    await expect(parseQuickImportZip(await fixture({"public/a.gif":Buffer.from("GIF89a")}))).rejects.toThrow(/Unsupported file/);
+    await expect(parseQuickImportZip(await fixture({"public/a.gif":Buffer.from("GIF89a")}))).rejects.toThrow(/Invalid image/);
+    await expect(parseQuickImportZip(await fixture({"public/a.zip":Buffer.from("not a website asset")}))).rejects.toThrow(/Unsupported file/);
     await expect(parseQuickImportZip(await fixture({"public/huge.png":Buffer.alloc(ZOEBUILD_PROJECT_LIMITS.maxBinaryFileBytes+1)}))).rejects.toThrow(/size limit/);
   },60_000);
   it("rejects high-ratio ZIP expansion from central-directory metadata",async()=>{

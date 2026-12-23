@@ -1,3 +1,4 @@
+import {ZOEBUILD_PROJECT_LIMITS} from "@zoeskoul/build-executor-contracts";
 import {beforeEach,describe,expect,it,vi} from "vitest";
 const f=vi.hoisted(()=>({owner:vi.fn(),reserve:vi.fn(),settle:vi.fn(),store:vi.fn(),ingest:vi.fn(),inspect:vi.fn(),ingestImage:vi.fn(),imageId:vi.fn()}));
 vi.mock("server-only",()=>({}));
@@ -5,7 +6,7 @@ vi.mock("./prismaBuildMediaCatalog",()=>({createPrismaBuildMediaCatalog:()=>({ow
 vi.mock("./cloudflareR2MediaServer",()=>({createZoeBuildPrivateR2ObjectStore:f.store}));
 vi.mock("./zoeUploadedImage",()=>({reserveUploadedProjectAsset:f.reserve,settleUploadedProjectAsset:f.settle,uploadedImageInspector:()=>({inspect:f.inspect}),uploadedImageId:f.imageId}));
 vi.mock("@zoeskoul/build-application",async(importOriginal)=>({...await importOriginal<typeof import("@zoeskoul/build-application")>(),ingestPrivateBuildProjectFile:f.ingest,ingestPrivateBuildMediaImage:f.ingestImage}));
-import {uploadOwnedProjectFile,uploadOwnedProjectImage,retainOwnedGeneratedProjectFile,generatedProjectFileId} from "./zoeUploadedProjectFile";
+import {uploadOwnedProjectFile,uploadOwnedProjectImage,uploadOwnedProjectVideo,retainOwnedGeneratedProjectFile,generatedProjectFileId} from "./zoeUploadedProjectFile";
 const input={userId:"owner_test",buildProjectId:"project_test",bytes:new TextEncoder().encode("name,quantity\napple,3"),mimeType:"text/csv",originalFileName:"Inventory.csv"};
 beforeEach(()=>{
  vi.resetAllMocks();f.owner.mockResolvedValue(input.userId);f.store.mockReturnValue({});
@@ -65,3 +66,10 @@ it("shares storage admission and settlement for decoded image uploads",async()=>
  expect(f.settle).toHaveBeenCalledWith(input.userId,input.buildProjectId,a.id,a.sha256,document.bytes.length,"file");
  expect(f.ingest.mock.calls[0][0]).toMatchObject({originalFileName:"resume.pdf",mimeType:"application/pdf"});
  });
+
+it("rejects oversized buffered uploads before decoding, storage holds or writes",async()=>{
+ const bytes=new Uint8Array(ZOEBUILD_PROJECT_LIMITS.maxBinaryFileBytes+1);
+ await expect(uploadOwnedProjectImage({...input,originalFileName:"test.png",mimeType:"image/png",bytes})).rejects.toMatchObject({status:413,code:"BUILD_MEDIA_REQUEST_TOO_LARGE"});
+ await expect(uploadOwnedProjectVideo({...input,originalFileName:"test.mp4",mimeType:"video/mp4",bytes})).rejects.toMatchObject({status:413,code:"BUILD_MEDIA_REQUEST_TOO_LARGE"});
+ expect(f.inspect).not.toHaveBeenCalled();expect(f.reserve).not.toHaveBeenCalled();expect(f.store).not.toHaveBeenCalled();
+});

@@ -23,12 +23,14 @@ import {
 } from "./managedBinaryRevision";
 import type { ManagedBinaryAtomicSourcePort } from "./managedBinaryCommit";
 import type { ManagedBinaryStoredSnapshot } from "./managedBinaryWorkspace";
-import {assertCommittedManagedBinaryIntents,generalManagedProjectEligible} from "./managedBinaryPrismaPolicy";
+import {generalManagedProjectEligible} from "./managedBinaryPrismaPolicy";
+import {readManagedOriginalAuthorityInTransaction} from "./managedOriginalAuthorityInTransaction";
 import {managedVariantIdentity,assertManagedVariantCatalog,assertManagedVariantPins} from "./managedBinaryVariantPins";
 import {assertAgentCommitScope,lockAgentCommitExecution,recordAgentCommitOutcome,type ZoeAgentCommitScope} from "./zoeAgentCommitOutcome";
 import {initialOperationAuthorized,initialWorkspaceWhere} from "./initialWorkspaceAuthority";
 import {activeSavedHistoryVersion} from "./activeSavedHistoryVersion";
 import type {ManagedImageReplacementPromotion} from "./managedImageReplacementPromotion";
+import {readManagedBinaryRevisionInTransaction} from "./readManagedBinaryRevisionInTransaction";
 import {initialGeneratedProjectTitle} from "./initialGeneratedProjectTitle";
 
 // This is still an immutable source revision, not a user-visible saved version.
@@ -142,17 +144,8 @@ export function createPrismaManagedBinaryPort(
         if (variants.length && (!options.allowCatalogVariants || !generalManagedProjectEligible(project))) {
           return fail("MANAGED_DB_VARIANT_COMMIT_NOT_ENABLED");
         }
-        const ordinaryBindings = revision.bindings.filter(item=>item.variant === undefined);
-        const intentIds = [...new Set(ordinaryBindings.map(item => item.assetId))];
-        const intents = intentIds.length
-          ? await tx.buildManagedBinaryUploadIntent.findMany({where: {
-              ownerId: scope.ownerId, buildProjectId: scope.buildProjectId,
-              assetId: {in: intentIds},
-            }})
-          : [];
-        const newIds = assertCommittedManagedBinaryIntents(
-          ordinaryBindings, scope, prepared.expectedBaseVersion, intents,
-        );
+        const {newIds} = await readManagedOriginalAuthorityInTransaction(tx,revision,"commit",
+          options.allowCatalogVariants===true&&generalManagedProjectEligible(project));
         const catalogRows = variants.length ? await tx.buildMediaVariant.findMany({where:{
           ownerId:scope.ownerId,buildProjectId:scope.buildProjectId,
           identity:{in:[...new Set(variants.map(managedVariantIdentity))]},
@@ -295,60 +288,7 @@ export function createPrismaManagedBinaryPort(
     },
 
     async readOwnedRevision(input) {
-      const scope = input.scope;
-      return client.$transaction(async tx => {
-        const project = await tx.buildProject.findFirst({
-          where: {id: scope.buildProjectId, status: {not: "archived"},
-            codeProject: {ownerId: scope.ownerId, archivedAt: null}},
-          select: {codeProject: {select: {id: true, currentVersion: true, workspace: true}}},
-        });
-        if (!project || input.sourceVersion > project.codeProject.currentVersion ||
-            !Number.isSafeInteger(input.sourceVersion) || input.sourceVersion < 1) return null;
-        const source = await tx.codeProjectRevision.findUnique({
-          where: {projectId_version: {projectId: project.codeProject.id,
-            version: input.sourceVersion}}, select: {snapshot: true, meta: true},
-        });
-        // Read the actual head for the current version; legacy head-only saves
-        // may have no history record (or a distinct editor-state snapshot).
-        const current = input.sourceVersion === project.codeProject.currentVersion;
-        const workspace = current ? project.codeProject.workspace : source?.snapshot;
-        if (!workspace) return null;
-        const managed = await tx.buildManagedBinaryRevision.findUnique({
-          where: {buildProjectId_sourceVersion: {
-            buildProjectId: scope.buildProjectId, sourceVersion: input.sourceVersion,
-          }},
-        });
-        const metadata = source?.meta;
-        const marked = Boolean(metadata && typeof metadata === "object" &&
-          Object.prototype.hasOwnProperty.call(metadata, "managedBinaryRevisionDigest"));
-        if (!managed) {
-          if (marked) return fail("MANAGED_DB_MARKED_MANIFEST_MISSING");
-          return {kind: "legacy" as const, workspace: workspace as unknown as WorkspaceStateV2};
-        }
-        if (!marked) return fail("MANAGED_DB_MANIFEST_MARKER_MISSING");
-        if (!source || (current && !isDeepStrictEqual(source.snapshot, workspace))) {
-          return fail("MANAGED_DB_SOURCE_HISTORY_MISMATCH");
-        }
-        if (managed.ownerId !== scope.ownerId) {
-          return fail("MANAGED_DB_OWNER_MISMATCH");
-        }
-        const revision = validateManagedBinaryRevision(
-          managed.manifest as unknown as ManagedBinaryRevision,
-          scope, input.sourceVersion,
-        );
-        if (revision.bindings.some(item=>item.variant !== undefined)) {
-          const pins = await tx.buildManagedBinaryVariantPin.findMany({where:{
-            ownerId:scope.ownerId,buildProjectId:scope.buildProjectId,sourceVersion:input.sourceVersion,
-          }});
-          assertManagedVariantPins(revision,pins);
-        }
-        return {kind: "managed" as const,
-          revision,
-          snapshot: {format: "zoebuild-r2-binary-snapshot-v1" as const,
-            sourceVersion: input.sourceVersion,
-            workspace: workspace as unknown as WorkspaceStateV2},
-        };
-      }, {isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead});
+      return client.$transaction(tx=>readManagedBinaryRevisionInTransaction(tx,input),{isolationLevel:Prisma.TransactionIsolationLevel.RepeatableRead});
     },
   };
 }

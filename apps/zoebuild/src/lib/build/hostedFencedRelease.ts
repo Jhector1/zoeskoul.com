@@ -1,5 +1,4 @@
 import "server-only";
-import { ZOEBUILD_HOSTING_LIMITS } from "@zoeskoul/build-executor-contracts";
 import { createHash, randomUUID } from "node:crypto";
 import type { PrismaClient } from "@zoeskoul/db";
 import type { TanstackPublishArtifactReference } from "./tanstackPublishArtifact";
@@ -11,8 +10,10 @@ import { parseFencedStatus } from "./hostedFencedProtocol";
 import { isValidReservation } from "./hostedHostname";
 import { productionHostedSelection, productionHostedScope } from "./hostedProductionPolicy";
 
+import {matchesHostedBundle,readVerifiedHostedBundle,type HostedBundle,type HostedBundleStore} from "./verifiedHostedBundle";
+
 type Scope = Readonly<{ownerId:string;projectId:string;hostname:string}>;
-type Store = {read(key:string):Promise<Uint8Array|null|undefined>};
+type Store = HostedBundleStore;
 const ID=/^[A-Za-z0-9_-]{4,128}$/;
 const HEX=/^[a-f0-9]{64}$/;
 const hash=(b:string|Uint8Array)=>createHash("sha256").update(b).digest("hex");
@@ -30,9 +31,9 @@ export function fencedBundleKey(ownerId:string,projectId:string,target:{sourceVe
   need(ID.test(ownerId)&&ID.test(projectId)&&Number.isSafeInteger(target.sourceVersion)&&target.sourceVersion>0&&target.sourceVersion<=2147483647&&HEX.test(target.artifactHash)&&HEX.test(target.objectSha256),"FENCED_BUNDLE_IDENTITY_INVALID");
   return `published-artifacts/${ownerId}/${projectId}/${target.sourceVersion}/${target.artifactHash}/${target.objectSha256}`;
 }
-export function verifyFencedCandidate(s:Scope,ref:TanstackPublishArtifactReference,bytes:Uint8Array){
+export function verifyFencedCandidate(s:Scope,ref:TanstackPublishArtifactReference,bytes:HostedBundle){
   const target={sourceVersion:ref.sourceVersion,artifactHash:ref.artifactSha256,objectSha256:ref.objectSha256};
-  need(ref.kind==="node-server-bundle-v1"&&ref.ownerId===s.ownerId&&ref.buildProjectId===s.projectId&&HEX.test(ref.snapshotSha256)&&ref.objectKey===fencedBundleKey(s.ownerId,s.projectId,target)&&bytes.byteLength>0&&bytes.byteLength<=ZOEBUILD_HOSTING_LIMITS.publicationObjectBytes&&hash(bytes)===ref.objectSha256&&Number.isSafeInteger(ref.artifactFiles)&&ref.artifactFiles>0&&ref.artifactFiles<=2147483647&&Number.isSafeInteger(ref.artifactBytes)&&ref.artifactBytes>0&&ref.artifactBytes<=2147483647,"FENCED_ARTIFACT_INVALID");
+  need(ref.kind==="node-server-bundle-v1"&&ref.ownerId===s.ownerId&&ref.buildProjectId===s.projectId&&HEX.test(ref.snapshotSha256)&&ref.objectKey===fencedBundleKey(s.ownerId,s.projectId,target)&&matchesHostedBundle(bytes,ref.objectSha256)&&Number.isSafeInteger(ref.artifactFiles)&&ref.artifactFiles>0&&ref.artifactFiles<=2147483647&&Number.isSafeInteger(ref.artifactBytes)&&ref.artifactBytes>0&&ref.artifactBytes<=2147483647,"FENCED_ARTIFACT_INVALID");
   return {deploymentId:`hosted-${hash(JSON.stringify([s.projectId,ref.sourceVersion,ref.artifactSha256,ref.objectSha256]))}`,...target};
 }
 type Journal = {id:string;buildProjectId:string;requestedByOwnerId:string;expectedGeneration:bigint;action:string;targetDeploymentId:string|null;targetSourceVersion:number|null;targetArtifactHash:string|null;targetObjectSha256:string|null};
@@ -76,7 +77,7 @@ export async function inspectFencedRelease(client:PrismaClient,s:Scope,retryId:s
 /** A ready target is verified build material, not proof of active serving.
  * Never modify an existing artifact/deployment to force identity equality. */
 function assertStandaloneHostingActivationReady():void { throw new Error("BUILD_STANDALONE_HOSTING_NOT_READY"); }
-export async function publishFencedRelease(client:PrismaClient,s:Scope,generation:bigint,ref:TanstackPublishArtifactReference,bytes:Uint8Array,dependencies?:HostedDependencySource,operationId=randomUUID() as string,supersedes?:string){
+export async function publishFencedRelease(client:PrismaClient,s:Scope,generation:bigint,ref:TanstackPublishArtifactReference,bytes:HostedBundle,dependencies?:HostedDependencySource,operationId=randomUUID() as string,supersedes?:string){
   need(ID.test(operationId),"FENCED_OPERATION_ID_INVALID");
   const production=productionHostedSelection(s.projectId,process.env);
   if(!production)assertStandaloneHostingActivationReady();
@@ -148,7 +149,10 @@ export async function recoverFailedFencedRelease(client:PrismaClient,s:{ownerId:
   const a=d?.buildArtifact;
   if(!a||a.kind!=="node-server-bundle-v1"||a.provider!==HOSTED_RUNTIME_PROVIDER||a.buildProjectId!==s.projectId||a.sourceVersion!==t.sourceVersion||a.artifactHash!==t.artifactHash||a.outputPath!==key)return false;
   const ref:TanstackPublishArtifactReference={kind:"node-server-bundle-v1",ownerId:s.ownerId,buildProjectId:s.projectId,sourceVersion:t.sourceVersion,snapshotSha256:evidence.snapshotSha256,artifactSha256:t.artifactHash,objectSha256:t.objectSha256,objectKey:key,artifactFiles:a.fileCount,artifactBytes:a.totalBytes};
-  const bytes=await store().read(key);if(!bytes)return false;
+  const bytes=await readVerifiedHostedBundle(store(),key,ref.objectSha256).catch((error:unknown)=>{
+    if(error instanceof Error&&error.message==="HOSTED_BUNDLE_INTEGRITY_INVALID")throw Error("FENCED_ARTIFACT_INVALID");
+    throw error;
+  });if(!bytes)return false;
   need(verifyFencedCandidate(scope,ref,bytes).deploymentId===t.deploymentId,"FENCED_RECOVERY_ARTIFACT_MISMATCH");
   // Reuse the production commit authority. It rechecks saved revision,
   // plan, database identity, pending journal, runtime receipt and fresh grant.

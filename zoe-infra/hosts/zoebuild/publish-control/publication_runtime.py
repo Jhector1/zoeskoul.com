@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Canonical publication runtime: verified artifacts and isolated application containers."""
 import base64
+from collections.abc import Mapping
+from contextlib import contextmanager
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -18,9 +21,9 @@ HEX = re.compile(r"[a-f0-9]{64}\Z")
 ID = re.compile(r"[A-Za-z0-9_-]{4,128}\Z")
 PART = re.compile(r"[A-Za-z0-9_.@+()\[\] -]{1,255}\Z")
 IMAGE = re.compile(r"ghcr\.io/jhector1/zoeskoul-publish-pilot@sha256:[a-f0-9]{64}\Z")
-MAX_OBJECT = 56 * 1024 * 1024
-MAX_FILE = 12 * 1024 * 1024
-MAX_TOTAL = 32 * 1024 * 1024
+MAX_OBJECT = 96 * 1024 * 1024
+MAX_FILE = 32 * 1024 * 1024
+MAX_TOTAL = 64 * 1024 * 1024
 LABEL = "com.zoeskoul.publish-pilot"
 ROOT = None  # Bound only after exact project admission.
 
@@ -47,7 +50,14 @@ def unique_json(raw):
 def validate_bundle(raw, object_sha):
     require(isinstance(raw, bytes) and 0 < len(raw) <= MAX_OBJECT, "Bundle byte limit")
     require(HEX.fullmatch(object_sha) and sha(raw) == object_sha, "Object SHA256 mismatch")
-    b = unique_json(raw)
+    return _validate_bundle(unique_json(raw), object_sha)
+
+
+def check_file_count(a):
+    require(isinstance(a["files"],list) and 0 < len(a["files"]) <= 1000, "Artifact file limit")
+
+
+def _validate_bundle(b, object_sha, staged=None):
     require(isinstance(b, dict) and set(b) == {"kind","buildProjectId","sourceVersion","snapshotSha256","artifact","runtimeDependencies"}, "Bundle shape")
     require(b["kind"] == "node-server-bundle-v1" and isinstance(b["buildProjectId"], str) and ID.fullmatch(b["buildProjectId"]), "Bundle identity")
     require(type(b["sourceVersion"]) is int and 0 < b["sourceVersion"] <= 2**53-1, "Source revision")
@@ -57,8 +67,8 @@ def validate_bundle(raw, object_sha):
     require((a["type"],a["serverOutputPath"],a["assetsOutputPath"],a["entrypoint"]) == ("node-server-bundle","dist/server","dist/client","server.js"), "Artifact kind")
     require(isinstance(a["sha256"],str) and HEX.fullmatch(a["sha256"]), "Artifact digest shape")
     require(type(a["totalBytes"]) is int and 0 < a["totalBytes"] <= MAX_TOTAL, "Artifact byte limit")
-    require(isinstance(a["files"],list) and 0 < len(a["files"]) <= 1000, "Artifact file limit")
-    files, seen, total, digest = {}, set(), 0, hashlib.sha256()
+    check_file_count(a)
+    files, seen, total, digest = ({} if staged is None else staged), set(), 0, hashlib.sha256()
     for f in a["files"]:
         require(isinstance(f,dict) and set(f)=={"path","encoding","data"}, "File shape")
         p = f["path"]
@@ -68,19 +78,25 @@ def validate_bundle(raw, object_sha):
         require(p.casefold() not in seen, "Duplicate artifact path")
         seen.add(p.casefold())
         data=f["data"]
-        require(f["encoding"]=="base64" and isinstance(data,str) and len(data)<=4*((MAX_FILE+2)//3), "File encoding limit")
-        value=base64.b64decode(data,validate=True)
-        require(base64.b64encode(value).decode()==data and len(value)<=MAX_FILE, "Noncanonical file bytes")
-        total+=len(value)
+        require(f["encoding"]=="base64", "File encoding limit")
+        if staged is None:
+            require(isinstance(data,str) and len(data)<=4*((MAX_FILE+2)//3), "File encoding limit")
+            value=base64.b64decode(data,validate=True)
+            require(base64.b64encode(value).decode()==data and len(value)<=MAX_FILE, "Noncanonical file bytes")
+            files[p]=value
+        else:
+            staged.entries[p]=data
+        total+=file_size(files,p)
         require(total<=MAX_TOTAL, "Artifact total limit")
-        digest.update(p.encode()); digest.update(b"\0"); digest.update(value); digest.update(b"\0")
-        files[p]=value
+        digest.update(p.encode()); digest.update(b"\0")
+        for block in file_chunks(files,p):digest.update(block)
+        digest.update(b"\0")
     # Detect path/file prefix conflicts case-insensitively before materializing anything.
     for p in seen:
         parts=p.split("/")
         require(not any("/".join(parts[:i]) in seen for i in range(1,len(parts))), "Artifact file/directory collision")
     require(total==a["totalBytes"] and digest.hexdigest()==a["sha256"], "Artifact integrity mismatch")
-    require(files.get("server/server.js") and any(p.startswith("client/") and v for p,v in files.items()), "Missing server or client artifact")
+    require("server/server.js" in files and file_size(files,"server/server.js") and any(p.startswith("client/") and file_size(files,p) for p in files), "Missing server or client artifact")
     require(not any(p in files for p in ("server/wrangler.json", "server/index.js")), "Legacy Worker artifact denied")
     deps=b["runtimeDependencies"]
     require(isinstance(deps,dict) and set(deps)=={"format","layerKey","runtimeImageId","packageSha256","lockSha256","snapshotSha256","artifactSha256","treeSha256","treeBytes","treeEntries"}, "Runtime dependency receipt shape")
@@ -89,6 +105,180 @@ def validate_bundle(raw, object_sha):
     require(isinstance(deps["runtimeImageId"],str) and re.fullmatch(r"sha256:[a-f0-9]{64}",deps["runtimeImageId"]), "Runtime dependency image identity")
     require(all(type(deps[k]) is int and 0<deps[k]<=2**53-1 for k in ("treeBytes","treeEntries")), "Runtime dependency size identity")
     return {"projectId":b["buildProjectId"],"sourceVersion":b["sourceVersion"],"snapshotSha256":b["snapshotSha256"],"artifactSha256":a["sha256"],"objectSha256":object_sha,"runtimeDependencies":deps}, files
+
+
+# The production reader accepts the existing V1 JSON framing. Only bounded
+# scalar metadata and one block of encoded/decoded bytes are held at a time.
+# The private, unnamed spool has no artifact path controlled by the caller.
+BUNDLE_BLOCK = 64 * 1024
+
+
+class StagedFiles(Mapping):
+    def __init__(self, spool):
+        self.spool=spool
+        self.entries={}
+    def __iter__(self):return iter(self.entries)
+    def __len__(self):return len(self.entries)
+    def __contains__(self,path):return path in self.entries
+    def __getitem__(self,path):return b"".join(self.chunks(path))
+    def size(self,path):return self.entries[path][1]
+    def chunks(self,path):
+        offset,left=self.entries[path]
+        self.spool.seek(offset)
+        while left:
+            block=self.spool.read(min(left,BUNDLE_BLOCK))
+            require(bool(block),"Staged artifact truncated")
+            left-=len(block)
+            yield block
+
+
+def file_size(files,path):
+    return files.size(path) if isinstance(files,StagedFiles) else len(files[path])
+
+
+def file_chunks(files,path):
+    if isinstance(files,StagedFiles):yield from files.chunks(path)
+    else:
+        data=files[path]
+        for i in range(0,len(data),BUNDLE_BLOCK):yield data[i:i+BUNDLE_BLOCK]
+
+
+def file_matches(files,path,stream):
+    for block in file_chunks(files,path):
+        if stream.read(len(block))!=block:return False
+    return not stream.read(1)
+
+
+class BundleReader:
+    """Specialized, schema-bounded JSON reader, not a general JSON parser."""
+    SPECIAL=re.compile(rb'["\\\x00-\x1f]')
+    NONSPACE=re.compile(rb'[^ \t\r\n]')
+    DELIMITER=re.compile(rb'[ \t\r\n,}\]]')
+    ROOT_KEYS={"kind","buildProjectId","sourceVersion","snapshotSha256","artifact","runtimeDependencies"}
+    ARTIFACT_KEYS={"type","serverOutputPath","assetsOutputPath","entrypoint","sha256","totalBytes","files"}
+    DEP_KEYS={"format","layerKey","runtimeImageId","packageSha256","lockSha256","snapshotSha256","artifactSha256","treeSha256","treeBytes","treeEntries"}
+    FILE_KEYS={"path","encoding","data"}
+    def __init__(self,stream,length,spool):
+        require(length is None or type(length) is int and 0<length<=MAX_OBJECT,"Bundle byte limit")
+        self.stream=stream;self.length=length;self.spool=spool
+        self.buffer=b"";self.pos=0;self.received=0;self.eof=False
+        self.digest=hashlib.sha256();self.total=0
+    def fill(self):
+        if self.pos<len(self.buffer):return True
+        if self.eof:return False
+        n=min(BUNDLE_BLOCK,MAX_OBJECT+1-self.received)
+        if self.length is not None:n=min(n,self.length-self.received)
+        if n==0:self.eof=True;return False
+        block=self.stream.read(n)
+        require(isinstance(block,bytes) and len(block)<=n,"Invalid bundle stream")
+        if not block:
+            require(self.length is None or self.received==self.length,"Truncated bundle stream")
+            self.eof=True;return False
+        self.received+=len(block);require(self.received<=MAX_OBJECT,"Bundle byte limit")
+        self.digest.update(block);self.buffer=block;self.pos=0
+        return True
+    def peek(self):
+        return self.buffer[self.pos:self.pos+1] if self.fill() else b""
+    def take(self,n):
+        out=bytearray()
+        while len(out)<n:
+            require(self.fill(),"Truncated bundle JSON")
+            k=min(n-len(out),len(self.buffer)-self.pos)
+            out.extend(self.buffer[self.pos:self.pos+k]);self.pos+=k
+        return bytes(out)
+    def space(self):
+        while self.fill():
+            match=self.NONSPACE.search(self.buffer,self.pos)
+            if match:self.pos=match.start();return
+            self.pos=len(self.buffer)
+    def expect(self,token):
+        self.space();require(self.take(1)==token,"Invalid bundle JSON")
+    def string_parts(self):
+        self.expect(b'"')
+        while self.fill():
+            match=self.SPECIAL.search(self.buffer,self.pos)
+            end=match.start() if match else len(self.buffer)
+            if end>self.pos:
+                part=self.buffer[self.pos:end];self.pos=end;yield part
+            if not match:continue
+            token=self.take(1)
+            if token==b'"':return
+            require(token==b'\\',"Invalid bundle string")
+            escape=self.take(1)
+            if escape==b'u':escape+=self.take(4)
+            # All admitted metadata and base64 are ASCII. The original
+            # validator likewise rejects non-ASCII paths and identifiers.
+            yield json.loads(b'"\\'+escape+b'"').encode('utf-8')
+        raise ValueError("Truncated bundle string")
+    def scalar(self):
+        self.space();token=self.peek();raw=bytearray()
+        if token==b'"':
+            for part in self.string_parts():
+                raw.extend(part);require(len(raw)<=4096,"Bundle metadata limit")
+            return raw.decode('utf-8')
+        while self.fill():
+            match=self.DELIMITER.search(self.buffer,self.pos)
+            end=match.start() if match else len(self.buffer)
+            require(len(raw)+end-self.pos<=64,"Bundle metadata limit")
+            raw.extend(self.buffer[self.pos:end]);self.pos=end
+            if match:break
+        # Numeric/boolean/null scalars only; structures are schema-directed.
+        require(bool(raw) and raw[:1] not in (b'{',b'['),"Invalid bundle scalar")
+        return json.loads(raw)
+    def object(self,keys,readers=None):
+        readers=readers or {};self.expect(b'{');result={};self.space()
+        if self.peek()==b'}':self.take(1);return result
+        while True:
+            self.space();require(self.peek()==b'"',"Invalid bundle key")
+            key=self.scalar();require(key in keys and key not in result,"Unknown or duplicate bundle field")
+            self.expect(b':');result[key]=readers.get(key,self.scalar)()
+            self.space();token=self.take(1)
+            if token==b'}':return result
+            require(token==b',',"Invalid bundle JSON")
+    def data(self):
+        offset=self.spool.tell();size=0;carry=b''
+        def write(encoded,final=False):
+            nonlocal size
+            if not encoded:return
+            require(final or b'=' not in encoded,"Noncanonical file bytes")
+            value=base64.b64decode(encoded,validate=True)
+            require(base64.b64encode(value)==encoded,"Noncanonical file bytes")
+            size+=len(value);self.total+=len(value)
+            require(size<=MAX_FILE and self.total<=MAX_TOTAL,"Artifact byte limit")
+            require(self.spool.write(value)==len(value),"Staged artifact short write")
+        for part in self.string_parts():
+            data=carry+part
+            # Retain at most the last quartet until the closing quote.
+            end=max(0,((len(data)-1)//4)*4)
+            write(data[:end]);carry=data[end:]
+        write(carry,final=True)
+        return offset,size
+    def files(self):
+        self.expect(b'[');items=[];self.space()
+        if self.peek()==b']':self.take(1);return items
+        while True:
+            items.append(self.object(self.FILE_KEYS,{'data':self.data}))
+            check_file_count({'files':items})
+            self.space();token=self.take(1)
+            if token==b']':return items
+            require(token==b',',"Invalid bundle JSON")
+    def read(self):
+        bundle=self.object(self.ROOT_KEYS,{
+            'artifact':lambda:self.object(self.ARTIFACT_KEYS,{'files':self.files}),
+            'runtimeDependencies':lambda:self.object(self.DEP_KEYS)})
+        self.space();require(not self.peek(),"Trailing bundle bytes")
+        return bundle
+
+
+@contextmanager
+def staged_bundle(root,stream,object_sha,length=None):
+    require(isinstance(object_sha,str) and HEX.fullmatch(object_sha),"Object SHA256 shape")
+    with tempfile.TemporaryFile(mode='w+b',dir=root) as spool:
+        reader=BundleReader(stream,length,spool)
+        bundle=reader.read()
+        require(reader.digest.hexdigest()==object_sha,"Object SHA256 mismatch")
+        spool.flush()
+        yield _validate_bundle(bundle,object_sha,StagedFiles(spool))
 
 
 def command(args, timeout=30, check=True, env=None):
@@ -173,7 +363,7 @@ def verify_container(info, dist, digest, image_id, restart, dependencies=None, h
 
 # This trusted program executes inside the sandbox. User code never receives a Docker socket,
 # host credentials, cookies or raw request headers. It cannot make host network requests.
-HTTP_PROGRAM=r'''const http=require('node:http');const [method,path,accept,origin]=process.argv.slice(1);const max=12*1024*1024;const req=http.request({hostname:'127.0.0.1',port:5173,method,path,headers:{accept,'accept-encoding':'identity',...(origin?{'x-zoebuild-application-origin':origin}:{})}},res=>{let size=0;const chunks=[];res.on('data',c=>{size+=c.length;if(size>max){res.destroy();process.exit(2)}chunks.push(c)});res.on('end',()=>process.stdout.write(JSON.stringify({status:res.statusCode,contentType:res.headers['content-type']||'application/octet-stream',location:res.headers.location||'',body:Buffer.concat(chunks).toString('base64')})));res.on('error',()=>process.exit(2));});req.setTimeout(10000,()=>req.destroy());req.on('error',()=>process.exit(2));req.end();'''
+HTTP_PROGRAM=r'''const http=require('node:http');const [method,path,accept,origin]=process.argv.slice(1);const max=32*1024*1024;const req=http.request({hostname:'127.0.0.1',port:5173,method,path,headers:{accept,'accept-encoding':'identity',...(origin?{'x-zoebuild-application-origin':origin}:{})}},res=>{let size=0;const chunks=[];res.on('data',c=>{size+=c.length;if(size>max){res.destroy();process.exit(2)}chunks.push(c)});res.on('end',()=>process.stdout.write(JSON.stringify({status:res.statusCode,contentType:res.headers['content-type']||'application/octet-stream',location:res.headers.location||'',body:Buffer.concat(chunks).toString('base64')})));res.on('error',()=>process.exit(2));});req.setTimeout(10000,()=>req.destroy());req.on('error',()=>process.exit(2));req.end();'''
 
 
 def safe_path(p):
@@ -221,7 +411,7 @@ def smoke(d,name,files,fixture_diagnostics=False,hosted_origin=None):
         require(candidates,"Missing referenced client asset: "+suffix)
         p=candidates[0]
         status,mime,_,data=probe("/"+p[7:])
-        require(status==200 and data==files[p],"Client asset integrity mismatch")
+        require(status==200 and file_matches(files,p,io.BytesIO(data)),"Client asset integrity mismatch")
         require((suffix==".css" and mime.lower().startswith("text/css")) or (suffix==".js" and re.match(r"^(text|application)/(javascript|ecmascript)(;|$)",mime,re.I)),"Client asset MIME mismatch")
         checked.append(p)
     # Validate a directly referenced image if the site has one. No requirement that
@@ -229,17 +419,18 @@ def smoke(d,name,files,fixture_diagnostics=False,hosted_origin=None):
     images=[p for p in files if p.startswith("client/") and re.search(r"\.(png|jpe?g|webp|gif|svg|avif)$",p,re.I) and (b'"/'+p[7:].encode()+b'"' in home or b"'/"+p[7:].encode()+b"'" in home)]
     if images:
         p=images[0];status,mime,_,data=probe("/"+p[7:])
-        require(status==200 and mime.startswith("image/") and data==files[p],"Published image integrity mismatch")
+        require(status==200 and mime.startswith("image/") and file_matches(files,p,io.BytesIO(data)),"Published image integrity mismatch")
     print("SSR_HTTP=200; CLIENT_JS_CSS=VERIFIED; REFERENCED_IMAGE="+("VERIFIED" if images else "NOT_PRESENT"),flush=True)
 
 
 def materialize(dist, files):
     dist.mkdir(mode=0o755)
-    for p,value in files.items():
+    for p in files:
         target=dist/p
         target.parent.mkdir(parents=True,exist_ok=True,mode=0o755)
         with target.open("xb") as out:
-            out.write(value);out.flush();os.fchmod(out.fileno(),0o444);os.fsync(out.fileno())
+            for block in file_chunks(files,p):out.write(block)
+            out.flush();os.fchmod(out.fileno(),0o444);os.fsync(out.fileno())
     # Persist child entries before parents. No generated process can modify them.
     for directory in sorted([dist,*[p for p in dist.rglob("*") if p.is_dir()]],key=lambda p:len(p.parts),reverse=True):
         directory.chmod(0o555);sync_directory(directory)
@@ -269,10 +460,10 @@ def verify_retained_release(directory, identity, files, receipt):
             require(not (here/name).is_symlink(),"RETAINED_ARTIFACT_LINK_DENIED")
         for name in names:
             p=here/name;rel=p.relative_to(dist).as_posix();s=p.lstat()
-            require(rel in files and stat.S_ISREG(s.st_mode) and s.st_uid==os.getuid() and stat.S_IMODE(s.st_mode)==0o444 and s.st_nlink==1 and s.st_size==len(files[rel]),"RETAINED_ARTIFACT_FILE_INVALID")
+            require(rel in files and stat.S_ISREG(s.st_mode) and s.st_uid==os.getuid() and stat.S_IMODE(s.st_mode)==0o444 and s.st_nlink==1 and s.st_size==file_size(files,rel),"RETAINED_ARTIFACT_FILE_INVALID")
             fd=os.open(p,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
             with os.fdopen(fd,"rb") as f:
-                require(file_identity(os.fstat(f.fileno()))==file_identity(s) and f.read(s.st_size+1)==files[rel] and file_identity(os.fstat(f.fileno()))==file_identity(s),"RETAINED_ARTIFACT_BYTES_INVALID")
+                require(file_identity(os.fstat(f.fileno()))==file_identity(s) and file_matches(files,rel,f) and file_identity(os.fstat(f.fileno()))==file_identity(s),"RETAINED_ARTIFACT_BYTES_INVALID")
             seen.add(rel)
     require(seen==set(files),"RETAINED_ARTIFACT_FILE_MISSING")
     deps=directory/"node_modules"

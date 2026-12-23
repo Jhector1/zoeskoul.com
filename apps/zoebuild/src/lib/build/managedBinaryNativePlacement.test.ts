@@ -61,6 +61,7 @@ describe("native optimized media placement on existing FullIDE and source writer
     const first=await stageCanonicalFullIDEImages({scope,previous:prior,baseVersion:4,nodes:r.workspace.nodes,verifiedVariants:r.verifiedVariants,upload,journal});
     const nodes=r.workspace.nodes.map(n=>n.id===id&&n.kind==="file"&&n.binary?{...n,binary:{...n.binary,data:Buffer.alloc(n.binary.sizeBytes).toString("base64")}}:n);
     await expect(stageCanonicalFullIDEImages({scope,previous:first.revision,baseVersion:5,nodes,upload,journal})).rejects.toThrow("MANAGED_BINARY_VARIANT_REPLACEMENT_UNVERIFIED");expect(upload).not.toHaveBeenCalled();
+    await expect(stageCanonicalFullIDEImages({scope,previous:first.revision,baseVersion:5,nodes,allowNativeAvImports:true,upload,journal})).rejects.toThrow("MANAGED_BINARY_VARIANT_REPLACEMENT_UNVERIFIED");expect(upload).not.toHaveBeenCalled();
   });
   it("rejects foreign or repeated selections without a staging upload",async()=>{
     const r=fixture().make(),upload=noUpload(),journal=noUpload(),selection=r.verifiedVariants[0]!;

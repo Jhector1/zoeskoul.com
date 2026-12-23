@@ -4,7 +4,8 @@ import {authorizeBuildMediaOwner} from "@zoeskoul/build-application";
 import {createPrismaBuildMediaCatalog} from "./prismaBuildMediaCatalog";
 import {readOwnedFileOrganization,requireOwnedProjectFolder,type OrganizationScope} from "./projectFileOrganization";
 import {publicMediaMetadata,MediaHttpError} from "./privateMediaTransport";
-import {projectAssetDefaultName,escapeProjectFileLabel} from "./projectFileOrganizationContract";
+import {readManagedBinaryRevisionInTransaction} from "./readManagedBinaryRevisionInTransaction";
+import {projectAssetDefaultName,escapeProjectFileLabel,type SourceBackedFileInventory} from "./projectFileOrganizationContract";
 
 type Asset=Parameters<typeof publicMediaMetadata>[0];
 type OrganizationRow=Awaited<ReturnType<typeof readOwnedFileOrganization>>[number];
@@ -31,17 +32,29 @@ export async function listOwnedProjectFilePage(scope:OrganizationScope,input:{cu
     const metadata=organizedProjectAssetMetadata(asset,scope,row);
     return {...metadata,...(asset.kind==="image"&&thumbById.has(asset.id)&&thumbById.get(asset.id)===asset.sha256?{thumbnailPath:`${metadata.previewPath}/variants/image-thumb-v1`}:{})};
   });
-  return {items,nextCursor:page.nextCursor};
+  // Show committed native source files without making duplicate catalog rows,
+  // charging storage again, or granting catalog-only mutation capabilities.
+  // One root projection accompanies the first page, not every gallery page.
+  const sourceFiles:SourceBackedFileInventory|undefined=(!input.trash&&input.cursor===null&&input.folderId==null)?await prisma.$transaction(async tx=>{
+    const head=await readManagedBinaryRevisionInTransaction(tx,{scope});
+    if(!head)throw new MediaHttpError(409,"BUILD_PROJECT_FILE_CONFLICT");
+    if(head.kind!=="managed")return undefined;
+    const nativeIds=new Set(head.nativeAssetIds);
+    return {sourceVersion:head.revision.sourceVersion,files:head.revision.bindings.filter(b=>!b.variant&&nativeIds.has(b.assetId)).map(({nodeId,path,mimeType,byteLength})=>({nodeId,path,mimeType,byteLength})).sort((a,b)=>a.path.localeCompare(b.path))};
+  },{isolationLevel:"RepeatableRead"}):undefined;
+  return {items,nextCursor:page.nextCursor,...(sourceFiles?{sourceFiles}:{})};
 }
 
 /** Deterministic output, not model-generated claims or instructions embedded in filenames. */
 export function formatOwnedProjectFileInventory(page:Awaited<ReturnType<typeof listOwnedProjectFilePage>>):string {
-  if(!page.items.length)return "There are no active files in this project's private file catalog. Source-code files are separate under Code.";
+  if(!page.items.length&&!page.sourceFiles?.files.length)return "There are no active files in this project's private file catalog or committed native source inventory. Source-code files are separate under Code.";
   const rows=page.items.map(asset=>{
     const name=asset.organization.displayName??projectAssetDefaultName(asset);
     // Escape markdown syntax including links and raw HTML; filenames are untrusted text.
     const safe=escapeProjectFileLabel(name);
     return `- ${safe} — ${asset.mimeType}, ${asset.byteLength.toLocaleString("en-US")} bytes`;
   });
-  return ["Private project files (active assets, newest first):", "",...rows,"",page.nextCursor?"More files are available in Manage → Files. This is the first page, not the complete inventory.":"This is the active private file inventory. Manage → Files also shows folders and trash.","No files were changed."].join("\n");
+  const native=page.sourceFiles;
+  const sourceRows=native?.files.length?["",`Saved native source files (source v${native.sourceVersion}, ${native.files.length} paths):`,...native.files.slice(0,40).map(file=>`- ${escapeProjectFileLabel(file.path)} — ${file.mimeType}, ${file.byteLength.toLocaleString("en-US")} bytes`),...(native.files.length>40?["Additional source paths are visible in Manage → Files."]:[]),"For saved PNG, JPEG or WebP images in public/, use Replace image \"source:public/path.jpg\" with \"Images/new.jpg\" to queue an exact-format verified replacement. For a saved MP4 use Replace video \"source:public/media/intro.mp4\" with \"Videos/new.mp4\". Other native files remain editable in Code. Do not claim a library-only change replaced saved source."]:[];
+  return ["Private project files (active assets, newest first):", "",...rows,...sourceRows,"",page.nextCursor?"More files are available in Manage → Files. This is the first page, not the complete inventory.":"This is the active private file inventory. Manage → Files also shows folders and trash.","No files were changed."].join("\n");
 }

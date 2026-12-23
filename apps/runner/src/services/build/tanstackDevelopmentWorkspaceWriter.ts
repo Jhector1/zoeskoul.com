@@ -1,4 +1,4 @@
-import {BUILD_EXECUTOR_LIMITS, BUILD_EXECUTOR_BINARY_LIMITS, DETACHED_TANSTACK_BINARY_LIMITS, ZOEBUILD_PROJECT_LIMITS, detachedNativeAvMime} from "@zoeskoul/build-executor-contracts";
+import {BUILD_EXECUTOR_LIMITS, BUILD_EXECUTOR_BINARY_LIMITS, DETACHED_TANSTACK_BINARY_LIMITS, ZOEBUILD_PROJECT_LIMITS, detachedNativeAvMime,trustedInlineBinaryMime} from "@zoeskoul/build-executor-contracts";
 import { constants, type BigIntStats } from "node:fs";
 import fs, { type FileHandle } from "node:fs/promises";
 import path from "node:path";
@@ -171,11 +171,8 @@ function validateChanges(
   }
   let declaredBinaryBytes = 0;
   for (const entry of binaryFiles) {
-    const extension = /\.[^./]+$/.exec(entry?.path ?? "")?.[0]?.toLowerCase();
-    const mimeByExtension: Record<string,string> = {".png":"image/png", ".jpg":"image/jpeg",
-      ".jpeg":"image/jpeg", ".webp":"image/webp", ".avif":"image/avif"};
-    const mime = (detachedInventory && typeof entry?.path==="string" ? detachedNativeAvMime(entry.path) : undefined) ??
-      (extension ? mimeByExtension[extension] : undefined);
+    const name = typeof entry?.path==="string" ? entry.path : "";
+    const mime = (detachedInventory ? detachedNativeAvMime(name) : undefined) ?? trustedInlineBinaryMime(name);
     if (!entry || !safePath(entry.path) || allKeys.has(entry.path.toLowerCase()) ||
         entry.encoding !== "base64" || typeof entry.data !== "string" ||
         entry.data.length !== 4 * Math.ceil(entry.sizeBytes / 3) ||

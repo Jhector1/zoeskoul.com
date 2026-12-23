@@ -1,6 +1,6 @@
 import {beforeEach,describe,expect,it,vi} from "vitest";
 const f=vi.hoisted(()=>{
- const tx={buildProject:{findFirst:vi.fn()},buildProjectFileFolder:{findFirst:vi.fn(),findMany:vi.fn(),createMany:vi.fn(),updateMany:vi.fn(),deleteMany:vi.fn()},buildMediaAsset:{findFirst:vi.fn(),findMany:vi.fn(),updateMany:vi.fn()}};
+ const tx={buildProject:{findFirst:vi.fn()},codeProjectRevision:{findUnique:vi.fn()},buildManagedBinaryRevision:{findUnique:vi.fn()},buildManagedBinaryUploadIntent:{findMany:vi.fn().mockResolvedValue([])},buildManagedBinaryVariantPin:{findMany:vi.fn()},buildProjectFileFolder:{findFirst:vi.fn(),findMany:vi.fn(),createMany:vi.fn(),updateMany:vi.fn(),deleteMany:vi.fn()},buildMediaAsset:{findFirst:vi.fn(),findMany:vi.fn(),updateMany:vi.fn()}};
  return {tx,prisma:{...tx,$transaction:vi.fn()}};
 });
 vi.mock("server-only",()=>({}));
@@ -16,7 +16,7 @@ const command={action:"organizeAsset",assetId,expected,next} as const;
 const ready={...scope,id:assetId,visibility:"private",state:"ready",kind:{in:["image","video","file"]},trashedAt:null};
 beforeEach(()=>{
  vi.resetAllMocks();f.prisma.$transaction.mockImplementation(async fn=>fn(f.tx));
- f.tx.buildProject.findFirst.mockResolvedValue({id:scope.buildProjectId});
+ f.tx.buildProject.findFirst.mockResolvedValue({id:scope.buildProjectId,codeProject:{id:"code_project",currentVersion:0,workspace:{nodes:[]}}});
  f.tx.buildProjectFileFolder.findFirst.mockResolvedValue(folder);
  f.tx.buildProjectFileFolder.createMany.mockResolvedValue({count:1});
  f.tx.buildProjectFileFolder.updateMany.mockResolvedValue({count:1});
@@ -203,6 +203,24 @@ describe("library-only image replacement",()=>{
   expect(f.prisma.$transaction).toHaveBeenCalledWith(expect.any(Function),{isolationLevel:"Serializable"});
   expect(f.tx.buildMediaAsset.updateMany).toHaveBeenNthCalledWith(1,{where:{...scope,visibility:"private",state:"ready",kind:"image",trashedAt:null,folderTrashId:null,id:replacement.id,folderId,displayName:"New.png"},data:{folderId,displayName:"Logo.png"}});
   expect(f.tx.buildMediaAsset.updateMany).toHaveBeenNthCalledWith(2,{where:{...scope,visibility:"private",state:"ready",kind:"image",trashedAt:null,folderTrashId:null,id:source.id,folderId,displayName:"Logo.jpg"},data:{trashedAt:expect.any(Date)}});
+ });
+ it("refuses a library-only replacement of a source-linked native asset",async()=>{
+  setup();const workspace={nodes:[]},sha256="a".repeat(64);
+  f.tx.buildProject.findFirst.mockResolvedValue({id:scope.buildProjectId,codeProject:{id:"code_project",currentVersion:1,workspace}});
+  f.tx.codeProjectRevision.findUnique.mockResolvedValue({snapshot:workspace,meta:{managedBinaryRevisionDigest:"test"}});
+  f.tx.buildManagedBinaryRevision.findUnique.mockResolvedValue({ownerId:scope.ownerId,manifest:{...scope,sourceVersion:1,bindings:[{...scope,assetId:source.id,nodeId:"node_logo",path:"public/logo.jpg",mimeType:"image/jpeg",byteLength:4,sha256,objectKey:`project-media/${scope.ownerId}/${scope.buildProjectId}/${source.id}/${sha256}`}]}});
+  f.tx.buildManagedBinaryUploadIntent.findMany.mockResolvedValue([]);
+  f.tx.buildMediaAsset.findMany.mockResolvedValue([{...scope,id:source.id,sha256,objectKey:`project-media/${scope.ownerId}/${scope.buildProjectId}/${source.id}/${sha256}`,mimeType:"image/jpeg",byteLength:4n,visibility:"private",state:"ready"}]);
+  await expect(organizeOwnedProjectFile(scope,replace)).rejects.toMatchObject({status:409,code:"MANAGED_REPLACEMENT_REQUIRES_SOURCE_COMMIT"});
+  expect(f.tx.buildMediaAsset.updateMany).not.toHaveBeenCalled();
+ });
+ it("fails closed when the current saved source marker has no manifest",async()=>{
+  setup();const workspace={nodes:[]};
+  f.tx.buildProject.findFirst.mockResolvedValue({id:scope.buildProjectId,codeProject:{id:"code_project",currentVersion:1,workspace}});
+  f.tx.codeProjectRevision.findUnique.mockResolvedValue({snapshot:workspace,meta:{managedBinaryRevisionDigest:"test"}});
+  f.tx.buildManagedBinaryRevision.findUnique.mockResolvedValue(null);
+  await expect(organizeOwnedProjectFile(scope,replace)).rejects.toThrow("MANAGED_DB_MARKED_MANIFEST_MISSING");
+  expect(f.tx.buildMediaAsset.updateMany).not.toHaveBeenCalled();
  });
  it("rejects same IDs, scope injection and cross-folder swaps",()=>{
   expect(parseFileOrganizationCommand({...replace,replacementAssetId:source.id})).toBeNull();

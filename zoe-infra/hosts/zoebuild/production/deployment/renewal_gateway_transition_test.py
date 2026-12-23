@@ -202,7 +202,8 @@ class RedirectProtocol(unittest.TestCase):
 
     def test_static_reuse_exact_scope(self):
         import copy
-        manifest=P(__file__).resolve().parents[1]/'CONTROLLER.sha256'
+        # The transition remains bound to the exact archived V13C closure.
+        manifest=P(__file__).resolve().parent/'recovery-evidence/CONTROLLER.bcdba81d.sha256'
         actual={name:sha for sha,name in (line.split() for line in manifest.read_text().splitlines() if line.strip())}
         self.assertEqual(g.STATIC_REUSE_NEXT_PINS,actual)
         for prior,path in ((g.a.RPC_TRANSPORT_PRIOR_PINS,'28409c079363235a'),(g.a.RPC_TRANSPORT_NEXT_PINS,'f3274e45073629ca')):

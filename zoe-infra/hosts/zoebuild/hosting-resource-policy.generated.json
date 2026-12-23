@@ -13,7 +13,7 @@
   "websocketIdleSeconds": 60,
   "websocketBytes": 67108864,
   "publicationArtifactFiles": 1000,
-  "publicationArtifactFileBytes": 12582912,
-  "publicationArtifactTotalBytes": 33554432,
-  "publicationObjectBytes": 58720256
+  "publicationArtifactFileBytes": 33554432,
+  "publicationArtifactTotalBytes": 67108864,
+  "publicationObjectBytes": 100663296
 }

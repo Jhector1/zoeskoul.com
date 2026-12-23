@@ -1,8 +1,8 @@
-import {ZOEBUILD_PROJECT_LIMITS} from "@zoeskoul/build-contracts";
+import {ZOEBUILD_PROJECT_LIMITS,WEBSITE_PASSIVE_ASSET_MIME_BY_EXTENSION} from "@zoeskoul/build-contracts";
 /// <reference types="node" />
 import { createHmac, createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { createCloudflareR2PrivateObjectStore, createCloudflareR2NativeReclamationStore, createCloudflareR2PublishBundleStore, createCloudflareR2ThumbnailReclamationStore } from "./cloudflareR2ObjectStore";
+import { createCloudflareR2PrivateObjectStore, createCloudflareR2NativeReclamationStore, createCloudflareR2PublishBundleStore, PUBLISH_UPLOAD_CHUNK_BYTES, createCloudflareR2ThumbnailReclamationStore } from "./cloudflareR2ObjectStore";
 
 const accountId = "a".repeat(32);
 const config = {accountId, bucket: "zoebuild-media-dev", accessKeyId: "B".repeat(32), secretAccessKey: "C".repeat(64)};
@@ -62,6 +62,17 @@ describe("AI4B2 private Cloudflare R2 object-store adapter",()=>{
     await expect(h.store.putIfAbsent({key,bytes:png,mimeType:"image/png",sha256:digest})).resolves.toBe("created");
     expect(h.requests).toBe(1);
   });
+  it("admits the enrolled website binary MIME types only on the private original store",async()=>{
+    for(const mimeType of Object.values(WEBSITE_PASSIVE_ASSET_MIME_BY_EXTENSION)){
+      const h=fake((_url,init)=>{
+        expect(new Headers(init.headers).get("content-type")).toBe(mimeType);
+        return new Response(null,{status:200});
+      });
+      // MIME policy only: trusted callers verify actual bytes before this port.
+      await expect(h.store.putIfAbsent({key,bytes:png,mimeType,sha256:digest})).resolves.toBe("created");
+      expect(h.requests).toBe(1);
+    }
+  });
   it("detects SHA mismatch and MIME invalid before sending",async()=>{
     const h=fake(()=>new Response(null,{status:200}));
     await expect(h.store.putIfAbsent({key,bytes:png,mimeType:"image/png",sha256:"0".repeat(64)})).rejects.toThrow("BUILD_MEDIA_R2_UPLOAD_DIGEST_MISMATCH");
@@ -109,6 +120,64 @@ describe("AI4B2 private Cloudflare R2 object-store adapter",()=>{
 
 
 describe("private publish bundle namespace",()=>{
+  it("signs fixed-length chunk uploads without a buffered body",async()=>{
+    const bytes=new TextEncoder().encode('{"bundle":true}'), digest=sha(bytes);
+    const bundle=`published-artifacts/user_test1/build_test1/1/${digest}/${digest}`;
+    let calls=0;
+    const publisher=createCloudflareR2PublishBundleStore(config,{now:()=>date,fetchImpl:(async(url,init)=>{
+      calls++; const headers=new Headers(init?.headers);
+      expect(init?.method).toBe("PUT");expect(headers.get("content-length")).toBe(String(bytes.length));
+      expect(headers.get("x-amz-content-sha256")).toBe(digest);expect(headers.get("if-none-match")).toBe("*");
+      expect(headers.get("authorization")).toBe(independentSignature("PUT",new URL(String(url)).pathname,headers));
+      expect(init?.body).toBeInstanceOf(ReadableStream);
+      expect((init as RequestInit & {duplex:string}).duplex).toBe("half");
+      expect(new Uint8Array(await new Response(init!.body).arrayBuffer())).toEqual(bytes);
+      return new Response(null,{status:200});
+    }) as typeof fetch});
+    await expect(publisher.putChunksIfAbsent({key:bundle,byteLength:bytes.length,sha256:digest,chunks:[bytes.subarray(0,3),bytes.subarray(3)]})).resolves.toBe("created");
+    await expect(publisher.putChunksIfAbsent({key,byteLength:bytes.length,sha256:digest,chunks:[bytes]})).rejects.toThrow("BUILD_MEDIA_R2_KEY_INVALID");
+    await expect(publisher.putChunksIfAbsent({key:bundle,byteLength:bytes.length,sha256:"0".repeat(64),chunks:[bytes]})).rejects.toThrow("BUILD_MEDIA_R2_UPLOAD_INVALID");
+    expect(calls).toBe(1);
+  });
+  it("refuses short, excessive and oversized chunks or a premature success",async()=>{
+    const bundle=`published-artifacts/user_test1/build_test1/1/${digest}/${digest}`;
+    const publisher=createCloudflareR2PublishBundleStore(config,{fetchImpl:(async(_url,init)=>{
+      await new Response(init!.body).arrayBuffer();return new Response(null,{status:200});
+    }) as typeof fetch});
+    for(const chunks of [[Uint8Array.of(1)],[png,Uint8Array.of(1)],[new Uint8Array(PUBLISH_UPLOAD_CHUNK_BYTES+1)]]){
+      await expect(publisher.putChunksIfAbsent({key:bundle,byteLength:png.length,sha256:digest,chunks})).rejects.toThrow();
+    }
+    const early=createCloudflareR2PublishBundleStore(config,{fetchImpl:(async()=>new Response(null,{status:200})) as typeof fetch});
+    await expect(early.putChunksIfAbsent({key:bundle,byteLength:png.length,sha256:digest,chunks:[png]})).rejects.toThrow("BUILD_MEDIA_R2_UPLOAD_LENGTH_INVALID");
+  });
+  it("does not overwrite an existing object or accept other write errors",async()=>{
+    const bundle=`published-artifacts/user_test1/build_test1/1/${digest}/${digest}`;
+    for(const status of [412,403,409,500]){
+      let consumed=0;
+      function* chunks(){consumed++;yield png;}
+      const publisher=createCloudflareR2PublishBundleStore(config,{fetchImpl:(async()=>new Response(null,{status})) as typeof fetch});
+      const pending=publisher.putChunksIfAbsent({key:bundle,byteLength:png.length,sha256:digest,chunks:chunks()});
+      if(status===412)await expect(pending).resolves.toBe("already-exists");
+      else await expect(pending).rejects.toMatchObject({code:"BUILD_MEDIA_R2_WRITE_FAILED",status});
+      expect(consumed).toBe(0);
+    }
+  });
+  it("streams only scoped bundle bytes, bounds actual length and cancels early reads",async()=>{
+    const bundle=`published-artifacts/user_test1/build_test1/1/${digest}/${digest}`;
+    const chunks=[new Uint8Array([1,2]),new Uint8Array([3])];
+    const consume=async (stream:AsyncIterable<Uint8Array>)=>{const out:number[]= [];for await(const chunk of stream)out.push(...chunk);return out;};
+    const publisher=createCloudflareR2PublishBundleStore(config,{fetchImpl:(async()=>new Response(new ReadableStream({start(c){for(const chunk of chunks)c.enqueue(chunk);c.close();}}),{headers:{"content-length":"3"}})) as typeof fetch});
+    await expect(consume(publisher.readChunks(bundle))).resolves.toEqual([1,2,3]);
+    await expect(consume(publisher.readChunks(key))).rejects.toThrow("BUILD_MEDIA_R2_KEY_INVALID");
+    for(const [length,status] of [["4",200],["2",200],["3",404]] as const){
+      const bad=createCloudflareR2PublishBundleStore(config,{fetchImpl:(async()=>new Response(new Uint8Array([1,2,3]),{status,headers:{"content-length":length}})) as typeof fetch});
+      await expect(consume(bad.readChunks(bundle))).rejects.toThrow();
+    }
+    let cancelled=false;
+    const early=createCloudflareR2PublishBundleStore(config,{fetchImpl:(async()=>new Response(new ReadableStream({pull(c){c.enqueue(new Uint8Array([1]));},cancel(){cancelled=true;}}))) as typeof fetch});
+    for await(const _chunk of early.readChunks(bundle))break;
+    expect(cancelled).toBe(true);
+  });
   it("keeps media and publish keys strictly separate and signs immutable JSON",async()=>{
     const data=new TextEncoder().encode('{"bundle":true}');const digest=sha(data);
     const publishKey=`published-artifacts/user_test1/build_test1/1/${"a".repeat(64)}/${digest}`;
@@ -262,4 +331,20 @@ it("writes supported document bytes only under the existing immutable private ke
   expect(await h.store.putIfAbsent({key:docKey,bytes,mimeType:"text/csv",sha256})).toBe("created");
   await expect(h.store.putIfAbsent({key:docKey,bytes,mimeType:"text/html",sha256})).rejects.toThrow();
   expect(h.requests).toBe(1);
+});
+
+it("forwards hosted bundle stream cancellation to the signed R2 response",async()=>{
+  const bundle=`published-artifacts/user_test1/build_test1/2/${digest}/${digest}`;
+  const stop=new AbortController();let requested:AbortSignal|undefined;
+  const store=createCloudflareR2PublishBundleStore(config,{fetchImpl:(async(_url,init)=>{
+    requested=init?.signal??undefined;
+    return new Response(new ReadableStream<Uint8Array>({start(controller){
+      controller.enqueue(Uint8Array.of(1));
+      requested?.addEventListener("abort",()=>controller.error(Error("fixture cancelled")),{once:true});
+    }}),{headers:{"content-length":"2"}});
+  }) as typeof fetch});
+  const reader=store.readChunks(bundle,stop.signal)[Symbol.asyncIterator]();
+  expect(await reader.next()).toEqual({done:false,value:Uint8Array.of(1)});
+  const next=reader.next();stop.abort();await expect(next).rejects.toThrow("fixture cancelled");
+  expect(requested?.aborted).toBe(true);
 });

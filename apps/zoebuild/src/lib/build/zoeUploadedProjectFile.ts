@@ -1,6 +1,6 @@
 import "server-only";
 import {ZOEBUILD_PROJECT_LIMITS} from "@zoeskoul/build-executor-contracts";
-import {buildMediaObjectKey,readPrivateBuildMedia,assertPrivateProjectFile,ingestPrivateBuildProjectFile,ingestPrivateBuildMediaImage,ingestPrivateBuildMediaVideo,projectFileMimeForName} from "@zoeskoul/build-application";
+import {isZoeBuildMediaByteLengthAllowed,buildMediaObjectKey,readPrivateBuildMedia,assertPrivateProjectFile,ingestPrivateBuildProjectFile,ingestPrivateBuildMediaImage,ingestPrivateBuildMediaVideo,projectFileMimeForName} from "@zoeskoul/build-application";
 import {createZoeBuildPrivateR2ObjectStore} from "./cloudflareR2MediaServer";
 import {createPrismaBuildMediaCatalog} from "./prismaBuildMediaCatalog";
 import {reserveUploadedProjectAsset,settleUploadedProjectAsset,uploadedImageInspector,uploadedImageId} from "./zoeUploadedImage";
@@ -8,6 +8,8 @@ import {projectUploadAssetId} from "./projectUploadIdentity";
 import {isProjectFolderId,isProjectAssetNameForMime} from "./projectFileOrganizationContract";
 import {inspectPrivateMp4} from "./privateMp4Inspector";
 import {MediaHttpError} from "./privateMediaTransport";
+import {inspectWebsiteLibraryFile} from "./inspectWebsiteLibraryFile";
+import {inspectPrivateProjectFile,isWebsiteLibraryFileMime} from "@zoeskoul/build-application";
 
 type UploadScope={userId:string;buildProjectId:string;bytes:Uint8Array;folderId?:string};
 type IngestionPorts=Pick<Parameters<typeof ingestPrivateBuildProjectFile>[0],"actorUserId"|"buildProjectId"|"ownership"|"assetId"|"bytes"|"store"|"catalog">;
@@ -26,17 +28,30 @@ async function retainOwnedUpload(input:UploadScope,assetId:string,kind:"image"|"
   return asset;
 }
 
+/** Reject before copying or decoding input and before acquiring a storage hold.
+ * The shared ingestion service independently enforces the same policy. */
+function assertBufferedOwnedMedia(kind:"image"|"video",mimeType:string,bytes:Uint8Array){
+  if(!(bytes instanceof Uint8Array)||!bytes.byteLength)throw new MediaHttpError(400,"BUILD_MEDIA_UPLOAD_EMPTY");
+  if(!isZoeBuildMediaByteLengthAllowed({kind,origin:"uploaded",visibility:"private",mimeType,byteLength:bytes.byteLength},kind==="image"?"buffered-image":"buffered-video"))
+    throw new MediaHttpError(413,"BUILD_MEDIA_REQUEST_TOO_LARGE");
+}
+
 /** Called only with authenticated, owner-derived scope by the HTTP/agent boundary. */
 export async function uploadOwnedProjectFile(input:UploadScope&{originalFileName:string;mimeType:string}){
   const {userId,buildProjectId,originalFileName,mimeType,folderId}=input;
   const bytes=Uint8Array.from(input.bytes);
   if(projectFileMimeForName(originalFileName)!==mimeType)throw new MediaHttpError(415,"BUILD_MEDIA_UPLOAD_TYPE_UNSUPPORTED");
-  assertPrivateProjectFile(bytes,originalFileName,mimeType);
+  // Decode before reserving storage. The storage service independently binds
+  // the verified result to the same immutable bytes and exact MIME.
+  const native=isWebsiteLibraryFileMime(mimeType);
+  if(native)await inspectPrivateProjectFile(bytes,originalFileName,mimeType,inspectWebsiteLibraryFile);
+  else assertPrivateProjectFile(bytes,originalFileName,mimeType);
   const assetId=projectUploadAssetId(folderId?["zoe-file-upload-folder-v1",userId,buildProjectId,folderId,originalFileName,mimeType]:["zoe-file-upload-v1",userId,buildProjectId,originalFileName,mimeType],bytes);
-  return retainOwnedUpload({...input,bytes},assetId,"file",ports=>ingestPrivateBuildProjectFile({...ports,originalFileName,mimeType}));
+  return retainOwnedUpload({...input,bytes},assetId,"file",ports=>ingestPrivateBuildProjectFile({...ports,originalFileName,mimeType,...(native?{inspector:async()=>({mimeType})}:{})}));
 }
 export async function uploadOwnedProjectImage(input:UploadScope&{mimeType:string;originalFileName?:string}){
   const {userId,buildProjectId,mimeType,folderId,originalFileName}=input;
+  assertBufferedOwnedMedia("image",mimeType,input.bytes);
   const bytes=Uint8Array.from(input.bytes);
   if(originalFileName!==undefined&&!isProjectAssetNameForMime(originalFileName,mimeType))throw new MediaHttpError(400,"BUILD_PROJECT_FILE_INVALID");
   let destination:Readonly<{folderId:string;name:string}>|undefined;
@@ -53,8 +68,9 @@ export async function uploadOwnedProjectImage(input:UploadScope&{mimeType:string
 /** Owner uploaded MP4, never a generated provider job. Structural verification precedes reservation. */
 export async function uploadOwnedProjectVideo(input:UploadScope&{originalFileName:string;mimeType:string}){
   const {userId,buildProjectId,originalFileName,mimeType,folderId}=input;
-  const bytes=Uint8Array.from(input.bytes);
   if(mimeType!=="video/mp4"||!isProjectAssetNameForMime(originalFileName,mimeType))throw new MediaHttpError(415,"BUILD_MEDIA_UPLOAD_TYPE_UNSUPPORTED");
+  assertBufferedOwnedMedia("video",mimeType,input.bytes);
+  const bytes=Uint8Array.from(input.bytes);
   const decoded=inspectPrivateMp4(bytes,"uploaded");
   const assetId=projectUploadAssetId(["zoe-video-upload-v1",userId,buildProjectId,folderId??"",originalFileName,mimeType],bytes);
   return retainOwnedUpload({...input,bytes},assetId,"video",ports=>ingestPrivateBuildMediaVideo({...ports,origin:"uploaded",providerId:null,modelId:null,originalFileName,inspector:{inspect:async()=>decoded}}));

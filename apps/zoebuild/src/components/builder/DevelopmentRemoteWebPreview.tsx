@@ -13,7 +13,7 @@ import {isDevelopmentPreviewDeliveryAck} from "@/lib/build/reactDevelopmentPrevi
 import type {ThumbnailStatus} from "@/lib/build/projectThumbnailRetry";
 import { registerDevelopmentHmrDocument, subscribeDevelopmentNavigation, sendDevelopmentNavigation, type DevelopmentNavigationState } from "@/lib/build/reactPreviewDevelopmentHmrIframeBridge";
 import {PreviewAddressBar} from "@zoeskoul/learner-workspace/runner/components/RemoteWebPreview";
-import type {RemoteWebPreviewDescriptor} from "@zoeskoul/learner-workspace/runner/remotePreview";
+import {canNavigatePreviewRoute,isPreviewRouteTemplate,type RemoteWebPreviewDescriptor} from "@zoeskoul/learner-workspace/runner/remotePreview";
 import {
   developmentPreviewDocumentUrl, isTrustedDevelopmentPreviewRoot,
 } from "@/lib/build/reactDevelopmentPreviewDocumentRoot";
@@ -106,10 +106,11 @@ function DevelopmentPreviewDocument({preview}: Readonly<{
   }, [root]);
 
   const availableRoutes = (preview.routes?.length ? preview.routes : [{path:ROOT_ROUTE,label:"Home"}])
-    .filter(item => typeof item.path === "string" && item.path.length <= 512 && VALID_PAGE.test(item.path));
+    .filter(item => item.parameterized ? isPreviewRouteTemplate(item) :
+      typeof item.path === "string" && item.path.length <= 512 && VALID_PAGE.test(item.path));
 
   function navigate(route: string) {
-    if (!root || !availableRoutes.some(item => item.path === route)) return;
+    if (!root || route.length > 512 || !VALID_PAGE.test(route) || !canNavigatePreviewRoute(availableRoutes,route)) return;
     if (page === route) return;
     setNavigationError(false);
     if(hmrOff) {

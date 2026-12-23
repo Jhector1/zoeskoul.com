@@ -2,10 +2,12 @@
 import {isDeepStrictEqual} from "node:util";
 import type {WorkspaceStateV2} from "@zoeskoul/learner-workspace/ide/types";
 import {ManagedBinaryRevisionError,validateManagedBinaryRevision,type ManagedBinaryRevision,type ManagedBinaryScope} from "./managedBinaryRevision";
+import {replacementMediaKind} from "./managedImageReplacementCommand";
+import {indexManagedSourceAssets,managedSourceAssetIdentity} from "./managedSourceAssetLinks";
 import {readManagedImageReplacementBindings} from "./managedBinaryNativePlacement";
 import type {FileOrganization} from "./projectFileOrganizationContract";
 
-export type ManagedReplacementAsset = Readonly<FileOrganization & {id:string;sha256:string;mimeType:string;updatedAt:string;originalFileName:string|null}>;
+export type ManagedReplacementAsset = Readonly<FileOrganization & {id:string;sha256:string;mimeType:string;updatedAt:string;originalFileName:string|null;native?:true}>;
 export type ManagedImageReplacementPromotion = Readonly<{operationId:string;source:ManagedReplacementAsset;replacement:ManagedReplacementAsset;execution?:import("./managedImageReplacementJournal").ImageReplacementExecution}>;
 const fail=(code:string):never=>{throw new ManagedBinaryRevisionError(code);};
 
@@ -14,10 +16,10 @@ const fail=(code:string):never=>{throw new ManagedBinaryRevisionError(code);};
 export function assertManagedImageReplacementDelta(input:Readonly<{scope:ManagedBinaryScope;baseVersion:number;previous:ManagedBinaryRevision;next:ManagedBinaryRevision;before:WorkspaceStateV2;after:WorkspaceStateV2;promotion:ManagedImageReplacementPromotion}>):void {
  const {scope,baseVersion,previous,before,after,promotion}=input;
  const {source,replacement,operationId}=promotion;
- if(!/^[A-Za-z0-9_-]{4,128}$/.test(operationId)||!/^asset_[a-f0-9]{32}$/.test(source.id)||!/^asset_[a-f0-9]{32}$/.test(replacement.id)||source.id===replacement.id||!/^([a-f0-9]{64})$/.test(source.sha256)||!/^([a-f0-9]{64})$/.test(replacement.sha256)||source.sha256===replacement.sha256||source.mimeType!==replacement.mimeType||!source.mimeType.startsWith("image/"))return fail("MANAGED_REPLACEMENT_PROMOTION_INVALID");
+ if(!/^[A-Za-z0-9_-]{4,128}$/.test(operationId)||!/^asset_[a-f0-9]{32}$/.test(source.id)||!/^asset_[a-f0-9]{32}$/.test(replacement.id)||source.id===replacement.id||!/^([a-f0-9]{64})$/.test(source.sha256)||!/^([a-f0-9]{64})$/.test(replacement.sha256)||source.sha256===replacement.sha256||source.mimeType!==replacement.mimeType||!replacementMediaKind(source.mimeType))return fail("MANAGED_REPLACEMENT_PROMOTION_INVALID");
  const old=validateManagedBinaryRevision(previous,scope,baseVersion),next=validateManagedBinaryRevision(input.next,scope,baseVersion+1);
  const linked=readManagedImageReplacementBindings({scope,previous:old,baseVersion,sourceAssetId:source.id});
- if(linked.some(b=>b.variant?.sourceSha256!==source.sha256)||old.bindings.some(b=>b.variant?.sourceAssetId===replacement.id))return fail("MANAGED_REPLACEMENT_PROMOTION_ASSET_CHANGED");
+ if(linked.some(b=>managedSourceAssetIdentity(b).sha256!==source.sha256)||old.bindings.some(b=>managedSourceAssetIdentity(b).assetId===replacement.id)||replacement.native)return fail("MANAGED_REPLACEMENT_PROMOTION_ASSET_CHANGED");
  const linkedIds=new Set(linked.map(b=>b.nodeId)),byId=new Map(next.bindings.map(b=>[b.nodeId,b]));
  if(next.bindings.length!==old.bindings.length)return fail("MANAGED_REPLACEMENT_PROMOTION_DELTA_INVALID");
  for(const prior of old.bindings){
@@ -25,7 +27,7 @@ export function assertManagedImageReplacementDelta(input:Readonly<{scope:Managed
   if(!changed)return fail("MANAGED_REPLACEMENT_PROMOTION_DELTA_INVALID");
   if(!linkedIds.has(prior.nodeId)){
    if(!isDeepStrictEqual(prior,changed))return fail("MANAGED_REPLACEMENT_PROMOTION_DELTA_INVALID");
-  }else if(changed.path!==prior.path||changed.mimeType!==prior.mimeType||changed.variant?.sourceAssetId!==replacement.id||changed.variant.sourceSha256!==replacement.sha256||changed.variant.profileId!==prior.variant?.profileId){
+  }else if(changed.path!==prior.path||changed.mimeType!==prior.mimeType||managedSourceAssetIdentity(changed).assetId!==replacement.id||managedSourceAssetIdentity(changed).sha256!==replacement.sha256||changed.variant?.profileId!==prior.variant?.profileId){
    return fail("MANAGED_REPLACEMENT_PROMOTION_DELTA_INVALID");
   }
  }

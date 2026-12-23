@@ -1,3 +1,4 @@
+import {nativeAvMimeForExtension} from "@zoeskoul/build-executor-contracts";
 import type {
   WorkspaceStateV2,
 } from "@zoeskoul/learner-workspace/ide/types";
@@ -43,6 +44,9 @@ export function publishedStaticContentType(
       .toLowerCase()
       .split(".")
       .at(-1) ?? "";
+
+  const nativeAvMime=nativeAvMimeForExtension(`.${extension}`);
+  if(nativeAvMime)return nativeAvMime;
 
   switch (extension) {
     case "html":
@@ -102,28 +106,6 @@ export function publishedStaticContentType(
 
     case "pdf":
       return "application/pdf";
-
-    case "mp4":
-      return "video/mp4";
-
-    case "webm":
-      return "video/webm";
-
-    case "mp3":
-      return "audio/mpeg";
-
-    case "wav":
-      return "audio/wav";
-
-    case "ogg":
-    case "oga":
-      return "audio/ogg";
-    case "m4a":
-      return "audio/mp4";
-    case "aac":
-      return "audio/aac";
-    case "flac":
-      return "audio/flac";
 
     case "txt":
     default:

@@ -1,8 +1,9 @@
 import {beforeEach,describe,expect,it,vi} from "vitest";
-const f=vi.hoisted(()=>({thumbs:vi.fn(),owner:vi.fn(),list:vi.fn(),metadata:vi.fn(),folder:vi.fn(),catalog:vi.fn()}));
+const f=vi.hoisted(()=>({thumbs:vi.fn(),owner:vi.fn(),list:vi.fn(),metadata:vi.fn(),folder:vi.fn(),catalog:vi.fn(),head:vi.fn(),tx:vi.fn()}));
 vi.mock("server-only",()=>({}));
-vi.mock("@zoeskoul/platform-server/prisma",()=>({prisma:{buildMediaVariant:{findMany:f.thumbs}}}));
+vi.mock("@zoeskoul/platform-server/prisma",()=>({prisma:{buildMediaVariant:{findMany:f.thumbs},$transaction:f.tx}}));
 vi.mock("./prismaBuildMediaCatalog",()=>({createPrismaBuildMediaCatalog:f.catalog}));
+vi.mock("./readManagedBinaryRevisionInTransaction",()=>({readManagedBinaryRevisionInTransaction:f.head}));
 vi.mock("./projectFileOrganization",()=>({readOwnedFileOrganization:f.metadata,requireOwnedProjectFolder:f.folder}));
 import {listOwnedProjectFilePage,formatOwnedProjectFileInventory} from "./projectFileInventory";
 import {projectUploadAssetId} from "./projectUploadIdentity";
@@ -11,7 +12,7 @@ const scope={ownerId:"owner_test",buildProjectId:"project_test"};
 const asset={id:"asset_"+"a".repeat(32),kind:"file",origin:"uploaded",mimeType:"text/plain",width:null,height:null,byteLength:12,altText:null,originalFileName:"Notes.txt",objectKey:"private-key",sha256:"a".repeat(64)};
 const folderId="folder_"+"b".repeat(32);
 const row={id:asset.id,folderId,displayName:"[report](example).txt",trashedAt:null};
-beforeEach(()=>{vi.resetAllMocks();f.owner.mockResolvedValue(scope.ownerId);f.catalog.mockReturnValue({ownership:{getActiveProjectOwnerId:f.owner},list:f.list});f.list.mockResolvedValue({items:[asset],nextCursor:null});f.metadata.mockResolvedValue([row]);});
+beforeEach(()=>{vi.resetAllMocks();f.tx.mockImplementation(fn=>fn({}));f.head.mockResolvedValue({kind:"legacy",workspace:{nodes:[]}});f.owner.mockResolvedValue(scope.ownerId);f.catalog.mockReturnValue({ownership:{getActiveProjectOwnerId:f.owner},list:f.list});f.list.mockResolvedValue({items:[asset],nextCursor:null});f.metadata.mockResolvedValue([row]);});
 describe("shared private file inventory",()=>{
  it("lists only canonical scoped metadata and never exposes R2 keys",async()=>{
   const page=await listOwnedProjectFilePage(scope,{cursor:null,folderId});
@@ -51,4 +52,18 @@ it("returns a thumbnail only for a matching owner-scoped source digest",async()=
  expect(f.thumbs).toHaveBeenCalledWith(expect.objectContaining({where:expect.objectContaining({ownerId:scope.ownerId,buildProjectId:scope.buildProjectId,profileId:"image-thumb-v1"})}));
  f.thumbs.mockResolvedValue([{sourceAssetId:asset.id,sourceSha256:"b".repeat(64)}]);
  expect((await listOwnedProjectFilePage(scope,{cursor:null})).items[0]).not.toHaveProperty("thumbnailPath");
+});
+
+it("projects native source files on the root page for Manage and Zoe AI without copying storage records",async()=>{
+ const native={...scope,nodeId:"node_logo",path:"public/logo.jpg",mimeType:"image/jpeg",byteLength:123,assetId:"asset_native",sha256:"private-digest",objectKey:"private-key"};
+ f.head.mockResolvedValue({kind:"managed",nativeAssetIds:[native.assetId],revision:{sourceVersion:4,bindings:[native,{...native,nodeId:"node_variant",variant:{sourceAssetId:asset.id}},{...native,nodeId:"node_original",assetId:asset.id,path:"public/catalog.png"}]}});
+ f.metadata.mockResolvedValue([{...row,folderId:null}]);
+ const page=await listOwnedProjectFilePage(scope,{cursor:null,folderId:null});
+ expect(page.sourceFiles).toEqual({sourceVersion:4,files:[{nodeId:"node_logo",path:"public/logo.jpg",mimeType:"image/jpeg",byteLength:123}]});
+ expect(JSON.stringify(page.sourceFiles)).not.toContain("private-");
+ expect((await listOwnedProjectFilePage(scope,{cursor:null})).sourceFiles).toEqual(page.sourceFiles);
+ expect(formatOwnedProjectFileInventory(page)).toContain("public/logo\\.jpg");
+ f.metadata.mockResolvedValue([row]);
+ expect((await listOwnedProjectFilePage(scope,{cursor:null,folderId})).sourceFiles).toBeUndefined();
+ expect((await listOwnedProjectFilePage(scope,{cursor:asset.id})).sourceFiles).toBeUndefined();
 });

@@ -1,6 +1,19 @@
-/** Shared, byte-free durable image replacement command contract. No browser
+import {isWebsiteLibraryFileMime} from "@zoeskoul/build-application/project-file-types";
+/** Shared, byte-free durable media replacement command contract. No browser
  * supplies source bytes, storage keys, variant profiles or verification evidence. */
 export const IMAGE_REPLACEMENT_PROVIDER="zoebuild-managed-image-replacement-v1";
+/** Supported exact-format original replacements. Derivative-only replacement
+ * may still reuse other historical catalog profiles. Shared by admission and UI. */
+export const ORIGINAL_IMAGE_REPLACEMENT_MIMES:readonly string[]=["image/png","image/jpeg","image/webp"];
+export function supportsOriginalImageReplacement(mimeType:string):boolean{return ORIGINAL_IMAGE_REPLACEMENT_MIMES.includes(mimeType);}
+/** Existing replacement pipeline uses catalog kind, not browser viewer kind.
+ * AVIF remains derivative-only; other native file kinds are original-only. */
+export function replacementMediaKind(mimeType:string):"image"|"video"|"file"|null {
+ return supportsOriginalImageReplacement(mimeType)||mimeType==="image/avif"?"image":mimeType==="video/mp4"?"video":isWebsiteLibraryFileMime(mimeType)?"file":null;
+}
+export function supportsOriginalMediaReplacement(mimeType:string):boolean {
+ return supportsOriginalImageReplacement(mimeType)||replacementMediaKind(mimeType)==="video"||isWebsiteLibraryFileMime(mimeType);
+}
 export const IMAGE_REPLACEMENT_ASSET=/^asset_[a-f0-9]{32}$/;
 const UUID=/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 const HEX=/^[a-f0-9]{64}$/;

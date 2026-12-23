@@ -4,7 +4,7 @@ import {acquireZoeGenerationOwnership} from "@zoeskoul/db/zoe-generation-ownersh
 import {prisma} from "@zoeskoul/platform-server/prisma";
 import {MANAGED_BINARY_RESOURCE,lockPlatformResourceAccount} from "@zoeskoul/platform-server/billing/platformResourceLedger";
 import {buildMediaObjectKey,originalMediaByteLengthFromDatabase} from "@zoeskoul/build-application";
-import {requireWritableMediaProject} from "./prismaBuildMediaCatalog";
+import {lockProjectMediaReferences} from "./lockProjectMediaReferences";
 import {isProjectTrashTimestamp} from "./projectFileOrganizationContract";
 import {MediaHttpError} from "./privateMediaTransport";
 import {createZoeBuildOriginalMultipartStore,createZoeBuildNativeReclamationStore} from "./cloudflareR2MediaServer";
@@ -17,9 +17,9 @@ const operation=(scope:MultipartScope,assetId:string)=>({userId:scope.ownerId,re
 const accountScope=(scope:MultipartScope)=>({userId:scope.ownerId,resource:MANAGED_BINARY_RESOURCE});
 const txOptions={isolationLevel:"ReadCommitted" as const,timeout:15_000};
 async function lockProject(tx:Prisma.TransactionClient,scope:MultipartScope){
- const rows=await tx.$queryRaw<Array<{codeId:string}>>`SELECT c.id AS "codeId" FROM "BuildProject" b JOIN "CodeProject" c ON c.id=b."codeProjectId" WHERE b.id=${scope.buildProjectId} AND c."ownerId"=${scope.ownerId} AND b.status<>'archived' AND c."archivedAt" IS NULL FOR UPDATE OF b`;
- if(rows.length!==1)throw new MediaHttpError(404,"BUILD_MEDIA_NOT_FOUND");
- await requireWritableMediaProject(tx,scope);return rows[0]!.codeId;
+ const codeId=await lockProjectMediaReferences(tx,scope);
+ if(!codeId)throw new MediaHttpError(404,"BUILD_MEDIA_NOT_FOUND");
+ return codeId;
 }
 // All these checks run after the project reference-write fence and account
 // lock. Older opaque payloads cannot have read this newly admitted identity;

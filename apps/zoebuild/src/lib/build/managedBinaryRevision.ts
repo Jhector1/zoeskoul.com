@@ -9,7 +9,7 @@
  * bindings directly to generated application source or browser clients.
  */
 
-import {detachedNativeAvMime,isNativeAvMime} from "@zoeskoul/build-executor-contracts";
+import {detachedNativeAvMime,isNativeAvMime,websitePassiveAssetMime,isWebsitePassiveAssetMime,WEBSITE_PASSIVE_ASSET_MIME_BY_EXTENSION,NATIVE_AV_MIME_BY_EXTENSION} from "@zoeskoul/build-executor-contracts";
 import {createHash} from "node:crypto";
 import {parseZoeMediaPreviewReference} from "./zoeMediaPreviewReference";
 import { ZOEBUILD_PROJECT_LIMITS } from "@zoeskoul/build-executor-contracts";
@@ -61,12 +61,13 @@ const ASSET_ID = /^[A-Za-z0-9_-]{10,128}$/;
 const DIGEST = /^[0-9a-f]{64}$/;
 const IMAGE_BYTES_MAX = ZOEBUILD_PROJECT_LIMITS.maxBinaryFileBytes;
 const SUPPORTED_MIME_BY_EXT: Readonly<Record<string, string>> = {
+  ...Object.fromEntries(Object.entries(WEBSITE_PASSIVE_ASSET_MIME_BY_EXTENSION).map(([ext,mime])=>[ext.slice(1),mime])),
   png: "image/png",
   jpg: "image/jpeg",
   jpeg: "image/jpeg",
   webp: "image/webp",
   avif: "image/avif",
-  mp4: "video/mp4",webm:"video/webm",mp3:"audio/mpeg",m4a:"audio/mp4",wav:"audio/wav",ogg:"audio/ogg",oga:"audio/ogg",aac:"audio/aac",flac:"audio/flac",
+  ...Object.fromEntries(Object.entries(NATIVE_AV_MIME_BY_EXTENSION).map(([ext,mime])=>[ext.slice(1),mime])),
 };
 const DENIED_SEGMENTS = new Set([".git", ".ssh", ".env", "node_modules"]);
 
@@ -100,7 +101,7 @@ export function validateManagedBinaryPath(path: string, mimeType: string): strin
     return fail("MANAGED_BINARY_PATH_INVALID");
   }
   const ext = segments.at(-1)!.split(".").at(-1)!.toLowerCase();
-  if (SUPPORTED_MIME_BY_EXT[ext] !== mimeType || (isNativeAvMime(mimeType)&&detachedNativeAvMime(path)!==mimeType)) {
+  if (SUPPORTED_MIME_BY_EXT[ext] !== mimeType || (isNativeAvMime(mimeType)&&detachedNativeAvMime(path)!==mimeType) || (isWebsitePassiveAssetMime(mimeType)&&websitePassiveAssetMime(path)!==mimeType)) {
     return fail("MANAGED_BINARY_MIME_PATH_MISMATCH");
   }
   return path;

@@ -3,7 +3,10 @@ import {createHash} from "node:crypto";
 import { ZOEBUILD_PROJECT_LIMITS } from "@zoeskoul/build-executor-contracts";
 import type {WorkspaceStateV2} from "@zoeskoul/learner-workspace/ide/types";
 import {managedAssetFromVerifiedVariant} from "./managedBinaryVariantBinding";
-import {ManagedBinaryRevisionError,validateManagedBinaryRevision,type ManagedBinaryScope,type ManagedBinaryRevision} from "./managedBinaryRevision";
+import {ManagedBinaryRevisionError,validateServerVerifiedBinaryAsset,type ServerVerifiedBinaryAsset,type ManagedBinaryScope,type ManagedBinaryRevision} from "./managedBinaryRevision";
+import {indexManagedSourceAssets} from "./managedSourceAssetLinks";
+import {supportsOriginalMediaReplacement,replacementMediaKind} from "./managedImageReplacementCommand";
+import {buildMediaOptimizationProfile} from "@zoeskoul/build-application";
 import {applicationBinaryPath,replaceApplicationBinaryNodes,type ApplicationBinaryReplacement} from "./projectApplicationBinary";
 import {ZOE_BUILD_SOURCE_MAX_BYTES} from "./zoeSourceEditLimits";
 import type {VerifiedManagedVariantNode} from "./managedBinaryStaging";
@@ -75,27 +78,30 @@ export function prepareManagedNativePlacement(input:Readonly<{scope:ManagedBinar
  * Filename guesses and digest-only matching cannot establish provenance. */
 export function readManagedImageReplacementBindings(input:Readonly<{scope:ManagedBinaryScope;previous:ManagedBinaryRevision;baseVersion:number;sourceAssetId:string}>) {
  if(!/^asset_[a-f0-9]{32}$/.test(input.sourceAssetId))return fail("MANAGED_REPLACEMENT_ASSET_INVALID");
- const previous=validateManagedBinaryRevision(input.previous,input.scope,input.baseVersion);
- const bindings=previous.bindings.filter(b=>b.variant?.sourceAssetId===input.sourceAssetId);
+ const bindings=indexManagedSourceAssets(input).byAssetId.get(input.sourceAssetId)?.bindings??[];
  if(!bindings.length)return fail("MANAGED_REPLACEMENT_LINKS_UNAVAILABLE");
- if(bindings.some(b=>!b.mimeType.startsWith("image/")||!b.variant?.profileId.startsWith("image-")||!b.path.startsWith("public/"))||new Set(bindings.map(b=>b.variant!.sourceSha256)).size!==1)
+ const kinds=new Set(bindings.map(b=>b.variant?buildMediaOptimizationProfile(b.variant.profileId).sourceKind:replacementMediaKind(b.mimeType)));
+ if(kinds.size!==1||kinds.has(null)||bindings.some(b=>(b.variant?buildMediaOptimizationProfile(b.variant.profileId).mimeType!==b.mimeType:!supportsOriginalMediaReplacement(b.mimeType))||!b.path.startsWith("public/")))
   return fail("MANAGED_REPLACEMENT_LINKS_INVALID");
  return bindings;
 }
 
 /** Prepare the complete linked image replacement for the existing verified
- * source writer. Only trusted, owner-read, immutable catalog variants enter
+ * source writer. Only trusted, owner-read, immutable originals and variants enter
  * this function. No upload, commit, provider dispatch, or metadata mutation.
  * A path is revision-local: retain its old name and node ID even if the new
  * immutable content has a different digest. The version's pin is authoritative.
- * Ordinary manually copied images lacking catalog provenance are NOT inferred. */
+ * Original source bindings are explicit, never inferred from a filename. */
 export function prepareManagedNativeImageReplacement(input:Readonly<{
  scope:ManagedBinaryScope;previous:ManagedBinaryRevision;baseVersion:number;workspace:WorkspaceStateV2;
- sourceAssetId:string;replacementAssetId:string;variants:readonly Readonly<{variant:VerifiedInput["variant"];bytes:Uint8Array}>[];timestamp:number;
+ sourceAssetId:string;replacementAssetId:string;variants:readonly Readonly<{variant:VerifiedInput["variant"];bytes:Uint8Array}>[];
+ original?:Readonly<{asset:ServerVerifiedBinaryAsset;bytes:Uint8Array}>;timestamp:number;
 }>):Readonly<{workspace:WorkspaceStateV2;verifiedVariants:readonly VerifiedManagedVariantNode[]}> {
  if(!/^asset_[a-f0-9]{32}$/.test(input.replacementAssetId)||input.sourceAssetId===input.replacementAssetId)return fail("MANAGED_REPLACEMENT_ASSET_INVALID");
  const bindings=readManagedImageReplacementBindings(input);
- const required=new Set(bindings.map(b=>b.variant!.profileId));
+ const required=new Set(bindings.flatMap(b=>b.variant?[b.variant.profileId]:[]));
+ const requiresOriginal=bindings.some(b=>!b.variant);
+ if(requiresOriginal!==Boolean(input.original))return fail("MANAGED_REPLACEMENT_VARIANTS_INCOMPLETE");
  if(input.variants.length!==required.size||input.variants.length>ZOEBUILD_PROJECT_LIMITS.maxManagedBinaryFiles)return fail("MANAGED_REPLACEMENT_VARIANTS_INCOMPLETE");
  const chosen=new Map<string,{asset:ReturnType<typeof managedAssetFromVerifiedVariant>;bytes:Uint8Array}>();
  let sourceDigest:string|undefined;
@@ -105,12 +111,17 @@ export function prepareManagedNativeImageReplacement(input:Readonly<{
   if(variant.sourceAssetId!==input.replacementAssetId||!required.has(variant.profileId)||chosen.has(variant.profileId)||(sourceDigest!==undefined&&sourceDigest!==variant.sourceSha256))return fail("MANAGED_REPLACEMENT_VARIANTS_INCOMPLETE");
   sourceDigest=variant.sourceSha256;chosen.set(variant.profileId,{asset,bytes:selected.bytes});
  }
+ if(input.original){
+  const {bytes}=input.original,asset=validateServerVerifiedBinaryAsset(input.original.asset,input.scope);
+  if(asset.variant||asset.assetId!==input.replacementAssetId||asset.byteLength!==bytes.byteLength||createHash("sha256").update(bytes).digest("hex")!==asset.sha256||(sourceDigest!==undefined&&sourceDigest!==asset.sha256))return fail("MANAGED_REPLACEMENT_VARIANTS_INCOMPLETE");
+  chosen.set("",{asset,bytes});
+ }
  const byId=new Map(input.workspace.nodes.map(n=>[n.id,n]));
  if(byId.size!==input.workspace.nodes.length)return fail("MANAGED_REPLACEMENT_WORKSPACE_MISMATCH");
  let total=input.workspace.nodes.reduce((sum,n)=>sum+(n.kind==="file"?(n.binary?.sizeBytes??Buffer.byteLength(n.content,"utf8")):0),0);
  const changes:ApplicationBinaryReplacement[]=[],verifiedVariants:VerifiedManagedVariantNode[]=[];
  for(const binding of bindings){
-  const node=byId.get(binding.nodeId),selected=chosen.get(binding.variant!.profileId);
+  const node=byId.get(binding.nodeId),selected=chosen.get(binding.variant?.profileId??"");
   if(node?.kind!=="file"||!node.binary||node.content!==""||node.binary.encoding!=="base64"||applicationBinaryPath(input.workspace,node.id)!==binding.path||
     node.binary.mimeType!==binding.mimeType||node.binary.sizeBytes!==binding.byteLength||node.binary.checksum!==`sha256:${binding.sha256}`||!selected||selected.asset.mimeType!==binding.mimeType)
    return fail("MANAGED_REPLACEMENT_WORKSPACE_MISMATCH");

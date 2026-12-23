@@ -1,3 +1,4 @@
+import {ZOEBUILD_PROJECT_LIMITS} from "@zoeskoul/build-executor-contracts";
 import {projectFileMimeForName,PROJECT_FILE_MIME_BY_EXTENSION} from "@zoeskoul/build-application/project-file-types";
 export type FileOrganization=Readonly<{folderId:string|null;displayName:string|null}>;
 export type ProjectFileFolder=Readonly<{id:string;parentId:string;name:string}>;
@@ -98,3 +99,19 @@ export function parseTrashedProjectFileFolder(value:unknown):TrashedProjectFileF
 /** Filenames and paths are untrusted literal labels, not Markdown instructions. */
 export function escapeProjectFileLabel(value:string){return value.replace(/[\\`*_{}\[\]()<>#+.!|~-]/g,"\\$&");}
 export function projectFilePathParts(path:string):string[]{return path.replace(/^\//,"").split("/");}
+
+/** Read-only projection of the current committed source, not a second catalog. */
+export type SourceBackedFileInventory=Readonly<{sourceVersion:number;files:readonly Readonly<{nodeId:string;path:string;mimeType:string;byteLength:number}>[]}>;
+export function parseSourceBackedFileInventory(value:unknown):SourceBackedFileInventory|null{
+ if(!value||typeof value!=="object"||Array.isArray(value))return null;
+ const row=value as Record<string,unknown>;
+ if(!Number.isSafeInteger(row.sourceVersion)||Number(row.sourceVersion)<1||!Array.isArray(row.files)||row.files.length>ZOEBUILD_PROJECT_LIMITS.maxManagedBinaryFiles)return null;
+ const files:SourceBackedFileInventory["files"][number][]=[],ids=new Set<string>(),paths=new Set<string>();
+ for(const item of row.files){
+  if(!item||typeof item!=="object"||Array.isArray(item))return null;
+  const {nodeId,path,mimeType,byteLength}=item as Record<string,unknown>;
+  if(typeof nodeId!=="string"||!/^[A-Za-z0-9_-]{4,128}$/.test(nodeId)||ids.has(nodeId)||typeof path!=="string"||!path||path.length>1024||/[\\\x00-\x1f]/.test(path)||path.split("/").some(s=>!s||s==="."||s==="..")||paths.has(path.toLowerCase())||typeof mimeType!=="string"||!/^[a-z0-9.+-]+\/[a-z0-9.+-]+$/.test(mimeType)||mimeType.length>100||!Number.isSafeInteger(byteLength)||Number(byteLength)<1||Number(byteLength)>ZOEBUILD_PROJECT_LIMITS.maxBinaryFileBytes)return null;
+  ids.add(nodeId);paths.add(path.toLowerCase());files.push({nodeId,path,mimeType,byteLength:Number(byteLength)});
+ }
+ return {sourceVersion:Number(row.sourceVersion),files};
+}

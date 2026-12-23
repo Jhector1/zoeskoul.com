@@ -4,11 +4,7 @@ import { ManagedBinaryRevisionError, type ManagedBinaryBinding, type ManagedBina
 function fail(code: string): never { throw new ManagedBinaryRevisionError(code); }
 
 /** No request-supplied object key can bypass the durable, project-owned intent journal. */
-export function assertCommittedManagedBinaryIntents(
-  bindings: readonly ManagedBinaryBinding[],
-  scope: ManagedBinaryScope,
-  baseVersion: number,
-  intents: readonly Readonly<{
+export type ManagedOriginalIntent = Readonly<{
     assetId: string;
     ownerId: string;
     buildProjectId: string;
@@ -18,7 +14,13 @@ export function assertCommittedManagedBinaryIntents(
     mimeType: string;
     byteLength: number;
     state: string;
-  }>[],
+}>;
+
+export function assertCommittedManagedBinaryIntents(
+  bindings: readonly ManagedBinaryBinding[],
+  scope: ManagedBinaryScope,
+  baseVersion: number,
+  intents: readonly ManagedOriginalIntent[],
 ): readonly string[] {
   const byId = new Map(intents.map(item => [item.assetId, item]));
   const newlyUploaded: string[] = [];
@@ -42,6 +44,46 @@ export function assertCommittedManagedBinaryIntents(
   return [...new Set(newlyUploaded)];
 }
 
+
+/** The original object has exactly one persistence authority. The same
+ * immutable manifest representation is used for a native intent or a ready
+ * library original; neither digest matching nor a client key establishes it.
+ * Historical reads must never accept an uncommitted native upload. */
+export type ManagedLibraryOriginal = Readonly<{
+  id:string; ownerId:string; buildProjectId:string; objectKey:string;
+  sha256:string; mimeType:string; byteLength:bigint; visibility:string; state:string;
+}>;
+export function assertManagedOriginalBindings(input:Readonly<{
+  scope:ManagedBinaryScope; sourceVersion:number; mode:"read"|"commit";
+  bindings:readonly ManagedBinaryBinding[]; intents:readonly ManagedOriginalIntent[];
+  originals:readonly ManagedLibraryOriginal[]; allowLibraryOriginals:boolean;
+}>) {
+  const {scope,sourceVersion,mode,bindings,intents,originals}=input;
+  const byIntent=new Map(intents.map(row=>[row.assetId,row]));
+  const byOriginal=new Map(originals.map(row=>[row.id,row]));
+  if(byIntent.size!==intents.length||byOriginal.size!==originals.length)
+    return fail("MANAGED_DB_ORIGINAL_AUTHORITY_AMBIGUOUS");
+  const native:ManagedBinaryBinding[]=[];
+  const libraryIds=new Set<string>();
+  for(const binding of bindings){
+    if(binding.variant||binding.ownerId!==scope.ownerId||binding.buildProjectId!==scope.buildProjectId)
+      return fail("MANAGED_DB_ORIGINAL_AUTHORITY_INVALID");
+    const intent=byIntent.get(binding.assetId),original=byOriginal.get(binding.assetId);
+    if(intent&&original)return fail("MANAGED_DB_ORIGINAL_AUTHORITY_AMBIGUOUS");
+    if(intent){
+      if(!Number.isSafeInteger(intent.plannedBaseVersion)||intent.plannedBaseVersion<0||intent.plannedBaseVersion>=sourceVersion||
+        (mode==="read"&&intent.state!=="committed"))return fail("MANAGED_DB_ASSET_INTENT_UNVERIFIED");
+      native.push(binding);continue;
+    }
+    if(!input.allowLibraryOriginals||!original||original.ownerId!==scope.ownerId||original.buildProjectId!==scope.buildProjectId||
+      original.visibility!=="private"||original.state!=="ready"||original.objectKey!==binding.objectKey||
+      original.sha256!==binding.sha256||original.mimeType!==binding.mimeType||original.byteLength!==BigInt(binding.byteLength))
+      return fail("MANAGED_DB_ORIGINAL_AUTHORITY_INVALID");
+    libraryIds.add(binding.assetId);
+  }
+  const newIds=assertCommittedManagedBinaryIntents(native,scope,sourceVersion-1,intents);
+  return {newIds,nativeIds:[...new Set(native.map(b=>b.assetId))],libraryIds:[...libraryIds]};
+}
 
 export function managedBinaryCatalogProjectEnabled(projectId:string, env:Readonly<Record<string,string|undefined>>=process.env):boolean {
   void env;

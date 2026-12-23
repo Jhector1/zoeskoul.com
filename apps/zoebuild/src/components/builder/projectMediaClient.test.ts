@@ -124,3 +124,11 @@ it("lists high-resolution originals in Manage without offering them to processin
  expect(readPrivateProjectMediaPage(page,project).items).toEqual([original]);
  expect(readPrivateMediaPage(page,project).items).toEqual([]);
 });
+
+it("decodes only bounded native source metadata without exposing object identity",()=>{
+ const sourceFiles={sourceVersion:3,files:[{nodeId:"node_font",path:"public/fonts/site.woff2",mimeType:"font/woff2",byteLength:120,objectKey:"private"}]};
+ const page={ok:true,items:[],nextCursor:null,sourceFiles};
+ expect(readPrivateProjectMediaPage(page,project).sourceFiles).toEqual({sourceVersion:3,files:[{nodeId:"node_font",path:"public/fonts/site.woff2",mimeType:"font/woff2",byteLength:120}]});
+ expect(()=>readPrivateProjectMediaPage({...page,sourceFiles:{...sourceFiles,files:[{...sourceFiles.files[0],path:"../secret"}]}},project)).toThrow();
+ expect(()=>readPrivateProjectMediaPage({...page,sourceFiles:{...sourceFiles,files:[sourceFiles.files[0],sourceFiles.files[0]]}},project)).toThrow();
+});

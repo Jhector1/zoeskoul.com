@@ -4,9 +4,9 @@ import ZoeProjectPopup from "./ZoeProjectPopup";
 import {BOUNDED_ORIGINAL_BYTES} from "@/lib/build/originalMultipartPolicy";
 import {privateMediaPath,uploadPrivateProjectAsset,projectImageUploadMime,projectUploadKind,isOriginalOnlyImage,ZOE_IMAGE_ATTACHMENT_TYPES,type PrivateProjectMedia} from "./projectMediaClient";
 import {changeProjectFileOrganization} from "./projectFileOrganizationClient";
-import {projectAssetDefaultName} from "@/lib/build/projectFileOrganizationContract";
+import {isProjectAssetNameForMime,projectAssetDefaultName} from "@/lib/build/projectFileOrganizationContract";
 import {ImageReplacementRequestError,listReplacementCandidates,listReplacementActivity,submitImageReplacement,readImageReplacementStatus,replacementMessage,ZOE_MEDIA_REPLACEMENT_SAVED,type ReplacementSelection,type ReplacementPage} from "./projectImageReplacementClient";
-import type {ImageReplacementCommand,ImageReplacementStatus} from "@/lib/build/managedImageReplacementCommand";
+import {replacementMediaKind,type ImageReplacementCommand,type ImageReplacementStatus} from "@/lib/build/managedImageReplacementCommand";
 import {ZOE_MEDIA_UPDATED} from "./useZoeProjectMediaExplorer";
 import styles from "./ProjectMediaLibrary.module.css";
 const pending=(s:ImageReplacementStatus)=>s.state==="queued"||s.state==="running";
@@ -30,7 +30,7 @@ export default function ProjectImageReplacementPopup({projectId,selection,onDism
  useEffect(()=>{
   if(libraryOnly){requestRef.current=null;setBusy(false);return ()=>requestRef.current?.abort();}
   const c=new AbortController();requestRef.current=c;setBusy(true);setError(null);
-  void listReplacementCandidates(projectId,selectionRef.current,null,c.signal).then(p=>{if(!c.signal.aborted)setPage(p);},e=>{if(c.signal.aborted)return;if(libraryAsset&&e instanceof ImageReplacementRequestError&&e.code==="MANAGED_REPLACEMENT_LINKS_UNAVAILABLE"){setLinkedUnavailable(true);switchToLibrary();return;}setError(e instanceof Error?e.message:"Unable to list replacement images.");}).finally(()=>{if(!c.signal.aborted){setBusy(false);if(requestRef.current===c)requestRef.current=null;}});
+  void listReplacementCandidates(projectId,selectionRef.current,null,c.signal).then(p=>{if(!c.signal.aborted)setPage(p);},e=>{if(c.signal.aborted)return;if(libraryAsset?.kind==="image"&&e instanceof ImageReplacementRequestError&&e.code==="MANAGED_REPLACEMENT_LINKS_UNAVAILABLE"){setLinkedUnavailable(true);switchToLibrary();return;}setError(e instanceof Error?e.message:"Unable to list replacement assets.");}).finally(()=>{if(!c.signal.aborted){setBusy(false);if(requestRef.current===c)requestRef.current=null;}});
   return ()=>{c.abort();requestRef.current?.abort();};
  },[projectId,libraryOnly]);
  useEffect(()=>{
@@ -47,10 +47,10 @@ export default function ProjectImageReplacementPopup({projectId,selection,onDism
  },[projectId,operation?.operationId,operation?.state]);
  const more=async()=>{if(!page?.nextCursor||busy||command)return;
   const c=new AbortController();requestRef.current=c;setBusy(true);setError(null);
-  try{const next=await listReplacementCandidates(projectId,{sourceAssetId:page.sourceAssetId,baseVersion:page.baseVersion},page.nextCursor,c.signal);if(c.signal.aborted)return;if(next.baseVersion!==page.baseVersion||next.sourceAssetId!==page.sourceAssetId)throw Error("The saved source changed. Reopen Replace.");setPage({...page,items:[...page.items,...next.items.filter(r=>!page.items.some(old=>old.id===r.id))],nextCursor:next.nextCursor});}catch(e){if(!c.signal.aborted)setError(e instanceof Error?e.message:"Unable to load more images.");}finally{if(!c.signal.aborted){setBusy(false);requestRef.current=null;}}};
- const upload=async(file:File|undefined)=>{if(!file||!page||busy||command||blocked)return;if(file.size>BOUNDED_ORIGINAL_BYTES){setError("This original can be stored in Manage, but exceeds the current replacement processing envelope. Choose a smaller image for replacement.");return;}if(file.type!==page.mimeType){setError("Choose an image in the same format as the original.");return;}
+  try{const next=await listReplacementCandidates(projectId,{sourceAssetId:page.sourceAssetId,baseVersion:page.baseVersion},page.nextCursor,c.signal);if(c.signal.aborted)return;if(next.baseVersion!==page.baseVersion||next.sourceAssetId!==page.sourceAssetId)throw Error("The saved source changed. Reopen Replace.");setPage({...page,items:[...page.items,...next.items.filter(r=>!page.items.some(old=>old.id===r.id))],nextCursor:next.nextCursor});}catch(e){if(!c.signal.aborted)setError(e instanceof Error?e.message:"Unable to load more assets.");}finally{if(!c.signal.aborted){setBusy(false);requestRef.current=null;}}};
+ const upload=async(file:File|undefined)=>{if(!file||!page||busy||command||blocked)return;if(file.size>BOUNDED_ORIGINAL_BYTES){setError("This original can be stored in Manage, but exceeds the current replacement processing envelope. Choose a smaller asset for replacement.");return;}if(!isProjectAssetNameForMime(file.name,page.mimeType)){setError("Choose an asset in the same format as the original.");return;}
   const c=new AbortController();requestRef.current=c;setBusy(true);setError(null);
-  try{const asset=await uploadPrivateProjectAsset(projectId,file,c.signal);if(c.signal.aborted)return;window.dispatchEvent(new CustomEvent(ZOE_MEDIA_UPDATED,{detail:{buildProjectId:projectId}}));if(asset.kind!=="image"||asset.id===page.sourceAssetId||asset.trashedAt||asset.mimeType!==page.mimeType)throw Error("Choose a different active image in the same format.");setSelected({id:asset.id,name:file.name});}catch(e){if(!c.signal.aborted)setError(e instanceof Error?e.message:"Upload could not be confirmed.");}finally{if(!c.signal.aborted){setBusy(false);requestRef.current=null;}}};
+  try{const asset=await uploadPrivateProjectAsset(projectId,file,c.signal);if(c.signal.aborted)return;window.dispatchEvent(new CustomEvent(ZOE_MEDIA_UPDATED,{detail:{buildProjectId:projectId}}));if(asset.kind!==replacementMediaKind(page.mimeType)||asset.id===page.sourceAssetId||asset.trashedAt||asset.mimeType!==page.mimeType)throw Error("Choose a different active asset in the same format.");setSelected({id:asset.id,name:file.name});}catch(e){if(!c.signal.aborted)setError(e instanceof Error?e.message:"Upload could not be confirmed.");}finally{if(!c.signal.aborted){setBusy(false);requestRef.current=null;}}};
  const replaceLibrary=async()=>{
   if(!libraryAsset||libraryAsset.kind!=="image"||!libraryAsset.organization||!libraryFile||busy||blocked||requestRef.current)return;
   if(projectUploadKind(libraryFile)!=="image"||!projectImageUploadMime(libraryFile)){setError("Choose a PNG, JPEG or WebP image.");return;}
@@ -85,15 +85,15 @@ export default function ProjectImageReplacementPopup({projectId,selection,onDism
    <div className={styles.popupFooter}><button type="button" className={styles.button} disabled={busy} onClick={onDismiss}>Cancel</button><button type="button" className={styles.primaryButton} disabled={busy||blocked||!libraryFile} onClick={()=>void replaceLibrary()}>{busy?"Replacing…":"Replace file"}</button></div>
   </div>
  </ZoeProjectPopup>;
- return <ZoeProjectPopup open title="Replace image" onDismiss={onDismiss} busy={busy} wide>
+ return <ZoeProjectPopup open title="Replace asset" onDismiss={onDismiss} busy={busy} wide>
   <div className={styles.popupBody}>
-   {libraryAsset&&!busy&&!command&&!operation?<button type="button" className={styles.button} disabled={blocked} onClick={switchToLibrary}>Replace library file only</button>:null}
-   {page?<><p>Replace <strong>{page.sourceName}</strong> in saved source version {page.baseVersion}.</p><p className={styles.note}>All verified references to this original will change together. The previous image and published site are retained. The replacement will be saved only after verification.</p></>:null}
+   {libraryAsset?.kind==="image"&&!busy&&!command&&!operation?<button type="button" className={styles.button} disabled={blocked} onClick={switchToLibrary}>Replace library file only</button>:null}
+   {page?<><p>Replace <strong>{page.sourceName}</strong> in saved source version {page.baseVersion}.</p><p className={styles.note}>All verified references to this original will change together. The previous asset and published site are retained. The replacement will be saved only after verification.</p></>:null}
    {!operation&&page&&!command?<>
-    <div className={styles.grid}>{page.items.map(item=><button key={item.id} type="button" className={styles.button} aria-pressed={selected?.id===item.id} disabled={busy||blocked} onClick={()=>setSelected(item)}><img className={styles.thumbnail} src={privateMediaPath(projectId,item.id)} alt="" loading="lazy"/><span className={styles.cardLabel} title={item.name}>{item.name}</span></button>)}</div>
-    {!page.items.length?<p className={styles.note}>No compatible existing images on this page.</p>:null}
+    <div className={styles.grid}>{page.items.map(item=><button key={item.id} type="button" className={styles.button} aria-pressed={selected?.id===item.id} disabled={busy||blocked} onClick={()=>setSelected(item)}>{replacementMediaKind(page.mimeType)==="image"?<img className={styles.thumbnail} src={privateMediaPath(projectId,item.id)} alt="" loading="lazy"/>:null}<span className={styles.cardLabel} title={item.name}>{item.name}</span></button>)}</div>
+    {!page.items.length?<p className={styles.note}>No compatible existing assets on this page.</p>:null}
     {page.nextCursor?<button type="button" className={styles.button} disabled={busy} onClick={()=>void more()}>Load more</button>:null}
-    {page.canUpload?<label className={styles.fieldLabel}>Or upload a new image<input type="file" accept={page.mimeType} disabled={busy||blocked} onChange={e=>{const file=e.target.files?.[0];e.target.value="";void upload(file);}}/></label>:null}
+    {page.canUpload?<label className={styles.fieldLabel}>Or upload a new asset<input type="file" accept={page.mimeType} disabled={busy||blocked} onChange={e=>{const file=e.target.files?.[0];e.target.value="";void upload(file);}}/></label>:null}
    </>:null}
    {selected&&!operation?<p>Selected: <strong>{selected.name}</strong></p>:null}
    {operation?<p role="status">{operation.state==="succeeded"?`Replacement saved as source version ${operation.sourceVersion}.` : operation.state==="failed"||operation.state==="canceled"?replacementMessage(operation.code):operation.state==="queued"?"Replacement queued. You can close this dialog.":"Verifying replacement. You can close this dialog."}</p>:null}
