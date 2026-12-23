@@ -24,6 +24,7 @@ export type OpenAiFetchLike = (
     method?: string;
     headers?: Readonly<Record<string, string>>;
     body?: string;
+    signal?: AbortSignal;
   }>,
 ) => Promise<OpenAiFetchResponseLike>;
 
@@ -99,6 +100,19 @@ export class AiJsonOpenAiStreamError extends Error {
 }
 const observedProviderId=(value:unknown):string|undefined=>typeof value==="string" &&
   /^[a-zA-Z0-9][a-zA-Z0-9._:/#-]{0,159}$/.test(value)?value:undefined;
+
+/** Count-only transport failure: no generation or wallet reservation occurred.
+ * Never attach raw provider bodies to this controlled diagnostic. */
+export class AiJsonInputCountError extends Error {
+  constructor(readonly failure: "network" | "timeout" | "http_error" | "invalid_json" | "invalid_response",
+    readonly retryable: boolean, readonly status?: number) {
+    super(status !== undefined ? `AI_INPUT_COUNT_PROVIDER_FAILED_${status}` :
+      failure === "invalid_response" ? "AI_INPUT_COUNT_INVALID_RESPONSE" : `AI_INPUT_COUNT_${failure.toUpperCase()}`);
+    this.name = "AiJsonInputCountError";
+  }
+}
+const COUNT_RETRY_DELAYS_MS = [250, 1000] as const;
+const COUNT_ATTEMPT_TIMEOUT_MS = 15000;
 
 class OpenAiOutputExtractionError extends Error {
   constructor(readonly reason: AiJsonResponseRejectedError["rejectionReason"]) {
@@ -564,33 +578,64 @@ export function createOpenAiJsonTransport(
         const { store: _store, max_output_tokens: _outputCap,
           prompt_cache_options: _cacheLifetime, service_tier: _serviceTier,
           truncation: _truncation, ...countBody } = body;
-        const response = await resolveFetch(options.fetchImpl)(
-          `${endpointBaseUrl}/responses/input_tokens`, {
-            method: "POST",
-            headers: {
-              Authorization: `Bearer ${getApiKey(options.apiKey)}`,
-              "Content-Type": "application/json",
-            },
-            body: JSON.stringify(countBody),
-          },
-        );
-        const raw = await response.text();
-        // A count-only refusal cannot have generated a billed model response.
-        // Do not inspect or propagate arbitrary provider error prose.
-        if(response.status===413)throw new AiJsonInputEnvelopeError("AI_INPUT_PAYLOAD_TOO_LARGE");
-        const payload = JSON.parse(raw) as Record<string, unknown>;
-        if (!response.ok) {
-          const error=payload?.error;
-          if(response.status===400 && error && typeof error==="object" && "code" in error && error.code==="context_length_exceeded")
-            throw new AiJsonInputEnvelopeError("AI_INPUT_PAYLOAD_TOO_LARGE");
-          throw new Error(`AI_INPUT_COUNT_PROVIDER_FAILED_${response.status}`);
+        const fetchImpl = resolveFetch(options.fetchImpl);
+        const headers = {Authorization: `Bearer ${getApiKey(options.apiKey)}`, "Content-Type": "application/json"};
+        const serialized = JSON.stringify(countBody);
+        for (let attempt = 0; ; attempt++) {
+          const signal = AbortSignal.timeout(COUNT_ATTEMPT_TIMEOUT_MS);
+          let response: OpenAiFetchResponseLike | undefined;
+          let raw: string;
+          try {
+            response = await fetchImpl(`${endpointBaseUrl}/responses/input_tokens`, {
+              method: "POST", headers, body: serialized, signal,
+            });
+            raw = await response.text();
+          } catch (error) {
+            // Preserve HTTP refusal semantics even if an error body is unreadable.
+            if (response && !response.ok) {
+              if (response.status === 413) throw new AiJsonInputEnvelopeError("AI_INPUT_PAYLOAD_TOO_LARGE");
+              const retryable = [408, 500, 502, 503, 504].includes(response.status);
+              const failure = new AiJsonInputCountError("http_error", retryable, response.status);
+              if (!retryable || attempt >= COUNT_RETRY_DELAYS_MS.length) throw failure;
+              await new Promise<void>(resolve => setTimeout(resolve, COUNT_RETRY_DELAYS_MS[attempt]));
+              continue;
+            }
+            const timeout = signal.aborted || (error instanceof Error && error.name === "TimeoutError");
+            if (!timeout && !(error instanceof TypeError)) throw error;
+            const failure = new AiJsonInputCountError(timeout ? "timeout" : "network", true);
+            if (attempt >= COUNT_RETRY_DELAYS_MS.length) throw failure;
+            await new Promise<void>(resolve => setTimeout(resolve, COUNT_RETRY_DELAYS_MS[attempt]));
+            continue;
+          }
+          if (response.status === 413) throw new AiJsonInputEnvelopeError("AI_INPUT_PAYLOAD_TOO_LARGE");
+          let payload: Record<string, unknown> | null = null;
+          try {
+            const value: unknown = JSON.parse(raw);
+            if (value && typeof value === "object" && !Array.isArray(value)) payload = value as Record<string, unknown>;
+          } catch { /* HTTP status remains authoritative for non-JSON errors. */ }
+          if (!response.ok) {
+            const error = payload?.error;
+            const code = error && typeof error === "object" && "code" in error ? error.code : undefined;
+            if (response.status === 400 && code === "context_length_exceeded")
+              throw new AiJsonInputEnvelopeError("AI_INPUT_PAYLOAD_TOO_LARGE");
+            const retryable = [408, 429, 500, 502, 503, 504].includes(response.status) && code !== "insufficient_quota";
+            const failure = new AiJsonInputCountError("http_error", retryable, response.status);
+            if (!retryable || attempt >= COUNT_RETRY_DELAYS_MS.length) throw failure;
+            // Honor a numeric Retry-After within the reviewed short retry window.
+            // Longer throttling instructions fail closed rather than ignoring them.
+            const retryAfter = response.headers?.get("retry-after");
+            const retryMs = retryAfter && /^\d+$/.test(retryAfter) ? Number(retryAfter) * 1000 : 0;
+            if (retryMs > 15000) throw new AiJsonInputCountError("http_error", false, response.status);
+            await new Promise<void>(resolve => setTimeout(resolve, Math.max(COUNT_RETRY_DELAYS_MS[attempt], retryMs)));
+            continue;
+          }
+          if (!payload) throw new AiJsonInputCountError("invalid_json", false);
+          if (payload.object !== "response.input_tokens" || !Number.isSafeInteger(payload.input_tokens) ||
+              typeof payload.input_tokens !== "number" || payload.input_tokens < 1) {
+            throw new AiJsonInputCountError("invalid_response", false);
+          }
+          return payload.input_tokens;
         }
-        if (payload.object !== "response.input_tokens" ||
-            !Number.isSafeInteger(payload.input_tokens) ||
-            typeof payload.input_tokens !== "number" || payload.input_tokens < 1) {
-          throw new Error("AI_INPUT_COUNT_INVALID_RESPONSE");
-        }
-        return payload.input_tokens;
       },
 
       async generateJsonText(

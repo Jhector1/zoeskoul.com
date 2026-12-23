@@ -40,6 +40,26 @@ export function zoeBuildBuildCapacitySnapshot(): Readonly<{
   };
 }
 
+// A production request can retain a full source frame and hydrated media before
+// it reaches the existing execution slot. Bound that residency separately in
+// the same capacity owner; this permit does not authorize Docker execution.
+let productionBodies = 0;
+export function zoeBuildProductionBodiesActive(): number {
+  return productionBodies;
+}
+export function tryReserveZoeBuildProductionBody(): (() => void) | null {
+  assertTrustedBuildAdmissionOpen();
+  if (productionBodies >= MAX_ZOEBUILD_CONCURRENT_BUILDS ||
+      activeZoeBuilds >= MAX_ZOEBUILD_CONCURRENT_BUILDS) return null;
+  productionBodies += 1;
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    productionBodies -= 1;
+  };
+}
+
 /** Reject excess work immediately. Never hold a slot after failure. */
 export async function withZoeBuildBuildSlot<T>(
   execute: () => Promise<T>,

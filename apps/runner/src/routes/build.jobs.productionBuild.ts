@@ -54,6 +54,16 @@ export const guardDetachedWorkerBody: RequestHandler = (req,res,next) => {
   next();
 };
 
+/** Consume the already admitted frame once. The decoded candidate owns its
+ * validated representation; the Express request need not pin the wire buffer
+ * for the duration of compilation, migration or runtime verification. */
+function takeDetachedWorkerBody(req: Parameters<RequestHandler>[0]): Buffer {
+  const body: unknown = req.body;
+  if (!Buffer.isBuffer(body)) throw new BuildExecutorContractError("Invalid detached Worker body.");
+  req.body = undefined;
+  return body;
+}
+
 /** Same service-authenticated pool as production build. Exact actor and
  * correlation scope; absence and wrong owner intentionally indistinguishable. */
 export const readWorkerProgressRoute:RequestHandler=async(req,res)=>{
@@ -110,7 +120,7 @@ export const executeBuildProductionRoute:
         if (detached && !Buffer.isBuffer(req.body))
           throw new BuildExecutorContractError("Invalid detached Worker body.");
         const request = detached
-          ? await resolveWorkerCandidateFrame(req.body,req.header("x-actor-key"))
+          ? await resolveWorkerCandidateFrame(takeDetachedWorkerBody(req),req.header("x-actor-key"))
           : parseTrustedBuildJobRequest(req.body, detachedWorkerAdmissionAllowed(req.header("x-actor-key")));
 
         if (
@@ -265,7 +275,7 @@ export const executeBuildVerificationMigrationRoute:RequestHandler=async(req,res
   if(process.env.RUNNER_EXECUTION_POOL!=="zoebuild"||!/^u:[a-f0-9]{64}$/.test(ownerKey)||!(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/).test(attemptId))return res.status(403).json({ok:false});
   const detached=Boolean(req.is(DETACHED_WORKER_CONTENT_TYPE));
   if(detached&&(!detachedWorkerAdmissionAllowed(ownerKey)||!Buffer.isBuffer(req.body)))return res.status(403).json({ok:false});
-  const request=detached?await resolveWorkerCandidateFrame(req.body,ownerKey):parseTrustedBuildJobRequest(req.body, detachedWorkerAdmissionAllowed(req.header("x-actor-key")));
+  const request=detached?await resolveWorkerCandidateFrame(takeDetachedWorkerBody(req),ownerKey):parseTrustedBuildJobRequest(req.body, detachedWorkerAdmissionAllowed(req.header("x-actor-key")));
   if(request.operation!=="production-build")return res.status(400).json({ok:false});
   assertTanstackWorkerBuildRequest(request);
   const scope={ownerKey,environment:"verification" as const,projectId:request.buildProjectId,sourceVersion:request.sourceVersion,attemptId,snapshotSha256:workerVerificationSnapshot(request)};
@@ -288,7 +298,7 @@ export const executeBuildDevelopmentMigrationRoute:RequestHandler=async(req,res)
   let envelope:ReturnType<typeof parseDevelopmentMigrationEnvelope>;
   if(req.is(DETACHED_WORKER_CONTENT_TYPE)){
    if(!detachedWorkerAdmissionAllowed(ownerKey)||!Buffer.isBuffer(req.body))return res.status(403).json({ok:false});
-   const frame=decodeDevelopmentMigrationFrame(req.body);
+   const frame=decodeDevelopmentMigrationFrame(takeDetachedWorkerBody(req));
    envelope={ticket:frame.ticket,request:await resolveWorkerCandidateFrame(frame.source,ownerKey)};
   }else envelope=parseDevelopmentMigrationEnvelope(req.body);
   const {request,ticket}=envelope;
@@ -322,7 +332,7 @@ export const executeBuildVerificationCompilerRoute:RequestHandler=async(req,res)
   if(process.env.RUNNER_EXECUTION_POOL!=="zoebuild"||!/^u:[a-f0-9]{64}$/.test(ownerKey)||!(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/).test(attemptId))return res.status(403).json({ok:false});
   const detached=Boolean(req.is(DETACHED_WORKER_CONTENT_TYPE));
   if(detached&&(!detachedWorkerAdmissionAllowed(ownerKey)||!Buffer.isBuffer(req.body)))return res.status(403).json({ok:false});
-  const request=detached?await resolveWorkerCandidateFrame(req.body,ownerKey):parseTrustedBuildJobRequest(req.body, detachedWorkerAdmissionAllowed(req.header("x-actor-key")));
+  const request=detached?await resolveWorkerCandidateFrame(takeDetachedWorkerBody(req),ownerKey):parseTrustedBuildJobRequest(req.body, detachedWorkerAdmissionAllowed(req.header("x-actor-key")));
   if(request.operation!=="production-build"||request.browserChecks!==undefined)return res.status(400).json({ok:false});
   assertTanstackWorkerBuildRequest(request);
   const scope={ownerKey,environment:"verification" as const,projectId:request.buildProjectId,sourceVersion:request.sourceVersion,attemptId,snapshotSha256:workerVerificationSnapshot(request)};
@@ -342,7 +352,7 @@ export const executeBuildVerificationRuntimeRoute:RequestHandler=async(req,res)=
   if(process.env.RUNNER_EXECUTION_POOL!=="zoebuild"||!/^u:[a-f0-9]{64}$/.test(ownerKey)||!(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/).test(attemptId))return res.status(403).json({ok:false});
   const detached=Boolean(req.is(DETACHED_WORKER_CONTENT_TYPE));
   if(detached&&(!detachedWorkerAdmissionAllowed(ownerKey)||!Buffer.isBuffer(req.body)))return res.status(403).json({ok:false});
-  const request=detached?await resolveWorkerCandidateFrame(req.body,ownerKey):parseTrustedBuildJobRequest(req.body, detachedWorkerAdmissionAllowed(req.header("x-actor-key")));
+  const request=detached?await resolveWorkerCandidateFrame(takeDetachedWorkerBody(req),ownerKey):parseTrustedBuildJobRequest(req.body, detachedWorkerAdmissionAllowed(req.header("x-actor-key")));
   if(request.operation!=="production-build")return res.status(400).json({ok:false});
   assertTanstackWorkerBuildRequest(request);
   const scope={ownerKey,environment:"verification" as const,projectId:request.buildProjectId,sourceVersion:request.sourceVersion,attemptId,snapshotSha256:workerVerificationSnapshot(request)};

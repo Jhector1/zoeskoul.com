@@ -1,3 +1,4 @@
+import {retryZoeReadOnlyIntent,isRecoverableIntentCategory} from "./zoeReadOnlyIntentRecovery";
 import {isSimpleFrontendRequest,hasFrontendOnlyBase} from "@/lib/build/zoeFrontendRecoveryPolicy";
 import {runZoeDatabaseRecordQuery,databaseQueryPromptEnvironment,makeZoeProductionQueryCard} from "./zoeDatabaseRecordQuery";
 import {observeOwnedDevelopmentDatabaseBinding} from "./zoeDatabaseAllocationBinding";
@@ -29,7 +30,7 @@ import {resolveZoeSelectedProvider} from "@/lib/build/zoeAssistantServiceIntent"
 import {readConnectorHandoff} from "@/lib/integrations/connectorAuthorizationContract";
 import {connectorAuthorizationRegistry,connectorAuthorizationEvidence} from "@/lib/integrations/connectorAuthorizationRegistry";
 import {acquireGenerationAdmission} from "@/lib/build/zoeGenerationAdmission";
-import {durableGenerationBinding,forwardDurableGenerationBinding} from "@/lib/build/zoeDurableGenerationGrant";
+import {durableGenerationBinding,forwardDurableGenerationBinding,GENERATION_RECOVERY_LIMIT} from "@/lib/build/zoeDurableGenerationGrant";
 import {claimZoeAgentExecution,ZoeAgentExecutionError} from "@/lib/build/zoeAgentExecution";
 import {bindZoeIntentEditHandoff,ZOE_INTENT_EDIT_HANDOFF_HEADER} from "@/lib/build/zoeAgentIntentHandoff";
 import {executeZoeEdit as postReviewedEdit} from "./zoeAssistantEditService";
@@ -133,6 +134,7 @@ export async function executeZoeIntent(req: Request, ctx: {params: Promise<{buil
   let initialConversationCompleted=false;
   let waitingForAuthorization=false;
   let authorityUnavailable=false;
+  let intentRecoveryPending=false;
   let phase:ZoeIntentFailurePhase="project";
   const classify=async():Promise<Response>=>{
   try {
@@ -393,6 +395,20 @@ export async function executeZoeIntent(req: Request, ctx: {params: Promise<{buil
     await persistStep("running");
     let classificationSucceeded=false;
     try{
+    let intent = await retryZoeReadOnlyIntent({
+      shouldRetry:error=>isRecoverableIntentCategory(diagnoseZoeIntentFailure(error,phase).category),
+      onExhausted:()=>{
+        if(execution&&binding&&binding.grant.expiresAt>Date.now()&&binding.grant.recoveries+(binding.priorRunning?1:0)<GENERATION_RECOVERY_LIMIT)intentRecoveryPending=true;
+      },
+      authorize:async()=>{
+        await execution?.check();
+        if(req.signal.aborted&&!execution)throw Error("BUILD_INTENT_ABORTED");
+        const fresh=await loadCurrentBuildAccessSnapshot(req,{requireAuthority:true}).catch(error=>{authorityUnavailable=true;throw error;});
+        if(fresh.userId!==userId||(fresh.entitlements.length===0)!==freeFunding)throw new ZoeAgentExecutionError("AGENT_EXECUTION_SCOPE_CHANGED");
+        await execution?.check();
+      },
+      classify:async()=>{
+        phase="model_request";
     const output = await measureZoeAssistantPhase("intent_transport", () => transport.generateJsonText({
       schemaName: "ZoeSemanticIntentV1", responseJsonSchema: zoeSemanticIntentSchema(mediaEnabled,videoEnabled,videoPlacementEnabled,imageReferencePlacementEnabled,imageEnabled,creditMedia,agentImageGenerationAvailable,standaloneDraftAvailable,Boolean(mediaScope),databaseProposalAvailable,project.stackId==="tanstack-start-v1"),
       system: [
@@ -471,7 +487,9 @@ export async function executeZoeIntent(req: Request, ctx: {params: Promise<{buil
         activePath:project.activePath, filePaths:paths, sourceEvidence}, providerDirectory:zoeProviderDirectoryEvidence(), connectorDirectory:connectorAuthorizationEvidence(), capabilityEvidence:{...capabilityEvidence,imageGenerationReadiness:imageReadiness,videoGenerationReadiness:videoReadiness}, conversation, ...(mediaEnabled?{imageReferences,imageReferenceEvidence}:{}),...(videoPlacementEnabled?{videoEvidence}:{}), instruction:prompt}),
     }), {requestId});
     phase="response_validation";
-    let intent = parseZoeSemanticIntent(parseAiJsonText<unknown>(output.text),mediaEnabled,imageReferences,videoEnabled,videoPlacementEnabled,videoEvidence.map(v=>v.id),imageReferencePlacementEnabled,imageEnabled,creditMedia,agentImageGenerationAvailable,standaloneDraftAvailable,Boolean(mediaScope),databaseProposalAvailable,project.stackId==="tanstack-start-v1");
+    return parseZoeSemanticIntent(parseAiJsonText<unknown>(output.text),mediaEnabled,imageReferences,videoEnabled,videoPlacementEnabled,videoEvidence.map(v=>v.id),imageReferencePlacementEnabled,imageEnabled,creditMedia,agentImageGenerationAvailable,standaloneDraftAvailable,Boolean(mediaScope),databaseProposalAvailable,project.stackId==="tanstack-start-v1");
+      },
+    });
     // Deterministic default for unambiguous initial single-user utilities.
     // Preserve all other semantic decisions and never override existing data.
     if(intent.action==="standalone_draft"&&project.sourceVersion===0&&!existingStandaloneApplication&&
@@ -629,6 +647,7 @@ export async function executeZoeIntent(req: Request, ctx: {params: Promise<{buil
     if (error instanceof ZoeAiOperationIdentityError) return result(requestId, {ok:false, code:error.code}, 400);
     if (error instanceof BuildAccessError) return result(requestId, {ok:false, code:error.code}, 403);
     console.error("[ZoeBuild assistant intent] failed", {requestId, ...diagnoseZoeIntentFailure(error,phase)});
+    if(intentRecoveryPending)return result(requestId,{ok:false,code:"BUILD_INTENT_RECOVERY_PENDING",message:"Zoé is recovering the original request. No changes have been saved."},503);
     return result(requestId, {ok:false, code:"BUILD_INTENT_UNAVAILABLE", message:"Zoé could not interpret this instruction right now. Nothing was changed."}, 503);
   }
   };
@@ -636,7 +655,7 @@ export async function executeZoeIntent(req: Request, ctx: {params: Promise<{buil
     let succeeded=false;
     try{
       const response=await classify();succeeded=response.ok&&(!initialLaunch||handedToEdit||initialConversationCompleted);
-      if(execution&&!response.ok&&!retained){
+      if(execution&&!response.ok&&!retained&&!intentRecoveryPending){
         const payload=await response.clone().json().catch(()=>null) as {message?:string;code?:string;storedReply?:unknown}|null;
         if(!payload?.storedReply){
           const message=payload?.message??"The authorized request could not continue. Review the retained request and saved work before retrying.";
@@ -645,7 +664,7 @@ export async function executeZoeIntent(req: Request, ctx: {params: Promise<{buil
         }
       }
       return response;
-    }finally{if(waitingForAuthorization&&execution)await execution.releaseWaitingOwnership().catch(()=>{});else if(execution&&!retained)await execution.finish(succeeded,false,authorityUnavailable).catch(()=>{console.error("[ZoeBuild intent] execution finish unavailable",{requestId});});}
+    }finally{if(waitingForAuthorization&&execution)await execution.releaseWaitingOwnership().catch(()=>{});else if(execution&&!retained)await execution.finish(succeeded,false,authorityUnavailable,intentRecoveryPending).catch(()=>{console.error("[ZoeBuild intent] execution finish unavailable",{requestId});});}
   })();
   if(continueRequested)retainAfterResponse(async()=>{await work.catch(()=>{});if(retained)await retained.catch(()=>{});});
   return work;

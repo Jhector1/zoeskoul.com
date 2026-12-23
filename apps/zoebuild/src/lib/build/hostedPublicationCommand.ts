@@ -73,6 +73,11 @@ class PublicationBuildEvidenceError extends Error {
 }
 function buildFailureCode(error:unknown){
  if(error instanceof PublicationBuildEvidenceError)return buildPrefix+error.reason;
+ if(error instanceof Error&&error.message==="APP_DATABASE_PUBLICATION_OWNER_BUSY")return buildPrefix+"DATABASE_OWNER_BUSY";
+ // runnerPost emits this exact closed sentinel on a lost request or response.
+ // Do not classify arbitrary unconfirmed failures as retryable. Existing
+ // cleanup, quiescence and source/generation CAS must precede a new attempt.
+ if(error instanceof Error&&error.message==="Runner fetch failed for /build/jobs/production-build")return buildPrefix+"RUNNER_TRANSPORT_UNCONFIRMED";
  const databaseCodes={
   APP_DATABASE_PUBLICATION_RECONCILIATION_REQUIRED:"DATABASE_RECONCILIATION_REQUIRED",
   APP_DATABASE_MIGRATION_RECONCILIATION_REQUIRED:"DATABASE_MIGRATION_RECONCILIATION_REQUIRED",
@@ -99,6 +104,11 @@ function buildFailureCode(error:unknown){
 const publicationRetryableCodes=new Set([
  buildPrefix+"APP_DATABASE_PUBLICATION_AUTHORITY_TIMEOUT",
  buildPrefix+"RUNNER_RATE_LIMITED",
+ buildPrefix+"RUNNER_TRANSPORT_UNCONFIRMED",
+ buildPrefix+"DATABASE_OWNER_BUSY",
+ buildPrefix+"PREVIEW_MAINTENANCE",
+ buildPrefix+"RUNNER_VERIFICATION_INFRASTRUCTURE_FAILED",
+ buildPrefix+"DEPENDENCY_TICKET_EXPIRED",
  buildPrefix+"BUILD_RUNNER_STEP_TIMEOUT",
  buildPrefix+"INSTALL_TIMEOUT",buildPrefix+"BUILD_TIMEOUT",
  buildPrefix+"INSTALL_REGISTRY_NETWORK",buildPrefix+"BUILD_REGISTRY_NETWORK",
@@ -293,6 +303,14 @@ export async function advanceHostedPublication(client:PrismaClient){
     await tx.buildRun.create({data:{id:`hosted-command-history:${operationId}`,buildProjectId:s.projectId,provider:"zoebuild-hosted-publication-command-history-v1",operation:"deploy",sourceVersion,status:"failed",startedAt:old.startedAt,completedAt:old.completedAt,errorCode:old.errorCode,summary:old.summary,meta,createdAt:old.createdAt,updatedAt:old.updatedAt}});
    },{isolationLevel:"Serializable"});
    return;
+  }
+  if(!recovered&&row.status==="running"&&readPublicationPhase(row.summary)==="HOSTED_RUNTIME"){
+   // A killed worker may have lost the response after provider activation but
+   // before committing the selection. Reconcile only a durable acknowledgement;
+   // this can race a live worker and therefore must never dispatch or rebuild.
+   const probe=await client.buildRun.updateMany({where:{...exact,completedAt:null,summary:publicationPhaseSummary("HOSTED_RUNTIME"),updatedAt:{lt:new Date(Date.now()-30_000)}},data:{updatedAt:new Date()}});
+   if(probe.count!==1)return;
+   try{recovered=await recoverFailedFencedRelease(client,s,{operationId,sourceVersion,expectedGeneration,snapshotSha256:meta.snapshotSha256},createZoeBuildPrivateR2PublishBundleStore,undefined,"acknowledgement-only");}catch{/* Keep the exact pending intent until provider evidence is available. */}
   }
   if(!recovered&&row.status==="failed"){
    // Existing runtime claims are never redispatched. Probe rotated above.

@@ -6,7 +6,7 @@ const f=vi.hoisted(()=>{
 vi.mock("server-only",()=>({}));
 vi.mock("@zoeskoul/platform-server/prisma",()=>({prisma:f.prisma}));
 import {organizeOwnedProjectFile,listOwnedProjectFolders,readOwnedFileOrganization} from "./projectFileOrganization";
-import {isProjectAssetNameForMime,parseFileOrganizationCommand,projectAssetDefaultName} from "./projectFileOrganizationContract";
+import {PROJECT_FILE_ORGANIZATION_SELECTION_LIMIT,isProjectAssetNameForMime,parseFileOrganizationCommand,projectAssetDefaultName} from "./projectFileOrganizationContract";
 import {privateMediaBytesResponse} from "./privateMediaTransport";
 const scope={ownerId:"owner_test",buildProjectId:"project_test"},assetId="asset_1234567890",folderId=`folder_${"a".repeat(32)}`,otherFolder=`folder_${"b".repeat(32)}`;
 const folder={id:folderId,parentId:"",name:"Documents"};
@@ -204,23 +204,19 @@ describe("library-only image replacement",()=>{
   expect(f.tx.buildMediaAsset.updateMany).toHaveBeenNthCalledWith(1,{where:{...scope,visibility:"private",state:"ready",kind:"image",trashedAt:null,folderTrashId:null,id:replacement.id,folderId,displayName:"New.png"},data:{folderId,displayName:"Logo.png"}});
   expect(f.tx.buildMediaAsset.updateMany).toHaveBeenNthCalledWith(2,{where:{...scope,visibility:"private",state:"ready",kind:"image",trashedAt:null,folderTrashId:null,id:source.id,folderId,displayName:"Logo.jpg"},data:{trashedAt:expect.any(Date)}});
  });
- it("refuses a library-only replacement of a source-linked native asset",async()=>{
-  setup();const workspace={nodes:[]},sha256="a".repeat(64);
-  f.tx.buildProject.findFirst.mockResolvedValue({id:scope.buildProjectId,codeProject:{id:"code_project",currentVersion:1,workspace}});
-  f.tx.codeProjectRevision.findUnique.mockResolvedValue({snapshot:workspace,meta:{managedBinaryRevisionDigest:"test"}});
-  f.tx.buildManagedBinaryRevision.findUnique.mockResolvedValue({ownerId:scope.ownerId,manifest:{...scope,sourceVersion:1,bindings:[{...scope,assetId:source.id,nodeId:"node_logo",path:"public/logo.jpg",mimeType:"image/jpeg",byteLength:4,sha256,objectKey:`project-media/${scope.ownerId}/${scope.buildProjectId}/${source.id}/${sha256}`}]}});
-  f.tx.buildManagedBinaryUploadIntent.findMany.mockResolvedValue([]);
-  f.tx.buildMediaAsset.findMany.mockResolvedValue([{...scope,id:source.id,sha256,objectKey:`project-media/${scope.ownerId}/${scope.buildProjectId}/${source.id}/${sha256}`,mimeType:"image/jpeg",byteLength:4n,visibility:"private",state:"ready"}]);
-  await expect(organizeOwnedProjectFile(scope,replace)).rejects.toMatchObject({status:409,code:"MANAGED_REPLACEMENT_REQUIRES_SOURCE_COMMIT"});
-  expect(f.tx.buildMediaAsset.updateMany).not.toHaveBeenCalled();
+ it("does not consult or mutate saved source when replacing a private library image",async()=>{
+  setup();f.tx.buildManagedBinaryRevision.findUnique.mockRejectedValue(new Error("source unavailable"));
+  await expect(organizeOwnedProjectFile(scope,replace)).resolves.toMatchObject({action:replace.action});
+  expect(f.tx.buildManagedBinaryRevision.findUnique).not.toHaveBeenCalled();
+  expect(f.tx.codeProjectRevision.findUnique).not.toHaveBeenCalled();
+  expect(f.tx.buildMediaAsset.updateMany).toHaveBeenCalledTimes(2);
  });
- it("fails closed when the current saved source marker has no manifest",async()=>{
-  setup();const workspace={nodes:[]};
-  f.tx.buildProject.findFirst.mockResolvedValue({id:scope.buildProjectId,codeProject:{id:"code_project",currentVersion:1,workspace}});
-  f.tx.codeProjectRevision.findUnique.mockResolvedValue({snapshot:workspace,meta:{managedBinaryRevisionDigest:"test"}});
-  f.tx.buildManagedBinaryRevision.findUnique.mockResolvedValue(null);
-  await expect(organizeOwnedProjectFile(scope,replace)).rejects.toThrow("MANAGED_DB_MARKED_MANIFEST_MISSING");
-  expect(f.tx.buildMediaAsset.updateMany).not.toHaveBeenCalled();
+ it("uses the same metadata swap for non-image files of the same format",async()=>{
+  const old={...source,mimeType:"text/csv",displayName:null,originalFileName:"Stock.csv"},next={...replacement,mimeType:"text/csv",displayName:null,originalFileName:"New.csv"};
+  const command={...replace,action:"replaceLibraryAsset",sourceExpected:{folderId,displayName:null},replacementExpected:{folderId,displayName:null}};
+  f.tx.buildMediaAsset.findFirst.mockResolvedValueOnce(old).mockResolvedValueOnce(next).mockResolvedValueOnce(null);
+  await expect(organizeOwnedProjectFile(scope,command)).resolves.toMatchObject({action:"replaceLibraryAsset",organization:{folderId,displayName:"Stock.csv"}});
+  expect(f.tx.buildManagedBinaryRevision.findUnique).not.toHaveBeenCalled();
  });
  it("rejects same IDs, scope injection and cross-folder swaps",()=>{
   expect(parseFileOrganizationCommand({...replace,replacementAssetId:source.id})).toBeNull();
@@ -239,5 +235,32 @@ describe("library-only image replacement",()=>{
  it("rejects a raced source retirement, relying on the existing transaction rollback",async()=>{
   setup();f.tx.buildMediaAsset.updateMany.mockResolvedValueOnce({count:1}).mockResolvedValueOnce({count:0});
   await expect(organizeOwnedProjectFile(scope,replace)).rejects.toMatchObject({status:409});
+ });
+});
+
+
+describe("atomic restore selection",()=>{
+ const stamp="2026-12-14T00:00:00.000Z",date=new Date(stamp);
+ const restoreFolder={action:"restoreFolder",expected:folder,trashedAt:stamp} as const;
+ const restoreAsset={action:"restoreAsset",assetId,expected,trashedAt:stamp} as const;
+ const batch={action:"restoreSelection",items:[restoreAsset,restoreFolder]} as const;
+ it("validates the same single-item contracts, rejects duplicate ids and bounds the selection",()=>{
+  expect(parseFileOrganizationCommand(batch)).toEqual({action:"restoreSelection",items:[restoreFolder,restoreAsset]});
+  for(const items of [[],[restoreAsset,restoreAsset],[restoreFolder,restoreFolder],[batch],[{...restoreAsset,trashedAt:"bad"}],[{...restoreFolder,ownerId:"foreign"}],Array.from({length:PROJECT_FILE_ORGANIZATION_SELECTION_LIMIT+1},(_,i)=>({...restoreAsset,assetId:`asset_${String(i).padStart(12,"0")}`}))])expect(parseFileOrganizationCommand({action:"restoreSelection",items})).toBeNull();
+ });
+ it("reuses the exact folder and individual asset restoration guards within one transaction",async()=>{
+  f.tx.buildProjectFileFolder.findFirst.mockResolvedValueOnce(folder);
+  f.tx.buildMediaAsset.findFirst.mockResolvedValueOnce(null).mockResolvedValueOnce({id:assetId,...expected,trashedAt:date,folderTrashId:null});
+  expect(await organizeOwnedProjectFile(scope,batch)).toEqual({action:"restoreSelection",folderIds:[folder.id],assetIds:[assetId],trashedAt:null});
+  expect(f.prisma.$transaction).toHaveBeenCalledExactlyOnceWith(expect.any(Function),{isolationLevel:"Serializable",timeout:15000});
+  expect(f.tx.buildMediaAsset.updateMany).toHaveBeenNthCalledWith(1,{where:{...scope,visibility:"private",state:"ready",kind:{in:["image","video","file"]},folderTrashId:folder.id,trashedAt:date},data:{folderTrashId:null,trashedAt:null}});
+  expect(f.tx.buildMediaAsset.updateMany).toHaveBeenNthCalledWith(2,{where:{...scope,visibility:"private",state:"ready",kind:{in:["image","video","file"]},id:assetId,...expected,trashedAt:date},data:{trashedAt:null}});
+ });
+ it("rejects a stale member without returning a successful batch receipt",async()=>{
+  f.tx.buildProjectFileFolder.findFirst.mockResolvedValueOnce(folder);
+  f.tx.buildMediaAsset.findFirst.mockResolvedValueOnce(null).mockResolvedValueOnce({id:assetId,...expected,trashedAt:new Date("2026-12-15T00:00:00.000Z"),folderTrashId:null});
+  await expect(organizeOwnedProjectFile(scope,batch)).rejects.toMatchObject({status:409});
+  expect(f.prisma.$transaction).toHaveBeenCalledOnce();
+  expect(f.tx.buildMediaAsset.updateMany).toHaveBeenCalledOnce();
  });
 });

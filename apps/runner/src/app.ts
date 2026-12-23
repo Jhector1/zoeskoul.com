@@ -2,6 +2,7 @@ import { ownerPreviewSessionsRoute } from "./routes/build.previews.ownerSessions
 import express from "express";
 import { BUILD_EXECUTOR_HTTP_BODY_LIMIT_BYTES, DETACHED_WORKER_CONTENT_TYPE } from "@zoeskoul/build-executor-contracts";
 import { requireServiceAuth } from "./middleware/serviceAuth.js";
+import { withProductionBodyAdmission } from "./middleware/productionBodyAdmission.js";
 import { executionPoolGuard } from "./middleware/executionPoolGuard.js";
 import { claimLearningIdeWindowRoute } from "./routes/sessions.ide.claim.js";
 import { startSessionRoute } from "./routes/sessions.start.js";
@@ -47,7 +48,7 @@ import { previewObservability } from "./services/build/previewObservability.js";
 import { sharedFullStackPreviews } from "./services/build/sharedPreviewRegistry.js";
 import { sharedPreviewStartCoordinator } from "./services/build/sharedPreviewRuntimeState.js";
 import { previewDependencyLayerStore } from "./services/build/previewDependencyLayerStore.js";
-import { zoeBuildBootstrapQueueSnapshot, zoeBuildBuildCapacitySnapshot } from "./services/build/zoeBuildBuildCapacity.js";
+import { zoeBuildBootstrapQueueSnapshot, zoeBuildBuildCapacitySnapshot, zoeBuildProductionBodiesActive } from "./services/build/zoeBuildBuildCapacity.js";
 import { assertZoebuildPreviewAdmissionOpen, isZoebuildPreviewMaintenanceRequested } from "./services/build/zoebuildPreviewAdmission.js";
 import { createPreviewMaintenanceDrainer } from "./services/build/previewMaintenanceDrain.js";
 
@@ -73,7 +74,7 @@ const drainMaintenancePreview=createPreviewMaintenanceDrainer({
   fenceClosed:()=>process.env.RUNNER_EXECUTION_POOL==="zoebuild"&&isZoebuildPreviewMaintenanceRequested(),
   otherWorkIdle:()=>{
     const d=zoebuildDeploymentSnapshot(),s=getSessionStats();
-    return !d.admissionOpen && d.build.active===0 && d.bootstrapQueue.activeMs===0 &&
+    return !d.admissionOpen && d.build.active===0 && zoeBuildProductionBodiesActive()===0 && d.bootstrapQueue.activeMs===0 &&
       d.bootstrapQueue.duplicateKeys===0 && d.bootstrapQueue.waiting===0 &&
       d.previewStartQueue.admitted===0 && d.operationsActive===0 && d.nativeStartupActive===0 &&
       d.dockerExecActive===0 && d.transportRequestsActive===0 && s.active===0 && s.pendingStartsGlobal===0;
@@ -111,9 +112,6 @@ async function zoeBuildPreviewMetricsSnapshot() {
 app.disable("x-powered-by");
 app.set("trust proxy", 1);
 
-// 5 MB workspace + JSON overhead
-app.use(express.json({ limit: BUILD_EXECUTOR_HTTP_BODY_LIMIT_BYTES }));
-
 // Public container healthcheck. It reveals no sensitive state and must return exact 200.
 app.get("/healthz", (_req, res) => {
   res.status(200).json({ ok: true });
@@ -121,6 +119,17 @@ app.get("/healthz", (_req, res) => {
 
 app.use(executionPoolGuard);
 app.use(requireServiceAuth);
+
+// Reject unauthenticated and wrong-pool requests before buffering JSON bodies.
+// Use the canonical transport budget; the public health endpoint needs no body.
+const parseRunnerJson = express.json({ limit: BUILD_EXECUTOR_HTTP_BODY_LIMIT_BYTES });
+const parseDetachedWorker = express.raw({type:DETACHED_WORKER_CONTENT_TYPE,limit:BUILD_EXECUTOR_HTTP_BODY_LIMIT_BYTES,inflate:false});
+
+// Keep the exact production route ahead of the global parser. Its residency
+// permit covers both parsing and the awaited handler, including hydration.
+app.post("/build/jobs/production-build", guardDetachedWorkerBody,
+  withProductionBodyAdmission(parseRunnerJson, parseDetachedWorker, executeBuildProductionRoute));
+app.use(parseRunnerJson);
 
 // Only the existing deployment operator inside this Runner may request a
 // maintenance drain. Never trust forwarded IP, user identity, or body IDs.
@@ -191,22 +200,18 @@ app.get("/metrics", async (_req, res) => {
 
 app.post("/build/jobs/validate", validateBuildJobRoute);
 app.post("/build/jobs/dependency-lock-bootstrap", executeBuildDependencyLockBootstrapRoute);
-// Only this service-authenticated endpoint accepts the raw framed candidate.
-// The existing JSON limit and all other routes are unchanged.
-app.post("/build/jobs/production-build", guardDetachedWorkerBody,
-  express.raw({type:DETACHED_WORKER_CONTENT_TYPE,limit:BUILD_EXECUTOR_HTTP_BODY_LIMIT_BYTES,inflate:false}));
-app.post("/build/jobs/production-build", executeBuildProductionRoute);
+// Other explicitly scoped detached endpoints retain their existing admission.
 app.post("/build/jobs/verification-migration", guardDetachedWorkerBody,
-  express.raw({type:DETACHED_WORKER_CONTENT_TYPE,limit:BUILD_EXECUTOR_HTTP_BODY_LIMIT_BYTES,inflate:false}));
+  parseDetachedWorker);
 app.post("/build/jobs/verification-migration", executeBuildVerificationMigrationRoute);
 app.post("/build/jobs/development-migration", guardDetachedWorkerBody,
-  express.raw({type:DETACHED_WORKER_CONTENT_TYPE,limit:BUILD_EXECUTOR_HTTP_BODY_LIMIT_BYTES,inflate:false}));
+  parseDetachedWorker);
 app.post("/build/jobs/development-migration", executeBuildDevelopmentMigrationRoute);
 app.post("/build/jobs/verification-compile", guardDetachedWorkerBody,
-  express.raw({type:DETACHED_WORKER_CONTENT_TYPE,limit:BUILD_EXECUTOR_HTTP_BODY_LIMIT_BYTES,inflate:false}));
+  parseDetachedWorker);
 app.post("/build/jobs/verification-compile", executeBuildVerificationCompilerRoute);
 app.post("/build/jobs/verification-runtime", guardDetachedWorkerBody,
-  express.raw({type:DETACHED_WORKER_CONTENT_TYPE,limit:BUILD_EXECUTOR_HTTP_BODY_LIMIT_BYTES,inflate:false}));
+  parseDetachedWorker);
 app.post("/build/jobs/verification-runtime", executeBuildVerificationRuntimeRoute);
 app.post("/build/jobs/production-build/progress", readWorkerProgressRoute);
 app.post("/build/jobs/production-build/dependencies", exportRuntimeDependencyRoute);

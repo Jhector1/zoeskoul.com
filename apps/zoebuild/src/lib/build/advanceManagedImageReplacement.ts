@@ -3,12 +3,13 @@ import {prisma} from "@zoeskoul/platform-server/prisma";
 import {acquireZoeGenerationOwnership} from "@zoeskoul/db/zoe-generation-ownership";
 import {parseProjectSpecification,BuildSourceConflictError} from "@zoeskoul/build-application";
 import {prepareOwnedManagedImageReplacement} from "./managedImageReplacementServer";
+import {ManagedReplacementReadUnavailable} from "./managedImageReplacementReadRecovery";
 import {createPrismaBuildProjectSourceWriter} from "./saveBuildProjectSource";
 import {verifyTanstackWorkerEditCandidate} from "./zoeTanstackWorkerCandidate";
 import {hasPassedZoeAgentRuntime} from "./zoeAgentBuildFeedback";
 import {ManagedBinaryRevisionError} from "./managedBinaryRevision";
 import {IMAGE_REPLACEMENT_PROVIDER} from "./managedImageReplacementCommand";
-import {assertImageReplacementAdmission,assertImageReplacementExecution,claimOwnedImageReplacement,failOwnedImageReplacement,type ImageReplacementExecution} from "./managedImageReplacementJournal";
+import {assertImageReplacementAdmission,assertImageReplacementExecution,claimOwnedImageReplacement,deferOwnedImageReplacementRead,failOwnedImageReplacement,type ImageReplacementExecution} from "./managedImageReplacementJournal";
 
 /** Reuse the existing durable BuildRun and distributed generation ownership
  * lock. No browser response lifetime, text generation, or AI credit reservation.
@@ -64,7 +65,12 @@ export async function advanceDueManagedImageReplacements(){
     // Lost locks leave running work recoverable by the next worker.
     const code=error instanceof BuildSourceConflictError?"MANAGED_REPLACEMENT_PROMOTION_BASE_CHANGED":error instanceof ManagedBinaryRevisionError&&/^MANAGED_[A-Z0-9_]+$/.test(error.code)?error.code:"MANAGED_REPLACEMENT_UNAVAILABLE";
     console.warn("[ZOE-MEDIA-REPLACEMENT-FAILURE]",{stage,code,baseVersion:execution.record.baseVersion});
-    try{await lock.check();await failOwnedImageReplacement(scope,execution,code);}catch{/* durable receipt remains */}
+    try{
+     await lock.check();
+     if(stage==="prepare"&&error instanceof ManagedReplacementReadUnavailable&&await deferOwnedImageReplacementRead(prisma,scope,execution)){
+      console.info("[ZOE-MEDIA-REPLACEMENT-RECOVERY]",{stage,code:"MANAGED_REPLACEMENT_READ_UNAVAILABLE",baseVersion:execution.record.baseVersion});
+     }else await failOwnedImageReplacement(scope,execution,code);
+    }catch{/* durable receipt remains */}
    }
    return;
   }finally{await lock.close();}

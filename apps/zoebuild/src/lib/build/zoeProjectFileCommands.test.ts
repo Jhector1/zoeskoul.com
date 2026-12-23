@@ -1,6 +1,7 @@
 import {describe,it,expect,vi,beforeEach} from "vitest";
 import {readFileSync} from "node:fs";
 import type {Prisma,PrismaClient} from "@zoeskoul/db";
+import {PROJECT_FILE_ORGANIZATION_SELECTION_LIMIT,parseFileOrganizationCommand} from "./projectFileOrganizationContract";
 import {parseExplicitProjectFileCommand} from "./zoeProjectFileCommandContract";
 const f=vi.hoisted(()=>({writable:vi.fn(),organize:vi.fn(),lock:vi.fn()}));
 vi.mock("server-only",()=>({}));
@@ -43,6 +44,107 @@ describe("explicit private file commands",()=>{
   expect(x.tx.buildProjectFileFolder.findFirst).toHaveBeenCalledWith({where:{...scope,parentId:"",name:"Documents",trashRootId:null},select:{id:true,parentId:true,name:true}});
   expect(x.tx.buildMediaAsset.findMany).toHaveBeenCalledWith(expect.objectContaining({where:expect.objectContaining({...scope,folderId:folder.id,trashedAt:null})}));
   expect(f.organize).toHaveBeenCalledWith(x.db,scope,{action:"organizeAsset",assetId:asset.id,expected:{folderId:folder.id,displayName:null},next:{folderId:folder.id,displayName:"stock.csv"}});
+ });
+ it("routes private library replacement through the same organization transaction as Files",async()=>{
+  const x=fixture(),source={...asset,mimeType:"image/png",originalFileName:"old.png"},replacement={...source,id:`asset_${"c".repeat(32)}`,originalFileName:"new.png"};
+  x.tx.buildMediaAsset.findMany.mockResolvedValueOnce([source]).mockResolvedValueOnce([replacement]);
+  const command=parseExplicitProjectFileCommand('Replace library image "Documents/old.png" with "Documents/new.png"')!;
+  expect(command.action).toBe("replaceLibraryImage");
+  expect(parseExplicitProjectFileCommand('Replace library file "Notes.txt" with "New.txt"')).toEqual({action:"replaceLibraryAsset",path:"Notes.txt",replacementPath:"New.txt"});
+  expect(await commitDurableProjectFileCommand(x.client,execution,rootId,command,x.check)).toContain("Application source and AI credits are unchanged.");
+  expect(f.organize).toHaveBeenCalledWith(x.db,scope,{action:"replaceLibraryImage",sourceAssetId:source.id,replacementAssetId:replacement.id,sourceExpected:{folderId:folder.id,displayName:null},replacementExpected:{folderId:folder.id,displayName:null}});
+  expect(parseExplicitProjectFileCommand('Replace library image "source:public/old.png" with "Documents/new.png"')).toBeNull();
+ });
+ it("accepts only exact folder move, trash and restore commands",()=>{
+  expect(parseExplicitProjectFileCommand('Move folder "Documents/Reports" to folder "/"')).toEqual({action:"moveFolder",path:"Documents/Reports",folder:"/"});
+  expect(parseExplicitProjectFileCommand('Delete folder "Documents"')).toEqual({action:"trashFolder",path:"Documents"});
+  expect(parseExplicitProjectFileCommand('Restore folder "Documents"')).toEqual({action:"restoreFolder",path:"Documents"});
+  for(const prompt of ['Trash folder "/"','Move folder "Documents" to "../Other"','Trash folder "*"','Permanently delete folder "Documents"','Restore folder "Documents" and trash folder "Other"'])expect(parseExplicitProjectFileCommand(prompt)).toBeNull();
+ });
+ it("moves a folder via the same selection transaction as the manual UI",async()=>{
+  const x=fixture(),destination={id:`folder_${"c".repeat(32)}`,parentId:"",name:"Reports"};
+  x.tx.buildProjectFileFolder.findFirst.mockResolvedValueOnce(folder).mockResolvedValueOnce(destination);
+  await applyExplicitProjectFileCommand(x.db,scope,parseExplicitProjectFileCommand('Move folder "Documents" to folder "Reports"')!);
+  expect(f.organize).toHaveBeenCalledWith(x.db,scope,{action:"moveSelection",parentId:destination.id,folders:[folder],assets:[]});
+ });
+ it("trashes a subtree once via the canonical selection service and durable receipt",async()=>{
+  const x=fixture(),command=parseExplicitProjectFileCommand('Trash folder "Documents"')!;
+  const first=await commitDurableProjectFileCommand(x.client,execution,rootId,command,x.check);
+  expect(first).toContain("and its contents to Trash");
+  expect(x.transaction).toHaveBeenCalledWith(expect.any(Function),{isolationLevel:"Serializable",timeout:15000});
+  expect(f.organize).toHaveBeenCalledWith(x.db,scope,{action:"trashSelection",folders:[folder],assets:[]});
+  expect(await commitDurableProjectFileCommand(x.client,execution,rootId,command,x.check)).toBe(first);
+  expect(f.organize).toHaveBeenCalledOnce();
+  expect(x.tx.buildProjectFileFolder.findFirst).toHaveBeenCalledOnce();
+ });
+ it("restores only an exact owner-scoped retained trash root with its original timestamp",async()=>{
+  const x=fixture(),date=new Date("2026-12-14T00:00:00.000Z"),retained={...folder,trashRootId:folder.id,trashedAt:date};
+  x.tx.buildProjectFileFolder.findFirst.mockResolvedValueOnce(retained);
+  const command=parseExplicitProjectFileCommand('Restore folder "Documents"')!;
+  await applyExplicitProjectFileCommand(x.db,scope,command);
+  expect(x.tx.buildProjectFileFolder.findFirst).toHaveBeenCalledWith({where:{...scope,parentId:"",name:"Documents",trashedAt:{not:null}},select:{id:true,parentId:true,name:true,trashRootId:true,trashedAt:true}});
+  expect(f.organize).toHaveBeenCalledWith(x.db,scope,{action:"restoreFolder",expected:folder,trashedAt:date.toISOString()});
+  f.organize.mockClear();
+  const descendant={...retained,trashRootId:`folder_${"d".repeat(32)}`};
+  x.tx.buildProjectFileFolder.findFirst.mockResolvedValueOnce(descendant);
+  await expect(applyExplicitProjectFileCommand(x.db,scope,command)).rejects.toMatchObject({status:404});
+  expect(f.organize).not.toHaveBeenCalled();
+ });
+ it("parses only explicit bounded typed selections and rejects malformed or broad requests",()=>{
+  expect(parseExplicitProjectFileCommand('Move selection file "Documents/a,b.txt", folder "Documents/Reports" to folder "/"')).toEqual({action:"moveSelection",items:[{kind:"file",path:"Documents/a,b.txt"},{kind:"folder",path:"Documents/Reports"}],folder:"/"});
+  for(const prompt of ['Trash selection all files','Trash selection file "*.txt"','Trash selection folder "/"','Trash selection file "a.txt", ','Trash selection file "a.txt", file "a.txt"','Trash selection file "source:public/a.txt"','Trash selection file "a.txt" and delete project','Move selection file "a.txt" to folder "../bad"'])expect(parseExplicitProjectFileCommand(prompt)).toBeNull();
+  const selection=Array.from({length:PROJECT_FILE_ORGANIZATION_SELECTION_LIMIT},(_,i)=>`file "f${i}.txt"`).join(", ");
+  expect(parseExplicitProjectFileCommand(`Trash selection ${selection}`)?.action).toBe("trashSelection");
+  expect(parseExplicitProjectFileCommand(`Trash selection ${selection}, file "extra.txt"`)).toBeNull();
+ });
+ it("moves a mixed sibling selection using exactly one canonical transaction",async()=>{
+  const x=fixture(),child={id:`folder_${"c".repeat(32)}`,parentId:folder.id,name:"Reports"};
+  x.tx.buildProjectFileFolder.findFirst.mockResolvedValueOnce(folder).mockResolvedValueOnce(folder).mockResolvedValueOnce(child);
+  const cmd=parseExplicitProjectFileCommand('Move selection file "Documents/inventory.csv", folder "Documents/Reports" to folder "/"')!;
+  await applyExplicitProjectFileCommand(x.db,scope,cmd);
+  const expected={action:"moveSelection",parentId:"",folders:[child],assets:[{assetId:asset.id,expected:{folderId:folder.id,displayName:null}}]};
+  expect(parseFileOrganizationCommand(expected)).toEqual(expected);
+  expect(f.organize).toHaveBeenCalledExactlyOnceWith(x.db,scope,expected);
+ });
+ it("replays a batch trash receipt without resolving or mutating the selection again",async()=>{
+  const x=fixture(),child={id:`folder_${"c".repeat(32)}`,parentId:folder.id,name:"Reports"};
+  x.tx.buildProjectFileFolder.findFirst.mockResolvedValueOnce(folder).mockResolvedValueOnce(folder).mockResolvedValueOnce(child);
+  const cmd=parseExplicitProjectFileCommand('Trash selection file "Documents/inventory.csv", folder "Documents/Reports"')!;
+  const first=await commitDurableProjectFileCommand(x.client,execution,rootId,cmd,x.check);
+  expect(first).toContain("1 files and 1 folders");
+  expect(x.transaction).toHaveBeenCalledWith(expect.any(Function),{isolationLevel:"Serializable",timeout:15000});
+  expect(f.organize).toHaveBeenCalledExactlyOnceWith(x.db,scope,{action:"trashSelection",folders:[child],assets:[{assetId:asset.id,expected:{folderId:folder.id,displayName:null}}]});
+  expect(await commitDurableProjectFileCommand(x.client,execution,rootId,cmd,x.check)).toBe(first);
+  expect(f.organize).toHaveBeenCalledOnce();expect(x.tx.buildMediaAsset.findMany).toHaveBeenCalledOnce();
+ });
+ it("resolves every batch target before handing off to the canonical service",async()=>{
+  const x=fixture();x.tx.buildMediaAsset.findMany.mockResolvedValueOnce([asset]).mockResolvedValueOnce([]);
+  await expect(applyExplicitProjectFileCommand(x.db,scope,parseExplicitProjectFileCommand('Trash selection file "Documents/inventory.csv", file "Documents/missing.csv"')!)).rejects.toMatchObject({status:404});
+  expect(f.organize).not.toHaveBeenCalled();
+ });
+ it("restores a mixed trash selection through one canonical command and replays its durable receipt",async()=>{
+  const x=fixture(),date=new Date("2026-12-14T00:00:00.000Z"),child={id:`folder_${"c".repeat(32)}`,parentId:folder.id,name:"Reports"};
+  const retainedChild={...child,trashRootId:child.id,trashedAt:date};
+  x.tx.buildProjectFileFolder.findFirst.mockResolvedValueOnce(folder).mockResolvedValueOnce(folder).mockResolvedValueOnce(retainedChild);
+  x.tx.buildMediaAsset.findMany.mockResolvedValueOnce([{...asset,trashedAt:date}]);
+  const cmd=parseExplicitProjectFileCommand('Restore selection file "Documents/inventory.csv", folder "Documents/Reports"')!;
+  expect(cmd.action).toBe("restoreSelection");
+  const first=await commitDurableProjectFileCommand(x.client,execution,rootId,cmd,x.check);
+  expect(first).toContain("Restored 2 selected items");
+  expect(f.organize).toHaveBeenCalledExactlyOnceWith(x.db,scope,{action:"restoreSelection",items:[{action:"restoreFolder",expected:child,trashedAt:date.toISOString()},{action:"restoreAsset",assetId:asset.id,expected:{folderId:folder.id,displayName:null},trashedAt:date.toISOString()}]});
+  expect(x.transaction).toHaveBeenCalledWith(expect.any(Function),{isolationLevel:"Serializable",timeout:15000});
+  expect(await commitDurableProjectFileCommand(x.client,execution,rootId,cmd,x.check)).toBe(first);
+  expect(f.organize).toHaveBeenCalledOnce();expect(x.tx.buildMediaAsset.findMany).toHaveBeenCalledOnce();
+ });
+ it("rejects ambiguous, missing or duplicate resolved restore selections before mutation",async()=>{
+  const x=fixture(),date=new Date("2026-12-14T00:00:00.000Z"),retained={...asset,trashedAt:date};
+  expect(parseExplicitProjectFileCommand('Restore selection all files')).toBeNull();
+  expect(parseExplicitProjectFileCommand('Restore selection file "inventory.csv", file "inventory.csv"')).toBeNull();
+  x.tx.buildMediaAsset.findMany.mockResolvedValueOnce([retained]).mockResolvedValueOnce([retained]);
+  await expect(applyExplicitProjectFileCommand(x.db,scope,parseExplicitProjectFileCommand('Restore selection file "inventory.csv", file "Documents/inventory.csv"')!)).rejects.toMatchObject({status:400});
+  x.tx.buildMediaAsset.findMany.mockResolvedValueOnce([retained]).mockResolvedValueOnce([]);
+  await expect(applyExplicitProjectFileCommand(x.db,scope,parseExplicitProjectFileCommand('Restore selection file "inventory.csv", file "missing.csv"')!)).rejects.toMatchObject({status:404});
+  expect(f.organize).not.toHaveBeenCalled();
  });
  it("refuses ambiguous or absent targets before mutation",async()=>{
   const x=fixture();x.tx.buildMediaAsset.findMany.mockResolvedValueOnce([asset,{...asset,id:`asset_${"c".repeat(32)}`}]);

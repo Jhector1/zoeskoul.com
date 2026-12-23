@@ -1,6 +1,5 @@
 "use client";
 
-import {applicationAssetFolders,type ApplyApplicationAssetMutation} from "@/lib/build/applicationAssetMutation";
 import {retainZoeComposerAttachments,readZoeComposerImageAttachments,readZoeComposerFileAttachments} from "@/lib/build/zoeComposerImageAttachments";
 import {ZOE_MEDIA_REPLACEMENT_SAVED} from "@/components/builder/projectImageReplacementClient";
 import {privateMediaPath} from "@/components/builder/projectMediaClient";
@@ -18,7 +17,6 @@ import {
   Fragment,
   useEffect,
   useLayoutEffect,
-  useMemo,
   useRef,
   useState,
   type CSSProperties,
@@ -146,7 +144,6 @@ export default function ProjectBuilderShell(props: {
   const initialRetryRef=useRef<{operationId:string;executionId:string;projectId:string}|null>(null);
   const [mode, setMode] =
     useState<ZoeBuildMode>("preview");
-  const [fileOpenRequest,setFileOpenRequest]=useState<Readonly<{nodeId:string;requestId:string}>|undefined>(undefined);
 
   const [settingsOpen, setSettingsOpen] =
     useState(false);
@@ -246,8 +243,6 @@ export default function ProjectBuilderShell(props: {
   const [editorProject, setEditorProject] = useState(props.project);
   // Editor path/tabs/splitter are UI state, never part of version source fidelity.
   const editorViewRef = useRef(props.project.workspace);
-  const applicationAssetMutationRef=useRef<ApplyApplicationAssetMutation|null>(null);
-  const applicationFolders=useMemo(()=>applicationAssetFolders(previewWorkspace),[previewWorkspace.nodes]);
   const [editorHydrationEpoch, setEditorHydrationEpoch] = useState(0);
   // The preview transition is independent of editor hydration. Only the preview
   // pane waits for runner acknowledgement; the editor/chat stay usable once
@@ -2450,8 +2445,6 @@ export default function ProjectBuilderShell(props: {
             key={`${props.project.buildProjectId}:applied:${editorHydrationEpoch}`}
             project={editorProject}
             locale={props.locale}
-            fileOpenRequest={fileOpenRequest}
-            applicationAssetMutationRef={applicationAssetMutationRef}
             onWorkspaceViewChange={(workspace) => {
               if (activeEditorEpochRef.current === editorHydrationEpoch) editorViewRef.current=workspace;
             }}
@@ -2491,14 +2484,6 @@ export default function ProjectBuilderShell(props: {
             onMetadataChange={value=>setEditorProject(current=>({...current,...value}))}
             project={editorProject}
             sourceVersion={previewSourceVersion}
-            sourceActionsReady={!codeDirty&&!historySwitch}
-            applicationFolders={applicationFolders}
-            onApplicationAssetMutation={async(version,command)=>{
-              const apply=applicationAssetMutationRef.current;
-              if(!apply||codeDirtyRef.current||previewSourceTokenRef.current!==version||assistantRequestInFlight.current||sourceApplyInFlightRef.current||historyRestoreInFlightRef.current)throw Error("Saved application source changed. Finish pending changes first.");
-              return apply(version,command);
-            }}
-            onOpenSourceFile={nodeId=>{setFileOpenRequest({nodeId,requestId:crypto.randomUUID()});setSettingsOpen(false);setMode("code");}}
             candidateHostname={commerceCandidate}
             commerceEnabled={commerceEnabled}
             shopifyConnectable={shopifyConnectable}

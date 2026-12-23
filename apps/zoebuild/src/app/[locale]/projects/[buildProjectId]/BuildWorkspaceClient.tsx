@@ -12,7 +12,7 @@ import {useZoeProjectMediaExplorer} from "@/components/builder/useZoeProjectMedi
 import {useNativeStorageCapacity} from "@/lib/billing/useNativeStorageCapacity";
 import {nativeStorageWarning} from "@/lib/billing/nativeStorageDisplay";
 import actionStyles from "./ZoeAssistantActions.module.css";
-import ProjectImageReplacementPopup from "@/components/builder/ProjectImageReplacementPopup";
+import ProjectImageReplacementPopup,{ProjectImageReplacementActivity} from "@/components/builder/ProjectImageReplacementPopup";
 import {firstInvalidImportedJson} from "@zoeskoul/build-executor-contracts";
 import {createWorkspacePathResolver,pathOf} from "@zoeskoul/learner-workspace/ide/fsTree";
 import {replacementMediaKind} from "@/lib/build/managedImageReplacementCommand";
@@ -308,6 +308,7 @@ export default function BuildWorkspaceClient({
           event.currentTarget.value="";replacementSelectionRef.current=null;
           if(file&&selection)void mediaExplorer.replaceTextFile(file,selection.nodeId,selection.workspace,()=>replacementAllowed(selection.baseVersion));
         }}/>
+      <ProjectImageReplacementActivity projectId={project.buildProjectId}/>
       {replacementNode?<ProjectImageReplacementPopup key={`${replacementNode.nodeId}:${replacementNode.baseVersion}`} projectId={project.buildProjectId} selection={replacementNode} blocked={replacementBlocked||dirty||saveState.kind==="saving"||sourceVersion!==replacementNode.baseVersion} onDismiss={()=>setReplacementNode(null)}/>:null}
       {mediaExplorer.status ? (
         <div role="status" className="zb-code-save-message">{mediaExplorer.status}</div>

@@ -4,8 +4,8 @@ import type {Prisma,PrismaClient} from "@zoeskoul/db";
 import {lockZoeAgentCommitExecution,ZoeAgentExecutionError,type ZoeAgentCommitExecutionScope} from "./zoeAgentExecution";
 import {organizeOwnedProjectFileInTransaction,type OrganizationScope} from "./projectFileOrganization";
 import {requireWritableMediaProject} from "./prismaBuildMediaCatalog";
-import {missingProjectFile as missing,resolveOwnedProjectFileFolder as resolveFolder,resolveOwnedProjectFile} from "./projectFileSelection";
-import {projectFilePathParts as segments,escapeProjectFileLabel as safe} from "./projectFileOrganizationContract";
+import {missingProjectFile as missing,resolveOwnedProjectFileFolder as resolveFolder,resolveOwnedProjectFile,resolveOwnedTrashedProjectFileFolder} from "./projectFileSelection";
+import {PROJECT_FILE_ORGANIZATION_SELECTION_LIMIT,projectFilePathParts as segments,escapeProjectFileLabel as safe,type ProjectFileFolder,type FileOrganization,type ProjectFileRestoreCommand,parseFileOrganizationCommand} from "./projectFileOrganizationContract";
 import {MediaHttpError} from "./privateMediaTransport";
 import {replacementMediaKind} from "./managedImageReplacementCommand";
 import {SOURCE_IMAGE_PATH_PREFIX,type ExplicitProjectFileCommand} from "./zoeProjectFileCommandContract";
@@ -13,7 +13,49 @@ import {SOURCE_IMAGE_PATH_PREFIX,type ExplicitProjectFileCommand} from "./zoePro
  * duplicates require a qualified path, never a guessed target. */
 export async function applyExplicitProjectFileCommand(tx:Prisma.TransactionClient,scope:OrganizationScope,command:ExplicitProjectFileCommand):Promise<string>{
  await requireWritableMediaProject(tx,scope);
+ if(command.action==="restoreSelection"){
+  if(command.items.length<1||command.items.length>PROJECT_FILE_ORGANIZATION_SELECTION_LIMIT)throw new MediaHttpError(400,"BUILD_PROJECT_FILE_INVALID");
+  const items:ProjectFileRestoreCommand[]=[];
+  for(const item of command.items){
+   if(item.kind==="folder")items.push({action:"restoreFolder",...await resolveOwnedTrashedProjectFileFolder(tx,scope,item.path)});
+   else{
+    const asset=await resolveOwnedProjectFile(tx,scope,item.path,true);if(!asset.trashedAt)throw missing();
+    items.push({action:"restoreAsset",assetId:asset.id,expected:{folderId:asset.folderId,displayName:asset.displayName},trashedAt:asset.trashedAt.toISOString()});
+   }
+  }
+  const restore=parseFileOrganizationCommand({action:"restoreSelection",items});
+  if(!restore)throw new MediaHttpError(400,"BUILD_PROJECT_FILE_INVALID");
+  await organizeOwnedProjectFileInTransaction(tx,scope,restore);
+  return `Restored ${items.length} selected items and any retained folder trash groups.`;
+ }
+ if(command.action==="moveSelection"||command.action==="trashSelection"){
+  if(command.items.length<1||command.items.length>PROJECT_FILE_ORGANIZATION_SELECTION_LIMIT)throw new MediaHttpError(400,"BUILD_PROJECT_FILE_INVALID");
+  const folders:ProjectFileFolder[]=[],assets:{assetId:string;expected:FileOrganization}[]=[];
+  for(const item of command.items){
+   if(item.kind==="folder"){
+    const folder=await resolveFolder(tx,scope,item.path);if(!folder)throw missing();folders.push(folder);
+   }else{
+    const asset=await resolveOwnedProjectFile(tx,scope,item.path);
+    assets.push({assetId:asset.id,expected:{folderId:asset.folderId,displayName:asset.displayName}});
+   }
+  }
+  if(command.action==="moveSelection"){
+   const destination=await resolveFolder(tx,scope,command.folder);
+   await organizeOwnedProjectFileInTransaction(tx,scope,{action:"moveSelection",parentId:destination?.id??"",folders,assets});
+   return `Moved ${assets.length} files and ${folders.length} folders to ${safe(command.folder)}.`;
+  }
+  await organizeOwnedProjectFileInTransaction(tx,scope,{action:"trashSelection",folders,assets});
+  return `Moved ${assets.length} files and ${folders.length} folders and their contents to Trash. Existing application references are preserved.`;
+ }
  if(command.action==="replaceImage"||command.action==="replaceVideo"||command.action==="replaceFile")throw new MediaHttpError(409,"MANAGED_REPLACEMENT_DURABLE_ADMISSION_REQUIRED");
+ if(command.action==="replaceLibraryImage"||command.action==="replaceLibraryAsset"){
+  const source=await resolveOwnedProjectFile(tx,scope,command.path);
+  const replacement=await resolveOwnedProjectFile(tx,scope,command.replacementPath);
+  // Exact same command and guards as the manual Files replacement popup.
+  await organizeOwnedProjectFileInTransaction(tx,scope,{action:command.action,sourceAssetId:source.id,replacementAssetId:replacement.id,
+   sourceExpected:{folderId:source.folderId,displayName:source.displayName},replacementExpected:{folderId:replacement.folderId,displayName:replacement.displayName}});
+  return `Replaced private file ${safe(command.path)} with ${safe(command.replacementPath)}. Previous file moved to Trash.`;
+ }
  if(command.action==="createFolder"){
   const path=segments(command.path),name=path.pop()!;
   const parent=path.length?await resolveFolder(tx,scope,path.join("/")):null;
@@ -24,6 +66,21 @@ export async function applyExplicitProjectFileCommand(tx:Prisma.TransactionClien
   const expected=await resolveFolder(tx,scope,command.path);if(!expected)throw missing();
   await organizeOwnedProjectFileInTransaction(tx,scope,command.action==="renameFolder"?{action:"renameFolder",expected,name:command.name}:{action:"deleteEmptyFolder",expected});
   return command.action==="renameFolder"?`Renamed folder ${safe(command.path)} to ${safe(command.name)}.`:`Removed empty folder ${safe(command.path)}.`;
+ }
+ if(command.action==="moveFolder"||command.action==="trashFolder"){
+  const expected=await resolveFolder(tx,scope,command.path);if(!expected)throw missing();
+  if(command.action==="moveFolder"){
+   const destination=await resolveFolder(tx,scope,command.folder);
+   await organizeOwnedProjectFileInTransaction(tx,scope,{action:"moveSelection",parentId:destination?.id??"",folders:[expected],assets:[]});
+   return `Moved folder ${safe(command.path)} to ${safe(command.folder)}.`;
+  }
+  await organizeOwnedProjectFileInTransaction(tx,scope,{action:"trashSelection",folders:[expected],assets:[]});
+  return `Moved folder ${safe(command.path)} and its contents to Trash. Existing application references are preserved.`;
+ }
+ if(command.action==="restoreFolder"){
+  const retained=await resolveOwnedTrashedProjectFileFolder(tx,scope,command.path);
+  await organizeOwnedProjectFileInTransaction(tx,scope,{action:"restoreFolder",...retained});
+  return `Restored folder ${safe(command.path)} and its retained trash group.`;
  }
  const asset=await resolveOwnedProjectFile(tx,scope,command.path,command.action==="restoreAsset");
  const expected={folderId:asset.folderId,displayName:asset.displayName};
@@ -77,12 +134,12 @@ export async function commitDurableProjectFileCommand(client:PrismaClient,scope:
     await admitOwnedImageReplacementInTransaction(tx,organizationScope,{operationId,baseVersion:scope.baseVersion,sourceAssetId,replacementAssetId:replacement.id});
    }
    catch(error){const {ManagedBinaryRevisionError}=await import("./managedBinaryRevision");if(error instanceof ManagedBinaryRevisionError)throw new MediaHttpError(409,error.code);throw error;}
-   text=`Replacement queued: ${safe(command.path)} with ${safe(command.replacementPath)}. The worker will verify it before saving a new source version. Check replacement activity in Manage → Files. Existing saved and published versions are unchanged by admission.`;
+   text=`Replacement queued: ${safe(command.path)} with ${safe(command.replacementPath)}. The worker will verify it before saving a new source version. Check replacement activity in Code. Existing saved and published versions are unchanged by admission.`;
   }else text=await applyExplicitProjectFileCommand(tx,organizationScope,command)+"\n\nApplication source and AI credits are unchanged.";
   if(text.length>4000)throw new Error("FILE_COMMAND_RECEIPT_INVALID");
   const changed=await tx.$executeRaw`UPDATE "BuildRun" SET meta=meta||${JSON.stringify({fileCommandReceipt:{digest,text}})}::jsonb,"updatedAt"=clock_timestamp() AT TIME ZONE 'UTC' WHERE id=${rootId} AND "buildProjectId"=${scope.buildProjectId} AND NOT (meta ? 'fileCommandReceipt')`;
   if(changed!==1)throw new ZoeAgentExecutionError("AGENT_EXECUTION_SCOPE_CHANGED");
   await checkOwnership();
   return text;
- },{isolationLevel:"Serializable"});
+ },{isolationLevel:"Serializable",...((command.action==="trashFolder"||command.action==="trashSelection"||command.action==="restoreSelection")?{timeout:15000}:{})});
 }

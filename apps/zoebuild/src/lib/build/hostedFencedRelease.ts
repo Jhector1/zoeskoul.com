@@ -120,7 +120,7 @@ export async function publishFencedRelease(client:PrismaClient,s:Scope,generatio
 /** Recover the exact failed publication. Existing runtime claims are never
  * replayed. If no claim ever existed, a worker may obtain a fresh attestation
  * for exactly the retained bundle and continue the original operation. */
-export async function recoverFailedFencedRelease(client:PrismaClient,s:{ownerId:string;projectId:string},expected:{operationId:string;sourceVersion:number;expectedGeneration:bigint;snapshotSha256:string},store:()=>Store,renewDependencies?:(ref:TanstackPublishArtifactReference)=>Promise<HostedDependencySource>){
+export async function recoverFailedFencedRelease(client:PrismaClient,s:{ownerId:string;projectId:string},expected:{operationId:string;sourceVersion:number;expectedGeneration:bigint;snapshotSha256:string},store:()=>Store,renewDependencies?:(ref:TanstackPublishArtifactReference)=>Promise<HostedDependencySource>,mode:"failed-continuation"|"acknowledgement-only"="failed-continuation"){
   const p=await client.buildProject.findFirst({where:{id:s.projectId,stackId:"tanstack-start-v1",status:{not:"archived"},codeProject:{ownerId:s.ownerId,archivedAt:null}},select:{hostedHostname:{select:{hostname:true}}}});
   if(!p?.hostedHostname)return false;
   const scope={...s,hostname:p.hostedHostname.hostname};scopeWhere(scope);
@@ -130,7 +130,7 @@ export async function recoverFailedFencedRelease(client:PrismaClient,s:{ownerId:
   need(input.action==="publish"&&input.operationId===expected.operationId&&input.expectedGeneration===expected.expectedGeneration&&input.target.sourceVersion===expected.sourceVersion,"FENCED_RECOVERY_SCOPE_MISMATCH");
   const recovered=await recoverOwnedFencedPublication(client,input);
   if(recovered.state==="completed")return true;
-  if(recovered.state!=="await-provider")return false;
+  if(recovered.state!=="await-provider"||mode==="acknowledgement-only")return false;
   const {checkV1Feature}=await import("../billing/v1FeatureAccess");
   if(await checkV1Feature(s.ownerId,"publish"))return false;
   const {readHostedPreparationEvidence}=await import("./hostedRetainedReleaseAdmission");

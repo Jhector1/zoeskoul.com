@@ -7,6 +7,7 @@ import {
   AiJsonResponseRejectedError,
   AiJsonOpenAiStreamError,
   AiJsonInputEnvelopeError,
+  AiJsonInputCountError,
   assertOpenAi30mCacheBilling,
   boundedAiJsonOutputTokens,
   assertAiJsonInputEnvelope,
@@ -68,6 +69,13 @@ export class MeteredAiJsonError extends Error {
     super(code, options);
     this.name = "MeteredAiJsonError";
   }
+}
+
+/** Only an authenticated count-only failure is eligible for same-ordinal recovery.
+ * Never advance the model ordinal or replay an ambiguous paid dispatch. */
+export function recoverableMeteredInputCount(error: unknown): boolean {
+  return error instanceof MeteredAiJsonError && error.code === "AI_METERING_INPUT_COUNT_FAILED" &&
+    error.cause instanceof AiJsonInputCountError && error.cause.retryable;
 }
 
 /** Server-authenticated correction eligibility; unknown charge outcomes and

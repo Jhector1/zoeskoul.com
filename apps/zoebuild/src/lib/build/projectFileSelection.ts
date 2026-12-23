@@ -16,6 +16,16 @@ export async function resolveOwnedProjectFileFolder(tx:Prisma.TransactionClient,
  return result;
 }
 
+/** Only a directly trashed folder root under an active parent is restorable.
+ * Descendants in another trash group cannot be restored independently. */
+export async function resolveOwnedTrashedProjectFileFolder(tx:Prisma.TransactionClient,scope:OrganizationScope,pathValue:string){
+ const path=segments(pathValue),name=path.pop()!;
+ const parent=path.length?await resolveOwnedProjectFileFolder(tx,scope,path.join("/")):null;
+ const row=await tx.buildProjectFileFolder.findFirst({where:{...scope,parentId:parent?.id??"",name,trashedAt:{not:null}},select:{...folderSelect,trashRootId:true,trashedAt:true}});
+ if(!row||row.trashRootId!==row.id||!row.trashedAt)throw missingProjectFile();
+ return {expected:{id:row.id,parentId:row.parentId,name:row.name},trashedAt:row.trashedAt.toISOString()};
+}
+
 /** Exact active or trashed target selection, shared by read and mutation paths. */
 export async function resolveOwnedProjectFile(tx:Prisma.TransactionClient,scope:OrganizationScope,pathValue:string,trash=false){
  const path=segments(pathValue),name=path.pop()!;

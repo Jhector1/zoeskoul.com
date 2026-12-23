@@ -1,3 +1,4 @@
+import { BUILD_EXECUTOR_HTTP_BODY_LIMIT_BYTES } from "@zoeskoul/build-executor-contracts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { RunnerHttpError,runnerPost, readRunnerReadinessSnapshot, readBoundedAdminResponse } from "./runnerClient";
 
@@ -39,8 +40,13 @@ describe("private Worker raw body transport",()=>{
   });
   it("rejects raw transport to any other route and oversized bodies",async()=>{
     await expect(runnerPost("/sessions/start","actor",{},{detachedWorkerBody:new ArrayBuffer(5)})).rejects.toThrow();
-    await expect(runnerPost("/build/jobs/production-build","actor",{},{detachedWorkerBody:new ArrayBuffer(8*1024*1024+1)})).rejects.toThrow();
+    await expect(runnerPost("/build/jobs/production-build","actor",{},{detachedWorkerBody:new ArrayBuffer(BUILD_EXECUTOR_HTTP_BODY_LIMIT_BYTES+1)})).rejects.toThrow();
     expect(fetch).not.toHaveBeenCalled();
+  });
+  it("admits the exact canonical frame boundary without changing the bytes",async()=>{
+    const frame=new ArrayBuffer(BUILD_EXECUTOR_HTTP_BODY_LIMIT_BYTES);
+    await expect(runnerPost("/build/jobs/production-build","actor",{},{detachedWorkerBody:frame})).resolves.toEqual({ok:true});
+    expect(fetch).toHaveBeenCalledOnce();expect(vi.mocked(fetch).mock.calls[0]?.[1]?.body).toBe(frame);
   });
 });
 
@@ -97,4 +103,32 @@ it("uses the same authenticated framed transport on the exact runtime route and 
 it("reconciles a lost successful production build body as transport uncertainty",async()=>{
   vi.stubGlobal("fetch",vi.fn(async()=>new Response("{",{status:200})));
   await expect(runnerPost("/build/jobs/production-build","actor",{},{requestId})).rejects.toThrow("Runner fetch failed for /build/jobs/production-build");
+});
+
+
+it("reconciles undecodable production gateway failures without replaying the POST",async()=>{
+  const log=vi.spyOn(console,"info").mockImplementation(()=>{});
+  for(const status of [502,503,504]){
+    const dispatch=vi.fn(async()=>new Response("<html>private upstream detail</html>",{status}));
+    vi.stubGlobal("fetch",dispatch);
+    await expect(runnerPost("/build/jobs/production-build","actor",{},{requestId})).rejects.toThrow("Runner fetch failed for /build/jobs/production-build");
+    expect(dispatch).toHaveBeenCalledTimes(1);
+    expect(log.mock.calls).toContainEqual(["[ZOE-RUNNER-BUILD-TRANSPORT]",expect.objectContaining({requestId,stage:"body-failed",status})]);
+  }
+  expect(JSON.stringify(log.mock.calls)).not.toContain("private upstream detail");
+});
+
+it("preserves structured production gateway errors and permanent HTTP refusals",async()=>{
+  vi.stubGlobal("fetch",vi.fn(async()=>Response.json({code:"BUILD_DEPENDENCY_INSTALL_FAILED",error:"Trusted build failed."},{status:502})));
+  const structured=await runnerPost("/build/jobs/production-build","actor",{},{requestId}).catch(value=>value);
+  expect(structured).toBeInstanceOf(RunnerHttpError);
+  expect(structured).toMatchObject({status:502,code:"BUILD_DEPENDENCY_INSTALL_FAILED"});
+  vi.stubGlobal("fetch",vi.fn(async()=>new Response("Forbidden",{status:403})));
+  const refused=await runnerPost("/build/jobs/production-build","actor",{},{requestId}).catch(value=>value);
+  expect(refused).toBeInstanceOf(RunnerHttpError);
+  expect(refused).toMatchObject({status:403});
+  vi.stubGlobal("fetch",vi.fn(async()=>new Response("Bad Gateway",{status:502})));
+  const other=await runnerPost("/diagnostic","actor",{},{requestId}).catch(value=>value);
+  expect(other).toBeInstanceOf(RunnerHttpError);
+  expect(other).toMatchObject({status:502});
 });

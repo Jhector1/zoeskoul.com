@@ -224,9 +224,11 @@ export async function runnerPost<T>(
     return {};
   });
   if(!bodyFailed)reportBuildTransport("body-complete",{status:res.status});
-  // A successful status with a lost/truncated body is an uncertain receipt,
-  // not an invalid candidate. Retry through the same durable request identity.
-  if(bodyFailed&&res.ok&&buildStarted!==null)throw new Error("Runner fetch failed for /build/jobs/production-build");
+  // A lost/truncated success body or an undecodable gateway failure leaves
+  // the production-build outcome uncertain. The caller owns reconciliation;
+  // never replay this POST here. Preserve structured Runner error receipts and
+  // do not reinterpret permanent HTTP refusals as transient transport loss.
+  if(bodyFailed&&buildStarted!==null&&(res.ok||[502,503,504].includes(res.status)))throw new Error("Runner fetch failed for /build/jobs/production-build");
 
   if (!res.ok) {
     throw new RunnerHttpError(

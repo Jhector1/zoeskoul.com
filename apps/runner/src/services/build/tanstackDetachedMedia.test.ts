@@ -33,6 +33,21 @@ describe("Runner detached media resolver",()=>{
     // Native equality checks every byte without building a giant assertion diff.
     expect(video.bytes.equals(bytes)).toBe(true);
   });
+  it("hashes and encodes only the admitted byte view, not adjacent frame bytes",async()=>{
+    const backing = new Uint8Array(bytes.length+16).fill(255);
+    backing.set(bytes,8);
+    const view = backing.subarray(8,8+bytes.length);
+    const resolved = await resolveDetachedTanstackBuildSource(request,async()=>view);
+    expect(resolved.binaryFiles?.[0]?.data).toBe(bytes.toString("base64"));
+    backing.fill(0);
+    expect(resolved.binaryFiles?.[0]?.data).toBe(bytes.toString("base64"));
+  });
+  it("preserves exact data for a shared backing store",async()=>{
+    const view = new Uint8Array(new SharedArrayBuffer(bytes.length));
+    view.set(bytes);
+    const resolved = await resolveDetachedTanstackBuildSource(request,async()=>view);
+    expect(resolved.binaryFiles?.[0]?.data).toBe(bytes.toString("base64"));
+  });
   it("rejects wrong bytes, wrong size and failed authorization without fallback",async()=>{
     await expect(resolveDetachedTanstackBuildSource(request,async()=>Buffer.alloc(bytes.length,20))).rejects.toThrow("checksum mismatch");
     await expect(resolveDetachedTanstackBuildSource(request,async()=>Buffer.alloc(1))).rejects.toThrow("length mismatch");

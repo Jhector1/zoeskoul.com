@@ -281,6 +281,18 @@ export async function verifyTanstackWorkerEditCandidate(input: Readonly<{
       if(current){if(process.env.NODE_ENV==="development")console.info("[ZOE-VERIFIED-CANDIDATE]",{outcome:"reused",verificationId,originVerificationId:reused.commitBinding.originVerificationId,commerce:commerceCandidate});return reused;}
     }
   }
+  const prior=input.retainedRecovery?.recoveryStage==="preparation"?undefined:input.retainedRecovery;
+  const retainedDispatch=prior?.verificationId===verificationId&&prior.attempt!==undefined&&prior.deadlineAt!==undefined&&prior.maxAttempts===ZOE_VERIFICATION_RECOVERY_MAX_ATTEMPTS&&prior.nextEligibleAt!==undefined?prior:undefined;
+  const pending=retainedDispatch?.nextEligibleAt!=null?retainedDispatch:undefined;
+  // A restarted worker must carry the exhausted budget back to the checkpoint.
+  // Otherwise the next recovery can interpret the missing evidence as a new
+  // retry window. Do not consume another rate-limit slot for expired work.
+  if(retainedDispatch&&((input.automaticRecovery&&retainedDispatch.nextEligibleAt===null)||
+      (pending&&(pending.attempt!>=ZOE_VERIFICATION_RECOVERY_MAX_ATTEMPTS||Math.max(now(),pending.nextEligibleAt!)>=pending.deadlineAt!)))){
+    recovery={verificationId,attempt:retainedDispatch.attempt!,maxAttempts:ZOE_VERIFICATION_RECOVERY_MAX_ATTEMPTS,nextEligibleAt:null,deadlineAt:retainedDispatch.deadlineAt!,classification:retainedDispatch.reason==="capacity"?"temporary-capacity":"recoverable-infrastructure"};
+    if(retainedDispatch.nextEligibleAt!==null){await input.beforeDispatch?.();await input.onRecovery?.(recovery);}
+    return {...response("not-run",retainedDispatch.reason,snapshotSha256),recovery};
+  }
   const limited = await deps.limit(
     `zoebuild-tanstack-edit-build:${input.userId}:${input.buildProjectId}`,
     {bucket:"zoebuild-tanstack-edit-build",limit:8,window:"1 h"},
@@ -293,12 +305,6 @@ export async function verifyTanstackWorkerEditCandidate(input: Readonly<{
     const dispatchOnce=()=>deps.build({actorKey,request,
       ...(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(verificationId)?{requestId:verificationId}:{}),
       ...(input.onProgress?{onProgress:input.onProgress}:{})});
-    const prior=input.retainedRecovery?.recoveryStage==="preparation"?undefined:input.retainedRecovery;
-    // A reconstructed process must not replenish an already exhausted
-    // durable retry budget. An explicit owner resume may authorize a new window.
-    if(input.automaticRecovery&&prior?.verificationId===verificationId&&prior.attempt!==undefined&&prior.nextEligibleAt===null)
-      return response("not-run",prior.reason,snapshotSha256);
-    const pending=prior?.verificationId===verificationId&&prior.nextEligibleAt!=null&&prior.attempt!==undefined&&prior.deadlineAt!==undefined&&prior.maxAttempts===ZOE_VERIFICATION_RECOVERY_MAX_ATTEMPTS?prior:undefined;
     // Start the recovery window on the first failure, not the initial build.
     // An otherwise healthy build can legitimately take more than two minutes.
     let deadlineAt=pending?.deadlineAt;
@@ -312,16 +318,22 @@ export async function verifyTanstackWorkerEditCandidate(input: Readonly<{
       let lastBrowserFailure:DispatchResult|undefined;
       if(pending){
         const delay=Math.max(0,pending.nextEligibleAt!-now());
-        if(now()+delay>=pending.deadlineAt!||pending.attempt!>=ZOE_VERIFICATION_RECOVERY_MAX_ATTEMPTS)throw new RunnerHttpError(503,"Verification recovery deadline reached.");
+        if(now()+delay>=pending.deadlineAt!||pending.attempt!>=ZOE_VERIFICATION_RECOVERY_MAX_ATTEMPTS){
+          recovery={verificationId,attempt:pending.attempt!,maxAttempts:ZOE_VERIFICATION_RECOVERY_MAX_ATTEMPTS,nextEligibleAt:null,deadlineAt:pending.deadlineAt!,classification:pending.reason==="capacity"?"temporary-capacity":"recoverable-infrastructure"};
+          await authorize(input.onRecovery?()=>input.onRecovery!(recovery!):undefined);
+          if(recovery.classification==="recoverable-infrastructure")throw new Error("Runner fetch failed for /build/jobs/production-build");
+          throw new RunnerHttpError(503,"Verification recovery deadline reached.");
+        }
         await sleep(delay);
       }
       for(let attempt=(pending?.attempt??0)+1;attempt<=ZOE_VERIFICATION_RECOVERY_MAX_ATTEMPTS;attempt++){
         if(deadlineAt!==undefined&&now()>=deadlineAt){
-          if(lastBrowserFailure&&recovery){
-            recovery={...recovery,nextEligibleAt:null};
-            await authorize(input.onRecovery?()=>input.onRecovery!(recovery!):undefined);
-            return lastBrowserFailure;
-          }
+          // The clock can advance past the deadline during sleep (or authority
+          // preparation). Persist exhaustion even without a browser receipt.
+          recovery=recovery?{...recovery,nextEligibleAt:null}:pending?{verificationId,attempt:pending.attempt!,maxAttempts:ZOE_VERIFICATION_RECOVERY_MAX_ATTEMPTS,nextEligibleAt:null,deadlineAt:pending.deadlineAt!,classification:pending.reason==="capacity"?"temporary-capacity":"recoverable-infrastructure"}:undefined;
+          if(recovery)await authorize(input.onRecovery?()=>input.onRecovery!(recovery!):undefined);
+          if(lastBrowserFailure)return lastBrowserFailure;
+          if(recovery?.classification==="recoverable-infrastructure")throw new Error("Runner fetch failed for /build/jobs/production-build");
           throw new RunnerHttpError(503,"Verification recovery deadline reached.");
         }
         await authorize(input.beforeDispatch);

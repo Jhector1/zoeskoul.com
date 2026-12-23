@@ -77,7 +77,7 @@ import { rateLimit } from "@zoeskoul/platform-server/security/ratelimit";
 import { pathOf } from "@zoeskoul/learner-workspace/ide/fsTree";
 import { selectZoeReactDesignEvidence } from "@/lib/build/zoeReactDesignEvidence";
 import { runZoeProjectAgent, ZoeProjectAgentError, readZoeProjectAgentActivityAction } from "@/lib/build/zoeProjectAgentLoop";
-import { recoverableMeteredAgentStep, MAX_METERED_AGENT_CONTEXT_PAYLOAD_UTF8_BYTES } from "@/lib/build/meteredAiJsonExecution";
+import { recoverableMeteredAgentStep, recoverableMeteredInputCount, MAX_METERED_AGENT_CONTEXT_PAYLOAD_UTF8_BYTES } from "@/lib/build/meteredAiJsonExecution";
 import { diagnoseZoeEditFailure, type ZoeEditFailureStage } from "@/lib/build/zoeEditFailureDiagnostic";
 import { planZoeReactPageEdit, verifyZoeReactEditSources } from "@/lib/build/zoeReactEditReadiness";
 import { verifyZoeReactCandidateAtRunner } from "@/lib/build/zoeReactIsolatedBuild";
@@ -298,11 +298,11 @@ export async function executeZoeEdit(req: Request, ctx: { params: Promise<{build
   let streamOwnsExecution=false, executionSucceeded=false, disconnected=false;
   let executionStopped=false;
   let backgroundAuthorized=false;
-  let terminalPersistenceEnabled=false,verificationRecoveryPending=false;
+  let terminalPersistenceEnabled=false,recoveryPending=false;
   // The response may be disconnected; write to the existing owner-scoped chat
   // before attempting delivery. A storage failure never retries a provider call.
   const withStoredReply=async <T extends Record<string,unknown>>(outcome:T,text:string|undefined)=>{
-    if(verificationRecoveryPending||!terminalPersistenceEnabled||!execution||!text?.trim())return outcome;
+    if(recoveryPending||!terminalPersistenceEnabled||!execution||!text?.trim())return outcome;
     try{return {...outcome,storedReply:await execution.appendReply(text)};}
     catch{console.error("[ZoeBuild agent] terminal chat unavailable",{requestId});return outcome;}
   };
@@ -316,7 +316,7 @@ export async function executeZoeEdit(req: Request, ctx: { params: Promise<{build
   },{requestId});
   let authorityUnavailable=false;
   const finishExecution=async()=>{
-    if(execution)await execution.finish(executionSucceeded&&!verificationRecoveryPending,executionStopped||(!backgroundAuthorized&&(req.signal.aborted||disconnected)),authorityUnavailable,verificationRecoveryPending).catch(()=>{
+    if(execution)await execution.finish(executionSucceeded&&!recoveryPending,executionStopped||(!backgroundAuthorized&&(req.signal.aborted||disconnected)),authorityUnavailable,recoveryPending).catch(()=>{
       // Fail closed on a lost database acknowledgement; do not advertise the
       // project as idle or release any billing reservation here.
       console.error("[ZoeBuild agent] execution finish unavailable",{requestId});
@@ -536,8 +536,24 @@ export async function executeZoeEdit(req: Request, ctx: { params: Promise<{build
         const current=await checkpointStore.read();
         if(!current||!isDeepStrictEqual(current.state,state)||current.funding!==funding)return false;
         await execution.markVerificationRecovery();
-        verificationRecoveryPending=true;
+        recoveryPending=true;
         return true;
+      };
+      let failedInputCountOrdinal:number|undefined;
+      const deferModelInputCount=async(error:unknown):Promise<ZoeGenerationPause|null>=>{
+        const binding=durableGenerationBinding(req);
+        if(failedInputCountOrdinal===undefined||!recoverableMeteredInputCount(error)||!backgroundAuthorized||!execution||!checkpointStore||!binding||
+          binding.grant.expiresAt<=Date.now()||binding.grant.recoveries+(binding.priorRunning?1:0)>=GENERATION_RECOVERY_LIMIT)return null;
+        await recheckFundingAuthority();
+        const current=await checkpointStore.read();
+        if(!current||current.state.phase!=="working"||current.state.nextStep!==failedInputCountOrdinal||current.state.pendingImage||current.funding!==funding)return null;
+        // The canonical count boundary failed before reserve/dispatch. Keep the
+        // saved ordinal and grant, and let the existing supervisor reconstruct it.
+        // finish() retains this epoch and schedules its existing bounded retry.
+        recoveryPending=true;
+        console.warn("[ZOE-GENERATION-SUPERVISOR] model input count deferred",{requestId,nextStep:current.state.nextStep,diagnostic:diagnoseZoeEditFailure(error,"agent_inspection")});
+        return {nextStep:current.state.nextStep,stagedFiles:current.state.stagedEdits.length,madeProgress:false,
+          message:"Temporary model input check interruption. The saved task will retry automatically within its existing authorization."};
       };
       const recoveryMessage="Temporary verification interruption. The saved candidate is preserved and the worker will retry automatically within the current authorization. No new AI request is needed for this retry.";
 
@@ -654,6 +670,7 @@ export async function executeZoeEdit(req: Request, ctx: { params: Promise<{build
       let shopifyDiscovery:Awaited<ReturnType<typeof import("@/lib/build/zoeShopifyDiscoveryTool").createZoeShopifyDiscoveryTool>>=null;
       let databaseSchema:Awaited<ReturnType<typeof import("@/lib/build/zoeDatabaseSchemaTool").createZoeDatabaseSchemaTool>>=null;
       const generate: Parameters<typeof runZoeProjectAgent>[0]["generate"] = async (request,stepIndex) => measureZoeAssistantPhase("model_step_total",async()=>{
+        failedInputCountOrdinal=undefined;
         if(verificationOnly)throw new ZoeProjectAgentError("AGENT_BUILD_PAUSED");
         if(previousModelFinishedAt!==undefined)recordZoeAssistantElapsed("between_model_steps",performance.now()-previousModelFinishedAt,{requestId,stepIndex});
         await executionCheck();
@@ -697,7 +714,8 @@ export async function executeZoeEdit(req: Request, ctx: { params: Promise<{build
           action=readZoeProjectAgentActivityAction(output.text,!!mediaTool,!!mediaGenerate,functionalVerification,publicProgress,!!shopifyDiscovery,!!databaseSchema);
           return output;
         }catch(error){
-          preflightRejected=isZoeAgentContextPreflightRejection(error);
+          if(recoverableMeteredInputCount(error))failedInputCountOrdinal=stepIndex;
+          preflightRejected=isZoeAgentContextPreflightRejection(error)||failedInputCountOrdinal!==undefined;
           throw error;
         }finally{
           await persistActivity(stepKey,{kind:"step",stage:"model",executionId,state:completed?"completed":preflightRejected?"rejected":"failed",startedAt,elapsedMs:Math.round(performance.now()-started),...(completed&&action?{action:action.action,...(action.publicUpdate&&action.publicUpdate.length<=240?{publicUpdate:action.publicUpdate}:{})}:{})});
@@ -1160,6 +1178,8 @@ export async function executeZoeEdit(req: Request, ctx: { params: Promise<{build
             ? {ok:true,clarification:outcome.clarification}
             : {ok:true,proposal:outcome.proposal};
         } catch(error) {
+          const deferred=await deferModelInputCount(error);
+          if(deferred)return {ok:true,paused:deferred};
           const paused=normalPause(error);
           if(paused)return {ok:true,paused};
           throw error;
@@ -1815,7 +1835,7 @@ async function applyReviewedEdit(req:Request,ctx:{params:Promise<{buildProjectId
             if(!automatic||!agentCommit||!initialVerification||!project.specification)throw new ZoeAgentCheckpointError("AGENT_CHECKPOINT_CONFLICT");
             agentCommit={...agentCommit,initialWorkerPromotion:issueInitialWorkerPromotionProof({scope:agentCommit,workspace,specification:project.specification,verification:initialVerification,...(task?.draft.state.browserChecks?{browserChecks:task.draft.state.browserChecks}:{})})};
           }
-          const writer=createPrismaBuildProjectSourceWriter(prisma,{...(verifiedVariants?{verifiedManagedVariants:verifiedVariants}:{}),...(agentCommit?{agentCommit}:{})});
+          const writer=createPrismaBuildProjectSourceWriter(prisma,{...(fresh.supportActor?{supportActor:fresh.supportActor}:{}),...(verifiedVariants?{verifiedManagedVariants:verifiedVariants}:{}),...(agentCommit?{agentCommit}:{})});
           // Base zero is a private initial workspace, never an ordinary saved revision.
           // The proof above and the managed writer independently fence first promotion.
           if(baseVersion===0)return promoteInitialBuildProjectSourceCommand({access:fresh,buildProjectId,baseVersion,workspace,writer});
@@ -1880,7 +1900,7 @@ async function applyReviewedEdit(req:Request,ctx:{params:Promise<{buildProjectId
     }
     const saved = await saveBuildProjectSourceCommand({
       access, buildProjectId, baseVersion: project.sourceVersion, workspace,
-      writer: createPrismaBuildProjectSourceWriter(prisma),
+      writer: createPrismaBuildProjectSourceWriter(prisma,{...(access.supportActor?{supportActor:access.supportActor}:{})}),
     });
     if (!saved) return result(requestId, { ok: false, code: "BUILD_PROJECT_NOT_FOUND" }, 404);
     return result(requestId, { ok: true, sourceVersion: saved.sourceVersion });

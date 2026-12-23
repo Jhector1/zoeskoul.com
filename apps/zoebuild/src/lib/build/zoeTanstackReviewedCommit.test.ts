@@ -139,7 +139,14 @@ describe("P3B7E4B2D trusted reviewed TanStack source commit",()=>{
     expect(retain).toBeGreaterThan(patch.indexOf("const verification=await verifyTanstackWorkerEditCandidate("));
     expect(persist).toBeGreaterThan(retain);
     expect(patch).toContain("saveBuildProjectSourceCommand({");
-    expect(patch).toContain("createPrismaBuildProjectSourceWriter(prisma)");
+    // The reviewed save must use the canonical CAS writer with the freshly
+    // authorized support actor and the existing verification/commit evidence.
+    const reviewedPersist=patch.slice(persist,patch.indexOf('if (outcome.kind === "not-verified")',persist));
+    expect(reviewedPersist).toContain("const writer=createPrismaBuildProjectSourceWriter(prisma,");
+    expect(reviewedPersist).toContain("...(fresh.supportActor?{supportActor:fresh.supportActor}:{})");
+    expect(reviewedPersist).toContain("...(verifiedVariants?{verifiedManagedVariants:verifiedVariants}:{})");
+    expect(reviewedPersist).toContain("...(agentCommit?{agentCommit}:{})");
+    expect(reviewedPersist).toContain("return saveBuildProjectSourceCommand({access:fresh,buildProjectId,baseVersion,workspace,writer});");
     expect(patch).toContain('code:"BUILD_EDIT_BUILD_NOT_VERIFIED"');
   });
 });

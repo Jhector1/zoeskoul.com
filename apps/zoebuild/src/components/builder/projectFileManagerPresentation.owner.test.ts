@@ -21,9 +21,9 @@ describe("compact private project file manager",()=>{
     expect(manager).toMatch(/<ZoeFileAction label="New folder" icon="newFolder"[^\n]*>New folder<\/ZoeFileAction>/);
     expect(manager).toContain('label="Refresh files" icon="refresh"');
     expect(manager.match(/>New folder<\/ZoeFileAction>/g)).toHaveLength(1);
-    expect(manager).toContain('Choose where to create the folder.');
+    expect(manager).not.toContain('Choose where to create the folder.');
     expect(manager).toContain('setFileDialog({type:"newFolder",name:""})');
-    expect(manager).toContain('openApplicationDialog("createFolder",[])');
+    expect(manager).not.toContain('openApplicationDialog');
     const settings=read('../../app/[locale]/projects/[buildProjectId]/SiteSettingsWorkspacePanel.tsx');
     expect(settings).toContain('<NativeStoragePanel projectId={props.project.buildProjectId}');
     expect(read('../../app/[locale]/billing/NativeStoragePanel.tsx')).toContain('label="Refresh storage" icon="refresh"');
@@ -130,8 +130,9 @@ it("keeps upload status in a compact corner and allows folder browsing while the
  expect(manager).toContain('disabled={organizing||trash} onClick={()=>navigate');
  expect(manager).toContain('libraryAsset={replacementAsset}');
  const replacement=read("ProjectImageReplacementPopup.tsx");
- expect(replacement).toContain('e.code==="MANAGED_REPLACEMENT_LINKS_UNAVAILABLE"');
- expect(replacement).toContain('action:"replaceLibraryImage"');
+ expect(replacement).toContain('const libraryOnly=Boolean(libraryAsset)');
+ expect(replacement).not.toContain("Replace in application instead");
+ expect(replacement).toContain('action:libraryAsset.kind==="image"?"replaceLibraryImage":"replaceLibraryAsset"');
  expect(replacement).toContain('Saved source and published websites are unchanged.');
 });
 
@@ -143,20 +144,16 @@ it("refreshes the existing Files inventory from the authoritative observed sourc
  expect(settings).toContain('sourceVersion={props.sourceVersion}');
  expect(manager).toContain('[open,buildProjectId,load,sourceVersion]');
  expect(manager).toContain('if(requestEpoch.current!==epoch)return;');
- expect(manager).toContain('setSourceFiles(page.sourceFiles??null)');
+ expect(manager).not.toContain('setSourceFiles');
 });
 
- it("reuses the file-row layout and exact source snapshot for native assets without catalog mutations",()=>{
-  expect(manager).toContain('aria-label="Select all loaded application assets"');
-  expect(manager).toContain('styles.selectableRow} ${sourceSelected.has(file.nodeId)');
-  expect(manager).toContain('sourceFiles.sourceVersion===sourceVersion');
-  expect(manager).toContain('sourceActionsReady&&!!sourceFiles');
-  expect(manager).not.toContain('sourceWorkspace');
-  expect(manager).toContain('delivery={sourceMediaUrls(buildProjectId,sourcePreview.version,previewSourceFile.nodeId)}');
-  expect(manager).toContain('requestSavedSourceDownload(buildProjectId,sourceFiles.sourceVersion');
-  expect(manager).not.toContain('prepareV6SessionDownload');
-  expect(manager).toContain('sourceRows.items.map(file=>');
-  expect(manager).toContain('libraryRows.items.map(asset=>');
-  expect(manager).toContain('onOpenSourceFile(file.nodeId)');
-  expect(manager).toContain('const selectedAssets=visible.filter(asset=>selectedIds.has(asset.id)');
- });
+it("keeps private R2 folders separate from Code assets and retains both replacement entry points",()=>{
+ expect(manager).not.toContain('Application folder');
+ expect(manager).not.toContain('Saved application assets');
+ expect(manager).not.toContain('onApplicationAssetMutation');
+ expect(manager).toContain('libraryRows.items.map(asset=>');
+ expect(manager).toContain('libraryAsset={replacementAsset}');
+ const code=read('../../app/[locale]/projects/[buildProjectId]/BuildWorkspaceClient.tsx');
+ expect(code).toContain('selection={replacementNode}');
+ expect(manager).toContain('const selectedAssets=visible.filter(asset=>selectedIds.has(asset.id)&&!!asset.organization)');
+});

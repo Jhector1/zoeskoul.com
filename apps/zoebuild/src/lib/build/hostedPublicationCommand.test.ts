@@ -42,7 +42,7 @@ const client={
  buildRun:{findFirst:async({where,include}:any)=>{
  if(!include)return matches(where)?{...row}:null;
  if(!row||!owned)return null;
- const eligible=where.status==="queued"?row.status==="queued":where.status.in.includes(row.status)&&(!!committed||row.status==="failed"&&(!!prior||unresolved||row.summary==="Hosted publication automatic retry pending")||row.status==="running"&&unresolved)&&(!where.updatedAt||row.updatedAt<where.updatedAt.lt)&&(!where.summary||row.summary===where.summary);
+ const eligible=where.status==="queued"?row.status==="queued":where.status.in.includes(row.status)&&(!!committed||row.status==="failed"&&(!!prior||unresolved||row.summary==="Hosted publication automatic retry pending")||row.status==="running"&&(unresolved||row.summary==="Hosted publication phase: HOSTED_RUNTIME"))&&(!where.updatedAt||row.updatedAt<where.updatedAt.lt)&&(!where.summary||row.summary===where.summary);
  return eligible?{...row,buildProject:{codeProject:{ownerId:s.ownerId}}}:null;
  },create:async({data}:any)=>{if(data.provider==="zoebuild-hosted-publication-command-history-v1"){archived.push(data);return data;}if(row)throw Object.assign(Error("unique"),{code:"P2002"});row={...data,completedAt:null,startedAt:null,errorCode:null,createdAt:new Date(),updatedAt:new Date()};return {...row};},updateMany:async({where,data}:any)=>{if(!matches(where))return {count:0};row={...row,...data,updatedAt:data.updatedAt??new Date()};return {count:1};}}
 } as unknown as PrismaClient;
@@ -350,6 +350,9 @@ test("seals an abandoned production build without treating cleanup as publicatio
 test.each([
  {label:"classified timeout",failure:{code:"BUILD_RUNNER_STEP_TIMEOUT"}},
  {label:"Runner HTTP 429",failure:{status:429}},
+ {label:"Runner maintenance",failure:{code:"PREVIEW_MAINTENANCE"}},
+ {label:"Runner infrastructure failure",failure:{code:"RUNNER_VERIFICATION_INFRASTRUCTURE_FAILED"}},
+ {label:"Runner lost response",failure:{message:"Runner fetch failed for /build/jobs/production-build"}},
 ])("$label schedules one durable retry only after exact cleanup and quiescence",async({failure})=>{
  await enqueueHostedPublication(client,s);const old=row!.meta.operationId;
  h.compile.mockRejectedValueOnce(Object.assign(Error("temporary build refusal"),failure));
@@ -399,4 +402,37 @@ test("expired reconciliation window ends automatic retries without dispatch",asy
  await advanceHostedPublication(client);
  assert.equal(row!.meta.operationId,old);assert.equal((await readHostedPublicationCommand(client,s))?.status,"failed");
  assert.equal(h.compile.mock.calls.length,1);assert.equal(h.publish.mock.calls.length,0);
+});
+
+
+test("database publication waits for an existing generation owner instead of failing permanently",async()=>{
+ h.saved.mockImplementation(async()=>({sourceVersion:version,stackId:"tanstack-start-v1",status:"draft",workspace:{},specification:{requirements:{database:true}}}));
+ await enqueueHostedPublication(client,s);
+ h.databaseCompile.mockRejectedValueOnce(Error("APP_DATABASE_PUBLICATION_OWNER_BUSY"));
+ await advanceHostedPublication(client);
+ assert.equal(row!.errorCode,"HOSTED_PUBLICATION_PRODUCTION_BUILD_DATABASE_OWNER_BUSY");
+ assert.equal((await readHostedPublicationCommand(client,s))?.retry?.state,"reconciling");
+ assert.equal(h.publish.mock.calls.length,0);
+ const at=Date.now()-1000;row!.meta.automaticRetry={count:0,notBeforeMs:at,deadlineMs:at+30*60_000};row!.updatedAt=new Date(Date.now()-60_000);
+ await advanceHostedPublication(client);assert.equal(row!.status,"queued");
+ await advanceHostedPublication(client);assert.equal(row!.status,"succeeded");assert.equal(h.databaseCompile.mock.calls.length,2);assert.equal(h.publish.mock.calls.length,1);
+});
+test("expired dependency ticket retries, but never dispatches with the expired ticket",async()=>{
+ await enqueueHostedPublication(client,s);
+ h.compile.mockResolvedValueOnce({...execution,result:{...execution.result,dependencyExportTicket:{...ticket,expiresAtMs:Date.now()-1}}});
+ await advanceHostedPublication(client);
+ assert.equal(row!.errorCode,"HOSTED_PUBLICATION_PRODUCTION_BUILD_DEPENDENCY_TICKET_EXPIRED");
+ assert.equal((await readHostedPublicationCommand(client,s))?.retry?.state,"reconciling");
+ assert.equal(h.publish.mock.calls.length,0);
+});
+test("running hosted runtime reconciles only the exact provider acknowledgement",async()=>{
+ await enqueueHostedPublication(client,s);const operationId=row!.meta.operationId;
+ row={...row,status:"running",summary:"Hosted publication phase: HOSTED_RUNTIME",updatedAt:new Date(Date.now()-60_000)};
+ h.recover.mockResolvedValueOnce(false);
+ await advanceHostedPublication(client);
+ assert.equal(row!.status,"running");assert.equal(h.recover.mock.calls[0]?.[2].operationId,operationId);assert.equal(h.recover.mock.calls[0]?.[5],"acknowledgement-only");
+ await advanceHostedPublication(client);assert.equal(h.recover.mock.calls.length,1);
+ row!.updatedAt=new Date(Date.now()-60_000);h.recover.mockResolvedValueOnce(true);
+ await advanceHostedPublication(client);assert.equal(row!.status,"succeeded");assert.equal(row!.meta.operationId,operationId);
+ assert.equal(h.compile.mock.calls.length,0);assert.equal(h.publish.mock.calls.length,0);
 });

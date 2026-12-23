@@ -33,7 +33,13 @@ export async function resolveDetachedTanstackBuildSource(input: unknown,
     const raw = await readAuthorizedBinary(source,file);
     if (!(raw instanceof Uint8Array) || raw.byteLength !== file.sizeBytes)
       throw new BuildExecutorContractError("Detached media length mismatch.");
-    const bytes = Buffer.from(raw);
+    // Hash and encode synchronously from the exact byte view. Avoid copying an
+    // entire detached media asset while the received frame is still resident.
+    // Retain the defensive copy for shared backing stores, which another thread
+    // could mutate between the checksum and encoding operations.
+    const bytes = raw.buffer instanceof ArrayBuffer
+      ? Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength)
+      : Buffer.from(raw);
     if (`sha256:${createHash("sha256").update(bytes).digest("hex")}` !== file.checksum)
       throw new BuildExecutorContractError("Detached media checksum mismatch.");
     binaryFiles.push({...file,encoding:"base64",data:bytes.toString("base64")});

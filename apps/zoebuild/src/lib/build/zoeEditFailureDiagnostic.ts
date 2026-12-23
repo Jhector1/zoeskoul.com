@@ -89,6 +89,15 @@ export function diagnoseZoeEditFailure(
       candidate === "no_text" ? candidate : "unknown";
     return {stage,reason,failureCode,providerFailure};
   }
+  if (failureCode === "AI_METERING_INPUT_COUNT_FAILED") {
+    const cause = error instanceof Error ? error.cause : undefined;
+    const message = cause instanceof Error ? cause.message : "";
+    const http = /^AI_INPUT_COUNT_PROVIDER_FAILED_([45][0-9]{2})$/.exec(message);
+    const providerFailure = http ? "http_error" : message === "AI_INPUT_COUNT_TIMEOUT" ? "timeout" :
+      message === "AI_INPUT_COUNT_NETWORK" ? "network" :
+      message === "AI_INPUT_COUNT_INVALID_JSON" || message === "AI_INPUT_COUNT_INVALID_RESPONSE" ? "invalid_json" : "unknown";
+    return {stage, reason, failureCode, providerFailure, ...(http ? {providerHttpStatus:Number(http[1])} : {})};
+  }
   if (failureCode === "AI_METERING_PROVIDER_OUTCOME_UNKNOWN") {
     const cause = error instanceof Error ? error.cause : undefined;
     const message = cause instanceof Error ? cause.message : "";

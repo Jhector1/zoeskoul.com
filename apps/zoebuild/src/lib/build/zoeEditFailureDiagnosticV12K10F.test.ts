@@ -74,3 +74,10 @@ it("reports fixed stream failure codes without provider body or identity",()=>{
  expect(result).toMatchObject({providerFailure:"network",providerStreamFailure:"AI_JSON_STREAM_READ_FAILED"});
  expect(JSON.stringify(result)).not.toContain("private-id");
 });
+
+it("reports only sanitized count endpoint evidence",()=>{
+  const make=(cause:Error)=>Object.assign(new Error("private",{cause}),{name:"MeteredAiJsonError",code:"AI_METERING_INPUT_COUNT_FAILED"});
+  expect(diagnoseZoeEditFailure(make(new Error("AI_INPUT_COUNT_PROVIDER_FAILED_503")),"agent_inspection")).toMatchObject({providerFailure:"http_error",providerHttpStatus:503});
+  expect(diagnoseZoeEditFailure(make(new Error("AI_INPUT_COUNT_TIMEOUT")),"agent_inspection")).toMatchObject({providerFailure:"timeout"});
+  expect(diagnoseZoeEditFailure(make(new Error("private token")),"agent_inspection")).toMatchObject({providerFailure:"unknown"});
+});

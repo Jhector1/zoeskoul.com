@@ -1,5 +1,16 @@
 {
     email {$CADDY_EMAIL}
+    # Reverse-proxy errors also contain request objects even when access logs
+    # are disabled. Never serialize custom service credentials or token URLs.
+    log default {
+        format filter {
+            wrap json
+            fields {
+                request>headers delete
+                request>uri delete
+            }
+        }
+    }
     servers {
         # Resolve {client_ip} only through Cloudflare's published proxy ranges.
         # Direct origin clients retain their actual remote address.

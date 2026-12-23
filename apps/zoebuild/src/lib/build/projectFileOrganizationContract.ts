@@ -1,19 +1,25 @@
 import {ZOEBUILD_PROJECT_LIMITS} from "@zoeskoul/build-executor-contracts";
 import {projectFileMimeForName,PROJECT_FILE_MIME_BY_EXTENSION} from "@zoeskoul/build-application/project-file-types";
+export const PROJECT_FILE_ORGANIZATION_SELECTION_LIMIT=200;
 export type FileOrganization=Readonly<{folderId:string|null;displayName:string|null}>;
 export type ProjectFileFolder=Readonly<{id:string;parentId:string;name:string}>;
 export type TrashedProjectFileFolder=ProjectFileFolder & Readonly<{trashedAt:string}>;
+type LibraryReplacementPayload={sourceAssetId:string;replacementAssetId:string;sourceExpected:FileOrganization;replacementExpected:FileOrganization};
+export type ProjectFileRestoreCommand=
+ | {action:"restoreFolder";expected:ProjectFileFolder;trashedAt:string}
+ | {action:"restoreAsset";assetId:string;expected:FileOrganization;trashedAt:string};
 export type FileOrganizationCommand=
- | {action:"replaceLibraryImage";sourceAssetId:string;replacementAssetId:string;sourceExpected:FileOrganization;replacementExpected:FileOrganization}
+ | ({action:"replaceLibraryImage"}&LibraryReplacementPayload)
+ | ({action:"replaceLibraryAsset"}&LibraryReplacementPayload)
  | {action:"createFolder";parentId:string;name:string}
  | {action:"moveSelection";parentId:string;folders:readonly ProjectFileFolder[];assets:readonly {assetId:string;expected:FileOrganization}[]}
  | {action:"trashSelection";folders:readonly ProjectFileFolder[];assets:readonly {assetId:string;expected:FileOrganization}[]}
- | {action:"restoreFolder";expected:ProjectFileFolder;trashedAt:string}
+ | ProjectFileRestoreCommand
+ | {action:"restoreSelection";items:readonly ProjectFileRestoreCommand[]}
  | {action:"organizeAsset";assetId:string;expected:FileOrganization;next:FileOrganization}
  | {action:"renameFolder";expected:ProjectFileFolder;name:string}
  | {action:"deleteEmptyFolder";expected:ProjectFileFolder}
- | {action:"trashAsset";assetId:string;expected:FileOrganization}
- | {action:"restoreAsset";assetId:string;expected:FileOrganization;trashedAt:string};
+ | {action:"trashAsset";assetId:string;expected:FileOrganization};
 const assetId=/^[A-Za-z0-9_-]{10,128}$/;
 const folderId=/^folder_[a-f0-9]{32}$/;
 const forbidden=/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\/\\<>:"|?*]/u;
@@ -36,7 +42,7 @@ export function projectAssetDefaultName(asset:{id:string;mimeType:string;origina
  throw Error("INVALID_PROJECT_ASSET_NAME");
 }
 /** Keep the visible name when possible; a different image format needs its own extension. */
-export function projectLibraryReplacementName(source:{id:string;mimeType:string;displayName:string|null},replacement:{id:string;mimeType:string}):string{
+export function projectLibraryReplacementName(source:{id:string;mimeType:string;displayName:string|null;originalFileName?:string|null},replacement:{id:string;mimeType:string}):string{
  const old=source.displayName??projectAssetDefaultName(source);
  if(!isProjectAssetNameForMime(old,source.mimeType))throw Error("INVALID_PROJECT_ASSET_NAME");
  if(source.mimeType===replacement.mimeType)return old;
@@ -55,14 +61,14 @@ export function isProjectTrashTimestamp(value:unknown):value is string{
 }
 export function parseFileOrganizationCommand(value:unknown):FileOrganizationCommand|null{
  const replacement=record(value,"action,replacementAssetId,replacementExpected,sourceAssetId,sourceExpected");
- if(replacement?.action==="replaceLibraryImage"){
+ if(replacement?.action==="replaceLibraryImage"||replacement?.action==="replaceLibraryAsset"){
   if(typeof replacement.sourceAssetId!=="string"||typeof replacement.replacementAssetId!=="string"||!assetId.test(replacement.sourceAssetId)||!assetId.test(replacement.replacementAssetId)||replacement.sourceAssetId===replacement.replacementAssetId)return null;
   const sourceExpected=parseFileOrganization(replacement.sourceExpected),replacementExpected=parseFileOrganization(replacement.replacementExpected);
-  return sourceExpected&&replacementExpected&&sourceExpected.folderId===replacementExpected.folderId?{action:"replaceLibraryImage",sourceAssetId:replacement.sourceAssetId,replacementAssetId:replacement.replacementAssetId,sourceExpected,replacementExpected}:null;
+  return sourceExpected&&replacementExpected&&sourceExpected.folderId===replacementExpected.folderId?{action:replacement.action,sourceAssetId:replacement.sourceAssetId,replacementAssetId:replacement.replacementAssetId,sourceExpected,replacementExpected}:null;
  }
  const batch=record(value,"action,assets,folders,parentId")??record(value,"action,assets,folders");
  if(batch?.action==="moveSelection"||batch?.action==="trashSelection"){
-  if((batch.action==="moveSelection"?!isProjectFolderParent(batch.parentId):Object.hasOwn(batch,"parentId"))||!Array.isArray(batch.folders)||!Array.isArray(batch.assets)||batch.folders.length+batch.assets.length<1||batch.folders.length+batch.assets.length>200)return null;
+  if((batch.action==="moveSelection"?!isProjectFolderParent(batch.parentId):Object.hasOwn(batch,"parentId"))||!Array.isArray(batch.folders)||!Array.isArray(batch.assets)||batch.folders.length+batch.assets.length<1||batch.folders.length+batch.assets.length>PROJECT_FILE_ORGANIZATION_SELECTION_LIMIT)return null;
   const folders:ProjectFileFolder[]=[],assets:{assetId:string;expected:FileOrganization}[]=[];
   for(const raw of batch.folders){const folder=parseProjectFileFolder(raw);if(!folder||folders.some(x=>x.id===folder.id))return null;folders.push(folder);}
   for(const raw of batch.assets){const asset=record(raw,"assetId,expected");if(!asset||typeof asset.assetId!=="string"||!assetId.test(asset.assetId)||assets.some(x=>x.assetId===asset.assetId))return null;const expected=parseFileOrganization(asset.expected);if(!expected)return null;assets.push({assetId:asset.assetId,expected});}
@@ -72,6 +78,20 @@ export function parseFileOrganizationCommand(value:unknown):FileOrganizationComm
   if(batch.action==="trashSelection")return {action:"trashSelection",folders,assets};
   if(!isProjectFolderParent(batch.parentId)||origins.has(batch.parentId))return null;
   return {action:"moveSelection",parentId:batch.parentId,folders,assets};
+ }
+ const selection=record(value,"action,items");
+ if(selection?.action==="restoreSelection"){
+  if(!Array.isArray(selection.items)||selection.items.length<1||selection.items.length>PROJECT_FILE_ORGANIZATION_SELECTION_LIMIT)return null;
+  const items:ProjectFileRestoreCommand[]=[],seen=new Set<string>();
+  for(const raw of selection.items){
+   if(!raw||typeof raw!=="object"||(raw.action!=="restoreFolder"&&raw.action!=="restoreAsset"))return null;
+   const item=parseFileOrganizationCommand(raw);
+   if(!item||(item.action!=="restoreFolder"&&item.action!=="restoreAsset"))return null;
+   const key=item.action+":"+(item.action==="restoreFolder"?item.expected.id:item.assetId);
+   if(seen.has(key))return null;seen.add(key);items.push(item);
+  }
+  // Restore retained folder groups first, then individually trashed assets.
+  return {action:"restoreSelection",items:[...items.filter(x=>x.action==="restoreFolder"),...items.filter(x=>x.action==="restoreAsset")]};
  }
  const restoreFolder=record(value,"action,expected,trashedAt");
  if(restoreFolder?.action==="restoreFolder"&&isProjectTrashTimestamp(restoreFolder.trashedAt)){const expected=parseProjectFileFolder(restoreFolder.expected);return expected?{action:"restoreFolder",expected,trashedAt:restoreFolder.trashedAt}:null;}

@@ -206,7 +206,7 @@ describe.skipIf(!enabled)("AI4B4E2E actual Prisma transaction against isolated t
       const history=await prisma.codeProjectRevision.findUniqueOrThrow({where:{projectId_version:{projectId:fixture.codeProjectId,version:sourceVersion}}});
       expect(history.meta).toMatchObject(managedBinaryRevisionDigestMetadata(revision));
       expect((await catalogPort.readOwnedRevision({scope:fixture.scope,sourceVersion}))?.kind).toBe("managed");
-      expect((await prisma.buildMediaAsset.findUniqueOrThrow({where:{id:source.id}})).trashedAt).not.toBeNull();
+      expect((await prisma.buildMediaAsset.findUniqueOrThrow({where:{id:source.id}})).trashedAt).toBeNull();
     }
     expect((await catalogPort.readOwnedRevision({scope:fixture.scope,sourceVersion:2}))?.kind).toBe("managed");
     const currentKey={projectId_version:{projectId:fixture.codeProjectId,version:4}};

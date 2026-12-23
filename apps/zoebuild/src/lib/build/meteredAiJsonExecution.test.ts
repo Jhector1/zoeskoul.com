@@ -18,8 +18,8 @@ vi.mock("@zoeskoul/platform-server/ai-credits/provider-request", () => ({
   captureAiCreditProviderResponse: mocks.capture,
   recordAiCreditPricedProviderReceipt: mocks.receipt,
 }));
-import { executeMeteredAiJsonRequest, recoverableMeteredAgentStep, MeteredAiJsonError } from "./meteredAiJsonExecution";
-import {AiJsonIncompleteResponseError,AiJsonResponseRejectedError,AiJsonOpenAiStreamError} from "@zoeskoul/ai-json";
+import { executeMeteredAiJsonRequest, recoverableMeteredAgentStep, recoverableMeteredInputCount, MeteredAiJsonError } from "./meteredAiJsonExecution";
+import {AiJsonIncompleteResponseError,AiJsonResponseRejectedError,AiJsonOpenAiStreamError,AiJsonInputCountError} from "@zoeskoul/ai-json";
 
 const events: string[] = [];
 const price: AiPricingVersion = {
@@ -508,6 +508,17 @@ describe("E16C4A metered JSON dispatch", () => {
       .rejects.toThrow("AI_METERING_INPUT_COUNT_FAILED");
     expect(mocks.reserve).not.toHaveBeenCalled();
     expect(generate).not.toHaveBeenCalled();
+  });
+  it("only permits same-ordinal recovery for a typed transient count-only failure",async()=>{
+    for(const retryable of [true,false]){
+      const cause=new AiJsonInputCountError("http_error",retryable,retryable?503:401);
+      countInputTokens.mockRejectedValueOnce(cause);
+      const error=await executeMeteredAiJsonRequest(params).catch(e=>e);
+      expect(recoverableMeteredInputCount(error)).toBe(retryable);
+      expect(recoverableMeteredAgentStep(error)).toBeNull();
+      expect(mocks.reserve).not.toHaveBeenCalled();expect(generate).not.toHaveBeenCalled();
+    }
+    expect(recoverableMeteredInputCount(new MeteredAiJsonError("AI_METERING_PROVIDER_OUTCOME_UNKNOWN",{cause:new AiJsonInputCountError("network",true)}))).toBe(false);
   });
   it("refuses non-OpenAI count estimates, even if a counter is present", async () => {
     await expect(executeMeteredAiJsonRequest({ ...params,

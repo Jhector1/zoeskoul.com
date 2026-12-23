@@ -134,3 +134,13 @@ test("static failed resume retries only its exact pre-dispatch claim, with bound
  recovery.database.mockResolvedValue({kind:"database",snapshotSha256:ref.snapshotSha256});
  assert.equal(await recoverFailedFencedRelease(db,s,f.expected,()=>({read:f.read}),renew),false);assert.equal(renew.mock.calls.length,0);
 }));
+
+
+test("running acknowledgement recovery never reads storage or resumes an unacknowledged runtime",async()=>optedIn(async()=>{
+ const f=recoveryFixture();const store=vi.fn(()=>({read:f.read})),renew=vi.fn();
+ assert.equal(await recoverFailedFencedRelease(f.client,s,f.expected,store,renew,"acknowledgement-only"),false);
+ assert.equal(store.mock.calls.length,0);assert.equal(renew.mock.calls.length,0);assert.equal(recovery.evidence.mock.calls.length,0);assert.equal(recovery.commit.mock.calls.length,0);
+ vi.mocked(recoverOwnedFencedPublication).mockResolvedValue({state:"completed",operation:f.intent,generation:f.intent.expectedGeneration+1n,activationToken:"fixture"});
+ assert.equal(await recoverFailedFencedRelease(f.client,s,f.expected,store,renew,"acknowledgement-only"),true);
+ assert.equal(store.mock.calls.length,0);assert.equal(renew.mock.calls.length,0);assert.equal(recovery.commit.mock.calls.length,0);
+}));

@@ -51,6 +51,7 @@ function fixture(opts:{jsonb?:boolean;canonical?:boolean;badDigest?:boolean;stal
     buildManagedBinaryRevision:{findUnique:async({where}:{where:{buildProjectId_sourceVersion:{sourceVersion:number}}})=>where.buildProjectId_sourceVersion.sourceVersion===5?({ownerId:scope.ownerId,manifest:opts.jsonb?jsonb(previous):previous}):null,create:async({data}:{data:unknown})=>{events.push("manifest");working.manifests.push(data);}},
     buildManagedBinaryVariantPin:{findMany:async()=>pins(previous),createMany:async({data}:{data:unknown[]})=>{events.push("pins");working.newPins.push(...data);return {count:opts.pinFails?0:data.length};}},
     buildMediaVariant:{findMany:async()=>rows},
+    buildManagedBinaryUploadIntent:{findFirst:async()=>null},
     buildProjectFileFolder:{findFirst:async()=>({id:folderId})},
     buildMediaAsset:{findFirst:async({where}:{where:Record<string,unknown>})=>find(where)??null,updateMany:async({where,data}:{where:Record<string,unknown>;data:Record<string,unknown>})=>{const item=find(where);if(!item)return {count:0};const trash=Boolean(data.trashedAt);events.push(trash?"trash":"organize");if(trash&&opts.trashFails)return {count:0};Object.assign(item,data);return {count:1};}},
   };
@@ -67,10 +68,10 @@ describe("atomic managed image and library replacement promotion",()=>{
   for(const changed of [{...after,activeFileId:"node_other"},{...after,nodes:after.nodes.map(n=>n.id==="node_entry"&&n.kind==="file"?{...n,content:"bad"}:n)},{...after,nodes:after.nodes.map(n=>n.id==="node_card"?{...n,name:"moved.webp"}:n)}])assert.throws(()=>assertManagedImageReplacementDelta({...delta,after:changed}));
  });
  it("refuses a replacement asset already linked to the saved head",()=>{const prior={...previous,bindings:[...previous.bindings.slice(0,2),binding(replacementId,replacement.sha256,"node_other","image-card-v1")]};assert.throws(()=>assertManagedImageReplacementDelta({...delta,previous:prior}));});
- it("commits source, pins and library organization together and retains old bytes",async()=>{
-  const f=fixture();assert.deepEqual(await f.port.commitOwnedRevision(prepared),{kind:"committed",sourceVersion:6});const s=f.state();assert.equal(s.version,6);assert.equal(s.history.length,1);assert.equal(s.manifests.length,1);assert.equal(s.newPins.length,3);assert.equal(s.assets[0]!.sha256,source.sha256);assert.ok(s.assets[0]!.trashedAt);assert.equal(s.assets[1]!.displayName,"hero.png");assert.equal(s.assets[1]!.folderId,folderId);assert.equal(s.assets[1]!.sha256,replacement.sha256);assert.deepEqual(f.events,["cas","history","manifest","pins","organize","trash","commit"]);
+ it("commits source and pins without changing private library organization",async()=>{
+  const f=fixture();assert.deepEqual(await f.port.commitOwnedRevision(prepared),{kind:"committed",sourceVersion:6});const s=f.state();assert.equal(s.version,6);assert.equal(s.history.length,1);assert.equal(s.manifests.length,1);assert.equal(s.newPins.length,3);assert.equal(s.assets[0]!.sha256,source.sha256);assert.equal(s.assets[0]!.trashedAt,null);assert.equal(s.assets[1]!.displayName,null);assert.equal(s.assets[1]!.folderId,null);assert.equal(s.assets[1]!.sha256,replacement.sha256);assert.deepEqual(f.events,["cas","history","manifest","pins","commit"]);
  });
- it("rolls back both source and metadata when trash fails after moving the replacement",async()=>{const f=fixture({trashFails:true});const old=structuredClone(f.state());await assert.rejects(f.port.commitOwnedRevision(prepared));assert.deepEqual(f.state(),old);assert.deepEqual(f.events,["cas","history","manifest","pins","organize","trash","rollback"]);});
+ it("does not call library trash during source promotion",async()=>{const f=fixture({trashFails:true});await f.port.commitOwnedRevision(prepared);assert.equal(f.state().version,6);assert.ok(!f.events.includes("trash"));});
  it("rolls back source and library on stale organization, foreign asset or failed pin insertion",async()=>{for(const opts of [{metadataChanged:true},{foreign:true},{pinFails:true}]){const f=fixture(opts);const old=structuredClone(f.state());await assert.rejects(f.port.commitOwnedRevision(prepared));assert.deepEqual(f.state(),old);assert.ok(!f.events.includes("organize"));assert.equal(f.events.at(-1),"rollback");}});
  it("promotes legacy and versioned manifests after JSONB reorders every object",async()=>{
   assert.notEqual(sha(JSON.stringify(previous)),sha(JSON.stringify(jsonb(previous))));
@@ -83,7 +84,7 @@ describe("atomic managed image and library replacement promotion",()=>{
 });
 
 describe("durable replacement receipt shares the source transaction",()=>{
- it("commits the durable success receipt with the saved revision and organization",async()=>{const f=fixture({durable:true});assert.deepEqual(await f.port.commitOwnedRevision(prepared),{kind:"committed",sourceVersion:6});assert.equal(f.state().receipt,"succeeded");assert.deepEqual(f.events,["cas","history","manifest","pins","organize","trash","receipt","commit"]);});
+ it("commits the durable success receipt with the saved revision and organization",async()=>{const f=fixture({durable:true});assert.deepEqual(await f.port.commitOwnedRevision(prepared),{kind:"committed",sourceVersion:6});assert.equal(f.state().receipt,"succeeded");assert.deepEqual(f.events,["cas","history","manifest","pins","receipt","commit"]);});
  it("rolls back source, pins and organization when the final execution fence is lost",async()=>{const f=fixture({durable:true,receiptFails:true});const old=structuredClone(f.state());await assert.rejects(f.port.commitOwnedRevision(prepared),/MANAGED_REPLACEMENT_EXECUTION_LOST/);assert.deepEqual(f.state(),old);assert.equal(f.events.at(-1),"rollback");});
  it("rejects a superseded attempt before source mutation",async()=>{const f=fixture({durable:true,lostAttempt:true});const old=structuredClone(f.state());await assert.rejects(f.port.commitOwnedRevision(prepared),/MANAGED_REPLACEMENT_EXECUTION_LOST/);assert.deepEqual(f.state(),old);assert.deepEqual(f.events,["rollback"]);});
 });

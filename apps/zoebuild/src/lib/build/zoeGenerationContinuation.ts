@@ -25,7 +25,7 @@ export type ZoeGenerationReply = Readonly<{
 export function readZoeGenerationPause(value:unknown):ZoeGenerationPause|null {
   if(!value || typeof value!=="object")return null;
   const p=value as Record<string,unknown>;
-  if(typeof p.nextStep!=="number" || !Number.isSafeInteger(p.nextStep) || p.nextStep<1 || p.nextStep>2_147_483_647 ||
+  if(typeof p.nextStep!=="number" || !Number.isSafeInteger(p.nextStep) || p.nextStep<0 || p.nextStep>2_147_483_647 || (p.nextStep===0 && p.madeProgress!==false) ||
      typeof p.stagedFiles!=="number" || !Number.isSafeInteger(p.stagedFiles) || p.stagedFiles<0 ||
      typeof p.madeProgress!=="boolean" || typeof p.message!=="string" || p.message.length>1000)return null;
   return {nextStep:p.nextStep,stagedFiles:p.stagedFiles,madeProgress:p.madeProgress,message:p.message};

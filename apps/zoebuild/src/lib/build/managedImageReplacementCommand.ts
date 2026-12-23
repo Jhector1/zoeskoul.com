@@ -18,7 +18,17 @@ export const IMAGE_REPLACEMENT_ASSET=/^asset_[a-f0-9]{32}$/;
 const UUID=/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 const HEX=/^[a-f0-9]{64}$/;
 export type ImageReplacementCommand=Readonly<{operationId:string;baseVersion:number;sourceAssetId:string;replacementAssetId:string}>;
-export type ImageReplacementRecord=ImageReplacementCommand&Readonly<{kind:typeof IMAGE_REPLACEMENT_PROVIDER;ownerId:string;sourceSha256:string;replacementSha256:string;sourceUpdatedAt:string;replacementUpdatedAt:string;attemptId:string|null}>;
+// Preparation reads can be repeated; this budget never authorizes a paid
+// optimizer dispatch, verification replay or an uncertain source commit.
+export const IMAGE_REPLACEMENT_READ_MAX_RETRIES=2;
+export const IMAGE_REPLACEMENT_READ_DEADLINE_MS=5*60_000;
+export type ImageReplacementReadRecovery=Readonly<{retries:number;nextEligibleAt:number;deadlineAt:number}>;
+export function nextImageReplacementReadRecovery(previous:ImageReplacementReadRecovery|undefined,now:number):ImageReplacementReadRecovery|null{
+ const retries=(previous?.retries??0)+1,deadlineAt=previous?.deadlineAt??now+IMAGE_REPLACEMENT_READ_DEADLINE_MS;
+ const nextEligibleAt=now+30_000*2**(retries-1);
+ return retries<=IMAGE_REPLACEMENT_READ_MAX_RETRIES&&nextEligibleAt<deadlineAt?{retries,nextEligibleAt,deadlineAt}:null;
+}
+export type ImageReplacementRecord=ImageReplacementCommand&Readonly<{kind:typeof IMAGE_REPLACEMENT_PROVIDER;ownerId:string;sourceSha256:string;replacementSha256:string;sourceUpdatedAt:string;replacementUpdatedAt:string;attemptId:string|null;readRecovery?:ImageReplacementReadRecovery}>;
 const object=(v:unknown):Record<string,unknown>|null=>v&&typeof v==="object"&&!Array.isArray(v)?v as Record<string,unknown>:null;
 export const isReplacementOperationId=(v:unknown):v is string=>typeof v==="string"&&UUID.test(v);
 export function parseImageReplacementCommand(value:unknown):ImageReplacementCommand|null{
@@ -27,10 +37,18 @@ export function parseImageReplacementCommand(value:unknown):ImageReplacementComm
  return {operationId:v.operationId,baseVersion:v.baseVersion,sourceAssetId:v.sourceAssetId,replacementAssetId:v.replacementAssetId};
 }
 export function parseImageReplacementRecord(value:unknown):ImageReplacementRecord|null{
- const v=object(value);if(!v||Object.keys(v).sort().join(",")!=="attemptId,baseVersion,kind,operationId,ownerId,replacementAssetId,replacementSha256,replacementUpdatedAt,sourceAssetId,sourceSha256,sourceUpdatedAt")return null;
+ const v=object(value);if(!v)return null;
+ const keys=Object.keys(v).sort().join(","),baseKeys="attemptId,baseVersion,kind,operationId,ownerId,replacementAssetId,replacementSha256,replacementUpdatedAt,sourceAssetId,sourceSha256,sourceUpdatedAt";
+ if(keys!==baseKeys&&keys!==baseKeys.replace("ownerId,","ownerId,readRecovery,"))return null;
+ let readRecovery:ImageReplacementReadRecovery|undefined;
+ if(Object.hasOwn(v,"readRecovery")){
+  const r=object(v.readRecovery);
+  if(!r||Object.keys(r).sort().join(",")!=="deadlineAt,nextEligibleAt,retries"||typeof r.retries!=="number"||!Number.isSafeInteger(r.retries)||r.retries<1||r.retries>IMAGE_REPLACEMENT_READ_MAX_RETRIES||typeof r.nextEligibleAt!=="number"||!Number.isSafeInteger(r.nextEligibleAt)||r.nextEligibleAt<1||typeof r.deadlineAt!=="number"||!Number.isSafeInteger(r.deadlineAt)||r.deadlineAt<=r.nextEligibleAt||r.deadlineAt-r.nextEligibleAt>IMAGE_REPLACEMENT_READ_DEADLINE_MS)return null;
+  readRecovery={retries:r.retries,nextEligibleAt:r.nextEligibleAt,deadlineAt:r.deadlineAt};
+ }
  const c=parseImageReplacementCommand({operationId:v.operationId,baseVersion:v.baseVersion,sourceAssetId:v.sourceAssetId,replacementAssetId:v.replacementAssetId});
  if(!c||v.kind!==IMAGE_REPLACEMENT_PROVIDER||typeof v.ownerId!=="string"||!/^[A-Za-z0-9_-]{4,128}$/.test(v.ownerId)||typeof v.sourceSha256!=="string"||!HEX.test(v.sourceSha256)||typeof v.replacementSha256!=="string"||!HEX.test(v.replacementSha256)||v.sourceSha256===v.replacementSha256||typeof v.sourceUpdatedAt!=="string"||!Number.isFinite(Date.parse(v.sourceUpdatedAt))||typeof v.replacementUpdatedAt!=="string"||!Number.isFinite(Date.parse(v.replacementUpdatedAt))||(v.attemptId!==null&&!isReplacementOperationId(v.attemptId)))return null;
- return {...c,kind:IMAGE_REPLACEMENT_PROVIDER,ownerId:v.ownerId,sourceSha256:v.sourceSha256,replacementSha256:v.replacementSha256,sourceUpdatedAt:v.sourceUpdatedAt,replacementUpdatedAt:v.replacementUpdatedAt,attemptId:v.attemptId};
+ return {...c,kind:IMAGE_REPLACEMENT_PROVIDER,ownerId:v.ownerId,sourceSha256:v.sourceSha256,replacementSha256:v.replacementSha256,sourceUpdatedAt:v.sourceUpdatedAt,replacementUpdatedAt:v.replacementUpdatedAt,attemptId:v.attemptId,...(readRecovery?{readRecovery}:{})};
 }
 export function sameImageReplacementCommand(a:ImageReplacementCommand,b:ImageReplacementCommand):boolean{
  return a.operationId===b.operationId&&a.baseVersion===b.baseVersion&&a.sourceAssetId===b.sourceAssetId&&a.replacementAssetId===b.replacementAssetId;

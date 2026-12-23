@@ -3,10 +3,8 @@ import {randomUUID} from "node:crypto";
 import type {Prisma,PrismaClient} from "@zoeskoul/db";
 import {prisma} from "@zoeskoul/platform-server/prisma";
 import {requireWritableMediaProject} from "./prismaBuildMediaCatalog";
-import {readManagedBinaryRevisionInTransaction} from "./readManagedBinaryRevisionInTransaction";
-import {indexManagedSourceAssets} from "./managedSourceAssetLinks";
 import {MediaHttpError} from "./privateMediaTransport";
-import {parseFileOrganizationCommand,isProjectAssetNameForMime,isProjectFolderParent,isProjectFolderId,projectLibraryReplacementName,type FileOrganization} from "./projectFileOrganizationContract";
+import {parseFileOrganizationCommand,isProjectAssetNameForMime,isProjectFolderParent,isProjectFolderId,projectLibraryReplacementName,type FileOrganization,type FileOrganizationCommand} from "./projectFileOrganizationContract";
 export type OrganizationScope=Readonly<{ownerId:string;buildProjectId:string}>;
 const folderSelect={id:true,parentId:true,name:true} as const;
 const assetSelect={id:true,folderId:true,displayName:true,mimeType:true} as const;
@@ -20,32 +18,38 @@ const same=(a:FileOrganization,b:FileOrganization)=>a.folderId===b.folderId&&a.d
 /** Shared owner-scoped metadata command. No R2 operation, funding, source revision, or
  * immutable catalog field changes. Manual and agent operations share this implementation. */
 export async function organizeOwnedProjectFile(scope:OrganizationScope,value:unknown,client:PrismaClient=prisma){
- return client.$transaction(tx=>organizeOwnedProjectFileInTransaction(tx,scope,value),{isolationLevel:"Serializable",...(parseFileOrganizationCommand(value)?.action==="trashSelection"?{timeout:15000}:{})});
+ const action=parseFileOrganizationCommand(value)?.action;
+ return client.$transaction(tx=>organizeOwnedProjectFileInTransaction(tx,scope,value),{isolationLevel:"Serializable",...(action==="trashSelection"||action==="restoreSelection"?{timeout:15000}:{})});
 }
 
 /** The same metadata operation inside an already authorized serializable transaction. */
 export async function organizeOwnedProjectFileInTransaction(tx:Prisma.TransactionClient,scope:OrganizationScope,value:unknown){
  const command=parseFileOrganizationCommand(value);if(!command)throw invalid();
   await requireWritableMediaProject(tx,scope);
+  if(command.action==="restoreSelection"){
+   const folderIds:string[]=[],assetIds:string[]=[];
+   for(const item of command.items){
+    await applyOrganizationCommand(tx,scope,item);
+    if(item.action==="restoreFolder")folderIds.push(item.expected.id);else assetIds.push(item.assetId);
+   }
+   return {action:command.action,folderIds,assetIds,trashedAt:null} as const;
+  }
+  return applyOrganizationCommand(tx,scope,command);
+}
+
+/** Single-operation implementation, also used by atomic selection restoration. */
+async function applyOrganizationCommand(tx:Prisma.TransactionClient,scope:OrganizationScope,command:Exclude<FileOrganizationCommand,{action:"restoreSelection"}>){
   const where=scopeWhere(scope);
   const activeFolderWhere={...where,trashRootId:null};
   const folderExists=async(id:string)=>!!await tx.buildProjectFileFolder.findFirst({where:{...activeFolderWhere,id},select:{id:true}});
-  if(command.action==="replaceLibraryImage"){
+  if(command.action==="replaceLibraryImage"||command.action==="replaceLibraryAsset"){
    // Library-only replacement: immutable bytes, source manifests and all pins
    // are untouched. Both changes share the existing Serializable transaction.
-   const activeImages={...scopeWhere(scope),visibility:"private",state:"ready",kind:"image",trashedAt:null,folderTrashId:null};
-   const source=await tx.buildMediaAsset.findFirst({where:{...activeImages,id:command.sourceAssetId},select:assetSelect});
+   const activeImages={...scopeWhere(scope),visibility:"private",state:"ready",kind:command.action==="replaceLibraryImage"?"image":{in:["image","video","file"]},trashedAt:null,folderTrashId:null};
+   const source=await tx.buildMediaAsset.findFirst({where:{...activeImages,id:command.sourceAssetId},select:{...assetSelect,originalFileName:true}});
    const replacement=await tx.buildMediaAsset.findFirst({where:{...activeImages,id:command.replacementAssetId},select:assetSelect});
    if(!source||!replacement)throw notFound();
-   // This fallback is only for genuinely unlinked library assets. Never
-   // silently swap metadata for an asset used by the canonical saved source.
-   // Read in the same Serializable transaction as both organization writes.
-   const head=await readManagedBinaryRevisionInTransaction(tx,{scope});
-   if(!head)throw conflict();
-   if(head.kind==="managed"){
-    const links=indexManagedSourceAssets({scope,previous:head.revision,baseVersion:head.revision.sourceVersion}).byAssetId;
-    if(links.has(source.id)||links.has(replacement.id))throw new MediaHttpError(409,"MANAGED_REPLACEMENT_REQUIRES_SOURCE_COMMIT");
-   }
+   if(command.action==="replaceLibraryAsset"&&source.mimeType!==replacement.mimeType)throw invalid();
    if(!same(source,command.sourceExpected)||!same(replacement,command.replacementExpected)||source.folderId!==replacement.folderId)throw conflict();
    if(source.folderId!==null&&!await folderExists(source.folderId))throw notFound();
    let displayName:string;try{displayName=projectLibraryReplacementName(source,replacement);}catch{throw invalid();}

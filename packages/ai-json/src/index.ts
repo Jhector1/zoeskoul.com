@@ -208,6 +208,7 @@ export {
   AiJsonIncompleteResponseError,
   AiJsonResponseRejectedError,
   AiJsonOpenAiStreamError,
+  AiJsonInputCountError,
   type OpenAiStreamFailureCode,
   type OpenAiAiJsonTransportOptions,
 } from "./openai";

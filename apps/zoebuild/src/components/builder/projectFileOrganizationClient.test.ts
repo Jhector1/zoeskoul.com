@@ -46,3 +46,14 @@ it("requires exact library replacement receipt and original folder",async()=>{
  await expect(changeProjectFileOrganization(project,command,undefined,async()=>Response.json({...receipt,replacementAssetId:"other_asset"}))).rejects.toThrow();
  await expect(changeProjectFileOrganization(project,command,undefined,async()=>Response.json({...receipt,organization:{folderId:null,displayName:"Old.png"}}))).rejects.toThrow();
 });
+
+
+it("validates all restored IDs in the atomic selection receipt",async()=>{
+ const stamp="2026-12-14T00:00:00.000Z";
+ const command={action:"restoreSelection",items:[{action:"restoreAsset",assetId:id,expected:organization,trashedAt:stamp},{action:"restoreFolder",expected:folder,trashedAt:stamp}]} as const;
+ const receipt={ok:true,action:command.action,folderIds:[folderId],assetIds:[id],trashedAt:null};
+ const send=vi.fn(async()=>Response.json(receipt));
+ await expect(changeProjectFileOrganization(project,command,undefined,send)).resolves.toBeUndefined();
+ expect(send).toHaveBeenCalledOnce();
+ for(const bad of [{...receipt,assetIds:[]},{...receipt,folderIds:[]},{...receipt,trashedAt:stamp}])await expect(changeProjectFileOrganization(project,command,undefined,async()=>Response.json(bad))).rejects.toThrow();
+});

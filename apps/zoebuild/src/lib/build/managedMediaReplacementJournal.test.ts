@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import {describe,it,vi} from "vitest";
 import {ZOEBUILD_PROJECT_LIMITS} from "@zoeskoul/build-executor-contracts";
 import {managedVariantAssetId} from "./managedBinaryRevision";
-import {IMAGE_REPLACEMENT_PROVIDER} from "./managedImageReplacementCommand";
+import {IMAGE_REPLACEMENT_PROVIDER,parseImageReplacementRecord} from "./managedImageReplacementCommand";
 const scope={ownerId:"owner_test",buildProjectId:"project_test"};
 const sourceAssetId=`asset_${"a".repeat(32)}`,replacementAssetId=`asset_${"b".repeat(32)}`;
 const command={operationId:"12345678-1234-4234-8234-123456789abc",baseVersion:5,sourceAssetId,replacementAssetId};
@@ -14,15 +14,16 @@ vi.mock("@zoeskoul/platform-server/prisma",()=>({prisma:{$transaction:mocks.tran
 vi.mock("./readManagedBinaryRevisionInTransaction",()=>({readManagedBinaryRevisionInTransaction:mocks.revision}));
 vi.mock("./prismaBuildMediaCatalog",()=>({requireWritableMediaProject:async()=>{}}));
 vi.mock("./projectFileOrganization",()=>({organizeOwnedProjectFileInTransaction:async()=>{throw Error("UNEXPECTED_MUTATION");}}));
-function fixture(opts:{oversize?:boolean;foreign?:boolean;wrongMime?:boolean;videoProfile?:boolean;missingProfile?:boolean;nativeFile?:{mimeType:string;extension:string}}={}){
+function fixture(opts:{oversize?:boolean;foreign?:boolean;wrongMime?:boolean;videoProfile?:boolean;missingProfile?:boolean;trashedSource?:boolean;trashedReplacement?:boolean;nativeFile?:{mimeType:string;extension:string}}={}){
  const mimeType=opts.nativeFile?.mimeType??"video/mp4",extension=opts.nativeFile?.extension??"mp4";
  const profileId="video-mobile-v1",sha256="c".repeat(64),objectKey=`project-media-variants/${scope.ownerId}/${scope.buildProjectId}/${sourceAssetId}/${"a".repeat(64)}/${profileId}/${sha256}`;
  const prior=opts.videoProfile?{...previous,bindings:[...previous.bindings,{...scope,nodeId:"node_mobile",path:"public/media/mobile.mp4",assetId:managedVariantAssetId(objectKey),sha256,objectKey,mimeType:"video/mp4",byteLength:100,variant:{sourceAssetId,sourceSha256:"a".repeat(64),profileId}}]}:opts.nativeFile?{...previous,bindings:previous.bindings.map(b=>({...b,mimeType,path:`public/media/intro.${extension}`}))}:previous;
  const row={id:replacementAssetId,kind:opts.nativeFile?"file":"video",mimeType:opts.wrongMime?"image/jpeg":mimeType,sha256:"b".repeat(64),displayName:null,originalFileName:`new.${extension}`,folderId:null,updatedAt:stamp};
+ const sourceRow={...row,id:sourceAssetId,sha256:"a".repeat(64),originalFileName:`old.${extension}`,trashedAt:stamp};
  const queries:Record<string,unknown>[]=[],creates:unknown[]=[];
  const tx={buildProject:{findFirst:async()=>({stackId:"tanstack-start-v1",codeProject:{currentVersion:5,visibility:"private",shareToken:null}})},
-  buildManagedBinaryUploadIntent:{findFirst:async({where}:{where:Record<string,unknown>})=>{assert.equal(where.ownerId,scope.ownerId);assert.equal(where.buildProjectId,scope.buildProjectId);assert.equal(where.state,"committed");return where.assetId===sourceAssetId?{assetId:sourceAssetId,mimeType,sha256:"a".repeat(64),updatedAt:stamp}:null;}},
-  buildMediaAsset:{findFirst:async({where}:{where:Record<string,unknown>})=>{assert.equal(where.ownerId,scope.ownerId);assert.equal(where.buildProjectId,scope.buildProjectId);assert.equal(where.trashedAt,null);queries.push(where);return where.id===replacementAssetId&&!opts.foreign&&!(opts.oversize&&where.byteLength)?row:null;},findMany:async({where}:{where:Record<string,unknown>})=>{queries.push(where);return [row];}},
+  buildManagedBinaryUploadIntent:{findFirst:async({where}:{where:Record<string,unknown>})=>{assert.equal(where.ownerId,scope.ownerId);assert.equal(where.buildProjectId,scope.buildProjectId);assert.equal(where.state,"committed");return where.assetId===sourceAssetId&&!opts.trashedSource?{assetId:sourceAssetId,mimeType,sha256:"a".repeat(64),updatedAt:stamp}:null;}},
+  buildMediaAsset:{findFirst:async({where}:{where:Record<string,unknown>})=>{assert.equal(where.ownerId,scope.ownerId);assert.equal(where.buildProjectId,scope.buildProjectId);assert.equal(where.visibility,"private");assert.equal(where.state,"ready");queries.push(where);if(where.id===sourceAssetId){assert.equal(Object.hasOwn(where,"trashedAt"),false);return opts.trashedSource?sourceRow:null;}assert.equal(where.trashedAt,null);return where.id===replacementAssetId&&!opts.foreign&&!opts.trashedReplacement&&!(opts.oversize&&where.byteLength)?row:null;},findMany:async({where}:{where:Record<string,unknown>})=>{queries.push(where);assert.equal(where.trashedAt,null);return opts.trashedReplacement?[]:[row];}},
   buildMediaVariant:{findMany:async()=>opts.videoProfile&&!opts.missingProfile?[{profileId}]:[]},
   buildRun:{findFirst:async()=>null,create:async({data}:{data:Record<string,unknown>})=>{creates.push(data);return {...data,errorCode:null};}}};
  mocks.revision.mockResolvedValue({kind:"managed",revision:prior});mocks.transaction.mockImplementation(async(fn:(value:unknown)=>Promise<unknown>)=>fn(tx));
@@ -50,7 +51,7 @@ describe("MP4 admission through the existing replacement journal",()=>{
  });
  it("rejects oversized, foreign and different-format library originals before journaling",async()=>{
   const {admitOwnedImageReplacementInTransaction}=await import("./managedImageReplacementJournal");
-  for(const opts of [{oversize:true},{foreign:true},{wrongMime:true}]){const f=fixture(opts);await assert.rejects(admitOwnedImageReplacementInTransaction(f.tx as unknown as Parameters<typeof admitOwnedImageReplacementInTransaction>[0],scope,command));assert.equal(f.creates.length,0);}
+  for(const [opts,code] of [[{oversize:true},"MANAGED_REPLACEMENT_PROCESSING_LIMIT"],[{foreign:true},"MANAGED_REPLACEMENT_ORGANIZATION_CHANGED"],[{trashedReplacement:true},"MANAGED_REPLACEMENT_ORGANIZATION_CHANGED"],[{wrongMime:true},"MANAGED_REPLACEMENT_PROMOTION_ASSET_CHANGED"]] as const){const f=fixture(opts);await assert.rejects(admitOwnedImageReplacementInTransaction(f.tx as unknown as Parameters<typeof admitOwnedImageReplacementInTransaction>[0],scope,command),{message:code});assert.equal(f.creates.length,0);}
  });
 });
 
@@ -63,4 +64,59 @@ it("queues native audio, font and WebM originals in the same journal with exact 
   assert.equal(result.state,"queued");assert.equal((f.creates[0] as Record<string,unknown>).provider,IMAGE_REPLACEMENT_PROVIDER);
   const foreign=fixture({nativeFile,foreign:true});await assert.rejects(admitOwnedImageReplacementInTransaction(foreign.tx as unknown as Parameters<typeof admitOwnedImageReplacementInTransaction>[0],scope,command));assert.equal(foreign.creates.length,0);
  }
+});
+
+it("admits a saved Code source whose private library original is in Trash, but requires a live replacement",async()=>{
+ const {listOwnedImageReplacementCandidates,admitOwnedImageReplacementInTransaction}=await import("./managedImageReplacementJournal");
+ const f=fixture({trashedSource:true});
+ const page=await listOwnedImageReplacementCandidates(scope,{sourceAssetId,baseVersion:5},null);
+ assert.equal(page.sourceName,"old.mp4");assert.deepEqual(page.items,[{id:replacementAssetId,name:"new.mp4"}]);
+ assert.equal((await admitOwnedImageReplacementInTransaction(f.tx as unknown as Parameters<typeof admitOwnedImageReplacementInTransaction>[0],scope,command)).state,"queued");
+ assert.equal(f.creates.length,1);
+ assert.ok(f.queries.some(q=>q.id===sourceAssetId&&!Object.hasOwn(q,"trashedAt")));
+ assert.ok(f.queries.some(q=>q.id===replacementAssetId&&q.trashedAt===null));
+ const trashed=fixture({trashedSource:true,trashedReplacement:true});
+ assert.deepEqual((await listOwnedImageReplacementCandidates(scope,{sourceAssetId,baseVersion:5},null)).items,[]);
+ await assert.rejects(admitOwnedImageReplacementInTransaction(trashed.tx as unknown as Parameters<typeof admitOwnedImageReplacementInTransaction>[0],scope,command),{message:"MANAGED_REPLACEMENT_ORGANIZATION_CHANGED"});
+ assert.equal(trashed.creates.length,0);
+});
+
+// Exercise the actual journal update predicates with a mutable receipt.
+// This is a unit-level CAS simulation; the existing Prisma integration
+// suite remains the authority for transactional source promotion.
+it("retains read retries in the same operation across fresh worker claims",async()=>{
+ const {admitOwnedImageReplacementInTransaction,claimOwnedImageReplacement,deferOwnedImageReplacementRead}=await import("./managedImageReplacementJournal");
+ const f=fixture();await admitOwnedImageReplacementInTransaction(f.tx as unknown as Parameters<typeof admitOwnedImageReplacementInTransaction>[0],scope,command);
+ const row:Record<string,unknown>={...(f.creates[0] as Record<string,unknown>),errorCode:null};
+ const runId=row.id as string;
+ const updateMany=vi.fn(async({where,data}:{where:{id:string;status:string;errorCode:null;meta:{equals:unknown}};data:Record<string,unknown>})=>{
+  if(where.id!==row.id||where.status!==row.status||where.errorCode!==row.errorCode||JSON.stringify(where.meta.equals)!==JSON.stringify(row.meta))return {count:0};
+  Object.assign(row,data);return {count:1};
+ });
+ const client={buildRun:{findFirst:async()=>["queued","running"].includes(row.status as string)?{...row}:null,updateMany}} as unknown as Parameters<typeof claimOwnedImageReplacement>[0];
+ const now=1_800_000_000_000;
+ const first=await claimOwnedImageReplacement(client,scope,runId,now);assert.ok(first);
+ assert.equal(await deferOwnedImageReplacementRead(client,scope,first,now),true);
+ assert.equal(row.status,"queued");assert.equal(parseImageReplacementRecord(row.meta)?.readRecovery?.retries,1);
+ assert.equal(await claimOwnedImageReplacement(client,scope,runId,now+29_999),null);
+ const next=await claimOwnedImageReplacement(client,scope,runId,now+30_000);assert.ok(next);
+ assert.notEqual(next.record.attemptId,first.record.attemptId);assert.equal(next.record.operationId,first.record.operationId);
+ assert.equal(await deferOwnedImageReplacementRead(client,scope,first,now+30_000),false);
+ assert.equal(await deferOwnedImageReplacementRead(client,scope,next,now+30_000),true);
+ const third=await claimOwnedImageReplacement(client,scope,runId,now+90_000);assert.ok(third);
+ assert.equal(third.record.readRecovery?.deadlineAt,now+300_000);
+ assert.equal(await deferOwnedImageReplacementRead(client,scope,third,now+90_000),false);
+ row.status="succeeded";assert.equal(await deferOwnedImageReplacementRead(client,scope,next,now+90_000),false);
+});
+it("expires queued read recovery without claiming another execution",async()=>{
+ const {admitOwnedImageReplacementInTransaction,claimOwnedImageReplacement,deferOwnedImageReplacementRead}=await import("./managedImageReplacementJournal");
+ const f=fixture();await admitOwnedImageReplacementInTransaction(f.tx as unknown as Parameters<typeof admitOwnedImageReplacementInTransaction>[0],scope,command);
+ const row:Record<string,unknown>={...(f.creates[0] as Record<string,unknown>),errorCode:null};
+ const updateMany=vi.fn(async({data}:{data:Record<string,unknown>})=>{Object.assign(row,data);return {count:1};});
+ const client={buildRun:{findFirst:async()=>({...row}),updateMany}} as unknown as Parameters<typeof claimOwnedImageReplacement>[0];
+ const now=1_800_000_000_000,runId=row.id as string;
+ const execution=await claimOwnedImageReplacement(client,scope,runId,now);assert.ok(execution);
+ assert.equal(await deferOwnedImageReplacementRead(client,scope,execution,now),true);
+ assert.equal(await claimOwnedImageReplacement(client,scope,runId,now+300_000),null);
+ assert.equal(row.status,"failed");assert.equal(row.errorCode,"MANAGED_REPLACEMENT_UNAVAILABLE");
 });

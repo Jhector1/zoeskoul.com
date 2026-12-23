@@ -22,7 +22,10 @@ function need(ok:unknown):asserts ok{if(!ok)throw Error("APP_DATABASE_PUBLICATIO
  * Only the durable publication CAS winner calls this once. Uncertain outcomes
  * retain the exact allocation/journals for reconciliation, never replay DDL. */
 export async function executeHostedPublicationDatabaseBuild(client:PrismaClient,admitted:Admission):Promise<TanstackWorkerBuildExecutionResponseV1>{
- const owner=await acquireZoeGenerationOwnership(admitted.projectId);need(owner);
+ const owner=await acquireZoeGenerationOwnership(admitted.projectId);
+ // A competing edit holds the existing project lock; no allocation or DDL
+ // has occurred. Let the publication supervisor retry after its normal fences.
+ if(!owner)throw Error("APP_DATABASE_PUBLICATION_OWNER_BUSY");
  try{return await executeOwnedDatabaseBuild(client,admitted,owner);}finally{await owner.close();}
 }
 async function executeOwnedDatabaseBuild(client:PrismaClient,admitted:Admission,owner:ZoeGenerationOwnership):Promise<TanstackWorkerBuildExecutionResponseV1>{

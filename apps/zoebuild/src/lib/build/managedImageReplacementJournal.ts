@@ -12,7 +12,7 @@ import {readManagedImageReplacementBindings} from "./managedBinaryNativePlacemen
 import {readManagedReplacementAsset,readManagedReplacementSource} from "./managedImageReplacementOrganization";
 import {requireWritableMediaProject} from "./prismaBuildMediaCatalog";
 import {projectAssetDefaultName} from "./projectFileOrganizationContract";
-import {replacementMediaKind,supportsOriginalMediaReplacement,supportsOriginalImageReplacement,IMAGE_REPLACEMENT_PROVIDER,IMAGE_REPLACEMENT_ASSET,parseImageReplacementRecord,sameImageReplacementCommand,type ImageReplacementCommand,type ImageReplacementRecord,type ImageReplacementStatus} from "./managedImageReplacementCommand";
+import {replacementMediaKind,supportsOriginalMediaReplacement,supportsOriginalImageReplacement,IMAGE_REPLACEMENT_PROVIDER,IMAGE_REPLACEMENT_ASSET,parseImageReplacementRecord,sameImageReplacementCommand,nextImageReplacementReadRecovery,type ImageReplacementCommand,type ImageReplacementRecord,type ImageReplacementStatus} from "./managedImageReplacementCommand";
 import type {ManagedImageReplacementPromotion} from "./managedImageReplacementPromotion";
 const fail=(code:string):never=>{throw new ManagedBinaryRevisionError(code);};
 const idFor=(scope:ManagedBinaryScope,operationId:string)=>"media-replacement:"+createHash("sha256").update(JSON.stringify([scope.ownerId,scope.buildProjectId,operationId])).digest("hex");
@@ -101,13 +101,18 @@ export async function listOwnedImageReplacementStatuses(scope:ManagedBinaryScope
 }
 export type ImageReplacementExecution=Readonly<{runId:string;record:ImageReplacementRecord&{attemptId:string}}>;
 const executionWhere=(scope:ManagedBinaryScope,execution:ImageReplacementExecution)=>({id:execution.runId,...scopeWhere(scope),sourceVersion:execution.record.baseVersion,status:"running" as const,errorCode:null,meta:{equals:execution.record}});
-export async function claimOwnedImageReplacement(client:PrismaClient,scope:ManagedBinaryScope,runId:string):Promise<ImageReplacementExecution|null>{
+export async function claimOwnedImageReplacement(client:PrismaClient,scope:ManagedBinaryScope,runId:string,now=Date.now()):Promise<ImageReplacementExecution|null>{
  const row=await client.buildRun.findFirst({where:{id:runId,...scopeWhere(scope),status:{in:["queued","running"]}},select});
  if(!row)return null;
  const meta=parseImageReplacementRecord(row.meta);
  if(!meta||meta.ownerId!==scope.ownerId||runId!==idFor(scope,meta.operationId)||row.sourceVersion!==meta.baseVersion)return fail("MANAGED_REPLACEMENT_JOURNAL_INVALID");
+ const where={id:runId,...scopeWhere(scope),sourceVersion:meta.baseVersion,status:row.status,errorCode:null,meta:{equals:meta}};
+ if(row.status==="queued"&&meta.readRecovery){
+  if(now>=meta.readRecovery.deadlineAt){await client.buildRun.updateMany({where,data:{status:"failed",errorCode:"MANAGED_REPLACEMENT_UNAVAILABLE",completedAt:new Date(now)}});return null;}
+  if(now<meta.readRecovery.nextEligibleAt)return null;
+ }
  const record={...meta,attemptId:randomUUID()};
- const changed=await client.buildRun.updateMany({where:{id:runId,...scopeWhere(scope),sourceVersion:meta.baseVersion,status:row.status,meta:{equals:meta}},data:{status:"running",startedAt:new Date(),meta:record}});
+ const changed=await client.buildRun.updateMany({where,data:{status:"running",startedAt:new Date(now),meta:record}});
  return changed.count===1?{runId,record}:null;
 }
 export async function assertImageReplacementExecution(client:Pick<PrismaClient,"buildRun">,scope:ManagedBinaryScope,execution:ImageReplacementExecution){
@@ -125,4 +130,13 @@ export async function finishImageReplacementInTransaction(tx:Prisma.TransactionC
 }
 export async function failOwnedImageReplacement(scope:ManagedBinaryScope,execution:ImageReplacementExecution,code:string){
  await prisma.buildRun.updateMany({where:executionWhere(scope,execution),data:{status:"failed",errorCode:code,completedAt:new Date()}});
+}
+
+/** Return only the exact fenced running operation to the existing supervisor.
+ * The next claim revalidates the saved base and original asset identities. */
+export async function deferOwnedImageReplacementRead(client:Pick<PrismaClient,"buildRun">,scope:ManagedBinaryScope,execution:ImageReplacementExecution,now=Date.now()):Promise<boolean>{
+ const readRecovery=nextImageReplacementReadRecovery(execution.record.readRecovery,now);
+ if(!readRecovery)return false;
+ const changed=await client.buildRun.updateMany({where:executionWhere(scope,execution),data:{status:"queued",meta:{...execution.record,attemptId:null,readRecovery}}});
+ return changed.count===1;
 }

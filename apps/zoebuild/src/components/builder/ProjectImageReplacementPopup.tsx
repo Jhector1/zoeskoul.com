@@ -2,10 +2,10 @@
 import {useEffect,useRef,useState} from "react";
 import ZoeProjectPopup from "./ZoeProjectPopup";
 import {BOUNDED_ORIGINAL_BYTES} from "@/lib/build/originalMultipartPolicy";
-import {privateMediaPath,uploadPrivateProjectAsset,projectImageUploadMime,projectUploadKind,isOriginalOnlyImage,ZOE_IMAGE_ATTACHMENT_TYPES,type PrivateProjectMedia} from "./projectMediaClient";
+import {privateMediaPath,uploadPrivateProjectAsset,projectImageUploadMime,projectUploadKind,ZOE_IMAGE_ATTACHMENT_TYPES,type PrivateProjectMedia} from "./projectMediaClient";
 import {changeProjectFileOrganization} from "./projectFileOrganizationClient";
 import {isProjectAssetNameForMime,projectAssetDefaultName} from "@/lib/build/projectFileOrganizationContract";
-import {ImageReplacementRequestError,listReplacementCandidates,listReplacementActivity,submitImageReplacement,readImageReplacementStatus,replacementMessage,ZOE_MEDIA_REPLACEMENT_SAVED,type ReplacementSelection,type ReplacementPage} from "./projectImageReplacementClient";
+import {listReplacementCandidates,listReplacementActivity,submitImageReplacement,readImageReplacementStatus,replacementMessage,ZOE_MEDIA_REPLACEMENT_SAVED,type ReplacementSelection,type ReplacementPage} from "./projectImageReplacementClient";
 import {replacementMediaKind,type ImageReplacementCommand,type ImageReplacementStatus} from "@/lib/build/managedImageReplacementCommand";
 import {ZOE_MEDIA_UPDATED} from "./useZoeProjectMediaExplorer";
 import styles from "./ProjectMediaLibrary.module.css";
@@ -25,14 +25,12 @@ export default function ProjectImageReplacementPopup({projectId,selection,onDism
  const [choicesEpoch,setChoicesEpoch]=useState(0);
  const requestRef=useRef<AbortController|null>(null);
  const selectionRef=useRef(selection);
- const [libraryOnly,setLibraryOnly]=useState(Boolean(libraryAsset&&isOriginalOnlyImage(libraryAsset)));
- const [linkedUnavailable,setLinkedUnavailable]=useState(libraryOnly);
+ const libraryOnly=Boolean(libraryAsset);
  const [libraryFile,setLibraryFile]=useState<File|null>(null);
- const switchToLibrary=()=>{setError(null);setSelected(null);setPage(null);setLibraryOnly(true);};
  useEffect(()=>{
   if(libraryOnly){requestRef.current=null;setBusy(false);return ()=>requestRef.current?.abort();}
   const c=new AbortController();requestRef.current=c;setBusy(true);setError(null);
-  void listReplacementCandidates(projectId,selectionRef.current,null,c.signal).then(p=>{if(!c.signal.aborted)setPage(p);},e=>{if(c.signal.aborted)return;if(libraryAsset?.kind==="image"&&e instanceof ImageReplacementRequestError&&e.code==="MANAGED_REPLACEMENT_LINKS_UNAVAILABLE"){setLinkedUnavailable(true);switchToLibrary();return;}setError(e instanceof Error?e.message:"Unable to list replacement assets.");}).finally(()=>{if(!c.signal.aborted){setBusy(false);if(requestRef.current===c)requestRef.current=null;}});
+  void listReplacementCandidates(projectId,selectionRef.current,null,c.signal).then(p=>{if(!c.signal.aborted)setPage(p);},e=>{if(c.signal.aborted)return;setError(e instanceof Error?e.message:"Unable to list replacement assets.");}).finally(()=>{if(!c.signal.aborted){setBusy(false);if(requestRef.current===c)requestRef.current=null;}});
   return ()=>{c.abort();requestRef.current?.abort();};
  },[projectId,libraryOnly,choicesEpoch]);
  useEffect(()=>{
@@ -54,20 +52,20 @@ export default function ProjectImageReplacementPopup({projectId,selection,onDism
   const c=new AbortController();requestRef.current=c;setBusy(true);setError(null);
   try{const asset=await uploadPrivateProjectAsset(projectId,file,c.signal);if(c.signal.aborted)return;window.dispatchEvent(new CustomEvent(ZOE_MEDIA_UPDATED,{detail:{buildProjectId:projectId}}));if(asset.kind!==replacementMediaKind(page.mimeType)||asset.id===page.sourceAssetId||asset.trashedAt||asset.mimeType!==page.mimeType)throw Error("Choose a different active asset in the same format.");setSelected({id:asset.id,name:file.name});}catch(e){if(!c.signal.aborted)setError(e instanceof Error?e.message:"Upload could not be confirmed.");}finally{if(!c.signal.aborted){setBusy(false);requestRef.current=null;}}};
  const replaceLibrary=async()=>{
-  if(!libraryAsset||libraryAsset.kind!=="image"||!libraryAsset.organization||!libraryFile||busy||blocked||requestRef.current)return;
-  if(projectUploadKind(libraryFile)!=="image"||!projectImageUploadMime(libraryFile)){setError("Choose a PNG, JPEG or WebP image.");return;}
+  if(!libraryAsset||!libraryAsset.organization||!libraryFile||busy||blocked||requestRef.current)return;
+  if(projectUploadKind(libraryFile)!==libraryAsset.kind||(libraryAsset.kind==="image"?!projectImageUploadMime(libraryFile):!isProjectAssetNameForMime(libraryFile.name,libraryAsset.mimeType))){setError("Choose a supported replacement of the same file type.");return;}
   const c=new AbortController();requestRef.current=c;setBusy(true);setError(null);
   try{
    const sourceExpected=libraryAsset.organization;
    const asset=await uploadPrivateProjectAsset(projectId,libraryFile,c.signal,fetch,sourceExpected.folderId??undefined,undefined,libraryMultipart);
    if(c.signal.aborted)return;
    window.dispatchEvent(new CustomEvent(ZOE_MEDIA_UPDATED,{detail:{buildProjectId:projectId}}));
-   if(asset.kind!=="image"||!asset.organization||asset.trashedAt||asset.organization.folderId!==sourceExpected.folderId)throw Error("The replacement is not an active image in this folder. Restore or move it here first.");
-   if(asset.id===libraryAsset.id){onLibrarySaved?.("This image is already saved. No changes needed.");onDismiss();return;}
-   await changeProjectFileOrganization(projectId,{action:"replaceLibraryImage",sourceAssetId:libraryAsset.id,replacementAssetId:asset.id,sourceExpected,replacementExpected:asset.organization},c.signal);
+   if(asset.kind!==libraryAsset.kind||(libraryAsset.kind!=="image"&&asset.mimeType!==libraryAsset.mimeType)||!asset.organization||asset.trashedAt||asset.organization.folderId!==sourceExpected.folderId)throw Error("The replacement is not an active file in this folder. Restore or move it here first.");
+   if(asset.id===libraryAsset.id){onLibrarySaved?.("This file is already saved. No changes needed.");onDismiss();return;}
+   await changeProjectFileOrganization(projectId,{action:libraryAsset.kind==="image"?"replaceLibraryImage":"replaceLibraryAsset",sourceAssetId:libraryAsset.id,replacementAssetId:asset.id,sourceExpected,replacementExpected:asset.organization},c.signal);
    if(c.signal.aborted)return;
    window.dispatchEvent(new CustomEvent(ZOE_MEDIA_UPDATED,{detail:{buildProjectId:projectId}}));
-   onLibrarySaved?.("Image replaced. Previous image moved to Trash.");onDismiss();
+   onLibrarySaved?.("File replaced. Previous file moved to Trash.");onDismiss();
   }catch(e){if(!c.signal.aborted)setError(e instanceof Error?e.message:"Replacement could not be confirmed. Refresh before retrying.");}
   finally{if(!c.signal.aborted){setBusy(false);if(requestRef.current===c)requestRef.current=null;}}
  };
@@ -76,12 +74,11 @@ export default function ProjectImageReplacementPopup({projectId,selection,onDism
   const next=command??{operationId:crypto.randomUUID(),baseVersion:page.baseVersion,sourceAssetId:page.sourceAssetId,replacementAssetId:selected.id};setCommand(next);
   const c=new AbortController();requestRef.current=c;setBusy(true);setError(null);
   try{const status=await submitImageReplacement(projectId,next,c.signal);if(c.signal.aborted)return;setOperation(status);notify(projectId,status);window.dispatchEvent(new CustomEvent(ZOE_MEDIA_UPDATED,{detail:{buildProjectId:projectId}}));}catch(e){if(!c.signal.aborted)setError(e instanceof Error?e.message:"Admission could not be confirmed. Retry this same request.");}finally{if(!c.signal.aborted){setBusy(false);requestRef.current=null;}}};
- if(libraryOnly&&libraryAsset)return <ZoeProjectPopup open title="Replace image" onDismiss={onDismiss} busy={busy}>
+ if(libraryOnly&&libraryAsset)return <ZoeProjectPopup open title="Replace file" onDismiss={onDismiss} busy={busy}>
   <div className={styles.popupBody}>
    <p>Replace <strong>{libraryAsset.organization?.displayName??projectAssetDefaultName(libraryAsset)}</strong> in Files.</p>
-   <p className={styles.note}>The previous image moves to Trash. Saved source and published websites are unchanged. A different format keeps the name with the matching extension.</p>
-   {!linkedUnavailable?<button type="button" className={styles.button} disabled={busy||blocked} onClick={()=>{setLibraryFile(null);setError(null);setLibraryOnly(false);}}>Replace in application instead</button>:null}
-   <label className={styles.fieldLabel}>Choose new image<input type="file" accept={ZOE_IMAGE_ATTACHMENT_TYPES.join(",")} disabled={busy||blocked} onChange={event=>{setLibraryFile(event.target.files?.[0]??null);setError(null);}}/></label>
+   <p className={styles.note}>The previous file moves to Trash. Saved source and published websites are unchanged. Images can use a different supported format.</p>
+   <label className={styles.fieldLabel}>Choose replacement<input type="file" accept={libraryAsset.kind==="image"?ZOE_IMAGE_ATTACHMENT_TYPES.join(","):libraryAsset.mimeType} disabled={busy||blocked} onChange={event=>{setLibraryFile(event.target.files?.[0]??null);setError(null);}}/></label>
    {libraryFile?<p className={styles.note}>Selected: {libraryFile.name}</p>:null}
    {error?<p role="alert" className={styles.error}>{error}</p>:null}
    <div className={styles.popupFooter}><button type="button" className={styles.button} disabled={busy} onClick={onDismiss}>Cancel</button><button type="button" className={styles.primaryButton} disabled={busy||blocked||!libraryFile} onClick={()=>void replaceLibrary()}>{busy?"Replacing…":"Replace file"}</button></div>
@@ -89,7 +86,6 @@ export default function ProjectImageReplacementPopup({projectId,selection,onDism
  </ZoeProjectPopup>;
  return <ZoeProjectPopup open title="Replace asset" onDismiss={onDismiss} busy={busy} wide>
   <div className={styles.popupBody}>
-   {libraryAsset?.kind==="image"&&!busy&&!command&&!operation?<button type="button" className={styles.button} disabled={blocked} onClick={switchToLibrary}>Replace library file only</button>:null}
    {page?<><p>Replace <strong>{page.sourceName}</strong> in saved source version {page.baseVersion}.</p><p className={styles.note}>All verified references to this original will change together. The previous asset and published site are retained. The replacement will be saved only after verification.</p></>:null}
    {!operation&&page&&!command?<>
     <div className={styles.grid}>{page.items.map(item=><button key={item.id} type="button" className={styles.button} aria-pressed={selected?.id===item.id} disabled={busy||blocked} onClick={()=>setSelected(item)}>{replacementMediaKind(page.mimeType)==="image"?<EditorMediaThumbnail src={editorThumbnailPath(projectId,{assetId:item.id})} alt=""/>:null}<span className={styles.cardLabel} title={item.name}>{item.name}</span></button>)}</div>

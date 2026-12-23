@@ -434,3 +434,27 @@ describe("trusted binary-only replacement verification",()=>{
   expect(result.snapshotSha256).toBe(createHash("sha256").update(JSON.stringify({files:result.request.files,binaryFiles:result.request.binaryFiles??[]})).digest("hex"));
  });
 });
+
+
+describe("durable verification recovery deadline",()=>{
+ const id="11111111-1111-4111-8111-111111111111";
+ const retained={verificationId:id,reason:"runner-service-error" as const,verifierState:"not-run" as const,attempt:2,maxAttempts:3,deadlineAt:2000,nextEligibleAt:1500};
+ it("retains exhausted recovery on reconstruction without rate admission or dispatch",async()=>{
+  const d=dependencies();
+  const result=await verifyTanstackWorkerEditCandidate({...input(),verificationId:id,automaticRecovery:true,retainedRecovery:{...retained,nextEligibleAt:null},dependencies:d.injected});
+  expect(result).toMatchObject({state:"not-run",reason:"runner-service-error",recovery:{attempt:2,nextEligibleAt:null,deadlineAt:2000}});
+  expect(d.limit).not.toHaveBeenCalled();expect(d.build).not.toHaveBeenCalled();
+ });
+ it("persists expiration before new admission and never dispatches",async()=>{
+  const d=dependencies(),onRecovery=vi.fn(async()=>{});
+  const result=await verifyTanstackWorkerEditCandidate({...input(),verificationId:id,automaticRecovery:true,retainedRecovery:retained,onRecovery,dependencies:{...d.injected,now:()=>2000}});
+  expect(result.recovery).toMatchObject({attempt:2,nextEligibleAt:null,deadlineAt:2000});
+  expect(onRecovery).toHaveBeenCalledWith(result.recovery);expect(d.limit).not.toHaveBeenCalled();expect(d.build).not.toHaveBeenCalled();
+ });
+ it("persists exhausted transport evidence when the clock advances during backoff",async()=>{
+  const d=dependencies({error:new Error("Runner fetch failed for /build/jobs/production-build")}),onRecovery=vi.fn(async()=>{});let clock=1000;
+  const result=await verifyTanstackWorkerEditCandidate({...input(),verificationId:id,onRecovery,dependencies:{...d.injected,now:()=>clock,random:()=>0,sleep:async()=>{clock+=301000;}}});
+  expect(result).toMatchObject({state:"not-run",reason:"runner-transport",recovery:{attempt:1,nextEligibleAt:null,deadlineAt:301000}});
+  expect(onRecovery).toHaveBeenCalledTimes(2);expect(onRecovery).toHaveBeenLastCalledWith(result.recovery);expect(d.build).toHaveBeenCalledOnce();
+ });
+});

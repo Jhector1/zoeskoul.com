@@ -40,7 +40,7 @@ describe("trusted TanStack Worker compilation route", () => {
   it("remains behind global service authentication and isolated from Learning pool", () => {
     const app = read("src/app.ts");
     const auth = app.indexOf("app.use(requireServiceAuth)");
-    const route = app.indexOf('app.post("/build/jobs/production-build", executeBuildProductionRoute);');
+    const route = app.indexOf('app.post("/build/jobs/production-build", guardDetachedWorkerBody,');
     expect(auth).toBeGreaterThan(-1);
     expect(route).toBeGreaterThan(auth);
     const raw = app.indexOf('express.raw({type:DETACHED_WORKER_CONTENT_TYPE');
@@ -51,6 +51,25 @@ describe("trusted TanStack Worker compilation route", () => {
     const guard = read("src/middleware/executionPoolGuard.ts");
     expect(guard).toContain('if (pool === "zoebuild")');
     expect(guard).toContain('return path.startsWith("/sessions/")');
+  });
+  it("authenticates and checks the execution pool before buffering JSON", () => {
+    const app = read("src/app.ts");
+    const health = app.indexOf('app.get("/healthz"');
+    const pool = app.indexOf("app.use(executionPoolGuard)");
+    const auth = app.indexOf("app.use(requireServiceAuth)");
+    const json = app.indexOf("const parseRunnerJson = express.json({ limit: BUILD_EXECUTOR_HTTP_BODY_LIMIT_BYTES });");
+    const guarded = app.indexOf("withProductionBodyAdmission(parseRunnerJson, parseDetachedWorker, executeBuildProductionRoute)");
+    const globalParser = app.indexOf("app.use(parseRunnerJson)");
+    const firstBodyRoute = app.indexOf('app.post("/build/previews/maintenance-drain"');
+    expect(health).toBeGreaterThanOrEqual(0);
+    expect(pool).toBeGreaterThan(health);
+    expect(auth).toBeGreaterThan(pool);
+    expect(json).toBeGreaterThan(auth);
+    expect(guarded).toBeGreaterThan(json);
+    expect(globalParser).toBeGreaterThan(guarded);
+    expect(firstBodyRoute).toBeGreaterThan(globalParser);
+    expect(app.match(/app\.post\("\/build\/jobs\/production-build",/g)).toHaveLength(1);
+    expect(app.match(/express\.json\(/g)).toHaveLength(1);
   });
   it("does not allow PTY, shell, raw commands or browser-controlled execution", () => {
     const route = read("src/routes/build.jobs.productionBuild.ts").toLowerCase();
@@ -96,4 +115,15 @@ it("keeps scoped compiler-only execution service authenticated and independent o
  expect(positions.every(position=>position>=0)).toBe(true);
  for(let i=1;i<positions.length;i++)expect(positions[i-1]).toBeLessThan(positions[i]!);
  expect(worker).toContain("verificationRuntime||compilerScope");
+});
+
+
+it("releases the admitted raw request body before long-running Worker execution",()=>{
+  const route=read("src/routes/build.jobs.productionBuild.ts");
+  const consume=route.slice(route.indexOf("function takeDetachedWorkerBody"),route.indexOf("/** Same service-authenticated pool"));
+  expect(consume).toContain("Buffer.isBuffer(body)");
+  expect(consume.indexOf("req.body = undefined")).toBeLessThan(consume.indexOf("return body;"));
+  expect(route.match(/resolveWorkerCandidateFrame\(takeDetachedWorkerBody\(req\),/g)).toHaveLength(4);
+  expect(route).toContain("decodeDevelopmentMigrationFrame(takeDetachedWorkerBody(req))");
+  expect(route).not.toContain("resolveWorkerCandidateFrame(req.body,");
 });

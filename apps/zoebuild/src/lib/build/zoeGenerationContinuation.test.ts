@@ -26,6 +26,8 @@ describe("bounded durable generation continuation",()=>{
     const response=new Response(`event: paused\ndata: ${JSON.stringify(pause(36))}\n\n`);
     expect((await readZoeEditEventStream({response,onStatus:()=>{}})).paused).toEqual(pause(36).paused);
     expect(readZoeGenerationPause({...pause(36).paused,nextStep:-1})).toBeNull();
+    expect(readZoeGenerationPause(pause(0,false).paused)).toEqual(pause(0,false).paused);
+    expect(readZoeGenerationPause(pause(0,true).paused)).toBeNull();
   });
   it("delivers bounded commentary as display-only events and preserves the terminal pause",async()=>{
     const event=(name:string,data:unknown)=>`event: ${name}\ndata: ${JSON.stringify(data)}\n\n`;

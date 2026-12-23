@@ -1,7 +1,7 @@
 import "server-only";
 
 import {readSupportContext,supportCookie} from "@/lib/auth/supportSession";
-import type {QuickSupportActor} from "./quickSupport";
+import {readDurableSupportActor,type QuickSupportActor} from "./quickSupport";
 import { cookies } from "next/headers";
 import type { BuildAccessSnapshot } from "@zoeskoul/build-application";
 import { durableGenerationBinding } from "./zoeDurableGenerationGrant";
@@ -23,7 +23,10 @@ export async function loadCurrentBuildAccessSnapshot(
     if(authority!=="active")return loadBuildAccessSnapshot("");
     const access=await loadBuildAccessSnapshot(bound.scope.userId);
     if((access.entitlements.length===0)!==(bound.grant.funding==="free_generation"))return loadBuildAccessSnapshot("");
-    return access;
+    // Durable and interactive operations use the same authenticated delegated actor.
+    const supportActor=await readDurableSupportActor(prisma,bound.scope.userId,bound.grant.sessionHash);
+    await bound.ownership.check();
+    return supportActor?{...access,supportActor}:access;
   }
   if((await supportCookie(request))!==undefined){
     const context=await readSupportContext(request);

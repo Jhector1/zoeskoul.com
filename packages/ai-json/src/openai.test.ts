@@ -489,3 +489,39 @@ it("classifies only explicit count-only context refusals as safe context resize"
   const unknown=createOpenAiJsonTransport({model:"gpt-6-luna",apiKey:"unit",fetchImpl:async()=>({ok:false,status:400,text:async()=>JSON.stringify({error:{code:"invalid_request_error"}})})});
   await expect(unknown.countInputTokens!(request)).rejects.toThrow("AI_INPUT_COUNT_PROVIDER_FAILED_400");
 });
+
+
+describe("count-only transient recovery",()=>{
+  const request={system:"s",user:"u",schemaName:"x"};
+  const ok=()=>({ok:true,status:200,text:async()=>JSON.stringify({object:"response.input_tokens",input_tokens:42})});
+  const refusal=(status:number,raw="not json")=>({ok:false,status,text:async()=>raw});
+  it("retries network and non-JSON gateway failures with the exact envelope",async()=>{
+    const fetchImpl=vi.fn<OpenAiFetchLike>().mockRejectedValueOnce(new TypeError("private network"))
+      .mockResolvedValueOnce(refusal(503)).mockResolvedValueOnce(ok());
+    const transport=createOpenAiJsonTransport({model:"gpt-6-luna",apiKey:"unit",fetchImpl});
+    vi.useFakeTimers();try{
+      const result=transport.countInputTokens!(request);
+      await vi.runAllTimersAsync();expect(await result).toBe(42);
+      expect(fetchImpl).toHaveBeenCalledTimes(3);
+      expect(new Set(fetchImpl.mock.calls.map(([url,init])=>url+init?.body)).size).toBe(1);
+      expect(fetchImpl.mock.calls.every(([url])=>url.endsWith("/input_tokens"))).toBe(true);
+    }finally{vi.useRealTimers();}
+  });
+  it("exhausts transient attempts without ever sending generation",async()=>{
+    const fetchImpl=vi.fn<OpenAiFetchLike>().mockResolvedValue(refusal(503));
+    const transport=createOpenAiJsonTransport({model:"gpt-6-luna",apiKey:"unit",fetchImpl});
+    vi.useFakeTimers();try{
+      const result=expect(transport.countInputTokens!(request)).rejects.toMatchObject({name:"AiJsonInputCountError",retryable:true,status:503});
+      await vi.runAllTimersAsync();await result;expect(fetchImpl).toHaveBeenCalledTimes(3);
+      expect(fetchImpl.mock.calls.every(([url])=>url.endsWith("/input_tokens"))).toBe(true);
+    }finally{vi.useRealTimers();}
+  });
+  it("never retries authentication, invalid request, or exhausted quota",async()=>{
+    for(const [status,body] of [[401,"private"],[400,"private"],[429,JSON.stringify({error:{code:"insufficient_quota"}})]] as const){
+      const fetchImpl=vi.fn<OpenAiFetchLike>().mockResolvedValue(refusal(status,body));
+      const transport=createOpenAiJsonTransport({model:"gpt-6-luna",apiKey:"unit",fetchImpl});
+      await expect(transport.countInputTokens!(request)).rejects.toMatchObject({name:"AiJsonInputCountError",retryable:false,status});
+      expect(fetchImpl).toHaveBeenCalledOnce();
+    }
+  });
+});
