@@ -1,5 +1,8 @@
 "use client";
 
+import {sourceMediaUrls,supportsSourceMediaDelivery} from "@/lib/build/sourceMediaDelivery";
+import {requestSavedSourceDownload} from "@/lib/build/requestSavedSourceDownload";
+import BinaryFileViewer from "@zoeskoul/learner-workspace/fullide/panes/BinaryFileViewer";
 import {ZOEBUILD_PROJECT_LIMITS} from "@zoeskoul/build-executor-contracts";
 
 import {useCallback,useEffect,useRef,useState,type DragEvent} from "react";
@@ -19,20 +22,25 @@ import {supportsOriginalMediaReplacement} from "@/lib/build/managedImageReplacem
 import ProjectImageReplacementPopup,{ProjectImageReplacementActivity} from "./ProjectImageReplacementPopup";
 import ProjectFileFolderPicker from "./ProjectFileFolderPicker";
 import {formatNativeStorageBytes} from "@/lib/billing/nativeStorageDisplay";
+import {EditorMediaThumbnail,editorThumbnailPath} from "./EditorMediaThumbnail";
+import {editorMediaPage} from "./editorMediaPage";
 import {ZOE_MEDIA_IMPORT,ZOE_MEDIA_UPDATED} from "./useZoeProjectMediaExplorer";
 
-/** Same authenticated original previewPath used by chat; CSS controls display size.
- * A failed image never prevents opening or downloading its original. */
-function ProjectImageThumbnail({asset,compact=false}:{asset:PrivateProjectMedia;compact?:boolean}){
-  const [failed,setFailed]=useState(false);
-  if(failed||(isOriginalOnlyImage(asset)&&!asset.thumbnailPath))return <span title="Thumbnail unavailable" className={compact?undefined:styles.placeholder}><ZoeFileGlyph name="image"/></span>;
-  return <img className={compact?styles.smallThumbnail:styles.thumbnail} src={asset.thumbnailPath??asset.previewPath} alt={compact?"":asset.altText??"Project image"} loading="lazy" decoding="async" draggable={false} onError={()=>setFailed(true)}/>;
+/** Grid rows never decode or embed full-resolution originals. Existing ready
+ * variants take precedence over the bounded disposable derivative endpoint. */
+function ProjectImageThumbnail({asset,buildProjectId,compact=false}:{asset:PrivateProjectMedia;buildProjectId:string;compact?:boolean}){
+  return <EditorMediaThumbnail src={asset.thumbnailPath??editorThumbnailPath(buildProjectId,{assetId:asset.id})} compact={compact} alt={compact?"":asset.altText??"Project image"}/>;
+}
+
+function MediaPageNavigation({label,page,onPage,disabled=false}:{label:string;page:ReturnType<typeof editorMediaPage>;onPage:(page:number)=>void;disabled?:boolean}){
+ if(page.pages<=1)return null;
+ return <nav className={styles.toolbar} aria-label={`${label} pages`}><button type="button" className={styles.button} disabled={disabled||page.page===0} onClick={()=>onPage(page.page-1)}>Previous</button><span className={styles.cardMeta} aria-live="polite">{page.start}–{page.end} of {page.total} loaded</span><button type="button" className={styles.button} disabled={disabled||page.page+1===page.pages} onClick={()=>onPage(page.page+1)}>Next</button></nav>;
 }
 
 /** Project-owned images, shared by Code and ZoeAI chat. Never injects an R2/public URL. */
-type Props={buildProjectId:string;context:"code"|"chat"|"manage";replacementBlocked?:boolean;sourceVersion?:number};
+type Props={buildProjectId:string;context:"code"|"chat"|"manage";replacementBlocked?:boolean;sourceVersion?:number;sourceActionsReady?:boolean;onOpenSourceFile?:(nodeId:string)=>void};
 export default function ProjectMediaLibrary(props:Props){return <ProjectMediaLibraryBody key={props.buildProjectId} {...props}/>;}
-function ProjectMediaLibraryBody({buildProjectId,context,replacementBlocked=false,sourceVersion}:Props) {
+function ProjectMediaLibraryBody({buildProjectId,context,replacementBlocked=false,sourceVersion,sourceActionsReady=false,onOpenSourceFile}:Props) {
   const inline=context==="manage";
   const [open,setOpen]=useState(inline);
   const [replacementAsset,setReplacementAsset]=useState<PrivateProjectMedia|null>(null);
@@ -71,7 +79,13 @@ function ProjectMediaLibraryBody({buildProjectId,context,replacementBlocked=fals
   const [kind,setKind]=useState<"all"|"image"|"video"|"file">("all");
   const [items,setItems]=useState<readonly PrivateProjectMedia[]>([]);
   const [sourceFiles,setSourceFiles]=useState<SourceBackedFileInventory|null>(null);
-  const [sourceFileCount,setSourceFileCount]=useState(40);
+  const [sourcePage,setSourcePage]=useState(0);
+  const [libraryPage,setLibraryPage]=useState(0);
+  const [foldersPage,setFoldersPage]=useState(0);
+  const [sourceSelected,setSourceSelected]=useState<ReadonlySet<string>>(()=>new Set());
+  const [sourcePreview,setSourcePreview]=useState<{nodeId:string;version:number}|null>(null);
+  useEffect(()=>{setSourceSelected(new Set());setSourcePreview(null);setSourcePage(0);},[sourceFiles,query,kind,sourceVersion,parentId,trash]);
+  useEffect(()=>{setLibraryPage(0);setFoldersPage(0);},[query,kind,parentId,trash,sourceVersion,open]);
   const [tab,setTab]=useState<"project"|"shopify">("project");
   const [publishAsset,setPublishAsset]=useState<string|null>(null);
   const [publishShop,setPublishShop]=useState("");
@@ -111,7 +125,7 @@ function ProjectMediaLibraryBody({buildProjectId,context,replacementBlocked=fals
       if(requestEpoch.current!==epoch)return;
       setItems(previous=>replace?page.items:[...previous,...page.items.filter(i=>!previous.some(old=>old.id===i.id))]);
       setNextCursor(page.nextCursor);
-      if(replace){setSourceFiles(page.sourceFiles??null);setSourceFileCount(40);}
+      if(replace){setSourceFiles(page.sourceFiles??null);setSourcePage(0);}
     } catch(e) {
       if(requestEpoch.current===epoch)setError(e instanceof Error?e.message:"Unable to list project media.");
     } finally {if(requestEpoch.current===epoch)setBusy(false);}
@@ -194,7 +208,7 @@ function ProjectMediaLibraryBody({buildProjectId,context,replacementBlocked=fals
   const drop=(event:DragEvent,folderId:string|null)=>{if(!canDrop(folderId))return;event.preventDefault();event.stopPropagation();const source=dragging.current;clearDrag();if(source)void mutateOrganization({action:"organizeAsset",assetId:source.id,expected:source.expected,next:{...source.expected,folderId}});};
   useEffect(()=>{
     if(!open){requestEpoch.current++;return;}
-    setItems([]);setSourceFiles(null);setSourceFileCount(40);setNextCursor(null);setStatus(null);
+    setItems([]);setSourceFiles(null);setSourcePage(0);setNextCursor(null);setStatus(null);
     void load(null,true);
     const refresh=(event:Event)=>{if(event instanceof CustomEvent&&event.detail?.buildProjectId===buildProjectId)void load(null,true);};
     window.addEventListener(ZOE_MEDIA_UPDATED,refresh);
@@ -208,7 +222,7 @@ function ProjectMediaLibraryBody({buildProjectId,context,replacementBlocked=fals
     if(inline&&multipartAvailable===null){setError("Upload availability is not confirmed. Refresh pending uploads.");return;}
     const uploadKind=projectUploadKind(file);
     if(!uploadKind||(!inline&&uploadKind!=="image")){
-      setError(inline?"Choose a supported PNG, JPEG, WebP, MP4 video or document.":"Choose a PNG, JPEG or WebP image.");return;
+      setError(inline?"Choose a supported image, video, audio, font, icon or document.":"Choose a PNG, JPEG or WebP image.");return;
     }
     const controller=new AbortController();uploadControl.current=controller;
     setUploading(true);setUploadProgress(null);setUploadName(file.name);setUploadNotice(null);
@@ -231,8 +245,21 @@ function ProjectMediaLibraryBody({buildProjectId,context,replacementBlocked=fals
     const fileKind=file.mimeType.startsWith("image/")?"image":file.mimeType.startsWith("video/")?"video":"file";
     return (kind==="all"||kind===fileKind)&&`${file.path} ${file.mimeType}`.toLowerCase().includes(query.trim().toLowerCase());
   }):[];
+  const loadedSourceFiles=visibleSourceFiles;
+  const sourceRows=editorMediaPage(loadedSourceFiles,sourcePage);
+  const sourceSnapshotReady=sourceActionsReady&&!!sourceFiles&&sourceFiles.sourceVersion===sourceVersion;
+  const sourceSelection=loadedSourceFiles.filter(file=>sourceSelected.has(file.nodeId));
+  const sourceAllSelected=loadedSourceFiles.length>0&&sourceSelection.length===loadedSourceFiles.length;
+  const downloadSourceFiles=(files:readonly SourceBackedFileInventory["files"][number][])=>{
+    try{
+      if(!sourceSnapshotReady||!sourceFiles||!files.length)throw Error("Saved application source changed. Reload Code before downloading.");
+      requestSavedSourceDownload(buildProjectId,sourceFiles.sourceVersion,{kind:"assets",nodeIds:files.map(file=>file.nodeId)});
+    }catch(e){setError(e instanceof Error?e.message:"Source download failed.");}
+  };
+  const previewSourceFile=sourceSnapshotReady&&sourcePreview?.version===sourceFiles?.sourceVersion?sourceFiles?.files.find(file=>file.nodeId===sourcePreview?.nodeId):undefined;
   const visible=items.filter(asset=>(inline||!isOriginalOnlyImage(asset))&&(kind==="all"||asset.kind===kind)&&`${inline?label(asset):asset.kind==="file"?asset.originalFileName:asset.altText??""} ${asset.altText??""} ${asset.id} ${asset.origin} ${asset.mimeType}`.toLowerCase().includes(query.trim().toLowerCase()));
   const visibleFolders=inline?folders.filter(folder=>folder.name.toLowerCase().includes(query.trim().toLowerCase())):[];
+  const libraryRows=editorMediaPage(visible,libraryPage),folderRows=editorMediaPage(visibleFolders,foldersPage);
   const selectableIds=[...visibleFolders.map(folder=>folder.id),...visible.filter(asset=>!!asset.organization).map(asset=>asset.id)];
   const selectedAssets=visible.filter(asset=>selectedIds.has(asset.id)&&!!asset.organization);
   const selectedFolders=visibleFolders.filter(folder=>selectedIds.has(folder.id));
@@ -307,33 +334,54 @@ function ProjectMediaLibraryBody({buildProjectId,context,replacementBlocked=fals
           {selectedCount>0?<><span className={styles.toolbarSpacer}/><ZoeFileAction label="Clear selection" icon="close" disabled={selectionBusy} onClick={clearSelection}/></>:null}
         </div>:null}
         {inline? <>
-          {visibleFolders.map(folder=><div key={folder.id} className={`${styles.fileRow} ${styles.selectableRow} ${selectedIds.has(folder.id)?styles.selectedRow:""} ${dropTarget===folder.id?styles.dropTarget:""}`} onDragOver={event=>dragOver(event,folder.id)} onDragLeave={event=>{if(!(event.relatedTarget instanceof Node)||!event.currentTarget.contains(event.relatedTarget))setDropTarget(null);}} onDrop={event=>drop(event,folder.id)}>
+          {folderRows.items.map(folder=><div key={folder.id} className={`${styles.fileRow} ${styles.selectableRow} ${selectedIds.has(folder.id)?styles.selectedRow:""} ${dropTarget===folder.id?styles.dropTarget:""}`} onDragOver={event=>dragOver(event,folder.id)} onDragLeave={event=>{if(!(event.relatedTarget instanceof Node)||!event.currentTarget.contains(event.relatedTarget))setDropTarget(null);}} onDrop={event=>drop(event,folder.id)}>
             <input type="checkbox" className={styles.selectionCheck} aria-label={`Select folder ${folder.name}`} checked={selectedIds.has(folder.id)} disabled={selectionBusy} onChange={()=>toggleSelected(folder.id)}/>
             <button type="button" className={styles.fileOpen} disabled={organizing||trash} onClick={()=>navigate([...trail,folder])}><span className={styles.fileThumb}><ZoeFileGlyph name="folder"/></span><span className={styles.fileInfo}><span className={styles.cardLabel} title={folder.name}>{folder.name}</span><span className={styles.cardMeta}>{trash?"Trashed folder · restore to open":"Folder"}</span></span></button>
             <span aria-hidden="true"/>
           </div>)}
+          <MediaPageNavigation label="Folders" page={folderRows} onPage={setFoldersPage} disabled={organizing||folderBusy}/>
           {folderBusy?<p className={styles.note}>Loading folders…</p>:null}{folderCursor?<button type="button" className={styles.button} disabled={folderBusy||organizing} onClick={()=>void loadFolders(folderCursor,false)}>More folders</button>:null}
         </>:null}
         {status?<p className={styles.status} role="status">{status}</p>:null}
         {error?<p className={styles.error} role="alert">{error}</p>:null}
         {busy&&items.length===0?<p className={styles.status} role="status">Loading media…</p>:null}
         {!busy&&!folderBusy&&items.length===0&&folders.length===0&&!sourceFiles?.files.length&&!error?<p className={styles.note}>{inline?(trash?"Trash is empty.":"No files or folders in this location."):"No media saved to this project yet."}</p>:null}
-        {inline&&!trash&&!parentId&&sourceFiles&&sourceFiles.files.length>0?<section aria-label="Saved application assets">
+        {inline&&!trash&&!parentId&&sourceFiles&&sourceFiles.files.length>0?<section aria-label="Saved application assets" className={styles.sourceSection}>
           <div className={styles.toolbar}><strong>Application assets</strong><span className={styles.cardMeta}>Source v{sourceFiles.sourceVersion} · {sourceFiles.files.length} files</span></div>
-          <p className={styles.note}>Files saved from Code. Replace supported images and MP4 videos here without changing application paths. Other files can be edited in Code. Library-only replacement does not change saved source.</p>
-          {visibleSourceFiles.slice(0,sourceFileCount).map(file=><div key={file.nodeId} className={styles.fileRow}>
-            <span className={styles.fileThumb}><ZoeFileGlyph name="file"/></span><div className={styles.fileInfo}><span className={styles.cardLabel} title={file.path}>{file.path}</span><span className={styles.cardMeta}>{file.mimeType} · {formatNativeStorageBytes(String(file.byteLength))}</span></div>
-            {file.path.startsWith("public/")&&supportsOriginalMediaReplacement(file.mimeType)?<ZoeFileAction label={`Replace ${file.path}`} tip="Replace asset in application" icon="replace" disabled={organizing||uploading||replacementBlocked} onClick={()=>setSourceReplacement({nodeId:file.nodeId,baseVersion:sourceFiles.sourceVersion})}/>:null}
-          </div>)}
-          {visibleSourceFiles.length>sourceFileCount?<button type="button" className={styles.button} onClick={()=>setSourceFileCount(count=>count+40)}>More application assets</button>:null}
+          <p className={styles.note}>Preview, download or replace supported application assets here. Open in Code to rename, move or delete source files. Private library operations do not modify saved source.</p>
+          {!sourceSnapshotReady?<p className={styles.note}>Save or reload the current source to preview and download these files.</p>:null}
+          {loadedSourceFiles.length>0?<div className={styles.selectionToolbar} role="group" aria-label="Application asset selection actions">
+            <input type="checkbox" className={styles.selectionCheck} aria-label="Select all loaded application assets" checked={sourceAllSelected} ref={node=>{if(node)node.indeterminate=!sourceAllSelected&&sourceSelection.length>0;}} onChange={e=>setSourceSelected(e.target.checked?new Set(loadedSourceFiles.map(file=>file.nodeId)):new Set())}/>
+            <span className={styles.selectionCount} aria-live="polite">{sourceSelection.length?`${sourceSelection.length} selected`:"Select application assets"}</span>
+            {sourceSelection.length>0?<ZoeFileAction label="Download selected application assets" icon="download" disabled={!sourceSnapshotReady||busy} onClick={()=>downloadSourceFiles(sourceSelection)}>{sourceSelection.length===1?"Download":"Download ZIP"}</ZoeFileAction>:null}
+            {sourceSelection.length===1&&onOpenSourceFile?<ZoeFileAction label="Open selected application asset in Code" icon="file" disabled={!sourceSnapshotReady} onClick={()=>onOpenSourceFile(sourceSelection[0]!.nodeId)}>Open in Code</ZoeFileAction>:null}
+            {sourceSelection.length>0?<ZoeFileAction label="Clear application asset selection" icon="close" onClick={()=>setSourceSelected(new Set())}/>:null}
+          </div>:null}
+          <div className={styles.fileList}>{sourceRows.items.map(file=>{
+            const binary=sourceSnapshotReady;
+            const canPreview=binary&&supportsSourceMediaDelivery(file.path.split("/").at(-1)!,file.mimeType);
+            return <div key={file.nodeId} className={`${styles.fileRow} ${styles.selectableRow} ${sourceSelected.has(file.nodeId)?styles.selectedRow:""}`}>
+              <input type="checkbox" className={styles.selectionCheck} aria-label={`Select application asset ${file.path}`} checked={sourceSelected.has(file.nodeId)} onChange={()=>setSourceSelected(previous=>{const next=new Set(previous);if(next.has(file.nodeId))next.delete(file.nodeId);else next.add(file.nodeId);return next;})}/>
+              <button type="button" className={styles.fileOpen} disabled={!canPreview} aria-label={`Preview ${file.path}`} onClick={()=>setSourcePreview({nodeId:file.nodeId,version:sourceFiles.sourceVersion})}>
+                <span className={styles.fileThumb}>{/^image\/(?:png|jpeg|webp|avif)$/.test(file.mimeType)?<EditorMediaThumbnail src={editorThumbnailPath(buildProjectId,{sourceVersion:sourceFiles.sourceVersion,nodeId:file.nodeId})} compact/>:<ZoeFileGlyph name={file.mimeType.startsWith("video/")?"video":file.mimeType.startsWith("image/")?"image":"file"}/>}</span>
+                <span className={styles.fileInfo}><span className={styles.cardLabel} title={file.path}>{file.path}</span><span className={styles.cardMeta}>{file.mimeType} · {formatNativeStorageBytes(String(file.byteLength))}</span></span>
+              </button>
+              <div className={`${styles.rowActions} ${styles.hoverActions}`}>
+                <ZoeFileAction label={`Download ${file.path}`} icon="download" disabled={!binary} onClick={()=>downloadSourceFiles([file])}/>
+                {onOpenSourceFile?<ZoeFileAction label={`Open ${file.path} in Code`} tip="Open in Code · rename, move or delete" icon="file" disabled={!binary} onClick={()=>onOpenSourceFile(file.nodeId)}/>:null}
+                {file.path.startsWith("public/")&&supportsOriginalMediaReplacement(file.mimeType)?<ZoeFileAction label={`Replace ${file.path}`} tip="Replace asset in application" icon="replace" disabled={!binary||organizing||uploading||replacementBlocked} onClick={()=>setSourceReplacement({nodeId:file.nodeId,baseVersion:sourceFiles.sourceVersion})}/>:null}
+              </div>
+            </div>;
+          })}</div>
+          <MediaPageNavigation label="Application assets" page={sourceRows} onPage={setSourcePage} disabled={organizing||busy}/>
         </section>:null}
         {visible.length===0&&items.length>0?<p className={styles.note}>No matching files on loaded pages.</p>:null}
         {visible.length>0?<div className={inline?styles.fileList:styles.grid}>
-          {visible.map(asset=><div key={asset.id} className={inline?`${styles.fileRow} ${styles.selectableRow} ${selectedIds.has(asset.id)?styles.selectedRow:""}`:styles.card} draggable={inline&&!trash&&!organizing&&!uploading&&!!asset.organization} onDragStart={event=>{if(!inline||trash||organizing||uploading||!asset.organization){event.preventDefault();return;}dragging.current={id:asset.id,expected:asset.organization};event.dataTransfer.effectAllowed="move";event.dataTransfer.setData("application/x-zoebuild-project-file",asset.id);}} onDragEnd={clearDrag}>
+          {libraryRows.items.map(asset=><div key={asset.id} className={inline?`${styles.fileRow} ${styles.selectableRow} ${selectedIds.has(asset.id)?styles.selectedRow:""}`:styles.card} draggable={inline&&!trash&&!organizing&&!uploading&&!!asset.organization} onDragStart={event=>{if(!inline||trash||organizing||uploading||!asset.organization){event.preventDefault();return;}dragging.current={id:asset.id,expected:asset.organization};event.dataTransfer.effectAllowed="move";event.dataTransfer.setData("application/x-zoebuild-project-file",asset.id);}} onDragEnd={clearDrag}>
             {inline?<>
               <input type="checkbox" className={styles.selectionCheck} aria-label={`Select ${label(asset)}`} checked={selectedIds.has(asset.id)} disabled={selectionBusy||!asset.organization} onChange={()=>toggleSelected(asset.id)}/>
               <button type="button" className={styles.fileOpen} disabled={organizing} aria-label={`Open ${label(asset)}`} onClick={()=>{setPreviewFailed(false);setDialogError(null);setFileDialog({type:"preview",asset});}}>
-                <span className={styles.fileThumb}>{asset.kind==="image"?<ProjectImageThumbnail asset={asset} compact/>:<ZoeFileGlyph name={asset.kind==="file"?"file":asset.kind}/>}</span>
+                <span className={styles.fileThumb}>{asset.kind==="image"?<ProjectImageThumbnail asset={asset} buildProjectId={buildProjectId} compact/>:<ZoeFileGlyph name={asset.kind==="file"?"file":asset.kind}/>}</span>
                 <span className={styles.fileInfo}><span className={styles.cardLabel} title={label(asset)}>{label(asset)}</span><span className={styles.cardMeta}>{asset.origin} · {formatNativeStorageBytes(String(asset.byteLength))}{isOriginalOnlyImage(asset)?" · Original file":null}</span></span>
               </button>
               <div className={`${styles.rowActions} ${styles.hoverActions}`}>
@@ -342,7 +390,7 @@ function ProjectMediaLibraryBody({buildProjectId,context,replacementBlocked=fals
               </div>
             </>:<>
               <a className={styles.button} href={asset.previewPath} target="_blank" rel="noopener noreferrer" aria-label={asset.kind==="file"?`Download ${asset.originalFileName}`:`Open private ${asset.kind} ${asset.id.slice(-8)}`}>
-                {asset.kind==="image"?<ProjectImageThumbnail asset={asset}/>:<span className={styles.placeholder} aria-hidden="true">▧</span>}
+                {asset.kind==="image"?<ProjectImageThumbnail asset={asset} buildProjectId={buildProjectId}/>:<span className={styles.placeholder} aria-hidden="true">▧</span>}
                 <span className={styles.cardLabel} title={asset.id}>{asset.kind==="file"?asset.originalFileName:asset.altText||asset.id.slice(-12)}</span><span className={styles.cardMeta}>{asset.origin} · {Math.ceil(asset.byteLength/1024)} KB</span>
               </a>
               {asset.kind==="video"?<span className={styles.cardMeta}>{asset.origin==="uploaded"?"Uploaded video":"Generated video"}</span>:null}
@@ -361,8 +409,9 @@ function ProjectMediaLibraryBody({buildProjectId,context,replacementBlocked=fals
           </div>)}
         </div>:null}
         {publishAsset?<div className={styles.card}><strong>Publish selected asset to Shopify Files</strong><code>{publishAsset}</code><label>Confirm actual store hostname <input value={publishShop} disabled={publishing} placeholder="your-store.myshopify.com" onChange={e=>{setPublishShop(e.target.value.trim().toLowerCase());setPublishConfirmed(false);}}/></label><label><input type="checkbox" checked={publishConfirmed} disabled={publishing} onChange={e=>setPublishConfirmed(e.target.checked)}/> I authorize copying this private media into this real Shopify store. It may become publicly accessible.</label><div className={styles.toolbar}><button type="button" className={styles.button} disabled={publishing||!publishConfirmed||!SHOPIFY_PUBLISH_SHOP.test(publishShop)} onClick={()=>void publish()}>{publishing?"Publishing…":"Publish selected asset"}</button><button type="button" className={styles.button} disabled={publishing} onClick={()=>{setPublishAsset(null);setPublishConfirmed(false);}}>Cancel</button></div></div>:null}
+        <MediaPageNavigation label="Private files" page={libraryRows} onPage={setLibraryPage} disabled={organizing||busy}/>
         {nextCursor?<button type="button" className={styles.button} disabled={busy}
-          onClick={()=>void load(nextCursor,false)}>{busy?"Loading…":"Load more"}</button>:null}
+          onClick={()=>void load(nextCursor,false)}>{busy?"Loading…":"Load more files"}</button>:null}
       </section>}
   </>;
   const renameDialog=fileDialog?.type==="newFolder"||fileDialog?.type==="renameFolder"||fileDialog?.type==="renameFile"?fileDialog:null;
@@ -378,7 +427,8 @@ function ProjectMediaLibraryBody({buildProjectId,context,replacementBlocked=fals
   return <div className={styles.root} data-zoebuild-project-media={context}>
     {inline?<>{content}
       <ProjectImageReplacementActivity projectId={buildProjectId}/>
-      {sourceReplacement?<ProjectImageReplacementPopup key={sourceReplacement.nodeId} projectId={buildProjectId} selection={sourceReplacement} blocked={replacementBlocked} onDismiss={()=>setSourceReplacement(null)}/>:null}
+      {sourcePreview&&previewSourceFile?<ZoeProjectPopup open wide title={previewSourceFile.path} onDismiss={()=>setSourcePreview(null)}><div className={styles.sourcePreviewSurface}><BinaryFileViewer fileName={previewSourceFile.path.split("/").at(-1)!} binary={{mimeType:previewSourceFile.mimeType,sizeBytes:previewSourceFile.byteLength}} delivery={sourceMediaUrls(buildProjectId,sourcePreview.version,previewSourceFile.nodeId)}/></div></ZoeProjectPopup>:null}
+      {sourceReplacement?<ProjectImageReplacementPopup key={sourceReplacement.nodeId} projectId={buildProjectId} selection={sourceReplacement} blocked={replacementBlocked||sourceVersion!==sourceReplacement.baseVersion} onDismiss={()=>setSourceReplacement(null)}/>:null}
       {replacementAsset?<ProjectImageReplacementPopup key={replacementAsset.id} projectId={buildProjectId} selection={{sourceAssetId:replacementAsset.id}} libraryAsset={replacementAsset} libraryMultipart={multipartAvailable===true} blocked={replacementBlocked} onLibrarySaved={message=>{setUploadName(label(replacementAsset));setUploadNotice({kind:"success",message});clearSelection();}} onDismiss={()=>setReplacementAsset(null)}/>:null}
       {fileDialog?.type==="preview"&&fileDialog.asset.kind==="image"&&!isOriginalOnlyImage(fileDialog.asset)?<ProjectImageViewer open title={popupTitle} previewPath={fileDialog.asset.previewPath} altText={fileDialog.asset.altText} details={`${fileDialog.asset.mimeType} · ${formatNativeStorageBytes(String(fileDialog.asset.byteLength))}`} onDismiss={dismissFileDialog}/>:null}
       {fileDialog&&!(fileDialog.type==="preview"&&fileDialog.asset.kind==="image"&&!isOriginalOnlyImage(fileDialog.asset))?<ZoeProjectPopup open title={popupTitle} onDismiss={dismissFileDialog} busy={organizing} wide={fileDialog.type==="preview"&&(fileDialog.asset.kind!=="file"||canPreviewProjectDocument(fileDialog.asset.mimeType))}>

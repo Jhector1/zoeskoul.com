@@ -99,7 +99,7 @@ export async function parseQuickImportZip(bytes: Buffer): Promise<{workspace: Wo
     const av=detachedNativeAvMime(path);
     const passive=websitePassiveAssetMime(path);
     const image=capability?.storage==="binary" && (IMAGE_MIMES.has(capability.mimeType)||av===capability.mimeType||passive===capability.mimeType);
-    if (capability?.storage!=="text" && !image) fail("Unsupported file: "+path+". ZIP supports text, PNG/JPEG/WebP/AVIF/GIF/ICO, WOFF/WOFF2/TTF/OTF and supported audio/video under public/.");
+    if (capability?.storage!=="text" && !image) fail("Unsupported file: "+path+". ZIP supports text, PNG/JPEG/WebP/AVIF/GIF/ICO, WOFF/WOFF2/TTF/OTF, PDF and supported audio/video under public/.");
     if (image && ++binaryCount > ZOEBUILD_PROJECT_LIMITS.maxManagedBinaryFiles) fail(`ZIP contains too many media files (maximum ${ZOEBUILD_PROJECT_LIMITS.maxManagedBinaryFiles}).`);
     return { entry, path, capability, av, passive, image };
   });

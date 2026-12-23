@@ -3,7 +3,7 @@ import {describe,it} from "vitest";
 import {NATIVE_AV_MIME_BY_EXTENSION,WEBSITE_PASSIVE_ASSET_MIME_BY_EXTENSION,projectFileMimeForName,isWebsiteLibraryFileMime,PROJECT_FILE_MAX_BYTES,parseBuildMediaAsset,buildMediaObjectKey,type BuildMediaAsset} from "@zoeskoul/build-contracts";
 import {assertPrivateProjectFile,inspectPrivateProjectFile,ingestPrivateBuildProjectFile,readPrivateBuildMedia,type BuildMediaMetadataRepository,type BuildMediaPrivateObjectStore} from "./projectMediaStorage";
 const scope={ownerId:"owner_test",buildProjectId:"project_test"};
-const entries=Object.entries({...NATIVE_AV_MIME_BY_EXTENSION,...WEBSITE_PASSIVE_ASSET_MIME_BY_EXTENSION}).filter(([,mime])=>mime!=="video/mp4");
+const entries=Object.entries({...NATIVE_AV_MIME_BY_EXTENSION,...WEBSITE_PASSIVE_ASSET_MIME_BY_EXTENSION}).filter(([,mime])=>mime!=="video/mp4"&&mime!=="application/pdf");
 describe("canonical website original library admission",()=>{
  it("derives all bounded library types without changing MP4 or document admission",()=>{
   for(const [ext,mime] of entries){assert.equal(projectFileMimeForName(`file${ext}`),mime);assert.ok(isWebsiteLibraryFileMime(mime));assert.equal(projectFileMimeForName(`../file${ext}`),null);}

@@ -46,6 +46,7 @@ type Props = {
     onToggleExplorer?: () => void;
     onV6ListTrash?: () => Promise<ReadonlyArray<Readonly<{originalPath:string;trashId:string}>>>;
     onV6RestoreTrash?: (entry: Readonly<{originalPath:string;trashId:string}>) => Promise<boolean>;
+    getFileReplacementAction?: import("../../ide/types").FullIDEProps["getFileReplacementAction"];
     onV6Download?: (selection: import("../workspaceDownloadV6Session").V6DownloadSelection) => Promise<void>;
     allowRecoverableFolderTrash?: boolean;
     pendingAction?: string | null;
@@ -254,6 +255,7 @@ export default function IdeExplorerPane({
                                             onV6ListTrash,
                                             onV6RestoreTrash,
                                             onV6Download,
+                                            getFileReplacementAction,
                                             allowRecoverableFolderTrash,
         pendingAction,
         pendingActionPath,
@@ -779,6 +781,7 @@ export default function IdeExplorerPane({
                     startRename={actions.startRename}
                     setEntry={actions.setEntry}
                     requestDelete={actions.requestDelete}
+                    getFileReplacementAction={getFileReplacementAction}
                     onDownloadNode={onV6Download ? (path,kind)=>void onV6Download({kind,path}) : undefined}
                     moveNode={actions.moveNode}
                     commitInlineEdit={actions.commitInlineEdit}

@@ -22,6 +22,8 @@ export type V6PreparedDownload = Readonly<{
 export const V6_DOWNLOAD_MAX_ENTRIES = 1_000;
 export const V6_DOWNLOAD_MAX_TOTAL_BYTES = 40 * 1024 * 1024;
 export const V6_DOWNLOAD_MAX_FILE_BYTES = 10 * 1024 * 1024;
+export type WorkspaceDownloadBudget = Readonly<{entries:number;fileBytes:number;totalBytes:number}>;
+export const V6_DOWNLOAD_BUDGET: WorkspaceDownloadBudget = Object.freeze({entries:V6_DOWNLOAD_MAX_ENTRIES,fileBytes:V6_DOWNLOAD_MAX_FILE_BYTES,totalBytes:V6_DOWNLOAD_MAX_TOTAL_BYTES});
 const MAX_PATH_BYTES = 512;
 const UTF8 = new TextEncoder();
 const CONTROL = /[\u0000-\u001f\u007f]/;
@@ -54,11 +56,11 @@ function safeDownloadName(raw: string, fallback: string): string {
  * Single-file exports preserve their original bytes, name and extension.
  * The caller must verify the file's current revision at the Runner boundary.
  */
-export function prepareV6FileDownload(file: V6DownloadEntry): V6PreparedDownload {
+export function prepareV6FileDownload(file: V6DownloadEntry, budget:WorkspaceDownloadBudget = V6_DOWNLOAD_BUDGET): V6PreparedDownload {
     if (file.kind !== "file" || !isExportableV6Path(file.path) || !(file.bytes instanceof Uint8Array)) {
         throw new Error("File is not available for download.");
     }
-    if (file.bytes.length > V6_DOWNLOAD_MAX_FILE_BYTES) {
+    if (file.bytes.length > budget.fileBytes) {
         throw new Error("File exceeds the browser download limit.");
     }
     const name = file.path.split("/").at(-1) ?? "file";
@@ -101,8 +103,9 @@ function put32(target: Uint8Array, offset: number, value: number) {
 export function prepareV6ZipDownload(
     entries: readonly V6DownloadEntry[],
     options: Readonly<{ projectName?: string; folderPath?: string }> = {},
+    budget:WorkspaceDownloadBudget = V6_DOWNLOAD_BUDGET,
 ): V6PreparedDownload {
-    if (entries.length > V6_DOWNLOAD_MAX_ENTRIES) throw new Error("Too many files to download.");
+    if (entries.length > Math.min(budget.entries, 65535)) throw new Error("Too many files to download.");
     const folder = options.folderPath?.replace(/\/$/, "");
     if (folder && !isExportableV6Path(folder)) throw new Error("Invalid folder selection.");
     if (folder && !entries.some(entry => entry.path.replace(/\/$/, "") === folder && entry.kind === "directory")) {
@@ -123,17 +126,19 @@ export function prepareV6ZipDownload(
         if (!isDir && entry.kind !== "file") throw new Error("Unknown workspace file type.");
         if (!isDir && !(entry.bytes instanceof Uint8Array)) throw new Error("Workspace snapshot is missing file bytes.");
         const bytes = isDir ? new Uint8Array() : Uint8Array.from(entry.bytes!);
-        if (bytes.length > V6_DOWNLOAD_MAX_FILE_BYTES) throw new Error("A file exceeds the browser download limit.");
+        if (bytes.length > budget.fileBytes) throw new Error("A file exceeds the browser download limit.");
         totalBytes += bytes.length;
-        if (totalBytes > V6_DOWNLOAD_MAX_TOTAL_BYTES) throw new Error("Workspace download exceeds the browser limit.");
+        if (totalBytes > budget.totalBytes) throw new Error("Workspace download exceeds the browser limit.");
         const name = UTF8.encode(path + (isDir ? "/" : ""));
         if (name.length > MAX_PATH_BYTES) throw new Error("Workspace path is too long.");
         selected.push({path, name, bytes, isDir, crc: crc32(bytes)});
     }
     // Never silently produce an empty ZIP after filtering or mismatched selection.
     if (!selected.length) throw new Error("There are no exportable files in this selection.");
+    const parents = new Set<string>();
+    for (const path of observed) for (let i=path.indexOf("/"); i!==-1; i=path.indexOf("/",i+1)) parents.add(path.slice(0,i));
     for (const entry of selected) {
-        if (!entry.isDir && Array.from(observed).some(p => p.startsWith(`${entry.path}/`))) {
+        if (!entry.isDir && parents.has(entry.path)) {
             throw new Error("Workspace snapshot contains a file/directory path collision.");
         }
     }

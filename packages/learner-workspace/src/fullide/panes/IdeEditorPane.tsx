@@ -34,6 +34,7 @@ type Props = {
     tabFiles: FileNode[];
     activeFileId: string | null;
     activeFile: FileNode | null;
+    getSavedBinaryFileDelivery?: import("@zoeskoul/learner-workspace/ide/types").FullIDEProps["getSavedBinaryFileDelivery"];
     splitFile?: FileNode | null;
     splitPlacement?: EditorSplitPlacement | null;
     onOpenFileInSplit?: (
@@ -112,6 +113,7 @@ export default function IdeEditorPane({
     tabFiles,
     activeFileId,
     activeFile,
+    getSavedBinaryFileDelivery,
     splitFile = null,
     splitPlacement = null,
     onOpenFileInSplit,
@@ -346,6 +348,7 @@ export default function IdeEditorPane({
                                     ? {
                                           name: activeFile.name,
                                           binary: activeFile.binary,
+                                          delivery: getSavedBinaryFileDelivery?.(activeFile),
                                       }
                                     : null
                             }
@@ -365,6 +368,7 @@ export default function IdeEditorPane({
                                           binary: isBinaryFileNode(splitFile)
                                               ? splitFile.binary
                                               : null,
+                                          delivery: isBinaryFileNode(splitFile) ? getSavedBinaryFileDelivery?.(splitFile) : undefined,
                                           onChangeCode: (nextCode: string) => {
                                               if (readOnly || isBinaryFileNode(splitFile)) {
                                                   return;

@@ -42,3 +42,15 @@ describe("ZoeBuild canonical FullIDE file and image uploads", () => {
     expect(explorer).toContain('resolveWorkspaceFileCapability(path)');
   });
 });
+
+it("routes Replace through the exact shared explorer node and removes the detached toolbar action",()=>{
+ const tree=readFileSync(new URL("../../../../../packages/learner-workspace/src/fullide/ExplorerTree.tsx",import.meta.url),"utf8");
+ expect(workspace).not.toContain('label="Replace selected image"');
+ expect(workspace).not.toContain('label="Replace selected source file"');
+ expect(workspace).toContain('getFileReplacementAction={getFileReplacementAction}');
+ expect(tree).toContain('getFileReplacementAction?.(n.id)');
+ expect(tree).toContain('label:"Replace",onClick:replaceFile');
+ expect(tree).toContain('label:"Download"');
+ expect(workspace).toContain('setReplacementNode({nodeId,baseVersion:sourceVersion})');
+ expect(workspace).toContain('replacementAllowed(selection.baseVersion)');
+});

@@ -3,6 +3,7 @@ import {describe,expect,it} from "vitest";
 import {
   stripVerifiedManagedBinaryWorkspace,
   hydrateVerifiedManagedBinaryWorkspace,
+  projectVerifiedManagedBinaryWorkspace,
 } from "./managedBinaryWorkspace";
 import type {ManagedBinaryRevision} from "./managedBinaryRevision";
 import type {ManagedWorkspaceNode} from "./managedBinaryWorkspace";
@@ -34,6 +35,14 @@ describe("AI4B4E2B1: private R2-backed source envelope",()=>{
     expect(result.workspace.nodes[4]).toEqual(w.nodes[4]);
     expect(result.workspace.activeFileId).toBe("image_node_0001");
     expect(w.nodes[3]).toEqual(image);
+  });
+  it("projects explicit references without reading originals or exposing storage identity",async()=>{
+    const stored=await stripVerifiedManagedBinaryWorkspace({scope,revision,sourceVersion:7,workspace:workspace()});
+    const projection=projectVerifiedManagedBinaryWorkspace({scope,revision,sourceVersion:7,stored});
+    expect(projection.references).toEqual([{nodeId:image.id,path:"public/assets/images/hero.png",mimeType:"image/png",sizeBytes:bytes.length,checksum:`sha256:${hash}`}]);
+    expect(JSON.stringify(projection)).not.toContain(key);
+    expect(JSON.stringify(projection)).not.toContain(image.binary.data);
+    expect(()=>projectVerifiedManagedBinaryWorkspace({scope:{...scope,ownerId:"attacker_1234"},revision,sourceVersion:7,stored})).toThrow();
   });
   it("hydrates exact bytes for old FullIDE and preview consumers",async()=>{
     const w=workspace();const stored=await stripVerifiedManagedBinaryWorkspace({scope,revision,sourceVersion:7,workspace:w});

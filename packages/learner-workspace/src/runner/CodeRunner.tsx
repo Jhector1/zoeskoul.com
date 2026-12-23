@@ -3289,6 +3289,7 @@ function CodeRunnerContent(props: CodeRunnerWithStdinProps) {
         editorLanguage: string;
         code: string;
         binary?: import("@zoeskoul/learner-workspace/ide/types").BinaryFileContent | null;
+        delivery?: import("@zoeskoul/learner-workspace/ide/types").BinaryFileDelivery;
         onChangeCode: (code: string) => void;
         modelKey: string;
         editorHeight: number;
@@ -3319,7 +3320,7 @@ function CodeRunnerContent(props: CodeRunnerWithStdinProps) {
 
             <div className="relative min-h-0 min-w-0 flex-1 overflow-hidden">
                 {args.binary ? (
-                    <BinaryFileViewer fileName={args.fileName} binary={args.binary} />
+                    <BinaryFileViewer fileName={args.fileName} binary={args.binary} delivery={args.delivery} />
                 ) : (
                     <>
                         {args.primary && getLearnerWorkspaceStaticConfig().nodeEnv !== "production" ? (
@@ -3391,6 +3392,7 @@ function CodeRunnerContent(props: CodeRunnerWithStdinProps) {
             editorLanguage: effectiveEditorLanguage,
             code,
             binary: activeBinaryFile?.binary ?? null,
+            delivery: activeBinaryFile?.delivery,
             onChangeCode: setCode,
             modelKey: effectiveEditorModelKey,
             editorHeight,
@@ -3420,6 +3422,7 @@ function CodeRunnerContent(props: CodeRunnerWithStdinProps) {
             editorLanguage: splitEditor.editorLanguage,
             code: splitEditor.code,
             binary: splitEditor.binary ?? null,
+            delivery: splitEditor.delivery,
             onChangeCode: splitEditor.onChangeCode,
             modelKey: `${effectiveExerciseStateKey}:${splitEditor.fileId}`,
             editorHeight,

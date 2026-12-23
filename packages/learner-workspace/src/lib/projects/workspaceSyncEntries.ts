@@ -77,7 +77,12 @@ export function workspaceSyncEntriesEqual(
         const a = left[index];
         const b = right[index];
         if (a.kind !== b.kind || a.path !== b.path) return false;
-        if (workspaceSyncEntryValue(a) !== workspaceSyncEntryValue(b)) return false;
+        if(a.kind==="directory"&&b.kind==="directory")continue;
+        if(isBinaryWorkspaceEntry(a)&&isBinaryWorkspaceEntry(b)){
+            if(a.checksum!==b.checksum||a.mimeType!==b.mimeType||a.sizeBytes!==b.sizeBytes||a.data!==b.data)return false;
+        }else if(a.kind==="file"&&b.kind==="file"&&"content" in a&&"content" in b){
+            if(a.content!==b.content)return false;
+        }else return false;
     }
 
     return true;

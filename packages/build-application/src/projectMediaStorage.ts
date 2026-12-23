@@ -18,7 +18,7 @@ import {
   parseBuildMediaScope,
   type BuildMediaAsset,
   type BuildStoredAssetKind,
-  PROJECT_FILE_MAX_BYTES, projectFileMimeForName,isWebsiteLibraryFileMime,
+  PROJECT_FILE_MAX_BYTES, projectFileMimeForName,isWebsiteLibraryFileMime,hasPdfHeader,
   type BuildMediaProjectScope,
 } from "@zoeskoul/build-contracts";
 
@@ -227,7 +227,7 @@ export function assertPrivateProjectFile(bytes: Uint8Array, name: string, mimeTy
   if (!(bytes instanceof Uint8Array) || !bytes.length || bytes.length > PROJECT_FILE_MAX_BYTES ||
       projectFileMimeForName(name) !== mimeType || isWebsiteLibraryFileMime(mimeType)) throw new BuildMediaStorageError("BUILD_PROJECT_FILE_INVALID");
   if (mimeType === "application/pdf") {
-    if (String.fromCharCode(...bytes.subarray(0,5)) !== "%PDF-") throw new BuildMediaStorageError("BUILD_PROJECT_FILE_INVALID");
+    if (!hasPdfHeader(bytes)) throw new BuildMediaStorageError("BUILD_PROJECT_FILE_INVALID");
   } else if (mimeType === "application/zip" || mimeType.startsWith("application/vnd.openxmlformats-officedocument.")) {
     if (bytes.length < 4 || bytes[0] !== 80 || bytes[1] !== 75 ||
         !((bytes[2]===3 && bytes[3]===4) || (mimeType==="application/zip" && bytes[2]===5 && bytes[3]===6)))

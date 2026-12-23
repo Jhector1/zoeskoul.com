@@ -14,7 +14,8 @@ import type {
 import type { WorkspaceLanguage } from "@zoeskoul/learner-workspace/contracts/practiceTypes";
 import type { UseIdeWorkspaceOpts, UseIdeWorkspaceResult } from "@zoeskoul/learner-workspace/ide/workspaceHook/workspace.types";
 
-import { findFile, pathOf } from "@zoeskoul/learner-workspace/ide/fsTree";
+import { findFile, pathOf, createWorkspacePathResolver } from "@zoeskoul/learner-workspace/ide/fsTree";
+import {makeWorkspaceComparisonKey,workspaceComparisonKeysEqual,type WorkspaceComparisonKey} from "@zoeskoul/learner-workspace/ide/fullide/workspaceComparisonKey";
 import { shouldHydrateWorkspaceSnapshot } from "@zoeskoul/learner-workspace/ide/fullide/externalWorkspaceControl";
 import { ALL_LANGUAGES, DEFAULT_ACCESS, SAVE_DEBOUNCE_MS } from "@zoeskoul/learner-workspace/ide/workspaceHook/workspace.constants";
 import {
@@ -191,9 +192,10 @@ function setShallowEqual<T>(a: ReadonlySet<T>, b: ReadonlySet<T>) {
 }
 
 function nodeHydrationSnapshots(nodes: readonly FSNode[]) {
+    const resolvePath=createWorkspacePathResolver(nodes);
     return nodes
         .map((node) => {
-            const nodePath = pathOf(nodes as FSNode[], (node as any).id);
+            const nodePath = resolvePath(node.id);
             if ((node as any).kind === "file") {
                 const binary = (node as any).binary;
                 return {
@@ -220,33 +222,34 @@ function nodeHydrationSnapshots(nodes: readonly FSNode[]) {
         .sort((a, b) => String(a.path).localeCompare(String(b.path)));
 }
 
-function nodePathById(nodes: readonly FSNode[], id: NodeId | null | undefined) {
+function nodePathById(resolvePath:(id:NodeId)=>string, id: NodeId | null | undefined) {
     if (!id) return null;
-    return pathOf(nodes as FSNode[], id);
+    return resolvePath(id);
 }
 
-function nodePathsById(nodes: readonly FSNode[], ids: readonly NodeId[] | undefined) {
+function nodePathsById(resolvePath:(id:NodeId)=>string, ids: readonly NodeId[] | undefined) {
     return (ids ?? [])
-        .map((id) => nodePathById(nodes, id))
+        .map((id) => nodePathById(resolvePath, id))
         .filter((path): path is string => typeof path === "string" && path.length > 0);
 }
 
 function nodesHydrationKey(nodes: readonly FSNode[]) {
-    return JSON.stringify(nodeHydrationSnapshots(nodes));
+    return makeWorkspaceComparisonKey(nodeHydrationSnapshots(nodes));
 }
 
 function workspaceStateHydrationKey(ws: Pick<
     WorkspaceStateV2,
     "language" | "nodes" | "openTabs" | "activeFileId" | "entryFileId" | "stdin" | "expanded" | "leftPct"
 >) {
-    return JSON.stringify({
+    const resolvePath=createWorkspacePathResolver(ws.nodes);
+    return makeWorkspaceComparisonKey({
         language: ws.language,
         nodes: nodeHydrationSnapshots(ws.nodes),
-        openTabs: nodePathsById(ws.nodes, ws.openTabs?.length ? ws.openTabs : [ws.activeFileId]),
-        activePath: nodePathById(ws.nodes, ws.activeFileId),
-        entryPath: nodePathById(ws.nodes, ws.entryFileId),
+        openTabs: nodePathsById(resolvePath, ws.openTabs?.length ? ws.openTabs : [ws.activeFileId]),
+        activePath: nodePathById(resolvePath, ws.activeFileId),
+        entryPath: nodePathById(resolvePath, ws.entryFileId),
         stdin: ws.stdin ?? "",
-        expanded: nodePathsById(ws.nodes, ws.expanded ?? []),
+        expanded: nodePathsById(resolvePath, ws.expanded ?? []),
         leftPct: ws.leftPct ?? 26,
     });
 }
@@ -383,7 +386,7 @@ export function useIdeWorkspace(opts: UseIdeWorkspaceOpts): UseIdeWorkspaceResul
     }, [opts?.onUserWorkspaceMutation]);
 
 
-    const lastHydratedWorkspaceKeyRef = useRef<string>("");
+    const lastHydratedWorkspaceKeyRef = useRef<WorkspaceComparisonKey>("");
     const hydrateWorkspace = useCallback(
         (ws: WorkspaceStateV2, authoritative = false) => {
             const normalized = normalizeWorkspaceForAccess(ws, access);
@@ -411,7 +414,7 @@ export function useIdeWorkspace(opts: UseIdeWorkspaceOpts): UseIdeWorkspaceResul
                 leftPct,
             });
 
-            if (currentKey === nextKey) {
+            if (workspaceComparisonKeysEqual(currentKey,nextKey)) {
                 lastHydratedWorkspaceKeyRef.current = nextKey;
                 return;
             }
@@ -429,7 +432,7 @@ export function useIdeWorkspace(opts: UseIdeWorkspaceOpts): UseIdeWorkspaceResul
                 setLanguageState(normalized.language);
             }
 
-            if (nodesHydrationKey(nodes) !== nodesHydrationKey(normalized.nodes)) {
+            if (!workspaceComparisonKeysEqual(nodesHydrationKey(nodes),nodesHydrationKey(normalized.nodes))) {
                 setNodes(normalized.nodes);
             }
 
@@ -505,7 +508,7 @@ export function useIdeWorkspace(opts: UseIdeWorkspaceOpts): UseIdeWorkspaceResul
         const snap = cloneSnapshot(takeHistorySnapshot());
         const last = historyRef.current.past[historyRef.current.past.length - 1];
 
-        if (last && JSON.stringify(last) === JSON.stringify(snap)) {
+        if (last && workspaceComparisonKeysEqual(makeWorkspaceComparisonKey(last),makeWorkspaceComparisonKey(snap))) {
             return;
         }
 

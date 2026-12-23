@@ -36,6 +36,14 @@ export const ZOEBUILD_MEDIA_LIMITS = Object.freeze({
   videoBytes: 512 * 1024 * 1024,
   generatedVideoBytes: 20 * 1024 * 1024,
   optimizationBytes: 20 * 1024 * 1024,
+  // Editor thumbnails are disposable bounded derivatives, never source files.
+  thumbnailOutputBytes: 256 * 1024,
+  thumbnailCacheBytes: 8 * 1024 * 1024,
+  thumbnailCacheEntries: 128,
+  // Bound mounted media rows independently of the inventory/asset quota.
+  editorMediaPageRows: 40,
+  thumbnailPendingJobs: 4,
+  thumbnailMinAvailableMemory: 192 * 1024 * 1024,
   imageDimension: 16_384,
   rasterProcessingPixels: 16_000_000,
   pngInflatedBytes: 64 * 1024 * 1024 + 16_384,

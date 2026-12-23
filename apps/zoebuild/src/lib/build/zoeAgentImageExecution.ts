@@ -45,15 +45,10 @@ export const localAgentImageOptimizer:BuildMediaOptimizationProvider={async opti
     largeRasterActive=true;
   }
   try{
-    const {default:sharp}=await import("sharp");
-    const image=sharp(Buffer.from(input.bytes),{failOn:"warning",limitInputPixels:large?LOCAL_ORIGINAL_VARIANT_MAX_PIXELS:ZOEBUILD_MEDIA_LIMITS.rasterProcessingPixels,sequentialRead:true});
-    try{
-      const info=await image.metadata();
-      if(info.format!==input.source.mimeType.slice(6)||(info.pages??1)!==1||info.width!==input.source.width||info.height!==input.source.height||(large&&info.depth!=="uchar"))throw Error("AGENT_MEDIA_OPTIMIZATION_SOURCE_INVALID");
-      const bytes=await image.resize({width:plan.width,height:plan.height,fit:"inside",withoutEnlargement:true}).webp({quality:profile.quality}).timeout({seconds:30}).toBuffer();
-      if(!bytes.length||bytes.length>5*1024*1024||bytes.length>=input.bytes.byteLength)throw Error("AGENT_MEDIA_OPTIMIZATION_OUTPUT_INVALID");
-      return {variantIdentity:plan.variantIdentity,profileId:plan.profileId,sourceSha256:input.source.sha256,providerId:"sharp",mimeType:"image/webp",bytes,sha256:createHash("sha256").update(bytes).digest("hex")};
-    }finally{image.destroy();}
+    const {renderCanonicalRasterVariant}=await import("./canonicalRasterVariant");
+    const bytes=await renderCanonicalRasterVariant({bytes:input.bytes,mimeType:input.source.mimeType,maxPixels:large?LOCAL_ORIGINAL_VARIANT_MAX_PIXELS:ZOEBUILD_MEDIA_LIMITS.rasterProcessingPixels,width:plan.width,height:plan.height,quality:profile.quality,expectedWidth:input.source.width!,expectedHeight:input.source.height!,requireUchar:large});
+    if(!bytes.length||bytes.length>5*1024*1024||bytes.length>=input.bytes.byteLength)throw Error("AGENT_MEDIA_OPTIMIZATION_OUTPUT_INVALID");
+    return {variantIdentity:plan.variantIdentity,profileId:plan.profileId,sourceSha256:input.source.sha256,providerId:"sharp",mimeType:"image/webp",bytes,sha256:createHash("sha256").update(bytes).digest("hex")};
   }finally{if(large)largeRasterActive=false;}
 }};
 const inspector:BuildMediaVariantInspector={async inspect(bytes,mimeType){

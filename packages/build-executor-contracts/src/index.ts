@@ -35,10 +35,10 @@ export type BuildExecutorTextFile = Readonly<{ path: string; content: string }>;
 /** Hydrated binary bytes. The legacy JSON parser still admits only images;
  * detached native media uses a separate, bounded metadata envelope. */
 import {detachedNativeAvMime,type NativeAvMime} from "@zoeskoul/build-contracts";
-export {NATIVE_AV_MIME_BY_EXTENSION,isNativeAvMime,detachedNativeAvMime,nativeAvMimeForExtension,NATIVE_AV_DECODE_PROFILES,ZOEBUILD_NATIVE_AV_DECODE_LIMITS} from "@zoeskoul/build-contracts";
+export {WEBSITE_NATIVE_BINARY_MIME_BY_EXTENSION,NATIVE_AV_MIME_BY_EXTENSION,isNativeAvMime,detachedNativeAvMime,nativeAvMimeForExtension,NATIVE_AV_DECODE_PROFILES,ZOEBUILD_NATIVE_AV_DECODE_LIMITS} from "@zoeskoul/build-contracts";
 export type {NativeAvMime,NativeAvDecodeProfile} from "@zoeskoul/build-contracts";
 import {websitePassiveAssetMime,type WebsitePassiveAssetMime} from "@zoeskoul/build-contracts";
-export {websitePassiveAssetMime,isWebsitePassiveAssetMime,WEBSITE_PASSIVE_ASSET_MIME_BY_EXTENSION} from "@zoeskoul/build-contracts";
+export {websitePassiveAssetMime,isWebsitePassiveAssetMime,hasPdfHeader,WEBSITE_PASSIVE_ASSET_MIME_BY_EXTENSION} from "@zoeskoul/build-contracts";
 export type BuildExecutorBinaryFile = Readonly<{
   path: string;
   encoding: "base64";
@@ -110,7 +110,7 @@ export type TrustedBuildJobValidationResponse = Readonly<{
 
 export class BuildExecutorContractError extends Error {
   readonly code = "BUILD_EXECUTOR_REQUEST_INVALID" as const;
-  constructor(message: string) {
+  constructor(message: string, readonly mediaIssue?: Readonly<{descriptorIndex:number;reason:"extension"|"mime"|"checksum"|"size"}>) {
     super(message);
     this.name = "BuildExecutorContractError";
   }
@@ -472,10 +472,10 @@ export function parseDetachedTanstackBuildRequest(value: unknown, allowUncommitt
     const path = safeRelativePath(item.path);
     addPath(path);
     const mime = detachedNativeAvMime(path) ?? trustedInlineBinaryMime(path);
-    if (!mime || item.mimeType !== mime || typeof item.checksum !== "string" ||
-        !/^sha256:[a-f0-9]{64}$/.test(item.checksum) || !Number.isSafeInteger(item.sizeBytes) ||
-        Number(item.sizeBytes) < 1 || Number(item.sizeBytes) > DETACHED_TANSTACK_BINARY_LIMITS.fileBytes)
-      throw new BuildExecutorContractError("Invalid detached media metadata.");
+    const reason = !mime ? "extension" : item.mimeType !== mime ? "mime" :
+      typeof item.checksum !== "string" || !/^sha256:[a-f0-9]{64}$/.test(item.checksum) ? "checksum" :
+      !Number.isSafeInteger(item.sizeBytes) || Number(item.sizeBytes) < 1 || Number(item.sizeBytes) > DETACHED_TANSTACK_BINARY_LIMITS.fileBytes ? "size" : undefined;
+    if (reason || !mime || typeof item.checksum !== "string") throw new BuildExecutorContractError("Invalid detached media metadata.",{descriptorIndex:descriptors.length+1,reason:reason??"extension"});
     total += Number(item.sizeBytes);
     if (total > DETACHED_TANSTACK_BINARY_LIMITS.totalBytes ||
         textBytes + total > DETACHED_TANSTACK_BINARY_LIMITS.totalBytes)

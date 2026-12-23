@@ -3,7 +3,7 @@
  * Decoders and storage authorization remain separate from MIME classification. */
 export const WEBSITE_PASSIVE_ASSET_MIME_BY_EXTENSION = Object.freeze({
   ".woff":"font/woff", ".woff2":"font/woff2", ".ttf":"font/ttf", ".otf":"font/otf",
-  ".ico":"image/x-icon", ".gif":"image/gif",
+  ".ico":"image/x-icon", ".gif":"image/gif", ".pdf":"application/pdf",
 } as const);
 export type WebsitePassiveAssetMime = (typeof WEBSITE_PASSIVE_ASSET_MIME_BY_EXTENSION)[keyof typeof WEBSITE_PASSIVE_ASSET_MIME_BY_EXTENSION];
 export function isWebsitePassiveAssetMime(mime:string):mime is WebsitePassiveAssetMime {
@@ -14,6 +14,12 @@ export function websitePassiveAssetMime(path:string):WebsitePassiveAssetMime|und
   if(!ext||path.split("/").some(part=>!part||part.startsWith(".")))return undefined;
   return Object.hasOwn(WEBSITE_PASSIVE_ASSET_MIME_BY_EXTENSION,ext)
     ? WEBSITE_PASSIVE_ASSET_MIME_BY_EXTENSION[ext as keyof typeof WEBSITE_PASSIVE_ASSET_MIME_BY_EXTENSION]:undefined;
+}
+
+/** Opaque PDF admission is shared by private document storage and source assets.
+ * This checks the file signature, not the safety of document contents. */
+export function hasPdfHeader(bytes:Uint8Array):boolean {
+  return bytes.length>=5 && bytes[0]===37 && bytes[1]===80 && bytes[2]===68 && bytes[3]===70 && bytes[4]===45;
 }
 
 /** Native audio/video assets. Shared by save, decoding, detached transport and storage. */
@@ -60,3 +66,6 @@ export const ZOEBUILD_NATIVE_AV_DECODE_LIMITS=Object.freeze({
   maxAllocationBytes:134217728, timeoutMs:20_000, maxOutputBytes:256*1024,
   threads:2,
 } as const);
+
+/** Same native MIME projection for trusted Runner and isolated hosting. */
+export const WEBSITE_NATIVE_BINARY_MIME_BY_EXTENSION=Object.freeze({...WEBSITE_PASSIVE_ASSET_MIME_BY_EXTENSION,...NATIVE_AV_MIME_BY_EXTENSION});

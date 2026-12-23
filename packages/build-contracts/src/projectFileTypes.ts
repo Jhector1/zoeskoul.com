@@ -3,9 +3,9 @@ import {NATIVE_AV_MIME_BY_EXTENSION,WEBSITE_PASSIVE_ASSET_MIME_BY_EXTENSION,type
 
 /** Native formats without a dedicated gallery kind use the existing private
  * attachment catalog. MP4 keeps its historical video kind and optimizer. */
-export type WebsiteLibraryFileMime=Exclude<NativeAvMime,"video/mp4">|WebsitePassiveAssetMime;
+export type WebsiteLibraryFileMime=Exclude<NativeAvMime,"video/mp4">|Exclude<WebsitePassiveAssetMime,"application/pdf">;
 const nativeFileEntries=Object.entries({...NATIVE_AV_MIME_BY_EXTENSION,...WEBSITE_PASSIVE_ASSET_MIME_BY_EXTENSION})
- .filter(([,mime])=>mime!=="video/mp4").map(([ext,mime])=>[ext.slice(1),mime as WebsiteLibraryFileMime] as const);
+ .filter(([,mime])=>mime!=="video/mp4"&&mime!=="application/pdf").map(([ext,mime])=>[ext.slice(1),mime as WebsiteLibraryFileMime] as const);
 export const WEBSITE_LIBRARY_FILE_MIME_BY_EXTENSION:Readonly<Record<string,WebsiteLibraryFileMime>>=Object.freeze(Object.fromEntries(nativeFileEntries));
 const websiteFileMimes=new Set<string>(nativeFileEntries.map(([,mime])=>mime));
 export function isWebsiteLibraryFileMime(mime:string):mime is WebsiteLibraryFileMime{return websiteFileMimes.has(mime);}
@@ -15,7 +15,7 @@ export function isWebsiteLibraryFileMime(mime:string):mime is WebsiteLibraryFile
  * Never execute, expand archives or interpret documents during ingestion. */
 export const PROJECT_FILE_MIME_BY_EXTENSION = Object.freeze({
   ...WEBSITE_LIBRARY_FILE_MIME_BY_EXTENSION,
-  pdf: "application/pdf",
+  pdf: WEBSITE_PASSIVE_ASSET_MIME_BY_EXTENSION[".pdf"],
   docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
   xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
   pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",

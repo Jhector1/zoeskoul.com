@@ -62,6 +62,7 @@ import { resolveLearnerWorkspacePresentation } from "@zoeskoul/learner-workspace
 import { resolveExternalWorkspaceApplyKey, resolveReadyWorkspaceReplacementRevision,
     workspaceControlledContentKey,
 } from "@zoeskoul/learner-workspace/ide/fullide/externalWorkspaceControl";
+import {makeWorkspaceComparisonKey,workspaceComparisonKeysEqual,type WorkspaceComparisonKey} from "@zoeskoul/learner-workspace/ide/fullide/workspaceComparisonKey";
 import { buildFullIdeSessionRemountKey } from "./sessionRemountKey";
 import type { EditorSplitPlacement } from "@zoeskoul/learner-workspace/runner/types";
 import {
@@ -128,7 +129,12 @@ type FullIDEInnerProps = {
     onWorkspaceChange?: FullIDEProps["onWorkspaceChange"];
     onTerminalEvidenceChange?: FullIDEProps["onTerminalEvidenceChange"];
     onTerminalSyncReady?: FullIDEProps["onTerminalSyncReady"];
+    downloadSavedSourceSelection?: FullIDEProps["downloadSavedSourceSelection"];
     getSavedProjectDownloadWorkspace?: FullIDEProps["getSavedProjectDownloadWorkspace"];
+    getFileReplacementAction?: FullIDEProps["getFileReplacementAction"];
+    getSavedBinaryFileDelivery?: FullIDEProps["getSavedBinaryFileDelivery"];
+    fileOpenRequest?: FullIDEProps["fileOpenRequest"];
+    savedProjectDownloadBudget?: FullIDEProps["savedProjectDownloadBudget"];
     sqlInitialTableSnapshots?: FullIDEProps["sqlInitialTableSnapshots"];
     sqlDialect: any;
     setSqlDialect: React.Dispatch<React.SetStateAction<any>>;
@@ -265,7 +271,12 @@ function FullIDEInner({
                           onWorkspaceChange,
                           onTerminalEvidenceChange,
                           onTerminalSyncReady,
+                          downloadSavedSourceSelection,
                           getSavedProjectDownloadWorkspace,
+                          getFileReplacementAction,
+                          getSavedBinaryFileDelivery,
+                          fileOpenRequest,
+                          savedProjectDownloadBudget,
                       }: FullIDEInnerProps) {
     const {
         language,
@@ -663,6 +674,13 @@ function FullIDEInner({
         },
         [activeFile, handleOpenWorkspaceFile, viewport.isDesktop, visibleWorkspaceNodes],
     );
+    const consumedFileOpenRequest = useRef<string|null>(null);
+    useEffect(()=>{
+        if (!fileOpenRequest || consumedFileOpenRequest.current===fileOpenRequest.requestId ||
+            !visibleWorkspaceNodes.some(node=>node.kind==="file" && node.id===fileOpenRequest.nodeId)) return;
+        consumedFileOpenRequest.current=fileOpenRequest.requestId;
+        handleOpenWorkspaceFile(fileOpenRequest.nodeId);
+    },[fileOpenRequest,visibleWorkspaceNodes,handleOpenWorkspaceFile]);
     const handleCloseEditorSplit = useCallback(() => {
         setEditorSplit(null);
     }, []);
@@ -921,17 +939,18 @@ function FullIDEInner({
     // application workspace (not its private media projection).
     const downloadSavedProjectSelection = useCallback(async (selection: V6DownloadSelection) => {
         try {
+            if (downloadSavedSourceSelection) { await downloadSavedSourceSelection(selection); return; }
             if (!getSavedProjectDownloadWorkspace) throw new Error("Saved project download is unavailable.");
             const saved = getSavedProjectDownloadWorkspace();
             const entries = exportWorkspaceEntries(saved.nodes);
             if (entries.length !== saved.nodes.length) throw new Error("The saved workspace has invalid download paths.");
             const prepared = prepareV6SessionDownload(entries,
-                selection.kind === "project" ? {...selection,projectName:headerProjectTitle} : selection);
+                selection.kind === "project" ? {...selection,projectName:headerProjectTitle} : selection,savedProjectDownloadBudget);
             saveV6BrowserDownload(prepared);
         } catch (error) {
             actions.setToast({kind:"error",text:error instanceof Error ? error.message : "Project download failed."});
         }
-    },[actions,getSavedProjectDownloadWorkspace,headerProjectTitle]);
+    },[actions,downloadSavedSourceSelection,getSavedProjectDownloadWorkspace,headerProjectTitle,savedProjectDownloadBudget]);
     const v6CommitInlineEdit = useCallback(() => {
         if (unifiedEditing) {
             if (!inlineEdit) return;
@@ -1076,7 +1095,8 @@ function FullIDEInner({
             allowRecoverableFolderTrash={Boolean(unifiedEditing)} pendingAction={unifiedEditing?.pendingAction} pendingActionPath={unifiedEditing?.pendingActionPath}
             onV6ListTrash={unifiedEditing ? unifiedEditing.listTrash : useV6Explorer ? listV6Trash : undefined}
             onV6RestoreTrash={unifiedEditing ? unifiedEditing.restoreTrash : useV6Explorer ? restoreV6Trash : undefined}
-            onV6Download={unifiedEditing ? unifiedEditing.download : useV6Explorer ? downloadV6Selection : getSavedProjectDownloadWorkspace ? downloadSavedProjectSelection : undefined}
+            onV6Download={unifiedEditing ? unifiedEditing.download : useV6Explorer ? downloadV6Selection : (downloadSavedSourceSelection||getSavedProjectDownloadWorkspace) ? downloadSavedProjectSelection : undefined}
+            getFileReplacementAction={readOnly ? undefined : getFileReplacementAction}
             actions={{
                 setInlineEdit: readOnly && !(unifiedEditing?.editable || unifiedEditing?.canQueueExplorer) ? noOp : actions.setInlineEdit,
                 setToast: actions.setToast,
@@ -1134,6 +1154,7 @@ function FullIDEInner({
             tabFiles={visibleTabFiles}
             activeFileId={activeFileId}
             activeFile={activeFile}
+            getSavedBinaryFileDelivery={getSavedBinaryFileDelivery}
             splitFile={splitFile}
             splitPlacement={editorSplit?.placement ?? null}
             onOpenFileInSplit={handleOpenWorkspaceFileInSplit}
@@ -1421,7 +1442,7 @@ function workspaceNotifyKey(workspace: WorkspaceStateV2 | null | undefined) {
         return "null";
     }
 
-    return JSON.stringify({
+    return makeWorkspaceComparisonKey({
         version: 2,
         language: workspace.language,
         activeFileId: workspace.activeFileId,
@@ -1492,7 +1513,12 @@ function FullIDEContent(props: FullIDEProps & { unifiedTerminalOutput?: React.Re
         onWorkspaceChange,
         onTerminalEvidenceChange,
         onTerminalSyncReady,
+        downloadSavedSourceSelection,
         getSavedProjectDownloadWorkspace,
+        getFileReplacementAction,
+        getSavedBinaryFileDelivery,
+        fileOpenRequest,
+        savedProjectDownloadBudget,
         onBeforeRun,
         onRunResult,
         remoteWebPreview,
@@ -1703,8 +1729,8 @@ function FullIDEContent(props: FullIDEProps & { unifiedTerminalOutput?: React.Re
             initialWorkspaceControlKey,
         ],
     );
-    const lastAppliedExternalWorkspaceJsonRef = useRef<string | null>(null);
-    const suppressWorkspaceEchoKeyRef = useRef<string | null>(null);
+    const lastAppliedExternalWorkspaceJsonRef = useRef<WorkspaceComparisonKey | null>(null);
+    const suppressWorkspaceEchoKeyRef = useRef<WorkspaceComparisonKey | null>(null);
 
     /**
      * Programmatic parent-controlled hydration can normalize/remap the workspace
@@ -1715,7 +1741,7 @@ function FullIDEContent(props: FullIDEProps & { unifiedTerminalOutput?: React.Re
      */
     const suppressNextWorkspaceEchoRef = useRef(false);
 
-    const lastNotifiedWorkspaceKeyRef = useRef<string | null>(null);
+    const lastNotifiedWorkspaceKeyRef = useRef<WorkspaceComparisonKey | null>(null);
 
     const emitWorkspaceChange = useCallback<
         NonNullable<FullIDEProps["onWorkspaceChange"]>
@@ -1746,10 +1772,6 @@ function FullIDEContent(props: FullIDEProps & { unifiedTerminalOutput?: React.Re
         workspace.state.language,
     ]);
 
-    const currentWorkspaceJson = useMemo(
-        () => JSON.stringify(workspace.derived.currentWorkspace ?? null),
-        [workspace.derived.currentWorkspace],
-    );
     const currentWorkspaceNotifyKey = useMemo(
         () => workspaceNotifyKey(workspace.derived.currentWorkspace),
         [workspace.derived.currentWorkspace],
@@ -1760,8 +1782,6 @@ function FullIDEContent(props: FullIDEProps & { unifiedTerminalOutput?: React.Re
     );
     const externalWorkspaceRef = useRef(externalWorkspace);
     const initialWorkspaceRef = useRef(initialWorkspace);
-    const currentWorkspaceJsonRef = useRef(currentWorkspaceJson);
-    const currentWorkspaceNotifyKeyRef = useRef(currentWorkspaceNotifyKey);
     const currentWorkspaceControlKeyRef = useRef(currentWorkspaceControlKey);
 
     useLayoutEffect(() => {
@@ -1770,20 +1790,16 @@ function FullIDEContent(props: FullIDEProps & { unifiedTerminalOutput?: React.Re
     }, [externalWorkspace, initialWorkspace]);
 
     useEffect(() => {
-        currentWorkspaceJsonRef.current = currentWorkspaceJson;
-        currentWorkspaceNotifyKeyRef.current = currentWorkspaceNotifyKey;
         currentWorkspaceControlKeyRef.current = currentWorkspaceControlKey;
     }, [
         currentWorkspaceControlKey,
-        currentWorkspaceJson,
-        currentWorkspaceNotifyKey,
     ]);
 
     useLayoutEffect(() => {
         if (!hasExternalWorkspaceProp) return;
 
         const applyKey = externalWorkspaceApplyKey;
-        if (lastAppliedExternalWorkspaceJsonRef.current === applyKey) return;
+        if (workspaceComparisonKeysEqual(lastAppliedExternalWorkspaceJsonRef.current,applyKey)) return;
 
         const nextWorkspace =
             externalWorkspaceRef.current ?? initialWorkspaceRef.current ?? null;
@@ -1797,7 +1813,7 @@ function FullIDEContent(props: FullIDEProps & { unifiedTerminalOutput?: React.Re
         if (nextWorkspace) {
             if (
                 typeof externalWorkspaceRevision !== "undefined" ||
-                nextControlKey !== currentWorkspaceControlKeyRef.current
+                !workspaceComparisonKeysEqual(nextControlKey,currentWorkspaceControlKeyRef.current)
             ) {
                 /**
                  * This hydration is parent-controlled/programmatic.
@@ -1843,7 +1859,7 @@ function FullIDEContent(props: FullIDEProps & { unifiedTerminalOutput?: React.Re
 
         if (
             suppressNextWorkspaceEchoRef.current ||
-            suppressWorkspaceEchoKeyRef.current === currentKey
+            workspaceComparisonKeysEqual(suppressWorkspaceEchoKeyRef.current,currentKey)
         ) {
             suppressNextWorkspaceEchoRef.current = false;
             suppressWorkspaceEchoKeyRef.current = null;
@@ -1851,7 +1867,7 @@ function FullIDEContent(props: FullIDEProps & { unifiedTerminalOutput?: React.Re
             return;
         }
 
-        if (lastNotifiedWorkspaceKeyRef.current === currentKey) {
+        if (workspaceComparisonKeysEqual(lastNotifiedWorkspaceKeyRef.current,currentKey)) {
             return;
         }
 
@@ -2004,7 +2020,12 @@ function FullIDEContent(props: FullIDEProps & { unifiedTerminalOutput?: React.Re
                 onWorkspaceChange={emitWorkspaceChange}
                 onTerminalEvidenceChange={onTerminalEvidenceChange}
                 onTerminalSyncReady={onTerminalSyncReady}
+                downloadSavedSourceSelection={downloadSavedSourceSelection}
                 getSavedProjectDownloadWorkspace={getSavedProjectDownloadWorkspace}
+                getFileReplacementAction={getFileReplacementAction}
+                getSavedBinaryFileDelivery={getSavedBinaryFileDelivery}
+                fileOpenRequest={fileOpenRequest}
+                savedProjectDownloadBudget={savedProjectDownloadBudget}
             />
             )}
         </div>

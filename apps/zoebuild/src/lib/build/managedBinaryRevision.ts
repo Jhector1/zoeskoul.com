@@ -264,16 +264,26 @@ export async function readVerifiedManagedBinary(
     readObject: (key: string) => Promise<Uint8Array | null>;
   }>,
 ): Promise<Uint8Array> {
-  const revision = validateManagedBinaryRevision(input.revision, input.scope, input.sourceVersion);
-  const binding = revision.bindings.find(item => item.nodeId === input.nodeId);
-  if (!binding) return fail("MANAGED_BINARY_NOT_FOUND");
-  const bytes = await input.readObject(binding.objectKey);
-  if (!(bytes instanceof Uint8Array) || bytes.byteLength !== binding.byteLength) {
-    return fail("MANAGED_BINARY_OBJECT_INTEGRITY_FAILURE");
-  }
-  const copy = Uint8Array.from(bytes);
-  const digest = await crypto.subtle.digest("SHA-256", copy.buffer);
-  const actual = Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, "0")).join("");
-  if (actual !== binding.sha256) return fail("MANAGED_BINARY_OBJECT_INTEGRITY_FAILURE");
-  return copy;
+  return createVerifiedManagedBinaryReader(input)(input.nodeId);
+}
+
+/** Validate and index the immutable revision once for multi-file consumers.
+ * Only the selected object is read, with the same length and digest checks. */
+export function createVerifiedManagedBinaryReader(input:Readonly<{
+  scope:ManagedBinaryScope;revision:ManagedBinaryRevision;sourceVersion:number;
+  readObject:(key:string)=>Promise<Uint8Array|null>;
+}>):(nodeId:string)=>Promise<Uint8Array>{
+  const revision=validateManagedBinaryRevision(input.revision,input.scope,input.sourceVersion);
+  const bindings=new Map(revision.bindings.map(binding=>[binding.nodeId,{...binding}]));
+  return async nodeId=>{
+    const binding=bindings.get(nodeId);
+    if(!binding)return fail("MANAGED_BINARY_NOT_FOUND");
+    const bytes=await input.readObject(binding.objectKey);
+    if(!(bytes instanceof Uint8Array)||bytes.byteLength!==binding.byteLength)return fail("MANAGED_BINARY_OBJECT_INTEGRITY_FAILURE");
+    const copy=Uint8Array.from(bytes);
+    const digest=await crypto.subtle.digest("SHA-256",copy.buffer);
+    const actual=Array.from(new Uint8Array(digest),b=>b.toString(16).padStart(2,"0")).join("");
+    if(actual!==binding.sha256)return fail("MANAGED_BINARY_OBJECT_INTEGRITY_FAILURE");
+    return copy;
+  };
 }

@@ -1,5 +1,5 @@
 import {PublicationRuntimeAuthorityTimeout,PUBLICATION_DATABASE_PROBE_WORKER_MS} from "./publicationRuntimeAuthorityBudget.js";
-import {isStandaloneRenderSmokeChecks} from "@zoeskoul/build-executor-contracts";
+import {WEBSITE_NATIVE_BINARY_MIME_BY_EXTENSION,isStandaloneRenderSmokeChecks} from "@zoeskoul/build-executor-contracts";
 import type {StandaloneBrowserRequest,StandaloneBrowserReply} from "./standaloneBrowserTransport.js";
 import type {StandalonePrivateApiEvidence,StandalonePrivateApiCheck} from "./standalonePrivateApiChecks.js";
 import type { TanstackWorkerArtifactV1, TanstackWorkerRuntimeSmokeV1, TanstackWorkerSsrDiagnosticV1, TanstackWorkerBrowserDiagnosticV1, BrowserFunctionalChecks, BrowserFunctionalEvidence } from "@zoeskoul/build-executor-contracts";
@@ -18,7 +18,7 @@ import { readTanstackWorkerArtifact } from "./tanstackWorkerArtifact.js";
 import {attachStandaloneDatabaseSandbox,type StandaloneDatabaseSandbox,type StandaloneVerificationExecutionScope} from "./standaloneDatabaseSandbox.js";
 
 export function workerSmokeContainerOptions(workspaceDir: string, artifact: TanstackWorkerArtifactV1, runId: string, dependencies?: Readonly<{immutableImageId:string; dependencyLease?:DependencyLayerLease}>) {
-  const command = workerSmokeCommand(artifact);
+  const command = workerSmokeCommand(artifact,WEBSITE_NATIVE_BINARY_MIME_BY_EXTENSION);
   const base = buildProductionBuildContainerOptions({workspaceDir, command, step:"build", ...dependencies});
   const options = {...base,
     Env:[...base.Env, TANSTACK_PREVIEW_OFFLINE_ENV, "NODE_ENV=production"],

@@ -24,6 +24,16 @@ describe("detached native TanStack transport",()=>{
     expect(split.binaryFiles.map(f=>f.data)).toEqual(binaryFiles.map(f=>f.data));
     expect(parseDetachedTanstackBuildRequest(JSON.parse(JSON.stringify(split.request)))).toEqual(split.request);
   });
+  it("admits PDF source media and reports exact metadata failure classes",()=>{
+    const pdf=binary("public/media/document.pdf","application/pdf",64);
+    const split=splitDetachedTanstackBuildRequest({...base,binaryFiles:[small,pdf]});
+    expect(split.request.binaryManifest[1]).toMatchObject({mimeType:"application/pdf",sizeBytes:64});
+    const meta=split.request.binaryManifest[1]!;
+    for(const [reason,change] of [["extension",{path:"public/doc.docx"}],["mime",{mimeType:"image/png"}],["checksum",{checksum:"bad"}],["size",{sizeBytes:0}]] as const){
+      try{parseDetachedTanstackBuildRequest({...split.request,binaryManifest:[split.request.binaryManifest[0],{...meta,...change}]});throw Error("Expected rejection");}
+      catch(error){expect(error).toMatchObject({mediaIssue:{descriptorIndex:2,reason}});}
+    }
+  });
   it("rejects inline bytes, object keys, URLs, grants and unsupported operations",()=>{
     const request=envelope(), meta=request.binaryManifest[0]!;
     for(const extra of [{data:small.data},{objectKey:"private/path"},{url:"https://example.invalid"},{grant:"fake"}])

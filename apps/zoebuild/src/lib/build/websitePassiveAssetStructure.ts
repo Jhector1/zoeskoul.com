@@ -1,4 +1,4 @@
-import {isWebsitePassiveAssetMime,ZOEBUILD_PROJECT_LIMITS} from "@zoeskoul/build-executor-contracts";
+import {isWebsitePassiveAssetMime,hasPdfHeader,ZOEBUILD_PROJECT_LIMITS} from "@zoeskoul/build-executor-contracts";
 
 export class WebsitePassiveAssetError extends Error {
   constructor(){super("WEBSITE_PASSIVE_ASSET_INVALID");}
@@ -11,6 +11,7 @@ export function assertWebsitePassiveAssetStructure(bytes:Uint8Array,mimeType:str
   const fail=():never=>{throw new WebsitePassiveAssetError();};
   const n=bytes.length,max=ZOEBUILD_PROJECT_LIMITS.maxBinaryFileBytes;
   if(!isWebsitePassiveAssetMime(mimeType)||n<6||n>max)fail();
+  if(mimeType==="application/pdf"){if(!hasPdfHeader(bytes))fail();return;}
   const d=new DataView(bytes.buffer,bytes.byteOffset,n);
   const tag=(offset:number)=>String.fromCharCode(...bytes.subarray(offset,offset+4));
   const range=(offset:number,length:number,minimum:number)=>offset>=minimum&&length>0&&offset<=n&&length<=n-offset;

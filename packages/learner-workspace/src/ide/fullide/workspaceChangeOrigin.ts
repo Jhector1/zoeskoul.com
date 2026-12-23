@@ -1,18 +1,20 @@
+import {workspaceComparisonKeysEqual,type WorkspaceComparisonKey} from "./workspaceComparisonKey";
+
 export type FullIdeWorkspaceChangeOrigin = "user" | "sync";
 
 export type PendingUserWorkspaceMutation = {
-  beforeKey: string;
+  beforeKey: WorkspaceComparisonKey;
   token: number;
 };
 
 export function resolveFullIdeWorkspaceChangeOrigin(args: {
   pending: PendingUserWorkspaceMutation | null;
-  currentKey: string;
+  currentKey: WorkspaceComparisonKey;
 }): {
   origin: FullIdeWorkspaceChangeOrigin;
   consumePending: boolean;
 } {
-  if (args.pending && args.pending.beforeKey !== args.currentKey) {
+  if (args.pending && !workspaceComparisonKeysEqual(args.pending.beforeKey,args.currentKey)) {
     return {
       origin: "user",
       consumePending: true,

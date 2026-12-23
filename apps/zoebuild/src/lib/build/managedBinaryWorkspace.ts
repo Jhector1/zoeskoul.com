@@ -55,7 +55,7 @@ function fail(code: string): never {
   throw new ManagedBinaryRevisionError(code);
 }
 
-function exactPathMap(nodes: readonly ManagedWorkspaceNode[]): Map<string, string> {
+export function exactPathMap(nodes: readonly ManagedWorkspaceNode[]): Map<string, string> {
   if (!Array.isArray(nodes) || nodes.length > ZOEBUILD_PROJECT_LIMITS.maxNodes) fail("MANAGED_WORKSPACE_INVALID");
   const byId = new Map<string, ManagedWorkspaceNode>();
   const siblings = new Set<string>();
@@ -181,18 +181,10 @@ export async function stripVerifiedManagedBinaryWorkspace<W extends ManagedWorks
   return {format:"zoebuild-r2-binary-snapshot-v1", sourceVersion: input.sourceVersion, workspace:stripped};
 }
 
-/**
- * Recreate the legacy canonical FullIDE workspace in memory, without changing
- * the stored snapshot. R2 keys never enter the returned workspace. Fails closed
- * before any bytes are returned to a caller if a binding or R2 object is bad.
- */
-export async function hydrateVerifiedManagedBinaryWorkspace<W extends ManagedWorkspace>(input: Readonly<{
-  scope: ManagedBinaryScope;
-  revision: ManagedBinaryRevision;
-  sourceVersion: number;
-  stored: ManagedBinaryStoredSnapshot<W>;
-  readObject: (objectKey: string) => Promise<Uint8Array | null>;
-}>): Promise<W> {
+/** Shared exact snapshot/manifest admission, with zero object-store I/O. */
+function validateStoredManagedBinaryWorkspace<W extends ManagedWorkspace>(input:Readonly<{
+  scope:ManagedBinaryScope;revision:ManagedBinaryRevision;sourceVersion:number;stored:ManagedBinaryStoredSnapshot<W>;
+}>){
   const revision = validateManagedBinaryRevision(input.revision, input.scope, input.sourceVersion);
   if (input.stored?.format !== "zoebuild-r2-binary-snapshot-v1" ||
       input.stored.sourceVersion !== input.sourceVersion || !input.stored.workspace) {
@@ -207,6 +199,34 @@ export async function hydrateVerifiedManagedBinaryWorkspace<W extends ManagedWor
     totalBytes += binding.byteLength;
     if (totalBytes > MAX_TOTAL_BINARY_BYTES) fail("MANAGED_WORKSPACE_TOTAL_LIMIT");
   }
+  return {revision};
+}
+
+/** Explicit editor wire envelope, never a canonical inline workspace. Only
+ * immutable metadata is projected; unbound legacy binary fields stay inline.
+ * No object keys, owner identifiers, asset grants or URLs cross this boundary. */
+export function projectVerifiedManagedBinaryWorkspace<W extends ManagedWorkspace>(input:Readonly<{
+  scope:ManagedBinaryScope;revision:ManagedBinaryRevision;sourceVersion:number;stored:ManagedBinaryStoredSnapshot<W>;
+}>){
+  const {revision}=validateStoredManagedBinaryWorkspace(input);
+  return {format:"zoebuild-editor-binary-references-v1" as const,sourceVersion:input.sourceVersion,
+    workspace:input.stored.workspace,
+    references:revision.bindings.map(({nodeId,path,mimeType,byteLength,sha256})=>({nodeId,path,mimeType,sizeBytes:byteLength,checksum:`sha256:${sha256}`}))};
+}
+
+/**
+ * Recreate the legacy canonical FullIDE workspace in memory, without changing
+ * the stored snapshot. R2 keys never enter the returned workspace. Fails closed
+ * before any bytes are returned to a caller if a binding or R2 object is bad.
+ */
+export async function hydrateVerifiedManagedBinaryWorkspace<W extends ManagedWorkspace>(input: Readonly<{
+  scope: ManagedBinaryScope;
+  revision: ManagedBinaryRevision;
+  sourceVersion: number;
+  stored: ManagedBinaryStoredSnapshot<W>;
+  readObject: (objectKey: string) => Promise<Uint8Array | null>;
+}>): Promise<W> {
+  const {revision}=validateStoredManagedBinaryWorkspace(input);
   // Bounded batches of immutable, independently verified objects. Drain a
   // failed batch before propagating its first error; never expose partial
   // hydration or start later batches after failure. No authorization caching.

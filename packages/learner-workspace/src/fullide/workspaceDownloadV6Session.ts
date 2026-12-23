@@ -3,7 +3,7 @@
 import type { WorkspaceSyncEntry } from "@zoeskoul/code-contracts";
 import {
     isExportableV6Path, prepareV6FileDownload, prepareV6ZipDownload,
-    V6_DOWNLOAD_MAX_ENTRIES, V6_DOWNLOAD_MAX_FILE_BYTES, V6_DOWNLOAD_MAX_TOTAL_BYTES,
+    V6_DOWNLOAD_BUDGET, type WorkspaceDownloadBudget,
     type V6DownloadEntry, type V6PreparedDownload,
 } from "./workspaceDownloadV6";
 
@@ -19,8 +19,9 @@ export type V6DownloadSelection =
  */
 export function prepareV6SessionDownload(
     snapshot: readonly WorkspaceSyncEntry[], selection: V6DownloadSelection,
+    budget:WorkspaceDownloadBudget = V6_DOWNLOAD_BUDGET,
 ): V6PreparedDownload {
-    if (!Array.isArray(snapshot) || snapshot.length > V6_DOWNLOAD_MAX_ENTRIES) {
+    if (!Array.isArray(snapshot) || snapshot.length > budget.entries) {
         throw new Error("Workspace download exceeds its entry limit.");
     }
     const entries: V6DownloadEntry[] = [];
@@ -40,43 +41,44 @@ export function prepareV6SessionDownload(
             const data = item.data;
             const sizeBytes = item.sizeBytes;
             if (typeof data !== "string" ||
-                !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(data) ||
-                data.length > Math.ceil(V6_DOWNLOAD_MAX_FILE_BYTES / 3) * 4 + 4 ||
+                data.length > Math.ceil(budget.fileBytes / 3) * 4 || data.length % 4 !== 0 ||
+                /[^A-Za-z0-9+/]/.test(data.slice(0,data.length-(data.endsWith("==")?2:data.endsWith("=")?1:0))) ||
                 typeof sizeBytes !== "number" || !Number.isSafeInteger(sizeBytes) ||
-                sizeBytes < 0 || sizeBytes > V6_DOWNLOAD_MAX_FILE_BYTES) {
+                sizeBytes < 0 || sizeBytes > budget.fileBytes) {
                 throw new Error("Invalid binary content in workspace snapshot.");
             }
             const binary = atob(data);
             if (binary.length !== sizeBytes || btoa(binary) !== data) {
                 throw new Error("Corrupted binary content in workspace snapshot.");
             }
-            bytes = Uint8Array.from(binary, char => char.charCodeAt(0));
+            bytes = new Uint8Array(binary.length);
+            for(let i=0;i<binary.length;i++)bytes[i]=binary.charCodeAt(i);
         } else if ("content" in item && typeof item.content === "string") {
             bytes = new TextEncoder().encode(item.content);
         } else {
             throw new Error("Workspace snapshot is missing file contents.");
         }
-        if (bytes.byteLength > V6_DOWNLOAD_MAX_FILE_BYTES) {
+        if (bytes.byteLength > budget.fileBytes) {
             throw new Error("A file exceeds the workspace export limit.");
         }
         total += bytes.byteLength;
-        if (total > V6_DOWNLOAD_MAX_TOTAL_BYTES) {
+        if (total > budget.totalBytes) {
             throw new Error("Workspace exceeds the browser export limit.");
         }
         entries.push({kind:"file",path:item.path,bytes});
     }
     if (selection.kind === "project") {
-        return prepareV6ZipDownload(entries,{projectName:selection.projectName});
+        return prepareV6ZipDownload(entries,{projectName:selection.projectName},budget);
     }
     if (!isExportableV6Path(selection.path)) {
         throw new Error("Invalid download selection.");
     }
     if (selection.kind === "folder") {
-        return prepareV6ZipDownload(entries,{folderPath:selection.path});
+        return prepareV6ZipDownload(entries,{folderPath:selection.path},budget);
     }
     const file = entries.find(item => item.path === selection.path && item.kind === "file");
     if (!file) throw new Error("Selected file is not in the terminal snapshot.");
-    return prepareV6FileDownload(file);
+    return prepareV6FileDownload(file,budget);
 }
 
 /** Trigger a regular browser download; no data or URL is uploaded elsewhere. */

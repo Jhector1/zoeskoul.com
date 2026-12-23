@@ -48,6 +48,12 @@ export function validateArchiveEntries(entries:readonly ArchiveEntry[]){
  * An integrity/abort failure destroys the archive stream instead of returning a complete partial ZIP. */
 export function createProjectArchive(entries:readonly ArchiveEntry[],read:(entry:ArchiveEntry,signal:AbortSignal)=>AsyncIterable<Uint8Array>,signal?:AbortSignal){
  validateArchiveEntries(entries);
+ return streamVerifiedProjectZip(entries,read,signal);
+}
+
+/** Shared ZIP engine. Callers must validate their domain-specific paths,
+ * identities and byte budgets before invoking it. */
+export function streamVerifiedProjectZip(entries:readonly ArchiveEntry[],read:(entry:ArchiveEntry,signal:AbortSignal)=>AsyncIterable<Uint8Array>,signal?:AbortSignal){
  const zip=new JSZip(),controller=new AbortController(),sources:Readable[]=[];
  let active=false;
  const cancel=()=>controller.abort();

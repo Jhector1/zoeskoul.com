@@ -22,6 +22,7 @@ import {readManagedBinaryR2Object} from "./managedBinaryR2Read";
 import {inspectPrivatePng} from "./privatePngInspector";
 import {canAdmitManagedNativeRaster} from "./managedNativeRasterPolicy";
 import {hydrateVerifiedManagedBinaryWorkspace} from "./managedBinaryWorkspace";
+import {reuseVerifiedRetainedBinaryBase,type VerifiedRetainedBinaryBase} from "./resolveRetainedBinarySource";
 import {ManagedBinaryRevisionError} from "./managedBinaryRevision";
 import {generalManagedProjectEligible,managedBinaryWriteLane,managedBinaryCatalogProjectEnabled,managedBinaryCatalogWritesEnabled} from "./managedBinaryPrismaPolicy";
 
@@ -31,7 +32,7 @@ import type {ManagedImageReplacementPromotion} from "./managedImageReplacementPr
 import type {VerifiedManagedVariantNode} from "./managedBinaryStaging";
 
 /** Trusted server constructor options, never serialized into an API request. */
-export type ManagedSourceWriterOptions = Readonly<{createRevision?:boolean; verifiedManagedVariants?:readonly VerifiedManagedVariantNode[];agentCommit?:ZoeAgentCommitScope;imageReplacement?:ManagedImageReplacementPromotion;supportActor?:QuickSupportActor}>;
+export type ManagedSourceWriterOptions = Readonly<{createRevision?:boolean; verifiedManagedVariants?:readonly VerifiedManagedVariantNode[];agentCommit?:ZoeAgentCommitScope;imageReplacement?:ManagedImageReplacementPromotion;supportActor?:QuickSupportActor;retainedBinaryBase?:VerifiedRetainedBinaryBase}>;
 
 async function requireManagedWriteLane(client:PrismaClient,projectId:string,ownerId:string) {
   void client;
@@ -170,6 +171,7 @@ export async function saveManagedBinarySource(
     read: key => (objectStore ??= createZoeBuildPrivateR2ObjectStore()).read(key),
   };
   const before = existing.kind === "legacy" ? parseBuildWorkspaceMutation(initialPromotion ? existing.workspace : head.codeProject.workspace)
+    : options.retainedBinaryBase ? reuseVerifiedRetainedBinaryBase(options.retainedBinaryBase,existing,scope,input.baseVersion)
     : await hydrateVerifiedManagedBinaryWorkspace({scope,sourceVersion:input.baseVersion,
       revision:existing.revision,stored:existing.snapshot,readObject:readManagedBinaryR2Object});
   if (!before) throw Error("MANAGED_PILOT_BASE_NOT_FOUND");

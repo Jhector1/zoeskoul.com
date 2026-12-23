@@ -8,23 +8,14 @@ import {readOwnedMultipartResponse} from "@/lib/build/ownedMultipartDelivery";
 import {createZoeBuildPrivateR2ObjectStore} from "@/lib/build/cloudflareR2MediaServer";
 export const runtime="nodejs";
 export const dynamic="force-dynamic";
-async function selection(req:Request){
- const limit=128*1024,declared=req.headers.get("content-length");
- if(!/^application\/x-www-form-urlencoded(?:;|$)/i.test(req.headers.get("content-type")??""))throw new MediaHttpError(400,"BUILD_PROJECT_FILE_INVALID");
- if(declared!==null&&(!/^\d+$/.test(declared)||Number(declared)>limit))throw new MediaHttpError(413,"BUILD_MEDIA_REQUEST_TOO_LARGE");
- const reader=req.body?.getReader();if(!reader)throw new MediaHttpError(400,"BUILD_PROJECT_FILE_INVALID");
- try{let size=0;const chunks:Uint8Array[]=[];while(true){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;if(size>limit)throw new MediaHttpError(413,"BUILD_MEDIA_REQUEST_TOO_LARGE");chunks.push(value);}
- const params=new URLSearchParams(Buffer.concat(chunks).toString("utf8"));if([...params.keys()].length!==1||!params.has("selection"))throw new MediaHttpError(400,"BUILD_PROJECT_FILE_INVALID");
- try{return JSON.parse(params.get("selection")!);}catch{throw new MediaHttpError(400,"BUILD_PROJECT_FILE_INVALID");}
- }finally{await reader.cancel().catch(()=>{});reader.releaseLock();}
-}
+import {readProjectArchiveSelection} from "@/lib/build/projectArchiveRequest";
 export async function POST(req:Request,ctx:{params:Promise<{buildProjectId:string}>}){
  const requestId=crypto.randomUUID();try{
   if(!enforceSameOriginPost(req))throw new MediaHttpError(403,"BUILD_FORBIDDEN");
   const {buildProjectId}=await ctx.params,{scope,bound,userId}=await requirePrivateMediaProject(req,buildProjectId);
   const budget=await rateLimit(`zoebuild-file-archive:${userId}:${scope.buildProjectId}`,{bucket:"zoebuild-file-archive",limit:20,window:"1 h"}).catch(()=>null);
   if(!budget)throw new MediaHttpError(503,"BUILD_MEDIA_RATE_LIMIT_UNAVAILABLE");if(!budget.ok)throw new MediaHttpError(429,"BUILD_MEDIA_RATE_LIMITED");
-  const entries=await planOwnedProjectArchive(scope,await selection(req));
+  const entries=await planOwnedProjectArchive(scope,await readProjectArchiveSelection(req));
   const stream=createProjectArchive(entries,async function*(entry,signal){
    signal.throwIfAborted();const assetId=entry.assetId!;
    const asset=await bound.catalog.find(scope,assetId);

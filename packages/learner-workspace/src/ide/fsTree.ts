@@ -119,23 +119,25 @@ export function isSafeRelPath(p: string) {
     return splitSafeRelativePath(p).length > 0;
 }
 
+/** Build one path index for an immutable workspace snapshot. Callers which
+ * enumerate many nodes should reuse the resolver, not rebuild/sort the tree. */
+export function createWorkspacePathResolver(nodes: readonly FSNode[]) {
+    const byId = new Map(nodes.map(node=>[node.id,node]));
+    return (id:NodeId):string=>{
+        const parts:string[]=[];
+        const seen=new Set<NodeId>();
+        let cur=byId.get(id);
+        while(cur&&!seen.has(cur.id)){
+            seen.add(cur.id);parts.push(cur.name);
+            if(!cur.parentId)break;
+            cur=byId.get(cur.parentId);
+        }
+        return parts.reverse().join("/");
+    };
+}
+
 export function pathOf(nodes: FSNode[], id: NodeId): string {
-    const { byId } = buildFsIndex(nodes);
-    const parts: string[] = [];
-    const seen = new Set<NodeId>();
-
-    let cur = byId.get(id);
-
-    while (cur && !seen.has(cur.id)) {
-        seen.add(cur.id);
-        parts.push(cur.name);
-
-        if (!cur.parentId) break;
-        cur = byId.get(cur.parentId);
-    }
-
-    parts.reverse();
-    return parts.join("/");
+    return createWorkspacePathResolver(nodes)(id);
 }
 
 export function exportProjectFiles(
@@ -159,11 +161,12 @@ export function exportProjectFiles(
 }
 
 export function exportWorkspaceEntries(nodes: FSNode[]): WorkspaceSyncEntry[] {
+    const resolvePath=createWorkspacePathResolver(nodes);
     const folders = nodes
         .filter((n): n is FolderNode => n.kind === "folder")
         .map((folder) => ({
             kind: "directory" as const,
-            path: rawNodePathOf(nodes, folder.id),
+            path: normalizeSafeRelativePath(resolvePath(folder.id)),
         }))
         .filter((entry) => !!entry.path && isSafeRelPath(entry.path))
         .sort((a, b) => {
@@ -176,16 +179,13 @@ export function exportWorkspaceEntries(nodes: FSNode[]): WorkspaceSyncEntry[] {
     const files = nodes
         .filter((n): n is FileNode => n.kind === "file")
         .map((file) => {
-            const path = rawNodePathOf(nodes, file.id);
+            const path = normalizeSafeRelativePath(resolvePath(file.id));
             return workspaceFileToSyncEntry({ path, file });
         })
         .filter((entry) => !!entry.path && isSafeRelPath(entry.path))
         .sort((a, b) => a.path.localeCompare(b.path));
 
     return [...folders, ...files];
-}
-function rawNodePathOf(nodes: FSNode[], id: NodeId): string {
-    return normalizeSafeRelativePath(pathOf(nodes, id));
 }
 export function relativeProjectPathOf(
     nodes: FSNode[],

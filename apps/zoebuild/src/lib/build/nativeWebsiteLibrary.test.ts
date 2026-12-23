@@ -12,7 +12,7 @@ const scope={ownerId:"owner_test",buildProjectId:"project_test"};
 describe("native website file library parity",()=>{
  it("aligns upload selection, multipart admission and replacement capabilities at exact boundaries",()=>{
   for(const [ext,mime] of Object.entries({...NATIVE_AV_MIME_BY_EXTENSION,...WEBSITE_PASSIVE_ASSET_MIME_BY_EXTENSION})){
-   if(mime==="video/mp4")continue;
+   if(mime==="video/mp4"||mime==="application/pdf")continue;
    const name=`asset${ext}`,request={requestId:"12345678-1234-4234-8234-123456789abc",name,mimeType:mime,byteLength:PROJECT_FILE_MAX_BYTES,folderId:null,sha256:"a".repeat(64)};
    assert.equal(projectFileMimeForName(name),mime);assert.equal(multipartOriginalMime(name,request.byteLength),mime);assert.equal(multipartAdmission(scope,request).kind,"file");
    assert.equal(replacementMediaKind(mime),"file");assert.ok(supportsOriginalMediaReplacement(mime));
@@ -22,6 +22,7 @@ describe("native website file library parity",()=>{
  });
  it("runs the same structural and bounded GIF inspectors as FullIDE",async()=>{
   for(const [ext,data] of Object.entries(websitePassiveAssetFixtures)){
+   if(ext==="pdf")continue; // PDF retains the existing private document lane.
    const mime=projectFileMimeForName(`asset.${ext}`)!;
    assert.deepEqual(await inspectWebsiteLibraryFile(Buffer.from(data,"base64"),mime),{mimeType:mime});
    await assert.rejects(inspectWebsiteLibraryFile(Buffer.alloc(16),mime),/BUILD_PROJECT_FILE_INVALID/);

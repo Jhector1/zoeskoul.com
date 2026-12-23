@@ -8,6 +8,7 @@ import type { ToolRunnerPanePolicy, ToolSurface } from "@zoeskoul/curriculum-con
 
 import type {
     NodeId,
+    FileNode,
     WorkspaceStateV2,
 } from "@zoeskoul/workspace-contracts";
 
@@ -64,6 +65,8 @@ export type RouterPushHref =
     readonly pathname?: string;
     readonly query?: Record<string, string | number | boolean | null | undefined>;
 };
+/** Host-authorized delivery for a saved binary; the shared editor never resolves storage. */
+export type BinaryFileDelivery = Readonly<{previewUrl:string;downloadUrl:string}>;
 export type FullIDEProps = {
     /** Development-only unified Linux FullIDE pilot. */
     unifiedLinux?: import("../runner/components/unifiedLinuxClient").UnifiedLinuxClientConfig;
@@ -99,7 +102,15 @@ export type FullIDEProps = {
     services?: FullIDEServicesInput;
     initialWorkspace?: WorkspaceStateV2 | null;
     /** Optional host-owned, acknowledged source snapshot. Never enables Runner or learner exports. */
+    downloadSavedSourceSelection?: (selection: import("../fullide/workspaceDownloadV6Session").V6DownloadSelection) => void | Promise<void>;
     getSavedProjectDownloadWorkspace?: () => WorkspaceStateV2;
+    /** Optional host file action, resolved for the exact context-menu node. */
+    getFileReplacementAction?: (nodeId: NodeId) => (() => void) | undefined;
+    getSavedBinaryFileDelivery?: (file: FileNode) => BinaryFileDelivery | undefined;
+    /** One-shot host navigation request; never mutates source. */
+    fileOpenRequest?: Readonly<{nodeId: NodeId; requestId: string}>;
+    /** Host-owned export budget; default learner/terminal budgets are unchanged. */
+    savedProjectDownloadBudget?: import("../fullide/workspaceDownloadV6").WorkspaceDownloadBudget;
     externalWorkspace?: WorkspaceStateV2 | null;
     /**
      * Optional command revision for one-shot external workspace replacement.

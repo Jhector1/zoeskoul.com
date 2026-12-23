@@ -1,4 +1,4 @@
-import {nativeAvMimeForExtension} from "@zoeskoul/build-executor-contracts";
+import {nativeAvMimeForExtension,WEBSITE_PASSIVE_ASSET_MIME_BY_EXTENSION} from "@zoeskoul/build-executor-contracts";
 import type {
   WorkspaceStateV2,
 } from "@zoeskoul/learner-workspace/ide/types";
@@ -47,6 +47,8 @@ export function publishedStaticContentType(
 
   const nativeAvMime=nativeAvMimeForExtension(`.${extension}`);
   if(nativeAvMime)return nativeAvMime;
+  const passive=WEBSITE_PASSIVE_ASSET_MIME_BY_EXTENSION[`.${extension}` as keyof typeof WEBSITE_PASSIVE_ASSET_MIME_BY_EXTENSION];
+  if(passive)return passive;
 
   switch (extension) {
     case "html":
@@ -74,38 +76,17 @@ export function publishedStaticContentType(
     case "jpeg":
       return "image/jpeg";
 
-    case "gif":
-      return "image/gif";
-
     case "webp":
       return "image/webp";
 
     case "avif":
       return "image/avif";
 
-    case "ico":
-      return "image/x-icon";
-
-    case "woff":
-      return "font/woff";
-
-    case "woff2":
-      return "font/woff2";
-
-    case "ttf":
-      return "font/ttf";
-
-    case "otf":
-      return "font/otf";
-
     case "xml":
       return "application/xml; charset=utf-8";
 
     case "webmanifest":
       return "application/manifest+json; charset=utf-8";
-
-    case "pdf":
-      return "application/pdf";
 
     case "txt":
     default:

@@ -4,6 +4,7 @@ import { ManagedBinaryCapacityRequired } from "@/lib/build/managedBinaryResource
 
 import {
   BuildAccessError,
+  assertAuthenticatedBuildUser,
   BuildSourceConflictError,
   BuildSourceInputError,
   saveBuildProjectSourceCommand,
@@ -14,6 +15,7 @@ import {
   BuildWorkspaceMutationError,
   parseBuildWorkspaceMutation,
 } from "@/lib/build/buildWorkspaceMutation";
+import type {VerifiedRetainedBinaryBase} from "@/lib/build/resolveRetainedBinarySource";
 import { createPrismaBuildProjectSourceWriter } from "@/lib/build/saveBuildProjectSource";
 import { prisma } from "@zoeskoul/platform-server/prisma";
 import { exceedsContentLength } from "@zoeskoul/platform-server/http";
@@ -172,13 +174,22 @@ export async function PATCH(
       );
     }
 
-    const workspace = parseBuildWorkspaceMutation(body.workspace);
+    // The retained-binary transport is only an input encoding, never another writer.
+    let workspaceValue=body.workspace;
+    let retainedBinaryBase:VerifiedRetainedBinaryBase|undefined;
+    if(body.workspaceTransport!==undefined||body.retainedBinaries!==undefined){
+      const {resolveRetainedBinarySource}=await import("@/lib/build/resolveRetainedBinarySource");
+      const resolved=await resolveRetainedBinarySource({client:prisma,ownerId:assertAuthenticatedBuildUser(access),buildProjectId,baseVersion:Number(baseVersion),body});
+      if(!resolved)return json(requestId,{ok:false,code:"BUILD_PROJECT_NOT_FOUND",message:"Project not found."},404);
+      workspaceValue=resolved.workspace;retainedBinaryBase=resolved.verifiedBase;
+    }
+    const workspace = parseBuildWorkspaceMutation(workspaceValue);
     const result = await saveBuildProjectSourceCommand({
       access,
       buildProjectId,
       baseVersion: Number(baseVersion),
       workspace,
-      writer: createPrismaBuildProjectSourceWriter(prisma,access.supportActor?{supportActor:access.supportActor}:{}),
+      writer: createPrismaBuildProjectSourceWriter(prisma,{...(access.supportActor?{supportActor:access.supportActor}:{}),...(retainedBinaryBase?{retainedBinaryBase}:{})}),
       clientInstanceId:
         typeof body.clientInstanceId === "string"
           ? body.clientInstanceId

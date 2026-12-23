@@ -1,3 +1,5 @@
+import {makeWorkspaceComparisonKey,workspaceComparisonKeysEqual,combineWorkspaceComparisonKeys,type WorkspaceComparisonKey} from "./workspaceComparisonKey";
+
 export function workspaceControlledContentKey(workspace: unknown) {
     if (!workspace || typeof workspace !== "object" || Array.isArray(workspace)) {
         return "null";
@@ -8,7 +10,7 @@ export function workspaceControlledContentKey(workspace: unknown) {
         return "null";
     }
 
-    return JSON.stringify({
+    return makeWorkspaceComparisonKey({
         version: 2,
         language: record.language,
         entryFileId: record.entryFileId,
@@ -54,33 +56,33 @@ export function workspaceControlledContentKey(workspace: unknown) {
 }
 
 export function resolveExternalWorkspaceApplyKey(args: {
-    externalWorkspaceKey: string;
-    initialWorkspaceKey: string;
+    externalWorkspaceKey: WorkspaceComparisonKey;
+    initialWorkspaceKey: WorkspaceComparisonKey;
     revision?: string | number;
 }) {
     if (args.revision !== undefined) {
         return `revision:${String(args.revision)}`;
     }
 
-    return `${args.externalWorkspaceKey}::initial:${args.initialWorkspaceKey}`;
+    return combineWorkspaceComparisonKeys(args.externalWorkspaceKey,args.initialWorkspaceKey);
 }
 
 export function shouldHydrateWorkspaceSnapshot(args: {
-    currentKey: string;
-    nextKey: string;
-    lastHydratedKey: string;
+    currentKey: WorkspaceComparisonKey;
+    nextKey: WorkspaceComparisonKey;
+    lastHydratedKey: WorkspaceComparisonKey;
     authoritative: boolean;
 }) {
-    return args.currentKey !== args.nextKey &&
-        (args.authoritative || args.lastHydratedKey !== args.nextKey);
+    return !workspaceComparisonKeysEqual(args.currentKey,args.nextKey) &&
+        (args.authoritative || !workspaceComparisonKeysEqual(args.lastHydratedKey,args.nextKey));
 }
 
 export function resolveReadyWorkspaceReplacementRevision(args: {
     revision: string | number | undefined;
-    requestedWorkspaceKey: string;
-    committedWorkspaceKey: string;
+    requestedWorkspaceKey: WorkspaceComparisonKey;
+    committedWorkspaceKey: WorkspaceComparisonKey;
 }) {
-    return args.requestedWorkspaceKey === args.committedWorkspaceKey
+    return workspaceComparisonKeysEqual(args.requestedWorkspaceKey,args.committedWorkspaceKey)
         ? args.revision
         : undefined;
 }

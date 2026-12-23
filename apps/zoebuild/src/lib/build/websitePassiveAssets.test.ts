@@ -41,7 +41,7 @@ describe("native passive website assets",()=>{
    expect(()=>parseDetachedTanstackBuildRequest({...split.request,binaryManifest:[],files:[...job.files,{path:file.path,content:""}]})).toThrow();
   }
  });
- it("preserves ZIP paths, strips all six assets to private bindings, hydrates exact bytes and retains unchanged assets",async()=>{
+ it("preserves ZIP paths, strips all registered assets to private bindings, hydrates exact bytes and retains unchanged assets",async()=>{
   const workspace=await source(),objects=new Map<string,Uint8Array>();
   const upload=vi.fn<PrivateStagingUpload>(async({bytes,mimeType})=>{
    await inspectPrivateWebsitePassiveAsset(bytes,mimeType);

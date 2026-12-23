@@ -6,6 +6,7 @@ RUN apt-get -o Acquire::Retries=5 update  && apt-get -o Acquire::Retries=5 insta
 ENV SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
 ENV SSL_CERT_DIR=/etc/ssl/certs
 COPY apps/runner/src/services/build/tanstackWorkerRuntimePolicy.ts /opt/zoebuild/tanstackWorkerRuntimePolicy.ts
+COPY packages/build-contracts/src/websiteBinaryAssets.ts /opt/zoebuild/websiteBinaryAssets.ts
 COPY zoe-infra/hosts/zoebuild/publish-control/launch.mjs /opt/zoebuild/launch.mjs
 COPY apps/runner/src/services/build/runtimeDependencyTreeWorker.ts /opt/zoebuild/runtimeDependencyTreeWorker.ts
 COPY zoe-infra/hosts/zoebuild/publish-control/verify-dependencies.mjs /opt/zoebuild/verify-dependencies.mjs

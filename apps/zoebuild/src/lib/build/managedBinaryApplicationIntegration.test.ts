@@ -396,6 +396,28 @@ describe.skipIf(!enabled)("AI4B4E2G canonical application save and load rehearsa
     expect(imageData(data.project.workspace)).toBe(red);expect(JSON.stringify(data)).not.toContain("project-media/");
     expect(JSON.stringify((await head(f.codeProjectId)).workspace)).not.toContain(red);
     expect((await patch(1,blue)).status).toBe(409);expect(mock.put).toHaveBeenCalledTimes(1);
+    const {encodeRetainedBinarySource}=await import("./retainedBinarySourceTransport");
+    const base=data.project.workspace as WorkspaceStateV2;
+    const edited:WorkspaceStateV2={...base,nodes:base.nodes.map(node=>node.kind==="file"&&node.id===base.entryFileId?{...node,content:"export default function Home(){return 'edited';}"}:node)};
+    const retained=encodeRetainedBinarySource(edited,base);
+    expect(retained.retainedBinaries).toHaveLength(1);
+    expect(JSON.stringify(retained)).not.toContain(red);
+    const retain=(version:number)=>PATCH(new Request(`${url}/source`,{method:"PATCH",headers:{host:"localhost:3004",origin,"content-type":"application/json"},body:JSON.stringify({baseVersion:version,...retained})}),ctx);
+    mock.read.mockClear();httpActor.userId=other;
+    expect((await retain(2)).status).toBe(404);expect(mock.read).not.toHaveBeenCalled();
+    httpActor.userId=owner;expect((await retain(1)).status).toBe(409);expect(mock.read).not.toHaveBeenCalled();
+    const retainedResult=await retain(2);expect(retainedResult.status).toBe(200);
+    expect(await retainedResult.json()).toMatchObject({ok:true,source:{sourceVersion:3,changed:true}});
+    expect(mock.put).toHaveBeenCalledTimes(1);
+    expect(imageData((await get(f.buildProjectId))?.workspace)).toBe(red);
+    const {GET:media}=await import("../../app/api/build/projects/[buildProjectId]/media/source/route");
+    const mediaUrl=`${url}/media/source?sourceVersion=2&nodeId=${imageId}`;
+    mock.read.mockClear();httpActor.userId=other;
+    expect((await media(new Request(mediaUrl),ctx)).status).toBe(404);expect(mock.read).not.toHaveBeenCalled();
+    httpActor.userId=owner;const selected=await media(new Request(mediaUrl),ctx);
+    expect(selected.status).toBe(200);expect(Buffer.from(await selected.arrayBuffer()).toString("base64")).toBe(red);
+    expect(mock.read).toHaveBeenCalledTimes(1);
+
   },20000);
   it("executes the actual history GET and POST without leaking object keys or duplicating restored uploads",async()=>{
     const f=await fixture("http_history");

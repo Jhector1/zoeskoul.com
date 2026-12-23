@@ -1,0 +1,30 @@
+import {createHash} from "node:crypto";
+import {describe,it,expect,vi} from "vitest";
+import sharp from "sharp";
+vi.mock("server-only",()=>({}));
+import {readEditorMediaThumbnail} from "./editorMediaThumbnail";
+import {buildMediaOptimizationProfile,ZOEBUILD_MEDIA_LIMITS} from "@zoeskoul/build-application";
+
+const sha=(bytes:Uint8Array)=>createHash("sha256").update(bytes).digest("hex");
+describe("canonical bounded editor media derivatives",()=>{
+  it("resizes verified originals without changing their bytes and caches only within project scope",async()=>{
+    const bytes=await sharp({create:{width:1200,height:800,channels:3,background:"#447799"}}).png().toBuffer();
+    const readVerified=vi.fn(async()=>bytes);const input={ownerId:"owner_test",buildProjectId:"project_test",sha256:sha(bytes),byteLength:bytes.length,mimeType:"image/png",readVerified};
+    const original=sha(bytes);const [first,second]=await Promise.all([readEditorMediaThumbnail(input),readEditorMediaThumbnail(input)]);
+    expect(first.equals(second)).toBe(true);expect(readVerified).toHaveBeenCalledTimes(1);
+    expect(await readEditorMediaThumbnail(input)).toEqual(first);expect(readVerified).toHaveBeenCalledTimes(1);
+    const profile=buildMediaOptimizationProfile("image-thumb-v1");if(!("maxEdge" in profile))throw Error();
+    const info=await sharp(first).metadata();expect(info.format).toBe("webp");expect(info.width).toBe(profile.maxEdge);expect(info.height).toBeLessThanOrEqual(profile.maxEdge);expect(first.length).toBeLessThanOrEqual(ZOEBUILD_MEDIA_LIMITS.thumbnailOutputBytes);expect(sha(bytes)).toBe(original);
+    await readEditorMediaThumbnail({...input,buildProjectId:"other_project"});expect(readVerified).toHaveBeenCalledTimes(2);
+  });
+  it("rejects unsupported or oversized input before reading the original",async()=>{
+    const readVerified=vi.fn();const input={ownerId:"owner_test",buildProjectId:"reject_test",sha256:"a".repeat(64),byteLength:3,mimeType:"application/pdf",readVerified};
+    await expect(readEditorMediaThumbnail(input)).rejects.toMatchObject({status:404});
+    await expect(readEditorMediaThumbnail({...input,mimeType:"image/png",byteLength:ZOEBUILD_MEDIA_LIMITS.optimizationBytes+1})).rejects.toMatchObject({status:404});
+    expect(readVerified).not.toHaveBeenCalled();
+  });
+  it("never returns unsupported original bytes as a thumbnail",async()=>{
+    const bytes=Buffer.from("not an image");
+    await expect(readEditorMediaThumbnail({ownerId:"owner_test",buildProjectId:"invalid_project",sha256:sha(bytes),byteLength:bytes.length,mimeType:"image/png",readVerified:async()=>bytes})).rejects.toMatchObject({status:404});
+  });
+});

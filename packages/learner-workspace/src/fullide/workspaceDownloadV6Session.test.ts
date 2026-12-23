@@ -29,6 +29,15 @@ describe("V6 authenticated session download conversion",()=>{
         const zip=prepareV6SessionDownload(files,{kind:"project",projectName:"safe"});
         expect(new TextDecoder().decode(zip.bytes).includes("secret.txt")).toBe(false);
     });
+    it("supports a host-owned export budget without raising the default learner limit",()=>{
+        const raw=new Uint8Array(11*1024*1024);raw[0]=9;raw[raw.length-1]=13;
+        const data=Buffer.from(raw).toString("base64");
+        const large:WorkspaceSyncEntry[]=[{kind:"file",path:"public/video.mp4",encoding:"base64",data,sizeBytes:raw.length,mimeType:"video/mp4"}];
+        const selection={kind:"file" as const,path:"public/video.mp4"};
+        expect(()=>prepareV6SessionDownload(large,selection)).toThrow();
+        const result=prepareV6SessionDownload(large,selection,{entries:2,fileBytes:raw.length,totalBytes:raw.length});
+        expect(result.bytes.length).toBe(raw.length);expect(result.bytes[0]).toBe(9);expect(result.bytes.at(-1)).toBe(13);
+    });
     it("rejects malformed, oversized and absent content without a partial export",()=>{
         expect(()=>prepareV6SessionDownload([{kind:"file",path:"notes.txt",encoding:"base64",data:"abc",sizeBytes:2,mimeType:"application/octet-stream"}],{kind:"project",projectName:"x"})).toThrow();
         expect(()=>prepareV6SessionDownload([{kind:"file",path:"notes.txt",content:"ok"}],{kind:"folder",path:"missing"})).toThrow();

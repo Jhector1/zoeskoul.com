@@ -1,5 +1,5 @@
 import type { WorkspaceStateV2 } from "@zoeskoul/learner-workspace/ide/types";
-import { exportWorkspaceEntries, pathOf } from "@zoeskoul/learner-workspace/ide/fsTree";
+import { exportWorkspaceEntries, createWorkspacePathResolver } from "@zoeskoul/learner-workspace/ide/fsTree";
 import { workspaceSyncEntriesEqual } from "@zoeskoul/learner-workspace/lib/projects/workspaceSyncEntries";
 
 /**
@@ -17,11 +17,10 @@ export function hasUnsavedZoeWorkspaceSource(
     exportWorkspaceEntries(current.nodes),
   )) return true;
 
-  const folderPaths = (workspace: WorkspaceStateV2): string[] =>
-    workspace.nodes
-      .filter(node => node.kind === "folder")
-      .map(node => pathOf(workspace.nodes, node.id))
-      .sort();
+  const folderPaths = (workspace: WorkspaceStateV2): string[] => {
+    const resolvePath=createWorkspacePathResolver(workspace.nodes);
+    return workspace.nodes.filter(node=>node.kind==="folder").map(node=>resolvePath(node.id)).sort();
+  };
   const a = folderPaths(saved);
   const b = folderPaths(current);
   return a.length !== b.length || a.some((path, index) => path !== b[index]);

@@ -5,6 +5,8 @@ import {createPrismaBuildMediaCatalog} from "./prismaBuildMediaCatalog";
 import {readOwnedFileOrganization,requireOwnedProjectFolder,type OrganizationScope} from "./projectFileOrganization";
 import {publicMediaMetadata,MediaHttpError} from "./privateMediaTransport";
 import {readManagedBinaryRevisionInTransaction} from "./readManagedBinaryRevisionInTransaction";
+import {exactPathMap} from "./managedBinaryWorkspace";
+import {websitePassiveAssetMime,ZOEBUILD_PROJECT_LIMITS} from "@zoeskoul/build-executor-contracts";
 import {projectAssetDefaultName,escapeProjectFileLabel,type SourceBackedFileInventory} from "./projectFileOrganizationContract";
 
 type Asset=Parameters<typeof publicMediaMetadata>[0];
@@ -40,7 +42,17 @@ export async function listOwnedProjectFilePage(scope:OrganizationScope,input:{cu
     if(!head)throw new MediaHttpError(409,"BUILD_PROJECT_FILE_CONFLICT");
     if(head.kind!=="managed")return undefined;
     const nativeIds=new Set(head.nativeAssetIds);
-    return {sourceVersion:head.revision.sourceVersion,files:head.revision.bindings.filter(b=>!b.variant&&nativeIds.has(b.assetId)).map(({nodeId,path,mimeType,byteLength})=>({nodeId,path,mimeType,byteLength})).sort((a,b)=>a.path.localeCompare(b.path))};
+    const files=head.revision.bindings.filter(b=>!b.variant&&nativeIds.has(b.assetId)).map(({nodeId,path,mimeType,byteLength})=>({nodeId,path,mimeType,byteLength}));
+    // Legacy passive files (notably PDFs saved before admission was aligned)
+    // may still have inline bytes. Expose their paths, never duplicate objects.
+    const nodes=head.snapshot.workspace.nodes,paths=exactPathMap(nodes),bound=new Set(head.revision.bindings.map(b=>b.nodeId));
+    for(const node of nodes){
+      if(node.kind!=="file"||!node.binary||bound.has(node.id))continue;
+      const path=paths.get(node.id)!,b=node.binary;
+      if(websitePassiveAssetMime(path)!==b.mimeType||!Number.isSafeInteger(b.sizeBytes)||b.sizeBytes<1||b.sizeBytes>ZOEBUILD_PROJECT_LIMITS.maxBinaryFileBytes)continue;
+      files.push({nodeId:node.id,path,mimeType:b.mimeType,byteLength:b.sizeBytes});
+    }
+    return {sourceVersion:head.revision.sourceVersion,files:files.sort((a,b)=>a.path.localeCompare(b.path))};
   },{isolationLevel:"RepeatableRead"}):undefined;
   return {items,nextCursor:page.nextCursor,...(sourceFiles?{sourceFiles}:{})};
 }

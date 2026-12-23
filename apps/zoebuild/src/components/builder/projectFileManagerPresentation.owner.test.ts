@@ -32,18 +32,22 @@ describe("compact private project file manager",()=>{
     expect(manager).toContain('<ZoeProjectPopup open={open} title="Project media"');
     expect(manager).not.toContain('window.confirm(');
   });
-  it("renders every retained image through the same private path as chat, with lazy loading and safe downloads",()=>{
+  it("uses bounded derivatives for gallery images, retaining authorized original preview and downloads",()=>{
     expect(manager).not.toContain('SMALL_PREVIEW_BYTES');
-    expect(manager).toContain('src={asset.thumbnailPath??asset.previewPath}');
+    expect(manager).toContain('src={asset.thumbnailPath??editorThumbnailPath(buildProjectId,{assetId:asset.id})}');
+    expect(manager).not.toContain('src={`data:${binary.mimeType};base64,${binary.data}`}');
     expect(manager).not.toContain('?thumbnail=1');
     expect(manager).not.toContain('asset.byteLength<=SMALL_PREVIEW_BYTES');
     const chat=read('../../app/[locale]/projects/[buildProjectId]/ZoeChatGeneratedImage.tsx');
     expect(chat).toContain('src={previewPath}');
     expect(css).toContain('.fileThumb {width:34px;height:34px;');
     expect(css).toContain('.smallThumbnail {display:block;width:100%;height:100%;object-fit:contain;}');
-    expect(manager).toContain('<ProjectImageThumbnail asset={asset} compact/>');
-    expect(manager).toContain('<ProjectImageThumbnail asset={asset}/>');
-    expect(manager).toContain('loading="lazy" decoding="async"');
+    expect(manager).toContain('<ProjectImageThumbnail asset={asset} buildProjectId={buildProjectId} compact/>');
+    expect(manager).toContain('<ProjectImageThumbnail asset={asset} buildProjectId={buildProjectId}/>');
+    const thumbnail=read('EditorMediaThumbnail.tsx');
+    expect(thumbnail).toContain('IntersectionObserver');
+    expect(thumbnail).toContain('thumbnailOutputBytes');
+    expect(thumbnail).toContain('URL.revokeObjectURL');
     const viewer=read("ProjectImageViewer.tsx");
     expect(manager).toContain('<ProjectImageViewer open title={popupTitle} previewPath={fileDialog.asset.previewPath}');
     expect(chat).toContain('<ProjectImageViewer open={opened}');
@@ -137,3 +141,18 @@ it("refreshes the existing Files inventory from the authoritative observed sourc
  expect(manager).toContain('if(requestEpoch.current!==epoch)return;');
  expect(manager).toContain('setSourceFiles(page.sourceFiles??null)');
 });
+
+ it("reuses the file-row layout and exact source snapshot for native assets without catalog mutations",()=>{
+  expect(manager).toContain('aria-label="Select all loaded application assets"');
+  expect(manager).toContain('styles.selectableRow} ${sourceSelected.has(file.nodeId)');
+  expect(manager).toContain('sourceFiles.sourceVersion===sourceVersion');
+  expect(manager).toContain('sourceActionsReady&&!!sourceFiles');
+  expect(manager).not.toContain('sourceWorkspace');
+  expect(manager).toContain('delivery={sourceMediaUrls(buildProjectId,sourcePreview.version,previewSourceFile.nodeId)}');
+  expect(manager).toContain('requestSavedSourceDownload(buildProjectId,sourceFiles.sourceVersion');
+  expect(manager).not.toContain('prepareV6SessionDownload');
+  expect(manager).toContain('sourceRows.items.map(file=>');
+  expect(manager).toContain('libraryRows.items.map(asset=>');
+  expect(manager).toContain('onOpenSourceFile(file.nodeId)');
+  expect(manager).toContain('const selectedAssets=visible.filter(asset=>selectedIds.has(asset.id)');
+ });

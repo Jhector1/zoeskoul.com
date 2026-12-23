@@ -1,5 +1,6 @@
 /** Pure, dependency-light HTTP media transport rules. No database or credentials. */
 import {isProjectAssetNameForMime} from "./projectFileOrganizationContract";
+import {supportsSourceMediaDelivery} from "./sourceMediaDelivery";
 import {BUILD_MEDIA_LIMITS,projectFileMimeForName} from "@zoeskoul/build-application";
 
 export class MediaHttpError extends Error {
@@ -60,13 +61,18 @@ export function privateVideoByteRange(value:string|null,size:number):{start:numb
 }
 
 /** Shared private response policy for bounded buffers and verified streams. */
-export type PrivateMediaResponseInput={byteLength:number;mimeType:string;filenameStem:string;requestId:string;originalFileName?:string;downloadName?:string};
+export type PrivateMediaResponseInput={byteLength:number;mimeType:string;filenameStem:string;requestId:string;originalFileName?:string;downloadName?:string;sourceFile?:Readonly<{name:string;download:boolean}>};
 export function privateMediaResponseShape(req:Request,input:PrivateMediaResponseInput,streaming=false){
  const {byteLength:size,mimeType,filenameStem,requestId}=input;
  if(!Number.isSafeInteger(size)||size<1)throw Error("BUILD_MEDIA_RESPONSE_INVALID");
  const attachment=input.originalFileName!==undefined||input.downloadName!==undefined;
  let disposition:string,contentType:string;
- if(attachment){
+ if(input.sourceFile){
+  const {name,download}=input.sourceFile;
+  if(attachment||!name||/[\x00-\x1f\x7f/\\]/.test(name)||!supportsSourceMediaDelivery(name,mimeType))throw Error("BUILD_MEDIA_RESPONSE_INVALID");
+  const filename=encodeURIComponent(name).replace(/['()*]/g,c=>`%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+  disposition=`${download?"attachment":"inline"}; filename*=UTF-8''${filename}`;contentType=download?"application/octet-stream":mimeType;
+ }else if(attachment){
   if(input.originalFileName!==undefined&&projectFileMimeForName(input.originalFileName)!==mimeType)throw Error("BUILD_MEDIA_RESPONSE_INVALID");
   const name=input.downloadName??input.originalFileName;
   if(typeof name!=="string"||(input.downloadName!==undefined&&!isProjectAssetNameForMime(name,mimeType)))throw Error("BUILD_MEDIA_RESPONSE_INVALID");
@@ -77,7 +83,7 @@ export function privateMediaResponseShape(req:Request,input:PrivateMediaResponse
   if(!Object.hasOwn(extensions,mimeType)||! /^[A-Za-z0-9_-]{1,180}$/.test(filenameStem))throw Error("BUILD_MEDIA_RESPONSE_INVALID");
   disposition=`inline; filename="${filenameStem}.${extensions[mimeType]}"`;contentType=mimeType;
  }
- const ranges=streaming||(!attachment&&mimeType==="video/mp4");
+ const ranges=streaming||!!input.sourceFile||(!attachment&&mimeType==="video/mp4");
  let range:ReturnType<typeof privateVideoByteRange>=null;
  if(ranges&&req.method!=="HEAD")try{range=privateVideoByteRange(req.headers.get("range"),size);}
  catch{return {start:0,end:-1,status:416,headers:{"Content-Range":`bytes */${size}`,"Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff","X-Request-Id":requestId}};}

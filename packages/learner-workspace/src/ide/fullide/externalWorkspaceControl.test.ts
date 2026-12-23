@@ -52,7 +52,7 @@ describe("resolveExternalWorkspaceApplyKey", () => {
         });
 
         expect(sameCommandWithDifferentParentSnapshot).toBe(first);
-        expect(nextCommand).not.toBe(first);
+        expect(nextCommand).not.toEqual(first);
     });
 });
 
@@ -100,7 +100,7 @@ describe("workspaceControlledContentKey", () => {
             leftPct: 41,
         });
 
-        expect(presentationOnly).toBe(first);
+        expect(presentationOnly).toEqual(first);
     });
 
     it("tracks text and binary payload changes", () => {
@@ -128,8 +128,8 @@ describe("workspaceControlledContentKey", () => {
             ),
         });
 
-        expect(textChanged).not.toBe(first);
-        expect(binaryChanged).not.toBe(first);
+        expect(textChanged).not.toEqual(first);
+        expect(binaryChanged).not.toEqual(first);
     });
 
     it("tracks semantic workspace changes such as entry file and stdin", () => {
@@ -140,13 +140,13 @@ describe("workspaceControlledContentKey", () => {
                 ...baseWorkspace,
                 entryFileId: "profile",
             }),
-        ).not.toBe(first);
+        ).not.toEqual(first);
 
         expect(
             workspaceControlledContentKey({
                 ...baseWorkspace,
                 stdin: "input",
             }),
-        ).not.toBe(first);
+        ).not.toEqual(first);
     });
 });

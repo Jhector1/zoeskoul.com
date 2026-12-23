@@ -197,6 +197,7 @@ class ProductionGateway(unittest.TestCase):
             (dist/'server'/'server.js').write_text("export default {async fetch(r){return Response.json({url:r.url,body:await r.text(),forwarded:r.headers.get('x-zoebuild-application-origin')},{headers:{'set-cookie':'sid=x; Secure; Path=/'}})}}")
             with socket.socket() as s:s.bind(('127.0.0.1',0));port=s.getsockname()[1]
             (fixture/ts.name).write_text(ts.read_text().replace("'/workspace/dist'",repr(str(dist))).replace('const port=5173;',f'const port={port};'))
+            (fixture/'websiteBinaryAssets.ts').write_bytes((repo/'packages/build-contracts/src/websiteBinaryAssets.ts').read_bytes())
             launch=fixture/'launch.mjs'
             launch.write_text(Path(__file__).with_name('launch.mjs').read_text().replace("cwd:'/workspace'","cwd:"+json.dumps(str(fixture))))
             process=subprocess.Popen(['node','--experimental-strip-types',str(launch)],env={**os.environ,'ZOEBUILD_HOSTED_APPLICATION_ORIGIN':'https://alpha.fixture.app'},stdout=subprocess.PIPE,stderr=subprocess.PIPE)

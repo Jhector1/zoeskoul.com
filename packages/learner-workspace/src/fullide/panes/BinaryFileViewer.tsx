@@ -22,13 +22,12 @@ import {
 } from "@zoeskoul/code-contracts";
 import { PdfViewer } from "@zoeskoul/pdf-viewer";
 
-import type { BinaryFileContent } from "@zoeskoul/learner-workspace/ide/types";
+import type { BinaryFileContent, BinaryFileDelivery } from "@zoeskoul/learner-workspace/ide/types";
 
-export type BinaryFileViewerProps = {
-    fileName: string;
-    binary: BinaryFileContent;
-    className?: string;
-};
+export type BinaryFileViewerProps = {fileName:string;className?:string} & (
+    {binary:BinaryFileContent;delivery?:BinaryFileDelivery} |
+    {binary:Omit<BinaryFileContent,"data"|"encoding">;delivery:BinaryFileDelivery}
+);
 
 function decodeBase64(data: string, expectedSize: number) {
     const normalized = normalizeWorkspaceBase64(data);
@@ -38,11 +37,18 @@ function decodeBase64(data: string, expectedSize: number) {
     }
     if (!normalized) return new Uint8Array();
 
-    const decoded = window.atob(normalized);
-    const bytes = new Uint8Array(decoded.length);
-    for (let index = 0; index < decoded.length; index += 1) {
-        bytes[index] = decoded.charCodeAt(index);
+    const bytes = new Uint8Array(decodedSize);
+    // Decode in aligned chunks instead of allocating another original-sized
+    // UTF-16 binary string before creating the viewer Blob.
+    const chunkSize = 64 * 1024;
+    let offset = 0;
+    for (let start = 0; start < normalized.length; start += chunkSize) {
+        const decoded = window.atob(normalized.slice(start, start + chunkSize));
+        for (let index = 0; index < decoded.length; index += 1) {
+            bytes[offset++] = decoded.charCodeAt(index);
+        }
     }
+    if (offset !== decodedSize) throw new Error("Invalid binary payload.");
     return bytes;
 }
 
@@ -57,7 +63,15 @@ function formatBytes(size: number) {
     return `${value >= 10 || unitIndex === 0 ? value.toFixed(0) : value.toFixed(1)} ${units[unitIndex]}`;
 }
 
-function useBinaryObjectUrl(binary: BinaryFileContent) {
+function safeDeliveryUrl(value: string): boolean {
+    // Only same-origin paths; also exclude characters unsafe in the font CSS URL.
+    return /^\/(?!\/)[^\s\\"'<>\x00-\x1f\x7f]*$/.test(value);
+}
+
+function useBinaryObjectUrl(binary: BinaryFileViewerProps["binary"], delivery?: BinaryFileDelivery) {
+    const data="data" in binary?binary.data:undefined;
+    const remote = delivery?.previewUrl;
+    const remoteValid = !!delivery && safeDeliveryUrl(delivery.previewUrl) && safeDeliveryUrl(delivery.downloadUrl);
     const [url, setUrl] = React.useState<string | null>(null);
     const [error, setError] = React.useState(false);
 
@@ -65,8 +79,10 @@ function useBinaryObjectUrl(binary: BinaryFileContent) {
         setError(false);
         setUrl(null);
 
+        if (remote !== undefined) return;
         try {
-            const bytes = decodeBase64(binary.data, binary.sizeBytes);
+            if(data===undefined)throw Error("Missing local binary bytes");
+            const bytes = decodeBase64(data, binary.sizeBytes);
             const blob = new Blob([bytes], {
                 type: binary.mimeType || "application/octet-stream",
             });
@@ -77,9 +93,9 @@ function useBinaryObjectUrl(binary: BinaryFileContent) {
             setError(true);
             return undefined;
         }
-    }, [binary.data, binary.mimeType, binary.sizeBytes]);
+    }, [data, binary.mimeType, binary.sizeBytes, remote]);
 
-    return { url, error };
+    return remote !== undefined ? {url: remoteValid ? remote : null, error: !remoteValid} : { url, error };
 }
 
 function ViewerIcon({ viewer }: { viewer: string }) {
@@ -96,13 +112,14 @@ function ViewerIcon({ viewer }: { viewer: string }) {
 export default function BinaryFileViewer({
     fileName,
     binary,
+    delivery,
     className,
 }: BinaryFileViewerProps) {
     const t = useTranslations("ide.editor.binary");
     const pdfT = useTranslations("ide.pdfViewer");
     const capability = resolveWorkspaceFileCapability(fileName);
     const viewer = capability?.storage === "binary" ? capability.viewer : "details";
-    const { url, error } = useBinaryObjectUrl(binary);
+    const { url, error } = useBinaryObjectUrl(binary, delivery);
     const fontFamily = React.useId().replace(/:/g, "");
     const [imageZoom, setImageZoom] = React.useState<number | null>(null);
     const [isPanning, setIsPanning] = React.useState(false);
@@ -117,7 +134,7 @@ export default function BinaryFileViewer({
         panOffset.current = {x:0,y:0};
         setIsPanning(false);
         panStart.current = null;
-    }, [fileName, binary.data]);
+    }, [fileName, "data" in binary?binary.data:undefined, delivery?.previewUrl]);
 
     const clampPan = (x: number, y: number) => {
         const pane = panViewport.current;
@@ -166,11 +183,11 @@ export default function BinaryFileViewer({
     const download = React.useCallback(() => {
         if (!url) return;
         const anchor = document.createElement("a");
-        anchor.href = url;
+        anchor.href = delivery?.downloadUrl ?? url;
         anchor.download = fileName;
         anchor.rel = "noopener";
         anchor.click();
-    }, [fileName, url]);
+    }, [fileName, url, delivery?.downloadUrl]);
 
     const preview = (() => {
         if (error) {

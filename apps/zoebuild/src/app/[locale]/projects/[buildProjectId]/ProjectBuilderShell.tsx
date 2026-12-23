@@ -144,6 +144,7 @@ export default function ProjectBuilderShell(props: {
   const initialRetryRef=useRef<{operationId:string;executionId:string;projectId:string}|null>(null);
   const [mode, setMode] =
     useState<ZoeBuildMode>("preview");
+  const [fileOpenRequest,setFileOpenRequest]=useState<Readonly<{nodeId:string;requestId:string}>|undefined>(undefined);
 
   const [settingsOpen, setSettingsOpen] =
     useState(false);
@@ -2434,6 +2435,7 @@ export default function ProjectBuilderShell(props: {
             key={`${props.project.buildProjectId}:applied:${editorHydrationEpoch}`}
             project={editorProject}
             locale={props.locale}
+            fileOpenRequest={fileOpenRequest}
             onWorkspaceViewChange={(workspace) => {
               if (activeEditorEpochRef.current === editorHydrationEpoch) editorViewRef.current=workspace;
             }}
@@ -2473,6 +2475,8 @@ export default function ProjectBuilderShell(props: {
             onMetadataChange={value=>setEditorProject(current=>({...current,...value}))}
             project={editorProject}
             sourceVersion={previewSourceVersion}
+            sourceActionsReady={!codeDirty&&!historySwitch}
+            onOpenSourceFile={nodeId=>{setFileOpenRequest({nodeId,requestId:crypto.randomUUID()});setSettingsOpen(false);setMode("code");}}
             candidateHostname={commerceCandidate}
             commerceEnabled={commerceEnabled}
             shopifyConnectable={shopifyConnectable}

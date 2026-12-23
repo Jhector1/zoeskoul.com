@@ -145,7 +145,8 @@ function detachedMediaPreparationError(error: unknown, audience: "TanStack" | "W
   const detail = error instanceof BuildExecutorContractError
     ? messages[error.message] ?? "The media request failed trusted format, integrity, or resource validation."
     : "The media request could not be validated.";
-  return new BuildPreparationError("BUILD_PREPARATION_INVALID", `${audience} source rejected: ${detail}`);
+  const issue=error instanceof BuildExecutorContractError ? error.mediaIssue : undefined;
+  return new BuildPreparationError("BUILD_PREPARATION_INVALID", `${audience} source rejected: ${detail}${issue?` Media descriptor ${issue.descriptorIndex}: ${issue.reason}.`:""}`);
 }
 
 type WorkspaceNode = WorkspaceStateV2["nodes"][number];

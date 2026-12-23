@@ -48,7 +48,8 @@ describe("AI4B4E1 managed binary manifest foundation", () => {
   it("enforces media size and current R2 MIME coverage", () => {
     failure(() => validateServerVerifiedBinaryAsset({...asset,byteLength:0},scope),"MANAGED_BINARY_METADATA_INVALID");
     failure(() => validateServerVerifiedBinaryAsset({...asset,byteLength:ZOEBUILD_PROJECT_LIMITS.maxBinaryFileBytes+1},scope),"MANAGED_BINARY_METADATA_INVALID");
-    failure(() => validateServerVerifiedBinaryAsset({...asset,mimeType:"application/pdf"},scope),"MANAGED_BINARY_METADATA_INVALID");
+    expect(validateServerVerifiedBinaryAsset({...asset,mimeType:"application/pdf"},scope).mimeType).toBe("application/pdf");
+    failure(() => validateServerVerifiedBinaryAsset({...asset,mimeType:"application/zip"},scope),"MANAGED_BINARY_METADATA_INVALID");
   });
   it("rejects traversal, credential paths, forged extension, and path case collisions", () => {
     for (const path of ["../private.png","/root.png","public//hero.png","public/../hero.png",

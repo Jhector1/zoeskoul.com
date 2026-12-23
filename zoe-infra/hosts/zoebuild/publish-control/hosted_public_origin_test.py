@@ -90,7 +90,8 @@ class NodeRuntime(unittest.TestCase):
     def test_actual_wrapper_and_relay(self):
         repo=pathlib.Path(__file__).resolve().parents[4]
         ts=repo/'apps/runner/src/services/build/tanstackWorkerRuntimePolicy.ts'
-        command=subprocess.check_output(['node','--experimental-strip-types','--input-type=module','-e',f'import {{workerSmokeCommand}} from {json.dumps(ts.as_uri())};console.log(JSON.stringify(workerSmokeCommand({{type:"node-server-bundle",serverOutputPath:"dist/server",assetsOutputPath:"dist/client",entrypoint:"server.js",files:[{{path:"server/server.js",data:"YQ=="}}]}})))'],text=True)
+        mime=repo/'packages/build-contracts/src/websiteBinaryAssets.ts'
+        command=subprocess.check_output(['node','--experimental-strip-types','--input-type=module','-e',f'import {{workerSmokeCommand}} from {json.dumps(ts.as_uri())};import {{WEBSITE_NATIVE_BINARY_MIME_BY_EXTENSION}} from {json.dumps(mime.as_uri())};console.log(JSON.stringify(workerSmokeCommand({{type:"node-server-bundle",serverOutputPath:"dist/server",assetsOutputPath:"dist/client",entrypoint:"server.js",files:[{{path:"server/server.js",data:"YQ=="}}]}},WEBSITE_NATIVE_BINARY_MIME_BY_EXTENSION)))'],text=True)
         argv=json.loads(command)
         with tempfile.TemporaryDirectory() as td:
             dist=pathlib.Path(td)/'dist';(dist/'server').mkdir(parents=True);(dist/'client').mkdir();(dist/'package.json').write_text('{"type":"module"}')

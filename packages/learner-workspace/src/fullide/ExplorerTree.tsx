@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Download } from "lucide-react";
+import { Download, ArrowLeftRight } from "lucide-react";
 import { useLearnerWorkspaceTranslations as useTranslations } from "@zoeskoul/learner-workspace/runtime/appRuntime";
 import type { FSNode, InlineEdit, NodeId } from "@zoeskoul/learner-workspace/ide/types";
 import { cn } from "@zoeskoul/learner-workspace/ide/utils";
@@ -231,6 +231,7 @@ type TreeProps = {
 
     setEntry: (id: NodeId) => void;
     requestDelete: (id: NodeId) => void;
+    getFileReplacementAction?: import("../ide/types").FullIDEProps["getFileReplacementAction"];
     onDownloadNode?: (path:string,kind:"file"|"folder") => void;
     moveNode: (id: NodeId, parentId: NodeId | null) => void;
     allowSetEntry: boolean;
@@ -284,6 +285,7 @@ function Tree(props: TreeProps) {
         startRename,
         setEntry,
         requestDelete,
+        getFileReplacementAction,
         onDownloadNode,
         moveNode,
         allowSetEntry,
@@ -369,6 +371,7 @@ function Tree(props: TreeProps) {
                         targetParentId: n.id,
                     });
 
+                const replaceFile = !isFolder ? getFileReplacementAction?.(n.id) : undefined;
                 const baseFileActions: MenuAction[] = [
                     ...(openFileInSplit && !isTouchLike
                         ? [
@@ -403,6 +406,7 @@ function Tree(props: TreeProps) {
                             },
                         ]
                         : []),
+                    ...(replaceFile ? [{label:"Replace",onClick:replaceFile,icon:<ArrowLeftRight className="h-4 w-4"/>}] : []),
                     ...(onDownloadNode
                         ? [{label:"Download",onClick:()=>onDownloadNode(nodePath,"file"),
                             icon:<Download className="h-4 w-4"/>}]
@@ -532,6 +536,7 @@ function Tree(props: TreeProps) {
                                         allowRecoverableFolderTrash={allowRecoverableFolderTrash}
                                         policy={policy}
                                         requestDelete={requestDelete}
+                                        getFileReplacementAction={getFileReplacementAction}
                                         onDownloadNode={onDownloadNode}
                                         moveNode={moveNode}
                                         commitInlineEdit={commitInlineEdit}
@@ -766,6 +771,7 @@ function Tree(props: TreeProps) {
                                     allowSetEntry={allowSetEntry}
                                         allowRecoverableFolderTrash={allowRecoverableFolderTrash}
                                     requestDelete={requestDelete}
+                                    getFileReplacementAction={getFileReplacementAction}
                                     onDownloadNode={onDownloadNode}
                                     moveNode={moveNode}
                                     commitInlineEdit={commitInlineEdit}
@@ -807,6 +813,7 @@ export default function ExplorerTree(props: {
 
     setEntry: (id: NodeId) => void;
     requestDelete: (id: NodeId) => void;
+    getFileReplacementAction?: import("../ide/types").FullIDEProps["getFileReplacementAction"];
     onDownloadNode?: (path:string,kind:"file"|"folder") => void;
     moveNode: (id: NodeId, parentId: NodeId | null) => void;
     allowSetEntry?: boolean;
@@ -837,6 +844,7 @@ export default function ExplorerTree(props: {
         startRename,
         setEntry,
         requestDelete,
+        getFileReplacementAction,
         onDownloadNode,
         moveNode,
         allowSetEntry = true,
@@ -1112,6 +1120,7 @@ export default function ExplorerTree(props: {
                     allowSetEntry={allowSetEntry}
                                         allowRecoverableFolderTrash={allowRecoverableFolderTrash}
                     requestDelete={requestDelete}
+                    getFileReplacementAction={getFileReplacementAction}
                     onDownloadNode={onDownloadNode}
                     moveNode={moveNode}
                     commitInlineEdit={commitInlineEdit}

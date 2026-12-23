@@ -25,6 +25,8 @@ const HOP_FIELDS = new Set([
 // Keep ordinary ingress bounded while allowing known
 // long-running build operations their execution budget.
 export function upstreamIdleTimeoutMs(method, pathname) {
+  // A bounded source commit may verify and persist managed binary objects before replying.
+  if (method === "PATCH" && /^\/api\/build\/projects\/[A-Za-z0-9_-]{1,128}\/source$/.test(pathname)) return 300_000;
   if (method === "POST" &&
       /^\/api\/build\/projects\/[A-Za-z0-9_-]{1,128}\/(?:preview\/development\/start|media\/generate|media\/video)$/.test(pathname)) {
     return 300_000;
@@ -222,6 +224,12 @@ export function createSignerHandler({ edgeSecret, privateEdgeSecret, cloudflareP
         if(incomingResponse){incomingResponse.unpipe(res);incomingResponse.resume();}
       }
     });
+    const startedAt = Date.now();
+    const reportTransportFailure = (reason, error) => {
+      // Fixed vocabulary only; do not log URLs, headers, credentials or source bytes.
+      const code = error && typeof error.code === "string" && /^[A-Z0-9_]{1,40}$/.test(error.code) ? error.code : undefined;
+      console.warn("[ZOE-INGRESS-UPSTREAM-FAILURE]", {scope, reason, code, elapsedMs:Date.now()-startedAt, requestComplete:req.complete, responseStarted:res.headersSent, connected});
+    };
     let upstream;
     try { upstream = http.request({
       hostname: upstreamHost,
@@ -247,7 +255,8 @@ export function createSignerHandler({ edgeSecret, privateEdgeSecret, cloudflareP
       upstreamResponse.once("error",()=>finish?.(false,timedOut?"upstream-timeout":"upstream-response-error"));
       upstreamResponse.once("close",()=>{if(!upstreamResponse.complete)finish?.(false,timedOut?"upstream-timeout":"upstream-response-close");});
       if(clientGone||res.destroyed)upstreamResponse.resume();else upstreamResponse.pipe(res);
-    }); } catch {
+    }); } catch (error) {
+      reportTransportFailure("proxy-setup-error",error);
       finish?.(false,"proxy-setup-error");
       if(!res.destroyed)reject(502,"Upstream unavailable");
       return;
@@ -264,7 +273,9 @@ export function createSignerHandler({ edgeSecret, privateEdgeSecret, cloudflareP
       // browser abort, or method name.
       const noTransport=freshConnectingSocket&&!connected&&!upstream.reusedSocket&&!upstream.res&&!timedOut&&!uploadAborted;
       const noDispatch=noTransport&&error.code==="ECONNREFUSED"&&error.syscall==="connect";
-      finish?.(noDispatch,noDispatch?"not-dispatched":timedOut?"upstream-timeout":uploadAborted?"client-upload-aborted":"upstream-request-error");
+      const reason=noDispatch?"not-dispatched":timedOut?"upstream-timeout":uploadAborted?"client-upload-aborted":"upstream-request-error";
+      reportTransportFailure(reason,error);
+      finish?.(noDispatch,reason);
       if(res.destroyed)return;
       if (!res.headersSent) reject(502, "Upstream unavailable");
       else res.destroy();

@@ -6,7 +6,7 @@ import type {
 } from "@zoeskoul/learner-workspace/contracts/practiceTypes";
 import { CodeRunnerRuntime } from "@zoeskoul/learner-workspace/runner/runtime";
 import { InteractiveLanguage } from "@zoeskoul/code-contracts";
-import type { BinaryFileContent, WorkspaceStateV2 } from "@zoeskoul/learner-workspace/ide/types";
+import type { BinaryFileContent, BinaryFileDelivery, WorkspaceStateV2 } from "@zoeskoul/learner-workspace/ide/types";
 import type { SqlPaneOptions } from "@zoeskoul/learner-workspace/runner/components/sql/results-pane/index";
 import type { ToolRunnerPanePolicy } from "@zoeskoul/curriculum-contracts";
 
@@ -20,6 +20,7 @@ export type SplitEditorPane = {
     editorLanguage: string;
     code: string;
     binary?: BinaryFileContent | null;
+    delivery?: BinaryFileDelivery;
     onChangeCode: (code: string) => void;
     readOnly?: boolean;
 };
@@ -126,6 +127,7 @@ export type CommonProps = {
     activeBinaryFile?: {
         name: string;
         binary: BinaryFileContent;
+        delivery?: BinaryFileDelivery;
     } | null;
     /** Optional second editor group opened from a file or tab context menu. */
     splitEditor?: SplitEditorPane | null;
