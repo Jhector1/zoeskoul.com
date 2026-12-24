@@ -689,6 +689,17 @@ export function isTanstackWorkerBrowserDiagnostic(value: unknown): value is Tans
   return typeof value === "string" && TANSTACK_WORKER_BROWSER_DIAGNOSTICS.some(code => code === value);
 }
 
+/** Closed health observations; never include application response bodies. */
+export const TANSTACK_WORKER_HEALTH_DIAGNOSTICS = [
+  "HEALTH_ENDPOINT_NOT_FOUND", "HEALTH_ENDPOINT_SERVER_ERROR", "HEALTH_ENDPOINT_STATUS",
+  "HEALTH_ENDPOINT_CONTENT_TYPE", "HEALTH_ENDPOINT_PAYLOAD_INVALID", "HEALTH_DATABASE_UNCONFIRMED",
+  "HEALTH_SSR_UNCONFIRMED", "HEALTH_TRANSPORT_UNCONFIRMED", "HEALTH_TRANSPORT_BUSY", "HEALTH_TRANSPORT_DOCKER_UNAVAILABLE",
+] as const;
+export type TanstackWorkerHealthDiagnosticV1 = typeof TANSTACK_WORKER_HEALTH_DIAGNOSTICS[number];
+export function isTanstackWorkerHealthDiagnostic(value:unknown):value is TanstackWorkerHealthDiagnosticV1 {
+  return typeof value==="string" && TANSTACK_WORKER_HEALTH_DIAGNOSTICS.some(code=>code===value);
+}
+
 export type TanstackWorkerRuntimeSmokeV1 = Readonly<{
   state:"passed"; artifactSha256:string; homeStatus:200; healthStatus:200; verifiedClientAssets:2;
   browserSmoke?:"passed";
@@ -700,6 +711,7 @@ export type TanstackWorkerRuntimeSmokeV1 = Readonly<{
   homeStatus?:500;
   /** Additional bounded evidence for SSR failures other than a confirmed HTTP 500. */
   ssrDiagnostic?:TanstackWorkerSsrDiagnosticV1;
+  healthDiagnostic?:TanstackWorkerHealthDiagnosticV1;
   /** Closed observations from the isolated renderer; not all are source defects. */
   browserDiagnostic?:TanstackWorkerBrowserDiagnosticV1;
   functionalVerification?:Extract<BrowserFunctionalEvidence,{failedStep:number}>;
@@ -714,6 +726,27 @@ export function classifyTanstackBrowserHostRecovery(smoke:unknown):"temporary-ca
   if(value.state!=="failed"||value.stage!=="browser")return null;
   if(value.browserDiagnostic==="BROWSER_RENDERER_BUSY")return "temporary-capacity";
   if(value.browserDiagnostic==="BROWSER_RENDERER_UNAVAILABLE"||value.browserDiagnostic==="BROWSER_VERIFICATION_DEADLINE")return "recoverable-infrastructure";
+  return null;
+}
+
+/** Shared retry classification for trusted runtime receipts, not source repair. */
+export function classifyTanstackRuntimeHostRecovery(smoke:unknown):"temporary-capacity"|"recoverable-infrastructure"|null {
+  const browser=classifyTanstackBrowserHostRecovery(smoke);
+  if(browser)return browser;
+  if(!smoke||typeof smoke!=="object"||Array.isArray(smoke))return null;
+  const value=smoke as Record<string,unknown>;
+  if(value.state!=="failed")return null;
+  if(value.stage==="health"){
+    if(value.healthDiagnostic==="HEALTH_TRANSPORT_BUSY")return "temporary-capacity";
+    if(value.healthDiagnostic==="HEALTH_TRANSPORT_DOCKER_UNAVAILABLE")return "recoverable-infrastructure";
+  }
+  if(value.stage==="ssr"&&value.ssrDiagnostic&&typeof value.ssrDiagnostic==="object"&&!Array.isArray(value.ssrDiagnostic)){
+    const d=value.ssrDiagnostic as Record<string,unknown>;
+    if(d.code==="SSR_TRANSPORT_FAILURE"){
+      if(d.stage==="queue_capacity")return "temporary-capacity";
+      if(d.stage==="docker_exec_create"||d.stage==="docker_exec_attach")return "recoverable-infrastructure";
+    }
+  }
   return null;
 }
 

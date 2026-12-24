@@ -11,7 +11,7 @@ export type ZoeAgentBuildFeedback = Readonly<
   {state:"build-investigation"; evidence:RunnerBuildFeedback; globalCompilerCodes:readonly string[]} |
   {state:"runtime-repair"; diagnostic:Readonly<{code:"SSR_HTTP_500";route:"/";status:500}>} |
   {state:"browser-repair"; diagnostic:Readonly<{code:"BROWSER_PAGE_EXCEPTION";route:"/"} | {code:"BROWSER_HYDRATION_MISMATCH"}>} |
-  {state:"source-investigation"; diagnostic:Readonly<{code:"BROWSER_EXTERNAL_RESOURCE_BLOCKED"|"SSR_DOCUMENT_INCOMPLETE";route:"/"}>} |
+  {state:"source-investigation"; diagnostic:Readonly<{code:"BROWSER_EXTERNAL_RESOURCE_BLOCKED"|"SSR_DOCUMENT_INCOMPLETE";route:"/"} | {code:"HEALTH_ENDPOINT_NOT_FOUND"|"HEALTH_ENDPOINT_CONTENT_TYPE"|"HEALTH_ENDPOINT_PAYLOAD_INVALID";route:"/api/health"}>} |
   {state:"paused"; verificationPause?:Exclude<TanstackWorkerBrowserDiagnosticV1,"BROWSER_PAGE_EXCEPTION"|"BROWSER_HYDRATION_MISMATCH">;verificationInterruption?:ZoeAgentVerificationInterruption}
 >;
 
@@ -38,6 +38,13 @@ export function classifyZoeAgentBuildFeedback(value:TanstackCandidateBuildVerifi
     if(failedStep!==null)return {state:"functional-repair",failedStep};
     if(value.state==="passed" && !exactFunctionalPass(value,browserChecks))return {state:"paused"};
   }
+  // The required HTTP health contract is not optional functional testing.
+  // Investigate only exact artifact-bound route/payload evidence. Transport,
+  // database, 5xx and other uncertain outcomes are not source diagnoses.
+  if(requireRuntimeReceipt && value.state==="not-run" && value.reason==="runner-runtime-unverified" &&
+    value.browser==="not-run" && digestBound && smoke?.state==="failed" && smoke.stage==="health" &&
+    (smoke.healthDiagnostic==="HEALTH_ENDPOINT_NOT_FOUND"||smoke.healthDiagnostic==="HEALTH_ENDPOINT_CONTENT_TYPE"||smoke.healthDiagnostic==="HEALTH_ENDPOINT_PAYLOAD_INVALID"))
+    return {state:"source-investigation",diagnostic:{code:smoke.healthDiagnostic,route:"/api/health"}};
   // An explicitly upgraded task may inspect an artifact-bound source/policy
   // observation, without pretending it establishes a source location. Other
   // uncertain resource/relay/timeout failures keep the original pause behavior.

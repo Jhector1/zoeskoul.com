@@ -3,7 +3,9 @@ import {publicationPhaseSummary,readPublicationPhase,type PublicationPhase,parse
 import {createHash,randomUUID} from "node:crypto";
 import type {PrismaClient} from "@zoeskoul/db";
 import {createRegisteredProductionBuildJob} from "@zoeskoul/build-preparation";
-import {isTanstackWorkerBrowserDiagnostic,type TanstackWorkerBuildExecutionResponseV1} from "@zoeskoul/build-executor-contracts";
+import type {BuildAccessSnapshot} from "@zoeskoul/build-application";
+import type {QuickSupportActor} from "./quickSupport";
+import {classifyTanstackRuntimeHostRecovery,isTanstackWorkerHealthDiagnostic,isTanstackWorkerBrowserDiagnostic,type TanstackWorkerBuildExecutionResponseV1} from "@zoeskoul/build-executor-contracts";
 import {openRunnerRuntimeDependencyStream} from "@zoeskoul/platform-server/server/runnerClient";
 import {checkV1Feature} from "../billing/v1FeatureAccess";
 import {requireRunnerActorKey} from "../server/runnerActorKey";
@@ -113,7 +115,15 @@ const publicationRetryableCodes=new Set([
  buildPrefix+"INSTALL_TIMEOUT",buildPrefix+"BUILD_TIMEOUT",
  buildPrefix+"INSTALL_REGISTRY_NETWORK",buildPrefix+"BUILD_REGISTRY_NETWORK",
 ]);
-function retryablePublicationBuild(code:string){return publicationRetryableCodes.has(code);}
+function retryablePublicationBuild(code:string){
+ if(publicationRetryableCodes.has(code))return true;
+ const prefix=buildPrefix+"RUNTIME_SMOKE_";
+ if(!code.startsWith(prefix))return false;
+ const diagnostic=code.slice(prefix.length);
+ return classifyTanstackRuntimeHostRecovery({state:"failed",stage:"browser",browserDiagnostic:diagnostic})!==null||
+  classifyTanstackRuntimeHostRecovery({state:"failed",stage:"health",healthDiagnostic:diagnostic})!==null||
+  (diagnostic.startsWith("SSR_TRANSPORT_")&&classifyTanstackRuntimeHostRecovery({state:"failed",stage:"ssr",ssrDiagnostic:{code:"SSR_TRANSPORT_FAILURE",stage:diagnostic.slice("SSR_TRANSPORT_".length).toLowerCase()}})!==null);
+}
 function verifiedExecution(response:unknown){
  if(!response||typeof response!=="object"||!("ok" in response)||response.ok!==true||!("result" in response))throw new PublicationBuildEvidenceError("RECEIPT_INVALID");
  const result=response.result;
@@ -123,7 +133,13 @@ function verifiedExecution(response:unknown){
  if("runtimeSmoke" in result&&result.runtimeSmoke&&typeof result.runtimeSmoke==="object"&&"state" in result.runtimeSmoke&&result.runtimeSmoke.state==="failed"){
   const smoke=result.runtimeSmoke;
   const stage="stage" in smoke?smokeStages.find(s=>s===smoke.stage):undefined;
-  if(stage==="browser"&&"browserDiagnostic" in smoke&&isTanstackWorkerBrowserDiagnostic(smoke.browserDiagnostic))
+  const bound="sha256" in artifact&&typeof artifact.sha256==="string"&&SHA.test(artifact.sha256)&&"artifactSha256" in smoke&&smoke.artifactSha256===artifact.sha256;
+  if(stage==="health"&&bound&&"healthDiagnostic" in smoke&&isTanstackWorkerHealthDiagnostic(smoke.healthDiagnostic))
+   throw new PublicationBuildEvidenceError("RUNTIME_SMOKE_"+smoke.healthDiagnostic);
+  if(stage==="ssr"&&bound&&classifyTanstackRuntimeHostRecovery(smoke)&&"ssrDiagnostic" in smoke&&smoke.ssrDiagnostic&&typeof smoke.ssrDiagnostic==="object"&&"stage" in smoke.ssrDiagnostic&&typeof smoke.ssrDiagnostic.stage==="string")
+   throw new PublicationBuildEvidenceError("RUNTIME_SMOKE_SSR_TRANSPORT_"+smoke.ssrDiagnostic.stage.toUpperCase());
+  if(stage==="browser"&&"browserDiagnostic" in smoke&&isTanstackWorkerBrowserDiagnostic(smoke.browserDiagnostic)&&
+    (bound||!classifyTanstackRuntimeHostRecovery(smoke)))
    throw new PublicationBuildEvidenceError("RUNTIME_SMOKE_"+smoke.browserDiagnostic);
   throw new PublicationBuildEvidenceError(stage?"RUNTIME_SMOKE_"+stage.toUpperCase().replaceAll("-","_"):"RUNTIME_SMOKE_UNCONFIRMED");
  }
@@ -170,11 +186,57 @@ export function readActiveHostedPublicationVerification(client:PrismaClient,inpu
  * and unique command ID arbitrate concurrent HTTP requests. No provider work
  * is done here and no browser-supplied source is accepted. The worker may
  * schedule a new attempt only after a classified transient failure is reconciled. */
-export async function enqueueHostedPublication(client:PrismaClient,s:Scope){
+type PublicationRepairAccess=BuildAccessSnapshot & {supportActor?:QuickSupportActor};
+
+/** Restore only a missing platform-owned file on an unactivated, database-free
+ * draft. Use the normal owner/support audited CAS writer; the newly saved draft
+ * still needs the entire production build and runtime verification. No changes
+ * are made during worker admission, retry or provider reconciliation. */
+async function repairMissingFirstPublicationHealthRoute(client:PrismaClient,s:Scope,saved:Awaited<ReturnType<typeof savedRequest>>,access:PublicationRepairAccess){
+ need(access.userId===s.ownerId);
+ if(saved.databaseRequired||saved.request.templateId!=="tanstack-start-v1"||saved.request.files.some(f=>f.path==="src/routes/api.health.ts"))return saved;
+ const {acquireZoeGenerationOwnership}=await import("@zoeskoul/db/zoe-generation-ownership");
+ const ownership=await acquireZoeGenerationOwnership(s.projectId);
+ need(ownership);
+ try{
+  await ownership.check();
+  const eligible=await client.$transaction(async tx=>{
+   const p=await tx.buildProject.findFirst({where:ownedWhere(s,saved.sourceVersion),select:{hostedActivation:{select:{generation:true}}}});
+   if(!p||p.hostedActivation||await hostedManagementBusy(tx,s)||await hasUnresolvedHostedPublicationAllocation(tx,s.projectId)||!await publicationMutationGateAvailable(tx,s.projectId))return false;
+   const existing=await readHostedPublicationCommand(tx,s);
+   if(existing&&["queued","running"].includes(existing.status))return false;
+   return !await tx.buildHostedPublicationOperation.findFirst({where:{buildProjectId:s.projectId,completedAt:null,supersededBy:null},select:{id:true}});
+  },{isolationLevel:"Serializable"});
+  if(!eligible)return saved;
+  const p=await createPrismaBuildProjectReader(client).getOwnedBuildProject(s.ownerId,s.projectId);
+  need(p?.specification&&p.sourceVersion===saved.sourceVersion&&p.stackId==="tanstack-start-v1"&&p.status!=="archived"&&!hasUnpublishedZoeMediaReferences(p.workspace));
+  const current=createRegisteredProductionBuildJob({workspace:p.workspace,buildProjectId:s.projectId,specification:p.specification,sourceVersion:p.sourceVersion},{detachedTransport:true});
+  need(hash(JSON.stringify({files:current.files,binaryFiles:current.binaryFiles??[]}))===saved.snapshotSha256);
+  if(hostedPublicationRequiresDatabase(p.specification.requirements.database,current.files))return saved;
+  const {prepareMissingTanstackHealthRoute}=await import("@zoeskoul/build-preparation");
+  const workspace=prepareMissingTanstackHealthRoute(p.workspace,randomUUID(),Date.now());
+  if(!workspace)return saved;
+  const {saveBuildProjectSourceCommand}=await import("@zoeskoul/build-application");
+  const {createPrismaBuildProjectSourceWriter}=await import("./saveBuildProjectSource");
+  // Validate registered build admission before saving the deterministic change.
+  const expected=createRegisteredProductionBuildJob({workspace,buildProjectId:s.projectId,specification:p.specification,sourceVersion:p.sourceVersion+1},{detachedTransport:true});
+  await ownership.check();
+  need(selected(s)&&!await checkV1Feature(s.ownerId,"publish"));
+  const result=await saveBuildProjectSourceCommand({access,buildProjectId:s.projectId,baseVersion:p.sourceVersion,workspace,writer:createPrismaBuildProjectSourceWriter(client,{...(access.supportActor?{supportActor:access.supportActor}:{})})});
+  need(result?.sourceVersion===p.sourceVersion+1&&result.workspaceChanged);
+  const repaired=await savedRequest(client,s);
+  need(repaired.sourceVersion===result.sourceVersion&&repaired.snapshotSha256===hash(JSON.stringify({files:expected.files,binaryFiles:expected.binaryFiles??[]})));
+  console.info("[ZOE-HOSTED-SOURCE-REPAIR]",{projectId:s.projectId,sourceVersion:repaired.sourceVersion,code:"CANONICAL_HEALTH_ROUTE_RESTORED"});
+  return repaired;
+ }finally{await ownership.close();}
+}
+
+export async function enqueueHostedPublication(client:PrismaClient,s:Scope,repairAccess?:PublicationRepairAccess){
  need(selected(s)&&!await checkV1Feature(s.ownerId,"publish"));
  need(await client.buildProject.findFirst({where:{id:s.projectId,stackId:"tanstack-start-v1",status:{not:"archived"},codeProject:{ownerId:s.ownerId,archivedAt:null}},select:{id:true}}));
  const old=await readHostedPublicationCommand(client,s);if(old&&["queued","running"].includes(old.status))return old;
- const {sourceVersion,snapshotSha256}=await savedRequest(client,s);
+ const saved=await savedRequest(client,s);
+ const {sourceVersion,snapshotSha256}=repairAccess?await repairMissingFirstPublicationHealthRoute(client,s,saved,repairAccess):saved;
  for(let attempt=0;attempt<3;attempt++){
   try{return await client.$transaction(async tx=>{
    const p=await tx.buildProject.findFirst({where:ownedWhere(s,sourceVersion),select:{hostedActivation:{select:{generation:true}}}});
@@ -391,6 +453,13 @@ export async function advanceHostedPublication(client:PrismaClient){
   // The exact journal survives any ambiguous outcome. No synthetic success,
   // credential redispatch or repeat DDL. An operator may recover an existing ack.
   const errorCode=progress.phase==="PRODUCTION_BUILD"?buildFailureCode(error):`HOSTED_PUBLICATION_${progress.phase}_UNCONFIRMED`;
+  if(progress.phase==="HOSTED_RUNTIME"){
+   // Never log arbitrary exception text or provider response bodies. These
+   // closed codes locate the failed preparation/activation guard only.
+   const known=["FENCED_ARTIFACT_RECORD_CONFLICT","FENCED_DEPLOYMENT_RECORD_CONFLICT","FENCED_ARTIFACT_INVALID","FENCED_SOURCE_OR_GENERATION_CHANGED","FENCED_OPERATION_PENDING","FENCED_DATABASE_PREPARATION_MISSING","FENCED_SCOPE_INVALID","FENCED_RELEASE_DISABLED","HOSTED_PRODUCTION_DATABASE_PREPARATION_DENIED","HOSTED_PREPARATION_IDENTITY_INVALID","HOSTED_PREPARATION_SCOPE_DENIED","HOSTED_PREPARATION_SOURCE_UNAVAILABLE","HOSTED_PREPARATION_SNAPSHOT_MISMATCH","HOSTED_PREPARATION_TRANSPORT_UNAVAILABLE","HOSTED_PREPARATION_PRIOR_RECEIPT_INVALID","HOSTED_PREPARATION_PRIOR_BINDING_INVALID","OPERATION_PENDING","STALE_GENERATION","WRITE_CONFLICT","TARGET_MISMATCH","HOSTED_DATABASE_RUNTIME_RECONCILIATION_REQUIRED","HOSTED_STATIC_RUNTIME_RECONCILIATION_REQUIRED","P2002","P2034"];
+   const code=known.find(c=>(error instanceof Error&&error.message===c)||(error&&typeof error==="object"&&"code" in error&&error.code===c))??"HOSTED_RUNTIME_CAUSE_UNCONFIRMED";
+   console.warn("[ZOE-HOSTED-PUBLICATION-FAILURE]",{projectId:s.projectId,attemptId:operationId,stage:progress.phase,code});
+  }
   const retry=progress.phase==="PRODUCTION_BUILD"&&!meta.supersedes&&retryablePublicationBuild(errorCode)?schedulePublicationRetry(meta.automaticRetry,Date.now()):null;
   await client.buildRun.updateMany({where:running,data:{status:"failed",completedAt:new Date(),errorCode,summary:retry?PUBLICATION_RETRY_PENDING_SUMMARY:"Publication requires reconciliation; no preparation replay",...(retry?{meta:{...meta,automaticRetry:retry}}:{})}});
  }

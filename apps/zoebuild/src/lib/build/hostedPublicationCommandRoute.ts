@@ -28,7 +28,7 @@ export async function handleHostedPublicationCommand(req:Request,projectId:strin
   const limited=await rateLimit(`zoebuild-hosted-command:${access.userId}:${projectId}`,{bucket:"zoebuild-hosted-command",limit:12,window:"1 h"});
   if(!limited.ok)return reply({ok:false,code:"BUILD_RATE_LIMITED"},429);
   stage="enqueue";
-  const command=await enqueueHostedPublication(prisma,{ownerId:access.userId,projectId});
+  const command=await enqueueHostedPublication(prisma,{ownerId:access.userId,projectId},access);
   return reply({ok:true,state:command.status,command,browserAccess:false},command.status==="queued"||command.status==="running"?202:200);
  }catch(error){
   // Closed codes only. Never disclose source contents, DB errors or credentials.

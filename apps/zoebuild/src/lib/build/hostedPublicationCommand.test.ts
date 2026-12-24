@@ -3,9 +3,11 @@ import {isDeepStrictEqual} from "node:util";
 import {beforeEach,afterEach,test,vi} from "vitest";
 import {createHash} from "node:crypto";
 import type {PrismaClient} from "@zoeskoul/db";
-const h=vi.hoisted(()=>({saved:vi.fn(),build:vi.fn(),feature:vi.fn(),compile:vi.fn(),databaseCompile:vi.fn(),databaseRecovery:vi.fn(),stage:vi.fn(),read:vi.fn(),hostname:vi.fn(),publish:vi.fn(),recover:vi.fn(),stream:vi.fn(),media:vi.fn(),predecessor:vi.fn(),quiescent:vi.fn()}));
+const h=vi.hoisted(()=>({saved:vi.fn(),build:vi.fn(),feature:vi.fn(),compile:vi.fn(),databaseCompile:vi.fn(),databaseRecovery:vi.fn(),stage:vi.fn(),read:vi.fn(),hostname:vi.fn(),publish:vi.fn(),recover:vi.fn(),stream:vi.fn(),media:vi.fn(),predecessor:vi.fn(),quiescent:vi.fn(),restoreHealth:vi.fn(),acquire:vi.fn(),check:vi.fn(),close:vi.fn(),sourceWriter:vi.fn(),saveSource:vi.fn()}));
 vi.mock("server-only",()=>({}));
-vi.mock("@zoeskoul/build-preparation",()=>({createRegisteredProductionBuildJob:h.build,REGISTERED_FULLSTACK_MANIFEST:"fixture-fullstack"}));
+vi.mock("@zoeskoul/build-preparation",()=>({createRegisteredProductionBuildJob:h.build,REGISTERED_FULLSTACK_MANIFEST:"fixture-fullstack",prepareMissingTanstackHealthRoute:h.restoreHealth}));
+vi.mock("@zoeskoul/db/zoe-generation-ownership",()=>({acquireZoeGenerationOwnership:h.acquire}));
+vi.mock("./saveBuildProjectSource",()=>({createPrismaBuildProjectSourceWriter:h.sourceWriter}));
 vi.mock("@zoeskoul/platform-server/server/runnerClient",()=>({openRunnerRuntimeDependencyStream:h.stream}));
 vi.mock("../billing/v1FeatureAccess",()=>({checkV1Feature:h.feature}));
 vi.mock("./readBuildProjects",()=>({createPrismaBuildProjectReader:()=>({getOwnedBuildProject:h.saved})}));
@@ -242,7 +244,7 @@ test.each([
  [undefined,"BROWSER"],
 ] as const)("records only closed browser diagnostics (%s) and blocks publication",async(browserDiagnostic,expected)=>{
  await enqueueHostedPublication(client,s);
- h.compile.mockResolvedValue({...execution,result:{...execution.result,runtimeSmoke:{state:"failed",stage:"browser",browserDiagnostic}}});
+ h.compile.mockResolvedValue({...execution,result:{...execution.result,artifact:{...execution.result.artifact,sha256:sha(bytes)},runtimeSmoke:{state:"failed",stage:"browser",artifactSha256:sha(bytes),browserDiagnostic}}});
  await advanceHostedPublication(client);
  assert.equal(row?.errorCode,"HOSTED_PUBLICATION_PRODUCTION_BUILD_RUNTIME_SMOKE_"+expected);
  assert.equal(row?.status,"failed");assert.equal(h.stage.mock.calls.length,0);assert.equal(h.publish.mock.calls.length,0);assert.equal(h.compile.mock.calls.length,1);
@@ -435,4 +437,84 @@ test("running hosted runtime reconciles only the exact provider acknowledgement"
  row!.updatedAt=new Date(Date.now()-60_000);h.recover.mockResolvedValueOnce(true);
  await advanceHostedPublication(client);assert.equal(row!.status,"succeeded");assert.equal(row!.meta.operationId,operationId);
  assert.equal(h.compile.mock.calls.length,0);assert.equal(h.publish.mock.calls.length,0);
+});
+
+test.each([
+ {stage:"health",healthDiagnostic:"HEALTH_TRANSPORT_BUSY"},
+ {stage:"browser",browserDiagnostic:"BROWSER_RENDERER_UNAVAILABLE"},
+ {stage:"ssr",ssrDiagnostic:{code:"SSR_TRANSPORT_FAILURE",stage:"queue_capacity"}},
+])("schedules existing publication recovery for bound host smoke evidence: $stage",async(diagnostic)=>{
+ await enqueueHostedPublication(client,s);
+ const artifactSha256=sha(bytes);
+ h.compile.mockResolvedValue({...execution,result:{...execution.result,artifact:{...execution.result.artifact,sha256:artifactSha256},runtimeSmoke:{state:"failed",artifactSha256,...diagnostic}}});
+ await advanceHostedPublication(client);
+ assert.equal((await readHostedPublicationCommand(client,s))?.retry?.state,"reconciling");
+ assert.equal(h.stage.mock.calls.length,0);assert.equal(h.publish.mock.calls.length,0);
+});
+test.each([
+ {stage:"health",healthDiagnostic:"HEALTH_ENDPOINT_NOT_FOUND",bound:true},
+ {stage:"health",healthDiagnostic:"HEALTH_DATABASE_UNCONFIRMED",bound:true},
+ {stage:"health",healthDiagnostic:"HEALTH_TRANSPORT_BUSY",bound:false},
+ {stage:"browser",browserDiagnostic:"BROWSER_RENDERER_BUSY",bound:false},
+])("does not retry unbound or unclassified smoke evidence: $stage $bound",async({bound,...diagnostic})=>{
+ await enqueueHostedPublication(client,s);
+ const artifactSha256=sha(bytes);
+ h.compile.mockResolvedValue({...execution,result:{...execution.result,artifact:{...execution.result.artifact,sha256:artifactSha256},runtimeSmoke:{state:"failed",artifactSha256:bound?artifactSha256:"0".repeat(64),...diagnostic}}});
+ await advanceHostedPublication(client);
+ assert.equal((await readHostedPublicationCommand(client,s))?.status,"failed");
+ assert.equal((await readHostedPublicationCommand(client,s))?.retry,undefined);
+ assert.equal(h.publish.mock.calls.length,0);
+});
+
+
+function missingHealthFixture(){
+ const before={fixture:"before"},after={fixture:"after"};
+ const originalRequest={...request,templateId:"tanstack-start-v1"};
+ const repairedRequest={...originalRequest,files:[...request.files,{path:"src/routes/api.health.ts",content:"canonical fixture"}]};
+ h.saved.mockImplementation(async()=>({sourceVersion:version,stackId:"tanstack-start-v1",status:"draft",workspace:version===1?before:after,specification:{requirements:{database:false}}}));
+ h.build.mockImplementation(({workspace})=>workspace===before?originalRequest:repairedRequest);
+ h.acquire.mockResolvedValue({projectId:s.projectId,check:h.check,close:h.close});
+ h.check.mockResolvedValue(undefined);h.close.mockResolvedValue(undefined);
+ h.restoreHealth.mockReturnValue(after);
+ h.sourceWriter.mockReturnValue({saveOwnedBuildProjectSource:h.saveSource});
+ h.saveSource.mockImplementation(async input=>{assert.equal(input.ownerId,s.ownerId);assert.equal(input.buildProjectId,s.projectId);assert.equal(input.baseVersion,1);assert.equal(input.workspace,after);version=2;return {sourceVersion:2,workspaceChanged:true,changed:true};});
+ return {before,after,originalRequest,repairedRequest,access:{userId:s.ownerId,entitlements:[]}};
+}
+test("first publication restores a missing platform health file through the ordinary audited source CAS before queueing the exact repaired revision",async()=>{
+ const f=missingHealthFixture();
+ const supportActor={userId:"admin",targetId:s.ownerId,reason:"authorized support",sessionHash:"ab".repeat(32)};
+ const command=await enqueueHostedPublication(client,s,{...f.access,supportActor});
+ assert.equal(command.sourceVersion,2);assert.equal(command.status,"queued");
+ assert.equal(row?.meta.snapshotSha256,sha(JSON.stringify({files:f.repairedRequest.files,binaryFiles:[]})));
+ assert.equal(h.saveSource.mock.calls.length,1);assert.deepEqual(h.sourceWriter.mock.calls[0],[client,{supportActor}]);
+ assert.equal(h.acquire.mock.calls.length,1);assert.equal(h.close.mock.calls.length,1);
+ assert.equal(h.compile.mock.calls.length,0);assert.equal(h.publish.mock.calls.length,0);
+ await enqueueHostedPublication(client,s,f.access);assert.equal(h.saveSource.mock.calls.length,1);
+});
+test("health restoration cannot overwrite a committed release or an existing health route",async()=>{
+ const f=missingHealthFixture();generation=1n;
+ const command=await enqueueHostedPublication(client,s,f.access);
+ assert.equal(command.sourceVersion,1);assert.equal(h.saveSource.mock.calls.length,0);assert.equal(h.close.mock.calls.length,1);
+});
+test("a present canonical route does not acquire the repair lock or save source",async()=>{
+ const f=missingHealthFixture();h.build.mockReturnValue(f.repairedRequest);
+ await enqueueHostedPublication(client,s,f.access);
+ assert.equal(h.acquire.mock.calls.length,0);assert.equal(h.saveSource.mock.calls.length,0);
+});
+test("database-backed publication does not use the database-free health restoration",async()=>{
+ const f=missingHealthFixture();h.saved.mockImplementation(async()=>({sourceVersion:version,stackId:"tanstack-start-v1",status:"draft",workspace:f.before,specification:{requirements:{database:true}}}));
+ await enqueueHostedPublication(client,s,f.access);
+ assert.equal(h.acquire.mock.calls.length,0);assert.equal(h.saveSource.mock.calls.length,0);
+});
+test("missing health restoration never saves when generation ownership is unavailable or the base CAS is rejected",async()=>{
+ const f=missingHealthFixture();h.acquire.mockResolvedValueOnce(null);
+ await assert.rejects(enqueueHostedPublication(client,s,f.access));assert.equal(h.saveSource.mock.calls.length,0);assert.equal(row,null);
+ h.saveSource.mockRejectedValueOnce(Error("stale source"));
+ await assert.rejects(enqueueHostedPublication(client,s,f.access),/stale source/);assert.equal(h.close.mock.calls.length,1);assert.equal(row,null);
+});
+test("unresolved production mutations and pending operations block deterministic health restoration",async()=>{
+ const f=missingHealthFixture();mutationBusy=true;
+ await assert.rejects(enqueueHostedPublication(client,s,f.access));assert.equal(h.saveSource.mock.calls.length,0);assert.equal(row,null);
+ mutationBusy=false;prior={id:"prior-operation"};
+ await assert.rejects(enqueueHostedPublication(client,s,f.access));assert.equal(h.saveSource.mock.calls.length,0);assert.equal(row,null);
 });

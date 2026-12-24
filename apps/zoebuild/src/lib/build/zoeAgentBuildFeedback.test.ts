@@ -131,3 +131,19 @@ it("requires exact plan evidence and exposes only a matching failed step",()=>{
   expect(classify({...rejected,runtimeSmoke:{state:"failed",stage:"browser",artifactSha256,browserDiagnostic:"BROWSER_FUNCTIONAL_STEP_FAILED",functionalVerification:{planSha256,failedStep:1}}}).state).toBe("paused");
   expect(classifyZoeAgentBuildFeedback(rejected,2,allowed,true).state).toBe("paused");
 });
+
+
+it("investigates required HTTP health contract evidence without enabling optional functional verification",()=>{
+  const artifactSha256="b".repeat(64);
+  const base={...failed,state:"not-run" as const,reason:"runner-runtime-unverified" as const,artifactSha256,buildDiagnostic:undefined};
+  for(const code of ["HEALTH_ENDPOINT_NOT_FOUND","HEALTH_ENDPOINT_CONTENT_TYPE","HEALTH_ENDPOINT_PAYLOAD_INVALID"] as const){
+    const observed={...base,runtimeSmoke:{state:"failed" as const,artifactSha256,stage:"health" as const,healthDiagnostic:code}};
+    expect(classifyZoeAgentBuildFeedback(observed,2,allowed,true,false)).toEqual({state:"source-investigation",diagnostic:{code,route:"/api/health"}});
+    expect(classifyZoeAgentBuildFeedback(observed,2,allowed,false,false)).toEqual({state:"paused"});
+    expect(classifyZoeAgentBuildFeedback({...observed,artifactSha256:"c".repeat(64)},2,allowed,true)).toEqual({state:"paused"});
+    expect(classifyZoeAgentBuildFeedback(observed,3,allowed,true)).toEqual({state:"paused"});
+  }
+  for(const code of ["HEALTH_DATABASE_UNCONFIRMED","HEALTH_SSR_UNCONFIRMED","HEALTH_ENDPOINT_SERVER_ERROR","HEALTH_ENDPOINT_STATUS","HEALTH_TRANSPORT_BUSY","HEALTH_TRANSPORT_DOCKER_UNAVAILABLE","HEALTH_TRANSPORT_UNCONFIRMED"] as const){
+    expect(classifyZoeAgentBuildFeedback({...base,runtimeSmoke:{state:"failed",artifactSha256,stage:"health",healthDiagnostic:code}},2,allowed,true)).toEqual({state:"paused"});
+  }
+});

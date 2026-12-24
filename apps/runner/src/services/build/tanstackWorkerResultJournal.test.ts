@@ -68,3 +68,14 @@ it("replays deterministic browser failure and expires direct export tickets",asy
   await writeTanstackWorkerResult(root,other,{dependencyExportTicket:{expiresAtMs:2_000}},1_000);
   expect(await readTanstackWorkerResult(root,other,2_000)).toBeNull();
 });
+
+it("keeps exact identity while allowing recovery of a transient health receipt",async()=>{
+  const identity=tanstackWorkerResultIdentity(actor,requestId,request),artifactSha256="b".repeat(64);
+  const transient={artifact:{sha256:artifactSha256},runtimeSmoke:{state:"failed",stage:"health",artifactSha256,healthDiagnostic:"HEALTH_TRANSPORT_BUSY"}};
+  await writeTanstackWorkerResult(root,identity,transient,10_000);
+  expect(await readTanstackWorkerResult(root,identity,10_001)).toBeNull();
+  await expect(readTanstackWorkerResult(root,tanstackWorkerResultIdentity(actor,requestId,{...request,sourceVersion:1}),10_001)).rejects.toThrow("identity mismatch");
+  const failure={artifact:{sha256:artifactSha256},runtimeSmoke:{state:"failed",stage:"health",artifactSha256,healthDiagnostic:"HEALTH_ENDPOINT_NOT_FOUND"}};
+  await writeTanstackWorkerResult(root,identity,failure,10_002);
+  expect(await readTanstackWorkerResult(root,identity,10_003)).toEqual(failure);
+});

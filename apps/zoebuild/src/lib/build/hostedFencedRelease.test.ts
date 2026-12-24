@@ -4,12 +4,12 @@ import { test, vi } from "vitest";
 vi.mock("server-only",()=>({}));
 vi.mock("./hostedProductionPolicy",()=>({productionHostedSelection:vi.fn((_projectId:string,env:Record<string,string|undefined>)=>env.NODE_ENV==="production"?{}:null),productionHostedScope:vi.fn((projectId:string,ownerId:string)=>({projectId,ownerId}))}));
 vi.mock("./privatePublishControl",()=>({invokeHostedFencedCommand:vi.fn()}));
-const recovery=vi.hoisted(()=>({feature:vi.fn(),evidence:vi.fn(),database:vi.fn(),admit:vi.fn(),dispatch:vi.fn(),dbDispatch:vi.fn(),commit:vi.fn()}));
+const recovery=vi.hoisted(()=>({feature:vi.fn(),evidence:vi.fn(),database:vi.fn(),prepare:vi.fn(),admit:vi.fn(),dispatch:vi.fn(),dbDispatch:vi.fn(),commit:vi.fn()}));
 vi.mock("../billing/v1FeatureAccess",()=>({checkV1Feature:recovery.feature}));
 vi.mock("./hostedRetainedReleaseAdmission",()=>({readHostedPreparationEvidence:recovery.evidence,readHostedDatabasePreparationEvidence:recovery.database}));
-vi.mock("./hostedProductionDatabasePreparation",()=>({commitPreparedHostedProductionRuntime:recovery.commit,admitPreparedHostedProductionRuntime:recovery.admit,dispatchPreparedHostedPrivateRuntime:recovery.dispatch,dispatchOwnedHostedDatabasePrivateRuntime:recovery.dbDispatch}));
+vi.mock("./hostedProductionDatabasePreparation",()=>({prepareOwnedHostedProductionDatabase:recovery.prepare,commitPreparedHostedProductionRuntime:recovery.commit,admitPreparedHostedProductionRuntime:recovery.admit,dispatchPreparedHostedPrivateRuntime:recovery.dispatch,dispatchOwnedHostedDatabasePrivateRuntime:recovery.dbDispatch}));
 vi.mock("./hostedFencedPublication",()=>({executeOwnedFencedPublication:vi.fn(),recoverOwnedFencedPublication:vi.fn()}));
-import { fencedBundleKey, pendingIntent, selectsFencedRelease, verifyFencedCandidate } from "./hostedFencedRelease";
+import { fencedBundleKey, pendingIntent, publishFencedRelease, selectsFencedRelease, verifyFencedCandidate } from "./hostedFencedRelease";
 const s={ownerId:"owner-one",projectId:"project-one",hostname:"alpha.sites.zoebuild.test"};
 const bytes=Buffer.from("verified bundle");
 const objectSha256=createHash("sha256").update(bytes).digest("hex");
@@ -143,4 +143,34 @@ test("running acknowledgement recovery never reads storage or resumes an unackno
  vi.mocked(recoverOwnedFencedPublication).mockResolvedValue({state:"completed",operation:f.intent,generation:f.intent.expectedGeneration+1n,activationToken:"fixture"});
  assert.equal(await recoverFailedFencedRelease(f.client,s,f.expected,store,renew,"acknowledgement-only"),true);
  assert.equal(store.mock.calls.length,0);assert.equal(renew.mock.calls.length,0);assert.equal(recovery.commit.mock.calls.length,0);
+}));
+
+// Exercise the real persistence path, stopping before any production dispatch.
+test("same compiled output may retain two exact bundles without repointing the active release",async()=>optedIn(async()=>{
+ const artifacts=new Map<string,any>(),deployments=new Map<string,any>();
+ const aCreate=vi.fn(async({data}:any)=>{const value={...data,id:`artifact-${artifacts.size+1}`};artifacts.set(data.outputPath,value);return value;});
+ const lookup=vi.fn(async({where}:any)=>{
+  const key=where.buildProjectId_sourceVersion_artifactHash_outputPath;
+  assert.equal(key.buildProjectId,s.projectId);assert.equal(key.sourceVersion,ref.sourceVersion);assert.equal(key.artifactHash,ref.artifactSha256);
+  return artifacts.get(key.outputPath)??null;
+ });
+ const dCreate=vi.fn(async({data}:any)=>{deployments.set(data.id,{...data});return data;});
+ const activation={generation:1n};
+ const tx={buildProject:{findFirst:async()=>({hostedActivation:activation})},buildHostedPublicationOperation:{findFirst:async()=>null},buildArtifact:{findUnique:lookup,create:aCreate},buildDeployment:{findUnique:async({where}:any)=>deployments.get(where.id)??null,create:dCreate}};
+ const client={$transaction:async(f:(arg:typeof tx)=>unknown)=>f(tx)} as unknown as PrismaClient;
+ recovery.prepare.mockReset().mockResolvedValue({state:"prepared"});
+ await publishFencedRelease(client,s,1n,ref,bytes,undefined,"operation-first");
+ const activeId=verifyFencedCandidate(s,ref,bytes).deploymentId;
+ const original={...deployments.get(activeId)}, originalArtifact={...artifacts.get(ref.objectKey)};
+ const nextBytes=Buffer.from("different verified bundle"), nextSha=createHash("sha256").update(nextBytes).digest("hex");
+ const next={...ref,objectSha256:nextSha,objectKey:fencedBundleKey(s.ownerId,s.projectId,{...target,objectSha256:nextSha})};
+ await publishFencedRelease(client,s,1n,next,nextBytes,undefined,"operation-second");
+ await publishFencedRelease(client,s,1n,next,nextBytes,undefined,"operation-repeat");
+ assert.equal(aCreate.mock.calls.length,2);assert.equal(dCreate.mock.calls.length,2);
+ assert.deepEqual(artifacts.get(ref.objectKey),originalArtifact);assert.deepEqual(deployments.get(activeId),original);
+ assert.notEqual(deployments.get(verifyFencedCandidate(s,next,nextBytes).deploymentId).buildArtifactId,original.buildArtifactId);
+ assert.equal(activation.generation,1n);
+ await assert.rejects(publishFencedRelease(client,s,1n,{...next,artifactFiles:next.artifactFiles+1},nextBytes,undefined,"operation-conflict"),/FENCED_ARTIFACT_RECORD_CONFLICT/);
+ assert.equal(recovery.prepare.mock.calls.length,3);
+ assert.equal(aCreate.mock.calls.length,2);assert.equal(dCreate.mock.calls.length,2);
 }));

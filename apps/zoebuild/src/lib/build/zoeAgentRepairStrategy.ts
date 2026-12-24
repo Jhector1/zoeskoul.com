@@ -13,7 +13,7 @@ const verificationInstructions:Readonly<Record<string,string>>={
   "candidate-build-investigation":"Investigate the reported build tool, imports, exports, dependency and asset references. If there is no source location, inspect the relevant entry and its immediate imports; do not invent compiler output.",
   "candidate-runtime-rejected":"Trace the failing server route through its loader and server functions. Use observed runtime evidence and current source; preserve authentication and database boundaries.",
   "candidate-browser-rejected":"Distinguish client exceptions and SSR/hydration issues using the actual browser evidence. Inspect the involved route and its imports; do not suppress errors or remove requested features.",
-  "candidate-source-investigation":"Investigate the observed document or external-resource problem using the current source. Correct only a supported cause; do not guess a URL or stack trace.",
+  "candidate-source-investigation":"Investigate the observed document, required HTTP health contract or external-resource problem using the current source. Correct only a supported cause; do not guess a URL or stack trace.",
   "candidate-functional-rejected":"Trace the failed frozen browser step through its UI, server action and persistence. Preserve the original test expectations and only use authorized plan corrections.",
   "standalone-browser-rejected":"Trace the failed browser step through UI, session, server action and persistence. Preserve every original action, assertion and independent database readback; only use authorized readiness corrections.",
 };

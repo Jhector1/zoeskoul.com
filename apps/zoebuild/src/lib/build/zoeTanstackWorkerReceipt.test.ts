@@ -296,3 +296,17 @@ it("requires an artifact-bound result for every explicitly planned functional st
   expect(()=>validate(receipt({...failure,functionalVerification:{planSha256,failedStep:1}}),req)).toThrow();
   expect(()=>validate(receipt({...failure,functionalVerification:undefined}),req)).toThrow();
 });
+
+it("retains exact health and capacity evidence and rejects unbound or open-ended diagnostics",()=>{
+  const original=response();
+  const snapshotSha256=createHash("sha256").update(JSON.stringify({files:request.files,binaryFiles:[]})).digest("hex");
+  const base={state:"failed",artifactSha256:original.result.artifact.sha256,stage:"health",healthDiagnostic:"HEALTH_TRANSPORT_BUSY"};
+  const verify=(runtimeSmoke:unknown)=>verifyTanstackWorkerBuildReceipt({request,execution:{ok:true,result:{...original.result,snapshotSha256,runtimeSmoke}},requireRuntimeReceipt:true});
+  expect(verify(base).runtimeSmoke).toEqual(base);
+  expect(()=>verify({...base,healthDiagnostic:"private details"})).toThrow();
+  expect(()=>verify({...base,artifactSha256:"0".repeat(64)})).toThrow();
+  expect(()=>verify({...base,stage:"ssr"})).toThrow();
+  expect(()=>verify({...base,body:"private"})).toThrow();
+  const ssr={state:"failed",artifactSha256:base.artifactSha256,stage:"ssr",ssrDiagnostic:{code:"SSR_TRANSPORT_FAILURE",stage:"queue_capacity"}};
+  expect(verify(ssr).runtimeSmoke).toEqual(ssr);
+});

@@ -27,12 +27,13 @@ const RUNTIME_PROVIDER="zoebuild-hosted-private-runtime-v1";
 const ID=/^[A-Za-z0-9_-]{4,128}$/;
 const SHA=/^[a-f0-9]{64}$/;
 type Input=Extract<PendingHostedPublication,{target:HostedPublicationTarget}> & Readonly<{ownerId:string}>;
-function need(value:unknown):asserts value{if(!value)throw Error("HOSTED_PRODUCTION_DATABASE_PREPARATION_DENIED");}
+type PreparationDiagnostic="HOSTED_PREPARATION_IDENTITY_INVALID"|"HOSTED_PREPARATION_SCOPE_DENIED"|"HOSTED_PREPARATION_SOURCE_UNAVAILABLE"|"HOSTED_PREPARATION_SNAPSHOT_MISMATCH"|"HOSTED_PREPARATION_TRANSPORT_UNAVAILABLE"|"HOSTED_PREPARATION_PRIOR_RECEIPT_INVALID"|"HOSTED_PREPARATION_PRIOR_BINDING_INVALID";
+function need(value:unknown,diagnostic?:PreparationDiagnostic):asserts value{if(!value)throw Error(diagnostic??"HOSTED_PRODUCTION_DATABASE_PREPARATION_DENIED");}
 
 function hostedPreparationScope(client:PrismaClient,input:Input,env:Readonly<Record<string,string|undefined>>){
  const {ownerId,projectId,operationId,expectedGeneration,action,target}=input;
  const identity=resolveAuthorityPlatformIdentity(env),systemId=env.ZOEBUILD_APP_DB_PLATFORM_SYSTEM_ID??"";
- need(env.NODE_ENV==="production"&&identity?.role&&identity.database==="zoeskoul"&&expectedGeneration>=0n&&action==="publish"&&[ownerId,projectId,operationId,target.deploymentId].every(x=>ID.test(x))&&Number.isSafeInteger(target.sourceVersion)&&target.sourceVersion>0&&[target.artifactHash,target.objectSha256].every(x=>SHA.test(x))&&/^\d{1,20}$/.test(systemId));
+ need(env.NODE_ENV==="production"&&identity?.role&&identity.database==="zoeskoul"&&expectedGeneration>=0n&&action==="publish"&&[ownerId,projectId,operationId,target.deploymentId].every(x=>ID.test(x))&&Number.isSafeInteger(target.sourceVersion)&&target.sourceVersion>0&&[target.artifactHash,target.objectSha256].every(x=>SHA.test(x))&&/^\d{1,20}$/.test(systemId),"HOSTED_PREPARATION_IDENTITY_INVALID");
  const where={id:projectId,stackId:"tanstack-start-v1",status:{not:"archived" as const},codeProject:{ownerId,currentVersion:target.sourceVersion,archivedAt:null}};
  const operationWhere={id:operationId,buildProjectId:projectId,requestedByOwnerId:ownerId,expectedGeneration,action,targetDeploymentId:target.deploymentId,targetSourceVersion:target.sourceVersion,targetArtifactHash:target.artifactHash,targetObjectSha256:target.objectSha256,completedAt:null,supersededBy:null,activationToken:null};
  const checkScope=async(databaseRequired:boolean)=>{
@@ -56,11 +57,11 @@ export async function prepareOwnedHostedProductionDatabase(client:PrismaClient,i
  const intent=Object.freeze({...input,target});
  need(ref.ownerId===ownerId&&ref.buildProjectId===projectId&&ref.sourceVersion===target.sourceVersion&&ref.artifactSha256===target.artifactHash&&ref.objectSha256===target.objectSha256&&SHA.test(ref.snapshotSha256));
  const {checkScope,pending:checkPending}=hostedPreparationScope(client,intent,env);
- need(await checkScope(false));
+ need(await checkScope(false),"HOSTED_PREPARATION_SCOPE_DENIED");
  const saved=await createPrismaBuildProjectReader(client).getOwnedBuildProject(ownerId,projectId);
- need(saved?.specification&&saved.buildProjectId===projectId&&saved.sourceVersion===target.sourceVersion&&saved.status!=="archived"&&saved.stackId==="tanstack-start-v1");
+ need(saved?.specification&&saved.buildProjectId===projectId&&saved.sourceVersion===target.sourceVersion&&saved.status!=="archived"&&saved.stackId==="tanstack-start-v1","HOSTED_PREPARATION_SOURCE_UNAVAILABLE");
  const request=createRegisteredProductionBuildJob({workspace:saved.workspace,buildProjectId:projectId,specification:saved.specification,sourceVersion:target.sourceVersion},{detachedTransport:true});
- need(createHash("sha256").update(JSON.stringify({files:request.files,binaryFiles:request.binaryFiles??[]})).digest("hex")===ref.snapshotSha256);
+ need(createHash("sha256").update(JSON.stringify({files:request.files,binaryFiles:request.binaryFiles??[]})).digest("hex")===ref.snapshotSha256,"HOSTED_PREPARATION_SNAPSHOT_MISMATCH");
  // Never treat a missing Prisma configuration as a database-free application
  // when the saved specification or registered full-stack profile requires it.
  const databaseRequired=hostedPublicationRequiresDatabase(saved.specification.requirements.database,request.files);
@@ -68,10 +69,10 @@ export async function prepareOwnedHostedProductionDatabase(client:PrismaClient,i
  const predecessor=supersedes?await readSupersessionPredecessor(client,{ownerId,projectId},supersedes,target.sourceVersion):null;
  if(supersedes)need(input.expectedGeneration===0n&&predecessor&&(predecessor.evidence.kind==="database")===databaseRequired&&(predecessor.evidence.kind!=="database"||isDeepStrictEqual(predecessor.evidence.history,history)));
  if(databaseRequired&&input.expectedGeneration===0n&&!supersedes)compileInitialAdditiveMigrations(request.files,history);
- if(databaseRequired)need(configuredStandaloneDatabaseTransport(env));
+ if(databaseRequired)need(configuredStandaloneDatabaseTransport(env),"HOSTED_PREPARATION_TRANSPORT_UNAVAILABLE");
  const admin=databaseRequired?configuredStandaloneDatabaseAdmin(env):null;
  if(admin)await verifyStandaloneDatabaseAdmission(client,admin);
- need(await checkScope(databaseRequired));
+ need(await checkScope(databaseRequired),"HOSTED_PREPARATION_SCOPE_DENIED");
  // Read the canonical production allocation and actual suspended role before
  // replacing the journal. The new durable claim below rechecks the full history
  // and ACLs while the same fence remains held.
@@ -89,11 +90,11 @@ export async function prepareOwnedHostedProductionDatabase(client:PrismaClient,i
  const prior=previous?.meta;
  const baseline=prior&&typeof prior==="object"&&!Array.isArray(prior)?parseExpectedMigrationHistory(prior.history):null;
  if(input.expectedGeneration>0n){
-  need(prior&&typeof prior==="object"&&!Array.isArray(prior)&&prior.kind===PROVIDER&&prior.ownerId===ownerId&&prior.runtime==="not-admitted"&&prior.databaseRequired===databaseRequired);
+  need(prior&&typeof prior==="object"&&!Array.isArray(prior)&&prior.kind===PROVIDER&&prior.ownerId===ownerId&&prior.runtime==="not-admitted"&&prior.databaseRequired===databaseRequired,"HOSTED_PREPARATION_PRIOR_RECEIPT_INVALID");
   if(databaseRequired){
-   need(baseline&&prior.binding&&typeof prior.binding==="object"&&!Array.isArray(prior.binding)&&typeof prior.binding.resourceId==="string");
+   need(baseline&&prior.binding&&typeof prior.binding==="object"&&!Array.isArray(prior.binding)&&typeof prior.binding.resourceId==="string","HOSTED_PREPARATION_PRIOR_BINDING_INVALID");
    if(!isDeepStrictEqual(baseline,history))compileOnlineProductionMigrations(request.files,baseline,history);
-  }else need(prior.binding===null&&Array.isArray(prior.history)&&prior.history.length===0);
+  }else need(prior.binding===null&&Array.isArray(prior.history)&&prior.history.length===0,"HOSTED_PREPARATION_PRIOR_BINDING_INVALID");
  }
  const publication=await (supersedes?beginHostedPublication(client,intent,{supersedes}):beginHostedPublication(client,intent));
  need(publication.state==="pending");

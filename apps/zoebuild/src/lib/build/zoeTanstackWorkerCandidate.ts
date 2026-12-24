@@ -4,7 +4,7 @@ import {candidateCommitPolicyDigest,candidateCommitRequestDigest,hasRetainableCa
 import { createHash } from "node:crypto";
 import { createRegisteredProductionBuildJob, createRegisteredWorkerVerificationJob, BuildPreparationError } from "@zoeskoul/build-preparation";
 import type { WorkspaceStateV2 } from "@zoeskoul/learner-workspace/ide/types";
-import { classifyTanstackBrowserHostRecovery, requiresCandidateCommerceVerification, hasCandidateCommerceTransport, requiresDetachedWorkerTransport, parseBrowserFunctionalChecks, type BrowserFunctionalChecks, type ProductionBuildJobRequestV1 } from "@zoeskoul/build-executor-contracts";
+import { classifyTanstackRuntimeHostRecovery, requiresCandidateCommerceVerification, hasCandidateCommerceTransport, requiresDetachedWorkerTransport, parseBrowserFunctionalChecks, type BrowserFunctionalChecks, type ProductionBuildJobRequestV1 } from "@zoeskoul/build-executor-contracts";
 import { RunnerHttpError, type RunnerBuildDiagnostic,type RunnerVerificationDiagnostic } from "@zoeskoul/platform-server/server/runnerClient";
 import { rateLimit } from "@zoeskoul/platform-server/security/ratelimit";
 import { requireRunnerActorKey } from "@/lib/server/runnerActorKey";
@@ -343,7 +343,7 @@ export async function verifyTanstackWorkerEditCandidate(input: Readonly<{
           const execution=await dispatchOnce(),receipt=validateReceipt(execution);
           // Never retry an untrusted/mismatched receipt, or an actual app or
           // policy failure. Saved-source inspection still reports one result.
-          classification=input.sourceKind!=="saved"?classifyTanstackBrowserHostRecovery(receipt.runtimeSmoke):null;
+          classification=input.sourceKind!=="saved"?classifyTanstackRuntimeHostRecovery(receipt.runtimeSmoke):null;
           if(!classification)return {execution,receipt};
           browserFailure={execution,receipt};lastBrowserFailure=browserFailure;
         }catch(error){

@@ -379,13 +379,20 @@ def automatic_regression(c):
     ):c.run(args)
     print('AUTOMATIC_RELEASE_REGRESSION=PASS',flush=True)
 
+# Reviewed for candidate construction only: changing artifact uniqueness is
+# not an additive production migration and has no automatic activation plan.
+HOSTED_BUNDLE_IDENTITY_MIGRATION='20261223233000_zoebuild_hosted_bundle_identity'
+HOSTED_BUNDLE_IDENTITY_MIGRATION_SHA='194d2a3cba5a0a8cdcb955228d19b0f639bdd6be10730c59bb96304a7ac3e350'
+
+
 def automatic_review_migration(c,remote,changed):
     from application_update import (DOMAIN_REDIRECT_MIGRATION,DOMAIN_REDIRECT_MIGRATION_SHA,
                                     MANAGED_BINARY_SIZE_MIGRATION,MANAGED_BINARY_SIZE_MIGRATION_SHA)
     prefix='packages/db/prisma/migrations/'
     known={prefix+name+'/migration.sql':(name,digest) for name,digest in (
         (DOMAIN_REDIRECT_MIGRATION,DOMAIN_REDIRECT_MIGRATION_SHA),
-        (MANAGED_BINARY_SIZE_MIGRATION,MANAGED_BINARY_SIZE_MIGRATION_SHA))}
+        (MANAGED_BINARY_SIZE_MIGRATION,MANAGED_BINARY_SIZE_MIGRATION_SHA),
+        (HOSTED_BUNDLE_IDENTITY_MIGRATION,HOSTED_BUNDLE_IDENTITY_MIGRATION_SHA))}
     migrations={name for name in changed if name.startswith(prefix)}
     if not migrations:return []
     need(len(migrations)==1 and migrations<=known.keys(),'RELEASE_AUTO_REVIEW_UNREVIEWED_MIGRATION_SCOPE')
@@ -422,6 +429,9 @@ def automatic_source(c,n,state_dir):
     # Candidate-only builds all five images; never implicitly authorize activation.
     need(review_only or candidate_only or managed_binary_migration not in changed_since_remote,
          'RELEASE_AUTO_MANAGED_BINARY_MIGRATION_ROLLOUT_REQUIRED')
+    hosted_bundle_migration='packages/db/prisma/migrations/'+HOSTED_BUNDLE_IDENTITY_MIGRATION+'/migration.sql'
+    need(review_only or candidate_only or hosted_bundle_migration not in changed_since_remote,
+         'RELEASE_AUTO_HOSTED_BUNDLE_MIGRATION_ROLLOUT_REQUIRED')
     reviewed_migrations=automatic_review_migration(c,remote,changed_since_remote) if review_only or candidate_only else []
     if not (review_only or candidate_only):need(redirect_migration not in changed_since_remote,'RELEASE_AUTO_DOMAIN_REDIRECT_ROLLOUT_REQUIRED')
     # Snapshot both the already-committed history and the dirty-file bytes

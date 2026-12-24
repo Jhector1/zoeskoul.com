@@ -1,6 +1,6 @@
 import {
   BuildExecutorContractError,
-  classifyTanstackBrowserHostRecovery,
+  classifyTanstackBrowserHostRecovery, classifyTanstackRuntimeHostRecovery,
   BUILD_EXECUTOR_HTTP_BODY_LIMIT_BYTES,
   parseTrustedBuildJobRequest,
   parseDetachedTanstackBuildRequest,
@@ -294,4 +294,15 @@ it("classifies only failed browser host outcomes as retryable",()=>{
   for(const code of ["BROWSER_PAGE_EXCEPTION","BROWSER_HYDRATION_MISMATCH","BROWSER_REQUEST_POLICY_BLOCKED","BROWSER_POLICY_NAVIGATION","BROWSER_POLICY_METHOD","BROWSER_POLICY_ENDPOINT","BROWSER_POLICY_REQUEST_SHAPE","BROWSER_FUNCTIONAL_STEP_FAILED","BROWSER_RELAY_FAILURE","BROWSER_RESOURCE_UNAVAILABLE",null])
     expect(classifyTanstackBrowserHostRecovery({state:"failed",stage:"browser",browserDiagnostic:code})).toBeNull();
   expect(classifyTanstackBrowserHostRecovery(null)).toBeNull();
+});
+
+it("shares only confirmed runtime transport recovery, not health response or database failures",()=>{
+  expect(classifyTanstackRuntimeHostRecovery({state:"failed",stage:"health",healthDiagnostic:"HEALTH_TRANSPORT_BUSY"})).toBe("temporary-capacity");
+  expect(classifyTanstackRuntimeHostRecovery({state:"failed",stage:"health",healthDiagnostic:"HEALTH_TRANSPORT_DOCKER_UNAVAILABLE"})).toBe("recoverable-infrastructure");
+  expect(classifyTanstackRuntimeHostRecovery({state:"failed",stage:"ssr",ssrDiagnostic:{code:"SSR_TRANSPORT_FAILURE",stage:"queue_capacity"}})).toBe("temporary-capacity");
+  expect(classifyTanstackRuntimeHostRecovery({state:"failed",stage:"ssr",ssrDiagnostic:{code:"SSR_TRANSPORT_FAILURE",stage:"docker_exec_attach"}})).toBe("recoverable-infrastructure");
+  for(const healthDiagnostic of ["HEALTH_ENDPOINT_NOT_FOUND","HEALTH_ENDPOINT_SERVER_ERROR","HEALTH_ENDPOINT_PAYLOAD_INVALID","HEALTH_DATABASE_UNCONFIRMED","HEALTH_SSR_UNCONFIRMED","HEALTH_TRANSPORT_UNCONFIRMED","OTHER"])
+    expect(classifyTanstackRuntimeHostRecovery({state:"failed",stage:"health",healthDiagnostic})).toBeNull();
+  expect(classifyTanstackRuntimeHostRecovery({state:"passed",stage:"health",healthDiagnostic:"HEALTH_TRANSPORT_BUSY"})).toBeNull();
+  expect(classifyTanstackRuntimeHostRecovery({state:"failed",stage:"ssr",ssrDiagnostic:{code:"SSR_TRANSPORT_FAILURE",stage:"deadline"}})).toBeNull();
 });

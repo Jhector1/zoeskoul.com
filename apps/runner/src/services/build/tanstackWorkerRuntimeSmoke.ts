@@ -2,7 +2,7 @@ import {PublicationRuntimeAuthorityTimeout,PUBLICATION_DATABASE_PROBE_WORKER_MS}
 import {WEBSITE_NATIVE_BINARY_MIME_BY_EXTENSION,isStandaloneRenderSmokeChecks} from "@zoeskoul/build-executor-contracts";
 import type {StandaloneBrowserRequest,StandaloneBrowserReply} from "./standaloneBrowserTransport.js";
 import type {StandalonePrivateApiEvidence,StandalonePrivateApiCheck} from "./standalonePrivateApiChecks.js";
-import type { TanstackWorkerArtifactV1, TanstackWorkerRuntimeSmokeV1, TanstackWorkerSsrDiagnosticV1, TanstackWorkerBrowserDiagnosticV1, BrowserFunctionalChecks, BrowserFunctionalEvidence } from "@zoeskoul/build-executor-contracts";
+import type { TanstackWorkerArtifactV1, TanstackWorkerRuntimeSmokeV1, TanstackWorkerSsrDiagnosticV1, TanstackWorkerHealthDiagnosticV1, TanstackWorkerBrowserDiagnosticV1, BrowserFunctionalChecks, BrowserFunctionalEvidence } from "@zoeskoul/build-executor-contracts";
 import {createHash} from "node:crypto";
 import {isTanstackWorkerBrowserDiagnostic,parseBrowserFunctionalChecks} from "@zoeskoul/build-executor-contracts";
 import type {BrowserTerminal} from "./tanstackPreviewThumbnail.js";
@@ -52,6 +52,7 @@ export async function runTanstackWorkerRuntimeSmoke(input: Readonly<{
   let stage: Extract<TanstackWorkerRuntimeSmokeV1,{state:"failed"}>["stage"]="configuration";
   let homeStatus:500|undefined;
   let ssrDiagnostic:TanstackWorkerSsrDiagnosticV1|undefined;
+  let healthDiagnostic:TanstackWorkerHealthDiagnosticV1|undefined;
   let browserDiagnostic:TanstackWorkerBrowserDiagnosticV1|undefined;
   const planSha256=input.browserChecks?createHash("sha256").update(JSON.stringify(parseBrowserFunctionalChecks(input.browserChecks)),"utf8").digest("hex"):undefined;
   let functionalFailure:Extract<BrowserFunctionalEvidence,{failedStep:number}>|undefined;
@@ -59,6 +60,7 @@ export async function runTanstackWorkerRuntimeSmoke(input: Readonly<{
   const failed=():TanstackWorkerRuntimeSmokeV1=>({state:"failed",stage,artifactSha256:input.artifact.sha256,
     ...(stage==="ssr" && homeStatus===500 ? {homeStatus} : {}),
     ...(stage==="ssr" && ssrDiagnostic ? {ssrDiagnostic} : {}),
+    ...(stage==="health" && healthDiagnostic ? {healthDiagnostic} : {}),
     ...(stage==="browser" && browserDiagnostic ? {browserDiagnostic} : {}),
     ...(stage==="browser" && functionalFailure ? {functionalVerification:functionalFailure} : {})});
   let options:ReturnType<typeof workerSmokeContainerOptions>;
@@ -163,20 +165,38 @@ export async function runTanstackWorkerRuntimeSmoke(input: Readonly<{
     advance("health");
     // Browser-only applications need not implement a platform-specific health route.
     // Repeat an actual SSR readiness probe; no synthetic HTTP health success.
+    const healthGet=async(path:string,accept:string)=>{
+      try{return await get(path,accept);}catch(error){
+        const transportStage=error instanceof Error&&error.name==="TanstackPreviewTransportError"&&"stage" in error?error.stage:null;
+        healthDiagnostic=transportStage==="queue_capacity"?"HEALTH_TRANSPORT_BUSY":
+          transportStage==="docker_exec_create"||transportStage==="docker_exec_attach"?"HEALTH_TRANSPORT_DOCKER_UNAVAILABLE":"HEALTH_TRANSPORT_UNCONFIRMED";
+        throw error;
+      }
+    };
     if(browserOnly){
+      healthDiagnostic="HEALTH_DATABASE_UNCONFIRMED";
       if(!binding?.isOpen()||!await bounded(input.databaseRuntime?.publicationRuntime
         ?probeStandaloneDatabaseInsideSandbox(container.id,PUBLICATION_DATABASE_PROBE_WORKER_MS,true)
         :probeStandaloneDatabaseInsideSandbox(container.id),hardDeadline))
         throw Error("Worker database unavailable.");
-      const health=await get("/","text/html");
+      healthDiagnostic="HEALTH_SSR_UNCONFIRMED";
+      const health=await healthGet("/","text/html");
       if(diagnoseTanstackSsrResponse(health))throw Error("Worker health mismatch.");
     }else{
-      const health=await get("/api/health","application/json");
+      const health=await healthGet("/api/health","application/json");
+      if(health.status!==200){
+        healthDiagnostic=health.status===404?"HEALTH_ENDPOINT_NOT_FOUND":health.status>=500&&health.status<=599?"HEALTH_ENDPOINT_SERVER_ERROR":"HEALTH_ENDPOINT_STATUS";
+        throw Error("Worker health mismatch.");
+      }
+      if(!/^application\/json(?:\s*;|$)/i.test(health.headers["content-type"]??"")){
+        healthDiagnostic="HEALTH_ENDPOINT_CONTENT_TYPE";throw Error("Worker health mismatch.");
+      }
+      healthDiagnostic="HEALTH_ENDPOINT_PAYLOAD_INVALID";
       const payload:unknown=JSON.parse(Buffer.from(health.bodyBase64,"base64").toString("utf8"));
-      if(health.status!==200 || !/^application\/json(?:\s*;|$)/i.test(health.headers["content-type"]??"") ||
-        !payload || typeof payload!=="object" || (payload as {ok?:unknown}).ok!==true ||
+      if(!payload || typeof payload!=="object" || (payload as {ok?:unknown}).ok!==true ||
         (payload as {service?:unknown}).service!=="generated-application") throw new Error("Worker health mismatch.");
     }
+    healthDiagnostic=undefined;
     advance("client-assets");
     const assets=selectWorkerSmokeAssets(input.artifact,Buffer.from(home.bodyBase64,"base64").toString("utf8"));
     for(const asset of assets){
@@ -230,7 +250,10 @@ export async function runTanstackWorkerRuntimeSmoke(input: Readonly<{
       ...(input.verifyBrowser ? {browserSmoke:"passed" as const} : {}),
       ...(renderSmoke?{standaloneRenderSmoke:true as const}:{}),
       ...(functionalSuccess?{functionalVerification:functionalSuccess}:{})};
-  } catch { result=failed();privateOutcome("failed"); }
+  } catch {
+    result=failed();privateOutcome("failed");
+    if(result.state==="failed"&&result.stage==="health"&&result.healthDiagnostic)console.info("[ZOE-WORKER-HEALTH-OUTCOME]",{runId:input.runId,code:result.healthDiagnostic});
+  }
   finally {
     recordStage(stage);input.reportProgress?.("cleanup");
     // Stop the application before the workspace is reclaimed. Journal identity

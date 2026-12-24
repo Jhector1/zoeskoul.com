@@ -3,7 +3,7 @@ import type { ProjectSpecification } from "@zoeskoul/build-contracts";
 import { TANSTACK_START_STACK_V1 } from "@zoeskoul/build-registry";
 import { TANSTACK_START_TEMPLATE_V1 } from "@zoeskoul/build-template-registry";
 import { materializeBuildProject } from "@zoeskoul/build-materializer";
-import { prepareBuildArtifactPlan, prepareRegisteredBuildArtifactPlan, createRegisteredProductionBuildJob, BuildPreparationError } from "./index";
+import { prepareBuildArtifactPlan, prepareRegisteredBuildArtifactPlan, createRegisteredProductionBuildJob, prepareMissingTanstackHealthRoute, BuildPreparationError } from "./index";
 
 const specification: ProjectSpecification = {
   version: 1,
@@ -60,5 +60,36 @@ describe("TanStack Start staged full-stack preparation", () => {
       workspace, sourceVersion: 1 })).not.toThrow();
     expect(() => createRegisteredProductionBuildJob({ buildProjectId: "trial_1",
       specification, workspace, sourceVersion: 1 })).toThrow(BuildPreparationError);
+  });
+});
+
+
+describe("canonical missing health route restoration",()=>{
+  const canonical=()=>fresh().workspace;
+  const missing=()=>{const w=canonical();return {...w,nodes:w.nodes.filter(n=>n.id!=="src/routes/api.health.ts")};};
+  it("adds exactly the canonical template bytes without altering unrelated nodes or editor view",()=>{
+    const w=missing(), before=structuredClone(w);
+    const repaired=prepareMissingTanstackHealthRoute(w,"repair-id",2000)!;
+    expect(repaired.nodes.slice(0,-1)).toEqual(w.nodes);
+    expect(repaired.nodes.at(-1)).toMatchObject({id:"repair-id",name:"api.health.ts",parentId:"src/routes",content:TANSTACK_START_TEMPLATE_V1.files.find(f=>f.path==="src/routes/api.health.ts")!.content});
+    expect({...repaired,nodes:w.nodes}).toEqual(w);
+    expect(w).toEqual(before);
+    expect(prepareMissingTanstackHealthRoute(repaired,"second",3000)).toBeNull();
+  });
+  it("never overwrites an existing route or conflicting folder",()=>{
+    const w=canonical();
+    expect(prepareMissingTanstackHealthRoute(w,"repair-id",2000)).toBeNull();
+    const altered={...w,nodes:w.nodes.map(n=>n.id==="src/routes/api.health.ts"?{...n,name:"api.health.tsx"}:n)};
+    expect(prepareMissingTanstackHealthRoute(altered,"repair-id",2000)).toBeNull();
+    const base=missing();
+    const folder={...base,nodes:[...base.nodes,{id:"occupied",kind:"folder" as const,name:"api.health.ts",parentId:"src/routes",createdAt:1,updatedAt:1}]};
+    expect(prepareMissingTanstackHealthRoute(folder,"repair-id",2000)).toBeNull();
+  });
+  it("refuses alternate health handlers and invalid repair identity",()=>{
+    const w=missing();
+    const alternate={...w,nodes:w.nodes.map(n=>n.id==="src/routes/index.tsx"&&n.kind==="file"?{...n,content:n.content+"\n// /api/health"}:n)};
+    expect(prepareMissingTanstackHealthRoute(alternate,"repair-id",2000)).toBeNull();
+    expect(prepareMissingTanstackHealthRoute(w,"src/routes",2000)).toBeNull();
+    expect(prepareMissingTanstackHealthRoute(w,"repair-id",0)).toBeNull();
   });
 });

@@ -12,6 +12,7 @@ import {
   type RuntimeDependencyReceiptV1,
   type TanstackWorkerSsrDiagnosticV1,
   isTanstackWorkerBrowserDiagnostic,
+  isTanstackWorkerHealthDiagnostic,
 } from "@zoeskoul/build-executor-contracts";
 
 /** This validator MUST be called only on a response from the service-authenticated
@@ -227,11 +228,13 @@ export function verifyTanstackWorkerBuildReceipt(input: Readonly<{
       }else if(keys==="code" && (d.code==="SSR_CONTENT_TYPE" || d.code==="SSR_DOCUMENT_TOO_LARGE" || d.code==="SSR_DOCUMENT_INCOMPLETE")){
         ssrDiagnostic={code:d.code};
       }else if(keys==="code,stage" && d.code==="SSR_TRANSPORT_FAILURE" &&
-        (d.stage==="docker_exec_create" || d.stage==="docker_exec_attach" || d.stage==="worker_protocol" ||
+        (d.stage==="docker_exec_create" || d.stage==="docker_exec_attach" || d.stage==="queue_capacity" || d.stage==="worker_protocol" ||
           d.stage==="loopback_connection" || d.stage==="vite_request" || d.stage==="vite_response" || d.stage==="deadline" || d.stage==="unknown")){
         ssrDiagnostic={code:d.code,stage:d.stage};
       }else fail("runtime-ssr-evidence-shape");
       runtimeSmoke={state:"failed",artifactSha256:artifact.sha256,stage:"ssr",ssrDiagnostic};
+    } else if(smoke.state==="failed"&&smoke.stage==="health"&&fields==="artifactSha256,healthDiagnostic,stage,state"&&isTanstackWorkerHealthDiagnostic(smoke.healthDiagnostic)){
+      runtimeSmoke={state:"failed",artifactSha256:artifact.sha256,stage:"health",healthDiagnostic:smoke.healthDiagnostic};
     } else if(smoke.state==="failed" && smoke.stage==="browser" && smoke.browserDiagnostic==="BROWSER_FUNCTIONAL_STEP_FAILED" && fields==="artifactSha256,browserDiagnostic,functionalVerification,stage,state"){
       const f=record(smoke.functionalVerification);
       if(!planSha256||!plan||!f||Object.keys(f).sort().join(",")!=="failedStep,planSha256"||f.planSha256!==planSha256||typeof f.failedStep!=="number"||!Number.isSafeInteger(f.failedStep)||f.failedStep<0||f.failedStep>=plan.length)fail("functional-failure-binding");

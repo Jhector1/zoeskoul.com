@@ -1,7 +1,7 @@
 import {createHash,randomUUID} from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
-import {classifyTanstackBrowserHostRecovery,type ProductionBuildJobRequestV1} from "@zoeskoul/build-executor-contracts";
+import {classifyTanstackRuntimeHostRecovery,type ProductionBuildJobRequestV1} from "@zoeskoul/build-executor-contracts";
 
 const DIRECTORY=".zoebuild-worker-results-v1";
 const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -50,7 +50,7 @@ function decode(raw:string,identity:TanstackWorkerResultIdentity,now:number):Rec
   if(ticket&&(typeof ticket.expiresAtMs!=="number"||!Number.isSafeInteger(ticket.expiresAtMs)))throw new TanstackWorkerResultConflict();
   return now-record.createdAt<=WORKER_RESULT_MAX_AGE_MS&&(!ticket||ticket.expiresAtMs!>now)?record as unknown as RecordV1:null;
 }
-function retryableResult(result:unknown){return classifyTanstackBrowserHostRecovery((result as {runtimeSmoke?:unknown}|null)?.runtimeSmoke)!==null;}
+function retryableResult(result:unknown){return classifyTanstackRuntimeHostRecovery((result as {runtimeSmoke?:unknown}|null)?.runtimeSmoke)!==null;}
 async function readRecord(target:string,identity:TanstackWorkerResultIdentity,now:number):Promise<RecordV1|null|undefined>{
   const stat=await fs.lstat(target).catch((error:NodeJS.ErrnoException)=>{if(error.code==="ENOENT")return null;throw error;});
   if(!stat)return undefined;

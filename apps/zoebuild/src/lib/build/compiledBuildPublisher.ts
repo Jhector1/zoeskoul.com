@@ -601,7 +601,7 @@ export function createPrismaSelfHostedCompiledPublisher(
           }
 
           const uniqueWhere = {
-            buildProjectId_sourceVersion_artifactHash:
+            buildProjectId_sourceVersion_artifactHash_outputPath:
               {
                 buildProjectId:
                   buildProject.id,
@@ -613,6 +613,8 @@ export function createPrismaSelfHostedCompiledPublisher(
                 artifactHash:
                   validated
                     .artifactHash,
+
+                outputPath: "dist",
               },
           } as const;
 

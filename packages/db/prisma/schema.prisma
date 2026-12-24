@@ -847,7 +847,8 @@ model BuildArtifact {
   files          BuildArtifactFile[]
   deployments    BuildDeployment[]
 
-  @@unique([buildProjectId, sourceVersion, artifactHash])
+  // Compiled bytes are not the complete immutable hosted bundle identity.
+  @@unique([buildProjectId, sourceVersion, artifactHash, outputPath], map: "BuildArtifact_bundle_identity_key")
   @@index([buildProjectId, createdAt])
   @@index([provider, artifactHash])
 }

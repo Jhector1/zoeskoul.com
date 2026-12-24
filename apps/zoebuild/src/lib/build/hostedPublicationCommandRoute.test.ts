@@ -68,6 +68,7 @@ test("support can publish an eligible customer's application without substitutin
  h.access.mockResolvedValue({userId:ownerId,entitlements:["build_ai_edit"],supportActor:{userId:"admin",targetId:ownerId,reason:"authorized support",sessionHash:"ab".repeat(32)}});
  assert.equal((await handleHostedPublicationCommand(req(),projectId)).status,202);
  assert.deepEqual(h.enqueue.mock.calls[0][1],{projectId,ownerId});
+ assert.deepEqual(h.enqueue.mock.calls[0][2].supportActor,{userId:"admin",targetId:ownerId,reason:"authorized support",sessionHash:"ab".repeat(32)});
  assert.deepEqual(h.feature.mock.calls[0],[ownerId,"publish"]);
  assert.equal((await handleHostedPublicationCommand(req(),"foreign-project")).status,403);
  assert.equal(h.enqueue.mock.calls.length,1);

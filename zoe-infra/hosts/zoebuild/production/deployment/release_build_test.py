@@ -589,6 +589,34 @@ class Tests(unittest.TestCase):
         self.build(n)
         self.assertEqual((self.c.pushes,self.c.dispatches),(1,1))
 
+    def test_hosted_bundle_migration_is_pinned_for_review_and_candidate_only(self):
+        name=rb.HOSTED_BUNDLE_IDENTITY_MIGRATION
+        path='packages/db/prisma/migrations/'+name+'/migration.sql'
+        file=self.auto_file(path,'-- A compiled artifact hash identifies output files, not the complete hosted\n-- bundle (which also binds the snapshot and runtime dependency receipt).\n-- Keep all existing rows, IDs, object paths and deployment foreign keys intact.\n-- One atomic statement installs the replacement uniqueness rule before dropping\n-- the old one. The existing static publisher continues to use outputPath=dist.\nDO $$\nBEGIN\n  CREATE UNIQUE INDEX "BuildArtifact_bundle_identity_key"\n    ON "BuildArtifact" ("buildProjectId", "sourceVersion", "artifactHash", "outputPath");\n  DROP INDEX "BuildArtifact_buildProjectId_sourceVersion_artifactHash_key";\nEND $$;\n')
+        original=file.read_bytes()
+        self.assertEqual(rb.sha(original),rb.HOSTED_BUNDLE_IDENTITY_MIGRATION_SHA)
+        with self.assertRaisesRegex(RuntimeError,'HOSTED_BUNDLE_MIGRATION_ROLLOUT_REQUIRED'):
+            self.build(self.auto_args())
+        review=self.auto_args();review.review_only=True
+        self.assertEqual(self.build(review),self.base)
+        self.assertEqual((self.c.pushes,self.c.dispatches),(0,0))
+        receipt=json.loads(next(self.state.glob('review-*.json')).read_text())
+        self.assertEqual(receipt['reviewed_migrations'],[{'name':name,'sha256':rb.HOSTED_BUNDLE_IDENTITY_MIGRATION_SHA}])
+        self.assertFalse(receipt['commit_authorized']);self.assertFalse(receipt['activation_authorized'])
+        n=self.auto_args();n.candidate_only=True
+        file.write_bytes(original+b'-- drift\n')
+        with self.assertRaisesRegex(RuntimeError,'MIGRATION_PIN'):self.build(n)
+        self.assertEqual((self.c.pushes,self.c.dispatches),(0,0))
+        file.write_bytes(original)
+        self.build(n)
+        revision=self.c.git('rev-parse','HEAD')
+        self.assertEqual((self.c.pushes,self.c.dispatches),(1,1))
+        receipt=json.loads((self.state/(revision+'.json')).read_text())
+        for key in ('app_image','signer_image','web_image','runner_image','hosted_runtime_image'):self.assertIn(key,receipt)
+        source=json.loads(next(self.state.glob('source-*.json')).read_text())
+        self.assertTrue(source['candidate_only']);self.assertFalse(source['activation_authorized'])
+        self.assertEqual(source['reviewed_migrations'],[{'name':name,'sha256':rb.HOSTED_BUNDLE_IDENTITY_MIGRATION_SHA}])
+
     def test_candidate_only_builds_all_images_and_does_not_authorize_activation(self):
         from application_update import DOMAIN_REDIRECT_MIGRATION
         path='packages/db/prisma/migrations/'+DOMAIN_REDIRECT_MIGRATION+'/migration.sql'

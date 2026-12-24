@@ -82,7 +82,7 @@ test("canonical fenced release prepares the same durable publication without dis
  try{
   const bytes=Buffer.from("verified fixture bundle"),objectSha256=createHash("sha256").update(bytes).digest("hex");
   const scopedRef={...ref,objectSha256,objectKey:fencedBundleKey(intent.ownerId,intent.projectId,{...target,objectSha256})};
-  const tx={buildProject:{findFirst:async()=>({hostedActivation:null})},buildHostedPublicationOperation:{findFirst:async()=>null},buildArtifact:{findFirst:async()=>null,create:async({data}:{data:Record<string,unknown>})=>({...data,id:"artifact-one"})},buildDeployment:{findUnique:async()=>null,create:async({data}:{data:Record<string,unknown>})=>data}};
+  const tx={buildProject:{findFirst:async()=>({hostedActivation:null})},buildHostedPublicationOperation:{findFirst:async()=>null},buildArtifact:{findUnique:async({where}:{where:Record<string,unknown>})=>{assert.deepEqual(where,{buildProjectId_sourceVersion_artifactHash_outputPath:{buildProjectId:intent.projectId,sourceVersion:scopedRef.sourceVersion,artifactHash:scopedRef.artifactSha256,outputPath:scopedRef.objectKey}});return null;},create:async({data}:{data:Record<string,unknown>})=>({...data,id:"artifact-one"})},buildDeployment:{findUnique:async()=>null,create:async({data}:{data:Record<string,unknown>})=>data}};
   const releaseClient={...client,$transaction:async (fn:(value:typeof tx)=>Promise<unknown>)=>fn(tx)} as unknown as PrismaClient;
   h.begin.mockImplementation(async(_client:unknown,operation:unknown)=>{events.push("publication");return {state:"pending",operation};});
   const result=await publishFencedRelease(releaseClient,{ownerId:intent.ownerId,projectId:intent.projectId,hostname:"alpha.sites.zoebuild.test"},0n,scopedRef,bytes);

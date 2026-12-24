@@ -89,7 +89,10 @@ export async function publishFencedRelease(client:PrismaClient,s:Scope,generatio
     const pending=await tx.buildHostedPublicationOperation.findFirst({where:{buildProjectId:s.projectId,completedAt:null,supersededBy:null},select:{id:true}});
     need(supersedes?generation===0n&&pending?.id===supersedes:!pending,"FENCED_OPERATION_PENDING");
     const data={buildProjectId:s.projectId,sourceVersion:ref.sourceVersion,artifactHash:ref.artifactSha256,kind:ref.kind,provider:HOSTED_RUNTIME_PROVIDER,outputPath:ref.objectKey,fileCount:ref.artifactFiles,totalBytes:ref.artifactBytes};
-    const existing=await tx.buildArtifact.findFirst({where:{buildProjectId:data.buildProjectId,sourceVersion:data.sourceVersion,artifactHash:data.artifactHash}});
+    // The compiled hash may be identical while the attested runtime dependency
+    // bundle differs. Select the complete immutable object identity; never
+    // repoint an existing artifact or deployment to a different bundle.
+    const existing=await tx.buildArtifact.findUnique({where:{buildProjectId_sourceVersion_artifactHash_outputPath:{buildProjectId:data.buildProjectId,sourceVersion:data.sourceVersion,artifactHash:data.artifactHash,outputPath:data.outputPath}}});
     const a=existing??await tx.buildArtifact.create({data});
     need(a.kind===data.kind&&a.provider===data.provider&&a.outputPath===data.outputPath&&a.fileCount===data.fileCount&&a.totalBytes===data.totalBytes,"FENCED_ARTIFACT_RECORD_CONFLICT");
     const d={id:target.deploymentId,buildProjectId:s.projectId,buildArtifactId:a.id,sourceVersion:target.sourceVersion,environment:"production",kind:HOSTED_RUNTIME_KIND,provider:HOSTED_RUNTIME_PROVIDER,providerRef:target.objectSha256,status:"ready" as const,hostname:s.hostname,artifactHash:target.artifactHash};
