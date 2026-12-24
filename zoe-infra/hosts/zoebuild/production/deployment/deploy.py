@@ -743,6 +743,9 @@ def verify_bound_package(code,tool,prefix):
         # Older, already-bound packages remain inspectable using their exact
         # original digest. New routine bind/bootstrap requires this module.
         if 'hosting_static_rollout.py' in z.namelist():names.add('hosting_static_rollout.py')
+        if 'release_retained_policy.py' in z.namelist():names.add('release_retained_policy.py')
+        if 'v154-hosting.tar.gz' in z.namelist():
+            need('hosting.tar.gz' in z.namelist(),prefix+'_PACKAGE_INVENTORY');names.add('v154-hosting.tar.gz')
         if 'hosted-stage-binding.json' in z.namelist():names.add('hosted-stage-binding.json')
         if 'schema-preparation-binding.json' in z.namelist():names.add('schema-preparation-binding.json')
         if 'redirect-hosting.tar.gz' in z.namelist():
@@ -841,9 +844,9 @@ def bound_diagnostic_package_selftest():
         with tempfile.TemporaryDirectory() as tmp:
             root=P(tmp)
             with patch.object(P,'lstat',fixture_lstat):
-                for j,extras in enumerate(((),('hosting.tar.gz',),('hosting.tar.gz','renewal-compose.yml'),('hosting.tar.gz','renewal-compose.yml','redirect-hosting.tar.gz','hosted-stage-binding.json'))):
+                for j,extras in enumerate(((),('hosting.tar.gz',),('hosting.tar.gz','renewal-compose.yml'),('hosting.tar.gz','renewal-compose.yml','redirect-hosting.tar.gz','hosted-stage-binding.json'),('hosting.tar.gz','renewal-compose.yml','v154-hosting.tar.gz','hosted-stage-binding.json'))):
                     code=root/('valid-'+str(j));digest=fixture(code,base+extras);verify(code,digest,'FIXTURE')
-                historical=root/'historical';old_digest=fixture(historical,tuple(n for n in base if n!='hosting_static_rollout.py')+('hosting.tar.gz','renewal-compose.yml'));verify(historical,old_digest,'FIXTURE')
+                historical=root/'historical';old_digest=fixture(historical,tuple(n for n in base if n not in ('hosting_static_rollout.py','release_retained_policy.py'))+('hosting.tar.gz','renewal-compose.yml'));verify(historical,old_digest,'FIXTURE')
                 target=code/'hosting_static_rollout.py';original=target.read_bytes();target.write_bytes(b'tampered')
                 reject(verify,code,digest,'FIXTURE_PACKAGE_MODULE');target.write_bytes(original)
                 reject(verify,code,'0'*64,'FIXTURE_PACKAGE_DIGEST')
@@ -855,7 +858,7 @@ def bound_diagnostic_package_selftest():
                 target.unlink();target.symlink_to(code/'renewal-compose.yml')
                 reject(verify,code,digest,'EXECUTOR_STATUS_UNSAFE_PATH');target.unlink();target.write_bytes(original);target.chmod(0o600)
                 code=root/'unexpected';digest=fixture(code,base+('extra.py',));reject(verify,code,digest,'FIXTURE_PACKAGE_INVENTORY')
-                code=root/'missing';digest=fixture(code,base[:-1]);reject(verify,code,digest,'FIXTURE_PACKAGE_INVENTORY')
+                code=root/'missing';digest=fixture(code,tuple(n for n in base if n!='renewal_gateway_transition.py'));reject(verify,code,digest,'FIXTURE_PACKAGE_INVENTORY')
                 code=root/'invalid-renewal';digest=fixture(code,base+('renewal-compose.yml',));reject(verify,code,digest,'FIXTURE_PACKAGE_INVENTORY')
                 code=root/'duplicate';digest=fixture(code,base)
                 import warnings

@@ -305,4 +305,101 @@ class Tests(unittest.TestCase):
                         self.assertEqual(dispatch.call_count,2)
 
 
+class ReconciliationTests(unittest.TestCase):
+    def proofs(self):
+        scope={'schema':1,'run_id':r.HISTORICAL_RUN,'manifest_sha256':r.MANIFEST_PIN,'web_plan':'a'*64,'infra_plan':'b'*64}
+        return {role:{'role':role,'manual_sha256':r.MANUAL_PINS[role][1],'superseded_sha256':r.SUPERSEDED_PINS[role][1],'historical_sha256':r.HISTORICAL_PINS[role][1],'historical_scope':copy.deepcopy(scope),'live_sha256':'c'*64 if role=='web' else 'd'*64} for role in ('web','infra')}
+
+    def test_two_peer_scope_is_not_activation(self):
+        proofs=self.proofs();value=r.reconciliation_value(proofs)
+        self.assertFalse(value['activation_authorized']);self.assertFalse(value['canonical_activation_claimed'])
+        for role,field,bad in [('web','manual_sha256','0'*64),('infra','superseded_sha256','0'*64),('web','historical_sha256','0'*64),('infra','role','web'),('infra','live_sha256','bad'),('infra','historical_scope',{'run_id':r.HISTORICAL_RUN})]:
+            changed=copy.deepcopy(proofs);changed[role][field]=bad
+            with self.subTest(field=field),self.assertRaises(RuntimeError):r.reconciliation_value(changed)
+        with self.assertRaises(RuntimeError):r.reconciliation_value({'web':proofs['web']})
+
+    def test_record_write_once_and_no_journal_mutation(self):
+        proofs=self.proofs();value=r.reconciliation_value(proofs)
+        with tempfile.TemporaryDirectory() as tmp,patch.object(r,'safe',side_effect=lambda path,directory=False:path.lstat()),patch.object(r,'reconciliation_proof',return_value=proofs['web']) as prove:
+            base=Path(tmp);root=base/'runs'/r.SUPERSEDED_RUN;root.mkdir(parents=True);journal=root/'routine-journal.json';journal.write_bytes(b'original immutable historical journal\n')
+            r.record_reconciliation(base,'web',value);target=root/r.RECOVERY_FILE;before=target.read_bytes();self.assertEqual(json.loads(before),value)
+            r.record_reconciliation(base,'web',value);self.assertEqual(target.read_bytes(),before)
+            changed=copy.deepcopy(proofs);changed['web']['live_sha256']='9'*64;other=r.reconciliation_value(changed)
+            with self.assertRaisesRegex(RuntimeError,'LIVE_DRIFT'):r.record_reconciliation(base,'web',other)
+            prove.return_value=changed['web']
+            with self.assertRaisesRegex(RuntimeError,'ALREADY_DIFFERENT'):r.record_reconciliation(base,'web',other)
+            self.assertEqual(target.read_bytes(),before);self.assertEqual(journal.read_bytes(),b'original immutable historical journal\n')
+            self.assertFalse(list(root.glob('.reconciliation-*')))
+
+    def test_historical_receipt_checked_on_every_guard(self):
+        import application_update_activation as tx
+        proofs=self.proofs();journal={'role':'web','status':'blocked'};raw=r.canonical(journal)
+        with tempfile.TemporaryDirectory() as tmp:
+            base=Path(tmp);root=base/'runs'/r.SUPERSEDED_RUN;root.mkdir(parents=True);path=root/'routine-journal.json';path.write_bytes(raw)
+            pins={**r.SUPERSEDED_PINS,'web':('blocked',r.digest(raw))}
+            with patch.object(r,'SUPERSEDED_PINS',pins),patch.object(r,'safe',side_effect=lambda path,directory=False:path.lstat()),patch.object(tx,'safe'),patch.object(r,'static_reconciliation',return_value=({}, {'scope':proofs['web']['historical_scope']}, BUNDLE)),patch.object(r,'assert_old_inactive') as inactive:
+                proofs=self.proofs();value=r.reconciliation_value(proofs);engine=Mock(BASE=base,read=lambda p:json.loads(p.read_text()))
+                with self.assertRaisesRegex(RuntimeError,'OTHER_UPDATE'):tx.routine_assert_no_other(engine,base/'new')
+                (root/r.RECOVERY_FILE).write_bytes(r.canonical(value));tx.routine_assert_no_other(engine,base/'new');inactive.assert_called_once()
+                foreign=base/'runs'/('f'*64);foreign.mkdir();(foreign/'routine-journal.json').write_text('{"role":"web","status":"blocked"}');(foreign/r.RECOVERY_FILE).write_bytes(r.canonical(value))
+                with self.assertRaisesRegex(RuntimeError,'OTHER_UPDATE'):tx.routine_assert_no_other(engine,base/'new')
+                (foreign/'routine-journal.json').unlink();path.write_bytes(r.canonical({**journal,'other':'changed'}))
+                with self.assertRaisesRegex(RuntimeError,'JOURNAL_DRIFT'):tx.routine_assert_no_other(engine,base/'new')
+                path.write_bytes(raw);(root/r.RECOVERY_FILE).write_bytes(r.canonical({**value,'activation_authorized':True}))
+                with self.assertRaisesRegex(RuntimeError,'RECORD_DRIFT'):tx.routine_assert_no_other(engine,base/'new')
+
+    def test_discover_recovers_exact_manual_baseline_both_roles(self):
+        proofs=self.proofs();value=r.reconciliation_value(proofs)
+        with tempfile.TemporaryDirectory() as tmp,patch.object(r,'safe',side_effect=lambda path,directory=False:path.lstat()):
+            base=Path(tmp);old=base/'runs'/r.SUPERSEDED_RUN;old.mkdir(parents=True);historic=base/'runs'/r.HISTORICAL_RUN;historic.mkdir();(old/'routine-journal.json').write_text('{"status":"blocked"}');(historic/'routine-journal.json').write_text('{"status":"opened"}')
+            result={'scope':proofs['web']['historical_scope'],'policy':{'ingress_signer_image':'prior'},'bundle_sha256':b.sha(BUNDLE)}
+            with patch.object(r,'reconciled',side_effect=lambda *_:(value,{},copy.deepcopy(result),BUNDLE)),patch.object(r,'live_reconciliation',side_effect=lambda base,role,manual:proofs[role]['live_sha256']):
+                first,bundle=r.discover(base,'web',r.MANIFEST_PIN,r.RECOVERED_REV,r.RECOVERED_APP,live={});second,_=r.discover(base,'infra',r.MANIFEST_PIN,r.RECOVERED_REV,r.RECOVERED_APP,r.HISTORICAL_RUN)
+                self.assertEqual(first,second);self.assertEqual(bundle,BUNDLE);self.assertEqual(first['scope']['kind'],'recovered-baseline');self.assertEqual(first['policy']['ingress_signer_image'],r.RECOVERED_SIGNER)
+                self.assertEqual(first['scope']['reconciliation_sha256'],r.digest(r.canonical(value)))
+                with self.assertRaisesRegex(RuntimeError,'MATCH_COUNT'):r.discover(base,'web',r.MANIFEST_PIN,REV,APP,live={})
+                with self.assertRaisesRegex(RuntimeError,'SELECTED_SCOPE'):r.discover(base,'infra',r.MANIFEST_PIN,r.RECOVERED_REV,r.RECOVERED_APP,'e'*64)
+                with patch.object(r,'live_reconciliation',return_value='0'*64),self.assertRaisesRegex(RuntimeError,'BASELINE_DRIFT'):r.discover(base,'web',r.MANIFEST_PIN,r.RECOVERED_REV,r.RECOVERED_APP,live={})
+                # A later verified canonical activation wins; the old receipt
+                # is only an overlap reconciliation, not a perpetual baseline.
+                future=base/'runs'/('f'*64);future.mkdir();live={n:('1'*64,APP) for n in r.APP_NAMES};(future/'routine-journal.json').write_text(json.dumps({'status':'passed','containers':{n:v[0] for n,v in live.items()},'events':[{'event':'technical-health-passed'}]}))
+                with patch.object(r,'verified_binding',return_value=({'scope':{'run_id':future.name}},BUNDLE)) as verify:
+                    got,_=r.discover(base,'web',r.MANIFEST_PIN,REV,APP,live=live);self.assertEqual(got['scope']['run_id'],future.name);self.assertEqual(verify.call_args.args[0],future)
+
+    def test_operator_collects_both_before_writes_and_checks_peer_ack(self):
+        from unittest.mock import call
+        m=json.loads((p.HERE/'release-v1.json').read_text());proofs=self.proofs();value=r.reconciliation_value(proofs);pin=r.digest(r.canonical(value));engine=Mock()
+        engine.status_ssh.side_effect=[b'RECONCILIATION_PROOF='+r.canonical(proofs[role])+b'\n' for role in ('web','infra')]
+        engine.ssh.side_effect=[b'RECONCILIATION_RECORDED='+pin.encode()+b'\n']*2
+        with patch.object(p,'discover_policy',return_value=({'scope':{'reconciliation_sha256':pin}},BUNDLE)):
+            self.assertEqual(p.reconcile_v15_3_baseline(engine,m),value)
+        self.assertEqual([x[0] for x in engine.mock_calls],['status_ssh','status_ssh','ssh','ssh'])
+        engine.reset_mock();engine.status_ssh.side_effect=[b'RECONCILIATION_PROOF='+r.canonical(proofs['web'])+b'\n',RuntimeError('missing peer')]
+        with self.assertRaisesRegex(RuntimeError,'missing peer'):p.reconcile_v15_3_baseline(engine,m)
+        engine.ssh.assert_not_called()
+        engine.reset_mock();engine.status_ssh.side_effect=[b'RECONCILIATION_PROOF='+r.canonical(proofs[role])+b'\n' for role in ('web','infra')];engine.ssh.side_effect=[b'RECONCILIATION_RECORDED='+pin.encode()+b'\n',RuntimeError('reply lost')]
+        with patch.object(p,'discover_policy') as discover,self.assertRaisesRegex(RuntimeError,'reply lost'):p.reconcile_v15_3_baseline(engine,m)
+        discover.assert_not_called();self.assertEqual(engine.ssh.call_count,2)
+
+    def test_live_reconciliation_rejects_image_config_gate_and_restart_drift(self):
+        import stat
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as tmp:
+            base=Path(tmp).resolve();gate=base/'runner-admission';gate.mkdir(mode=0o755);gate.chmod(0o755);(gate/'open').touch(mode=0o444);(gate/'open').chmod(0o444)
+            name=next(iter(r.RECOVERED_NAMES['infra']));ref=r.RECOVERED_RUNNER;restart={'Name':'unless-stopped','MaximumRetryCount':0}
+            manual={'entries':[{'name':name,'new':ref,'new_id':ref.split('@')[1],'candidate_hash':'a'*64}],'events':[{'event':'stop-intent','details':{'name':name,'restart':restart}}]}
+            row={'Name':'/'+name,'Id':'b'*64,'Image':ref.split('@')[1],'State':{'Running':True,'Health':{'Status':'healthy'}},'Config':{'Image':ref,'Labels':{'org.opencontainers.image.revision':r.RECOVERED_REV,'com.docker.compose.config-hash':'a'*64}},'HostConfig':{'RestartPolicy':restart}}
+            original=Path.lstat
+            def owned(path,*args,**kwargs):
+                s=original(path,*args,**kwargs)
+                return SimpleNamespace(st_uid=0,st_mode=s.st_mode,st_nlink=s.st_nlink,st_size=s.st_size)
+            with patch.object(Path,'lstat',owned),patch.object(r.subprocess,'check_output',return_value=r.canonical([row])) as docker:
+                self.assertTrue(r.HEX.fullmatch(r.live_reconciliation(base,'infra',manual)))
+                for mutate,code in [(lambda x:x.update(Image='sha256:'+'0'*64),'IMAGE_OR_CONFIG'),(lambda x:x['Config']['Labels'].update({'com.docker.compose.config-hash':'0'*64}),'IMAGE_OR_CONFIG'),(lambda x:x['State']['Health'].update(Status='unhealthy'),'LIVE_HEALTH'),(lambda x:x['HostConfig']['RestartPolicy'].update(Name='no'),'RESTART_POLICY_DRIFT')]:
+                    bad=copy.deepcopy(row);mutate(bad);docker.return_value=r.canonical([bad])
+                    with self.subTest(code=code),self.assertRaisesRegex(RuntimeError,code):r.live_reconciliation(base,'infra',manual)
+                docker.return_value=r.canonical([row]);(gate/'open').unlink()
+                with self.assertRaisesRegex(RuntimeError,'ADMISSION_CLOSED'):r.live_reconciliation(base,'infra',manual)
+
+
 if __name__=='__main__':unittest.main(verbosity=2)

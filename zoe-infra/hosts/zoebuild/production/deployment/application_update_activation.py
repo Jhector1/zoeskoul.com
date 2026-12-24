@@ -747,7 +747,7 @@ def routine_verify_package(code,tool):
     safe(code,True);safe(code/'package.zip');raw=(code/'package.zip').read_bytes();need(sha(raw)==tool and len(raw)<=2097152,'ROUTINE_PACKAGE_DIGEST')
     # Inventory is independently fixed at bootstrap; verify the entire stored
     # package before importing any of its modules at the restricted endpoint.
-    names={'application_update.py','deploy.py','checks.py','catalog.py','activation.py','runner_admission.py','cutover_coordinator.py','coordinator_peer.py','cutover_operations.py','hosting_upgrade.py','hosting_static_rollout.py','migration_authority.py','rehearsal.py','pre_migration_recovery.py','application_update_activation.py','renewal_enrollment.py','renewal_control_transition.py','renewal_owner_transition.py','renewal_web_proof.py','renewal_coordinator.py','renewal_gateway_transition.py'}
+    names={'application_update.py','deploy.py','checks.py','catalog.py','activation.py','runner_admission.py','cutover_coordinator.py','coordinator_peer.py','cutover_operations.py','hosting_upgrade.py','hosting_static_rollout.py','migration_authority.py','rehearsal.py','pre_migration_recovery.py','application_update_activation.py','renewal_enrollment.py','renewal_control_transition.py','renewal_owner_transition.py','renewal_web_proof.py','renewal_coordinator.py','renewal_gateway_transition.py','release_retained_policy.py'}
     with zipfile.ZipFile(io.BytesIO(raw)) as z:
         if 'hosting.tar.gz' in z.namelist():names.add('hosting.tar.gz')
         if 'redirect-hosting.tar.gz' in z.namelist():names.add('redirect-hosting.tar.gz')
@@ -1031,7 +1031,9 @@ def routine_assert_no_other(engine,d):
     # shared deployment lock still protects each actual mutating operation.
     for p in (engine.BASE/'runs').glob('*/routine-journal.json'):
         if p.parent==d:continue
-        safe(p);need(engine.read(p)['status'] in ('passed','opened','rolled-back','aborted-before-maintenance','drain-aborted'),'ROUTINE_OTHER_UPDATE_REQUIRES_REVIEW')
+        import release_retained_policy as retained
+        safe(p);journal=engine.read(p)
+        need(journal['status'] in retained.TERMINAL or retained.reconciled(engine.BASE,p.parent,journal) is not None,'ROUTINE_OTHER_UPDATE_REQUIRES_REVIEW')
 
 
 def routine_submit(d,s,role,phase,v):

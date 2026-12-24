@@ -152,7 +152,7 @@ def local(engine,m,receipt,web,infra,revision,reference):
 # Routine staging uses the same engine, checks and overlay planner. It is
 # deliberately separate from activation authorization, not a second deployer.
 STAGE_MODULES=('application_update.py','deploy.py','checks.py','catalog.py','activation.py','runner_admission.py')
-PREPARE_MODULES=STAGE_MODULES+('cutover_coordinator.py','coordinator_peer.py','cutover_operations.py','hosting_upgrade.py','hosting_static_rollout.py','migration_authority.py','rehearsal.py','pre_migration_recovery.py','application_update_activation.py','renewal_enrollment.py','renewal_control_transition.py','renewal_owner_transition.py','renewal_web_proof.py','renewal_coordinator.py','renewal_gateway_transition.py')
+PREPARE_MODULES=STAGE_MODULES+('cutover_coordinator.py','coordinator_peer.py','cutover_operations.py','hosting_upgrade.py','hosting_static_rollout.py','migration_authority.py','rehearsal.py','pre_migration_recovery.py','application_update_activation.py','renewal_enrollment.py','renewal_control_transition.py','renewal_owner_transition.py','renewal_web_proof.py','renewal_coordinator.py','renewal_gateway_transition.py','release_retained_policy.py')
 STAGE_BOOTSTRAP=r'''import base64,hashlib,io,json,os,pathlib,pwd,re,stat,sys,tempfile,zipfile
 role,encoded,pin,manifest_json,release_json,operation,stage_json=sys.argv[1:]
 assert os.geteuid()==0 and role in ('web','infra');os.umask(0o077)
@@ -174,7 +174,7 @@ if (operation in ('prepare','bind') or operation=='stage-hosted-runtime' and (cf
 if (operation in ('prepare','bind') or operation=='stage-hosted-runtime' and (cfg.get('runtime_policy') or {}).get('redirect_transition')) and renewal:names.add('renewal-compose.yml')
 if operation in ('prepare','bind','stage-hosted-runtime') and (cfg.get('runtime_policy') or {}).get('redirect_transition'):names.add('redirect-hosting.tar.gz')
 if operation in ('prepare','bind','stage-hosted-runtime') and (cfg.get('runtime_policy') or {}).get('v154_controller_transition'):names.add('v154-hosting.tar.gz')
-if operation in ('prepare','bind','retire-ingress','stage-hosted-runtime'):names.update(('cutover_coordinator.py','coordinator_peer.py','cutover_operations.py','hosting_upgrade.py','hosting_static_rollout.py','migration_authority.py','rehearsal.py','pre_migration_recovery.py','application_update_activation.py','renewal_enrollment.py','renewal_control_transition.py','renewal_owner_transition.py','renewal_web_proof.py','renewal_coordinator.py','renewal_gateway_transition.py'))
+if operation in ('prepare','bind','retire-ingress','stage-hosted-runtime'):names.update(('cutover_coordinator.py','coordinator_peer.py','cutover_operations.py','hosting_upgrade.py','hosting_static_rollout.py','migration_authority.py','rehearsal.py','pre_migration_recovery.py','application_update_activation.py','renewal_enrollment.py','renewal_control_transition.py','renewal_owner_transition.py','renewal_web_proof.py','renewal_coordinator.py','renewal_gateway_transition.py','release_retained_policy.py'))
 with tempfile.TemporaryDirectory(prefix='zb-update-stage-') as temp:
  d=pathlib.Path(temp)
  with zipfile.ZipFile(io.BytesIO(raw)) as z:

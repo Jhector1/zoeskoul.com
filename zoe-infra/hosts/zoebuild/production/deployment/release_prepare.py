@@ -7,6 +7,7 @@ import copy
 import fcntl
 import json
 import os
+import re
 from pathlib import Path
 import shlex
 import subprocess
@@ -29,7 +30,16 @@ def discover_policy(engine,m,web):
         # The historical source package is not secret, but don't stream encoded
         # archive bytes into the operator log. SSH auth remains on /dev/tty.
         with tempfile.TemporaryFile(mode='w+') as out,contextlib.redirect_stdout(out):
-            raw=engine.status_ssh(m,role,command,capture=True)
+            try:raw=engine.status_ssh(m,role,command,capture=True)
+            except subprocess.CalledProcessError as exc:
+                # Forward only a known redacted code, never the controller
+                # archive, raw SSH output, or journal contents.
+                out.flush();out.seek(0);text=out.read()
+                extra=exc.output or b''
+                text+='\n'+(extra.decode(errors='replace') if isinstance(extra,bytes) else extra)
+                codes=set(re.findall(r'^RETAINED_POLICY_BLOCKED=([A-Za-z0-9_:]+)\r?$',text,re.M))
+                if len(codes)==1:raise RuntimeError('RELEASE_RETAINED_DISCOVERY:'+role+':'+codes.pop()) from None
+                raise
         need(preflight.marker(raw,'RETAINED_RELEASE_POLICY_READ_ONLY')=='YES','RELEASE_RETAINED_POLICY_READ_ONLY')
         return json.loads(preflight.marker(raw,'RETAINED_RELEASE_POLICY'))
     print('RELEASE_RETAINED_POLICY_DISCOVERY=web',flush=True)
@@ -44,6 +54,39 @@ def discover_policy(engine,m,web):
     need(first['policy']['hosted_renewal']['bundle_sha256']==first['bundle_sha256'],'RELEASE_RETAINED_POLICY_BUNDLE_MISMATCH')
     print('RELEASE_RETAINED_POLICY_DISCOVERY=PASS',flush=True)
     return first,bundle
+
+
+
+def reconcile_v15_3_baseline(engine,m):
+    """Explicit operator adoption of an exact reviewed manual baseline.
+
+    Collect both proofs before recording either. If transport fails after a
+    receipt write, rerunning is idempotent only while both proofs are unchanged.
+    The normal paired preparation and activation gates still run afterwards.
+    """
+    import release_retained_policy as retained
+    mhash=retained.digest(retained.canonical(m));need(mhash==retained.MANIFEST_PIN,'RECONCILIATION_MANIFEST_SCOPE')
+    src=(HERE/'release_retained_policy.py').read_text()
+    def command(mode,role,extra=()):
+        args=(mode,role,m['HOSTS'][role][1],mhash,*extra)
+        return 'sudo /usr/bin/python3 -I -B -c '+shlex.quote(src)+' '+' '.join(shlex.quote(x) for x in args)
+    proofs={}
+    for role in ('web','infra'):
+        raw=engine.status_ssh(m,role,command('reconcile-review',role),capture=True)
+        proofs[role]=json.loads(preflight.marker(raw,'RECONCILIATION_PROOF'))
+    value=retained.reconciliation_value(proofs);pin=retained.digest(retained.canonical(value))
+    encoded=base64.b64encode(retained.canonical(value)).decode()
+    for role in ('web','infra'):
+        raw=engine.ssh(m,role,command('reconcile-record',role,(encoded,)),capture=True)
+        need(preflight.marker(raw,'RECONCILIATION_RECORDED')==pin,'RECONCILIATION_RECORD_UNCONFIRMED:'+role)
+    # Re-read through the actual continuity path; both receipts and policies
+    # must agree. This is deliberately not an activation receipt.
+    prior,_=discover_policy(engine,m,{'revision':retained.RECOVERED_REV,'image':retained.RECOVERED_APP})
+    need(prior['scope'].get('reconciliation_sha256')==pin,'RECONCILIATION_DISCOVERY_SCOPE')
+    print('RECOVERED_BASELINE_RECONCILIATION=PASS',flush=True)
+    print('RECONCILIATION_SHA256='+pin,flush=True)
+    print('CANONICAL_ACTIVATION_CLAIMED=NO ACTIVATION_AUTHORIZED=NO',flush=True)
+    return value
 
 
 def application_policy(prior):
@@ -462,6 +505,7 @@ def prepare_after_schema(c,state,engine,m,observed,*,discover=discover_policy,di
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     mode=parser.add_mutually_exclusive_group()
+    mode.add_argument('--reconcile-v15-3-baseline',action='store_true',help='record exact reviewed historical manual-baseline supersession; no service mutation or activation')
     mode.add_argument('--migration-rehearsal-only',action='store_true',help='use the retained policy for isolated redirect migration rehearsal, never a combined binding')
     mode.add_argument('--review-redirect-contract-only',action='store_true',help='compare retained and candidate renewal image ACL contracts without writes')
     mode.add_argument('--apply-schema-only',action='store_true',help='apply the reviewed additive migration and reopen the original services')
@@ -483,6 +527,9 @@ def main():
     with (state/'lock').open('a') as lock:
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
         m=engine.manifest(HERE/'release-v1.json')
+        if args.reconcile_v15_3_baseline:
+            need(c.git('branch','--show-current')=='main' and not c.git('status','--porcelain') and c.git('rev-parse','HEAD')==build.remote_head(c,'main'),'RECONCILIATION_CLEAN_MAIN_REQUIRED')
+            return reconcile_v15_3_baseline(engine,m)
         if args.schema_only_status or args.schema_only_wait:
             need(c.git('branch','--show-current')=='main','RELEASE_SCHEMA_BRANCH')
             revision=c.git('rev-parse','HEAD');need(build.SHA.fullmatch(revision),'RELEASE_SCHEMA_REVISION')
