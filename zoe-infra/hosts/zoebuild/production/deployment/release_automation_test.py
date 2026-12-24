@@ -745,4 +745,38 @@ class MultiRunBindingTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError,'V154_CONTROLLER_POLICY'):renewal.v154_preparation(self.c,stage.M,cfg,expected)
             self.assertEqual(bundle.call_count,1);self.assertEqual(verify.call_count,1)
 
+class RetainedIngressRecoveryTests(unittest.TestCase):
+    def test_only_proved_retained_counts_are_excluded(self):
+        proof={'workloads':dict.fromkeys(app.INGRESS_REVIEW_WORKLOADS,0),**{k:dict.fromkeys(v,0) for k,v in app.INGRESS_REVIEW_COUNTS.items()}}
+        proof['workloads'].update(pending_publications=2,active_hosted_selections=3)
+        proof['uploads'].update(managed_uncommitted=54)
+        self.assertEqual(app.ingress_review_blockers(proof),{'pending_publications':2,'managed_uncommitted':54})
+        proof['uploads']['managed_retained']=54;proof['publication']['passive_pending']=2
+        self.assertEqual(app.ingress_review_blockers(proof),{})
+        proof['workloads']['running_runs']=1;proof['uploads']['multipart_active']=1
+        self.assertEqual(app.ingress_review_blockers(proof),{'running_runs':1,'multipart_active':1})
+        for area,key,bad in [('publication','passive_pending',3),('uploads','managed_retained',55),('uploads','managed_retained',-1),('publication','passive_pending',True)]:
+            value=copy.deepcopy(proof);value[area][key]=bad
+            with self.assertRaisesRegex(RuntimeError,'INGRESS_REVIEW_RETAINED_COUNT'):app.ingress_review_blockers(value)
+        sql=app.ingress_review_sql();self.assertIn(act.passive_pending_sql(),sql)
+        self.assertIn(act.passive_publication_ctes(),act.retained_workload_sql('SELECT 1'))
+        self.assertIn('o."expectedGeneration"=0',act.pending_cte())
+        self.assertNotIn('FROM retained s',act.pending_cte())
+        self.assertIn('FROM retained s',act.pending_cte(retained_update=True))
+        self.assertIn('hosted-runtime:',act.pending_cte(retained_update=True))
+        self.assertIn('REPEATABLE READ READ ONLY',sql)
+
+    def test_archive_requires_exact_historical_plan_and_tool_bytes(self):
+        lo,mid,hi='1'*40,'2'*40,'3'*40
+        plan={'tooling_revision':hi,'other':'retained'}
+        current={'source_sha256':'a'*64,'plan_sha256':act.sha(act.canonical(plan)),'scope':'reviewed'}
+        pins={name:build.sha(name.encode()) for name in app.PREPARE_MODULES}
+        prior=dict(current,source_sha256=build.sha(json.dumps(pins,sort_keys=True).encode()),plan_sha256=act.sha(act.canonical(dict(plan,tooling_revision=mid))))
+        c=Mock();c.root=auto.HERE.parents[4];c.git.return_value=hi+'\n'+mid
+        c.run.side_effect=lambda args,**kw:args[-1].rsplit('/',1)[-1].encode()
+        self.assertEqual(auto.multi_run_ingress_archive_identity(c,{'tooling_revision':lo},plan,prior,current),dict(current,plan_sha256=prior['plan_sha256']))
+        for key,val,code in [('scope','different','SCOPE'),('plan_sha256','f'*64,'PLAN'),('source_sha256','f'*64,'SOURCE')]:
+            with self.subTest(key=key),self.assertRaisesRegex(RuntimeError,'AUTO_MULTI_RUN_INGRESS_STAGE_'+code):auto.multi_run_ingress_archive_identity(c,{'tooling_revision':lo},plan,dict(prior,**{key:val}),current)
+
+
 if __name__=='__main__':unittest.main()

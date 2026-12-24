@@ -353,7 +353,7 @@ class ReconciliationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp,patch.object(r,'safe',side_effect=lambda path,directory=False:path.lstat()):
             base=Path(tmp);old=base/'runs'/r.SUPERSEDED_RUN;old.mkdir(parents=True);historic=base/'runs'/r.HISTORICAL_RUN;historic.mkdir();(old/'routine-journal.json').write_text('{"status":"blocked"}');(historic/'routine-journal.json').write_text('{"status":"opened"}')
             result={'scope':proofs['web']['historical_scope'],'policy':{'ingress_signer_image':'prior'},'bundle_sha256':b.sha(BUNDLE)}
-            with patch.object(r,'reconciled',side_effect=lambda *_:(value,{},copy.deepcopy(result),BUNDLE)),patch.object(r,'live_reconciliation',side_effect=lambda base,role,manual:proofs[role]['live_sha256']):
+            with patch.object(r,'reconciled',side_effect=lambda *_:(value,{},copy.deepcopy(result),BUNDLE)),patch.object(r,'live_reconciliation',side_effect=lambda base,role,manual,prior_live=None:proofs[role]['live_sha256']):
                 first,bundle=r.discover(base,'web',r.MANIFEST_PIN,r.RECOVERED_REV,r.RECOVERED_APP,live={});second,_=r.discover(base,'infra',r.MANIFEST_PIN,r.RECOVERED_REV,r.RECOVERED_APP,r.HISTORICAL_RUN)
                 self.assertEqual(first,second);self.assertEqual(bundle,BUNDLE);self.assertEqual(first['scope']['kind'],'recovered-baseline');self.assertEqual(first['policy']['ingress_signer_image'],r.RECOVERED_SIGNER)
                 self.assertEqual(first['scope']['reconciliation_sha256'],r.digest(r.canonical(value)))
@@ -474,6 +474,45 @@ class ReviewedConfigBaselineTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError,'ADMIN_SUPPORT_CONFIG_DELTA'):c.routine_config_hashes(m,'web')
             path.write_text(json.dumps(before));inspect.reset_mock()
             self.assertEqual(c.routine_config_hashes(m,'web'),saved['CONFIGS']['web']);inspect.assert_not_called()
+
+
+class RecoveredSignerContinuityTests(unittest.TestCase):
+    def test_exact_successor_journal_reconstructs_predecessor_and_rejects_drift(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base=Path(tmp).resolve();parent=base/'ingress-retirement';parent.mkdir(mode=0o700)
+            oldid='1'*64;newid='2'*64;pin='3'*64;oldhash='4'*64;newhash='5'*64
+            d=parent/oldid;d.mkdir(mode=0o700);overlays=d/'overlays';overlays.mkdir(mode=0o700);stages=base/'update-staging';stages.mkdir(mode=0o700)
+            name=r.RECOVERED_SIGNER_NAME;oldimage=r.RECOVERED_SIGNER.split('@')[1];newimage=r.RECOVERED_SUCCESSOR_SIGNER.split('@')[1]
+            old=[oldid,oldimage,'old-start',0];new=[newid,newimage,'new-start',0];policy={'Name':'unless-stopped','MaximumRetryCount':0}
+            config=base/'compose.json';config.write_bytes(b'{}');overlay=overlays/(name+'-candidate.json');candidate={'services':{'signer':{'image':r.RECOVERED_SUCCESSOR_SIGNER}}};overlay.write_bytes(r.canonical(candidate)+b'\n');overlay.chmod(0o600)
+            plan={'name':name,'old_container_id':oldid,'old_image_id':oldimage,'rollback_image':r.RECOVERED_SIGNER,'candidate_image_id':newimage,'candidate_image':r.RECOVERED_SUCCESSOR_SIGNER,'compose_files':[str(config)],'overlays':{'candidate':candidate},'project':'zoebuild-web','service':'signer','working_directory':str(base)}
+            stage={'role':'web','host':r.socket.gethostname(),'baseline_manifest_sha256':r.MANIFEST_PIN,'activation_authorized':False,'release':{'release':r.RECOVERED_SUCCESSOR_REV,'runtime_policy':{'ingress_signer_image':r.RECOVERED_SUCCESSOR_SIGNER}},'services':[plan],'config_sha256':{str(config):r.digest(config.read_bytes())}}
+            stagepin=r.digest(r.canonical(stage));stagepath=stages/(stagepin+'.json');stagepath.write_bytes(r.canonical(stage));stagepath.chmod(0o600)
+            auto={'baseline_revision':r.RECOVERED_REV,'stage_sha256':stagepin,'historical_outcome':'unknown','external_provider_outcomes_verified':False}
+            review={'container_id':oldid,'image_id':oldimage,'restart_count':0,'disposition':'retire-transport-only-preserve-unknown-no-replay','historical_outcome':'unknown','authority_evidence':app.ingress_review_references(auto)}
+            sample={'fd_set_stable':True,'socket_counts':{'upstream_3004':{}}}
+            details=[('historical-review-recorded',{'outcome':'unknown','review_sha256':r.digest(r.canonical(review))}),('ingress-close-intent',{'previously_closed':False}),('historical-transport-wait',{}),('historical-transport-quiescent',{'id':oldid,'samples':3,'drained':False,'historical_outcome':'unknown','socket_samples':[copy.deepcopy(sample) for _ in range(3)]}),('stop-intent',{'name':name,'id':oldid,'restart_policy':policy}),('stopped',{'id':oldid}),('historical-proxy-stopped',{'id':oldid,'historical_outcome':'unknown'}),('create-started',{}),('created-stopped',{'service':name,'id':newid,'image':newimage,'mode':'candidate'}),('start-requested',{}),('docker-health-passed',{'service':name,'id':newid,'mode':'candidate'}),('restart-policy-intent',{'id':newid,'policy':policy}),('ingress-open-intent',{'id':newid}),('ingress-open-verified',{'id':newid})]
+            journal={'schema':1,'status':'passed','historical_outcome':'unknown','candidate_image':r.RECOVERED_SUCCESSOR_SIGNER,'tool_sha256':'6'*64,'stage_sha256':stagepin,'old_identity':old,'candidate_identity':new,'review':review,'auto_evidence':auto,'recovered_baseline_transition':{'prior_live_sha256':pin,'old_config_sha256':oldhash,'new_config_sha256':newhash,'restart_policy':policy},'events':[{'event':k,'details':v} for k,v in details]}
+            jp=d/'journal.json'
+            def write(value):jp.write_bytes(r.canonical(value));jp.chmod(0o600)
+            write(journal)
+            row={'Id':newid,'Image':newimage,'RestartCount':0,'State':{'StartedAt':'new-start'},'HostConfig':{'RestartPolicy':policy},'Config':{'Image':r.RECOVERED_SUCCESSOR_SIGNER,'Labels':{'org.opencontainers.image.revision':r.RECOVERED_SUCCESSOR_REV,'com.docker.compose.config-hash':newhash,'com.docker.compose.project.config_files':str(config)+','+str(overlay),'com.docker.compose.project':plan['project'],'com.docker.compose.service':plan['service'],'com.docker.compose.project.working_dir':plan['working_directory']}}}
+            entry={'candidate_hash':oldhash}
+            # Only emulate ownership in the local fixture. Production checks are unchanged.
+            def owned(path,directory=False):
+                st=path.lstat();self.assertFalse(path.is_symlink());self.assertFalse(st.st_mode&0o077);self.assertEqual(path.is_dir(),directory);return st
+            with patch.object(r,'safe',side_effect=owned):
+                self.assertEqual(r.retired_ingress_predecessor(base,entry,row,pin),{'id':oldid,'image_id':oldimage,'config_sha256':oldhash,'restart_policy':policy})
+                bad=copy.deepcopy(journal);bad['events'][3]['details']['socket_samples'][0]['socket_counts']['upstream_3004']={'ESTABLISHED':1};write(bad)
+                with self.assertRaisesRegex(RuntimeError,'DRAIN_PROOF'):r.retired_ingress_predecessor(base,entry,row,pin)
+                write(journal)
+                with self.assertRaisesRegex(RuntimeError,'SIGNER_TRANSITION'):r.retired_ingress_predecessor(base,entry,row,'0'*64)
+                row['RestartCount']=1
+                with self.assertRaisesRegex(RuntimeError,'SIGNER_PROCESS'):r.retired_ingress_predecessor(base,entry,row,pin)
+                row['RestartCount']=0;overlay.write_bytes(b'{}')
+                with self.assertRaisesRegex(RuntimeError,'SIGNER_OVERLAY'):r.retired_ingress_predecessor(base,entry,row,pin)
+                overlay.write_bytes(r.canonical(candidate)+b'\n');config.write_bytes(b'changed')
+                with self.assertRaisesRegex(RuntimeError,'STAGE_CONFIG_DRIFT'):r.retired_ingress_predecessor(base,entry,row,pin)
 
 
 if __name__=='__main__':unittest.main(verbosity=2)

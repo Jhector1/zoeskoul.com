@@ -56,12 +56,25 @@ def pending_aware_idle(counts,reviewed=None):
     return isinstance(counts,dict) and type(counts.get('pending_publications')) is int and counts['pending_publications']==len(reviewed) and idle(dict(counts,pending_publications=0))
 
 
-def pending_cte():
+def pending_cte(*,retained_update=False):
     # Exact durable dormant publication intents: a failed command whose database
     # migration succeeded, never activated and never admitted a runtime. updatedAt
     # of the failed command is a probe heartbeat, excluded only from its hash.
+    generation='o."expectedGeneration">0' if retained_update else 'o."expectedGeneration"=0'
+    metadata_generation='o."expectedGeneration"::text' if retained_update else "'0'"
+    # Only the retained-runtime path recognizes a failed update. It must still
+    # match the committed selection and exact pre-runtime recovery journal.
+    selection='(h."buildProjectId" IS NULL OR (h.generation=0 AND h."deploymentId" IS NULL AND h."activationToken" IS NULL))'
+    if retained_update:
+        selection="""(h.generation=o."expectedGeneration" AND h."deploymentId" IS NOT NULL AND h."activationToken" IS NOT NULL
+ AND EXISTS (SELECT 1 FROM retained s WHERE s.project_id=o."buildProjectId" AND s.identity->>'fence'=o."expectedGeneration"::text)
+ AND EXISTS (SELECT 1 FROM public."BuildProject" p JOIN public."CodeProject" cp ON cp.id=p."codeProjectId" WHERE p.id=o."buildProjectId" AND cp."ownerId"=o."requestedByOwnerId")
+ AND r.summary='Publication requires reconciliation; no preparation replay'
+ AND q.id IS NOT NULL
+ AND NOT EXISTS (SELECT 1 FROM public."BuildRun" z WHERE z."buildProjectId"=o."buildProjectId" AND z.id<>r.id AND z.meta->>'operationId'=o.id AND (z.status NOT IN ('succeeded','failed') OR z."completedAt" IS NULL))
+ AND NOT EXISTS (SELECT 1 FROM public."BuildResource" z WHERE z."buildProjectId"=o."buildProjectId" AND z.provider='zoebuild-independent-postgres-v1' AND z.type::text='database' AND z.status<>'deleted' AND z.config ? 'publicationOperationId'))"""
     return """SELECT o."buildProjectId" AS project_id,o.id AS operation_id,
- COALESCE(o."expectedGeneration"=0 AND o.action='publish' AND o."activationToken" IS NULL
+ COALESCE(%s AND o.action='publish' AND o."activationToken" IS NULL
  AND o."targetSourceVersion">0 AND o."targetDeploymentId" IS NOT NULL
  AND o."targetArtifactHash" ~ '^[a-f0-9]{64}$' AND o."targetObjectSha256" ~ '^[a-f0-9]{64}$'
  AND r."buildProjectId"=o."buildProjectId" AND r.provider='zoebuild-hosted-publication-command-v1' AND r.operation='deploy'
@@ -69,7 +82,7 @@ def pending_cte():
  AND r."errorCode" IN ('HOSTED_PUBLICATION_RECONCILIATION_REQUIRED','HOSTED_PUBLICATION_HOSTED_RUNTIME_UNCONFIRMED')
  AND r."sourceVersion"=o."targetSourceVersion" AND r.meta->>'kind'=r.provider
  AND r.meta->>'projectId'=o."buildProjectId" AND r.meta->>'ownerId'=o."requestedByOwnerId"
- AND r.meta->>'operationId'=o.id AND r.meta->>'expectedGeneration'='0'
+ AND r.meta->>'operationId'=o.id AND r.meta->>'expectedGeneration'=%s
  AND r.meta->>'sourceVersion'=o."targetSourceVersion"::text AND r.meta->>'snapshotSha256' ~ '^[a-f0-9]{64}$'
  AND b."buildProjectId"=o."buildProjectId" AND b.provider='zoebuild-hosted-production-database-v1' AND b.operation='migrate'
  AND b.status='succeeded' AND b."completedAt" IS NOT NULL AND b."errorCode" IS NULL AND b."sourceVersion"=o."targetSourceVersion"
@@ -77,7 +90,7 @@ def pending_cte():
  AND b.meta->>'deploymentId'=o."targetDeploymentId" AND b.meta->>'snapshotSha256'=r.meta->>'snapshotSha256'
  AND b.meta->>'artifactHash'=o."targetArtifactHash" AND b.meta->>'objectSha256'=o."targetObjectSha256"
  AND b.meta->>'runtime'='not-admitted' AND jsonb_typeof(b.meta->'databaseRequired')='boolean'
- AND (h."buildProjectId" IS NULL OR (h.generation=0 AND h."deploymentId" IS NULL AND h."activationToken" IS NULL))
+ AND %s
  AND NOT EXISTS(SELECT 1 FROM public."BuildRun" q WHERE q.id='hosted-runtime:'||o.id)
  AND (q.id IS NULL OR (q."buildProjectId"=o."buildProjectId" AND q.provider='zoebuild-hosted-publication-resume-v1' AND q.operation='deploy' AND q.status='failed' AND q."completedAt" IS NOT NULL AND q."errorCode"='HOSTED_RESUME_REVIEW_REQUIRED' AND q."sourceVersion"=o."targetSourceVersion" AND q.meta->>'ownerId'=o."requestedByOwnerId" AND q.meta->>'operationId'=o.id AND q.meta->>'objectSha256'=o."targetObjectSha256")),false) AS eligible,
  encode(sha256(convert_to(jsonb_build_array(to_jsonb(o)-'supersededAt'-'supersededBy',to_jsonb(r)-'updatedAt',to_jsonb(b),to_jsonb(h),to_jsonb(q))::text,'UTF8')),'hex') AS fingerprint
@@ -86,7 +99,8 @@ def pending_cte():
  LEFT JOIN public."BuildRun" b ON b.id='hosted-db:'||o.id
  LEFT JOIN public."BuildHostedActivation" h ON h."buildProjectId"=o."buildProjectId"
  LEFT JOIN public."BuildRun" q ON q.id='hosted-resume:'||o.id
- WHERE o."completedAt" IS NULL AND to_jsonb(o)->>'supersededBy' IS NULL ORDER BY o."buildProjectId",o.id LIMIT 129"""
+ WHERE o."completedAt" IS NULL AND to_jsonb(o)->>'supersededBy' IS NULL ORDER BY o."buildProjectId",o.id LIMIT 129""" % (generation,metadata_generation,selection)
+
 
 
 def retained_cte():
@@ -159,11 +173,20 @@ def retained_prebuild_cte():
     AND b.config ? 'publicationOperationId')"""
 
 
+def passive_publication_ctes():
+    # One definition for ingress retirement and the retained release fences.
+    # This is not the first-publication admission or supersession predicate.
+    return "WITH retained AS ("+retained_cte()+"), pending AS ("+pending_cte()+"), prebuild AS ("+retained_prebuild_cte()+"), retained_updates AS ("+pending_cte(retained_update=True)+"), passive AS (SELECT operation_id FROM pending WHERE eligible UNION SELECT operation_id FROM prebuild UNION SELECT operation_id FROM retained_updates WHERE eligible) "
+
+
+def passive_pending_sql():return passive_publication_ctes()+"SELECT count(*) FROM passive"
+
+
 def retained_workload_sql(workload_sql):
     # All counts and evidence come from one read-only MVCC statement.
     # Retain committed selections; only subtract individually proved passive
     # intents. Unknown pending operations remain visible as busy.
-    return "WITH retained AS ("+retained_cte()+"), pending AS ("+pending_cte()+"), prebuild AS ("+retained_prebuild_cte()+"), passive AS (SELECT operation_id FROM pending WHERE eligible UNION SELECT operation_id FROM prebuild) SELECT json_build_object('workloads',("+workload_sql+"),'retained',COALESCE((SELECT json_agg(retained ORDER BY project_id) FROM retained),'[]'::json),'passive_pending',(SELECT count(*) FROM passive))"
+    return passive_publication_ctes()+"SELECT json_build_object('workloads',("+workload_sql+"),'retained',COALESCE((SELECT json_agg(retained ORDER BY project_id) FROM retained),'[]'::json),'passive_pending',(SELECT count(*) FROM passive))"
 
 
 def retained_workload_evidence(sample):

@@ -2193,9 +2193,17 @@ def ingress_review_request(m,cfg,stage,baseline,reviewer,d):
     if cfg.get('runtime_policy',{}).get('coordinated_release') is True:
         import release_build as build,release_preflight as preflight
         commands=build.Commands(root)
-        require(commands.git('rev-parse','HEAD')==cfg['release'],'INGRESS_AUTO_REVIEW_RELEASE_DRIFT')
-        paths=commands.paths('diff','--name-only','--no-renames','-z','HEAD','--')|commands.paths('ls-files','--others','--exclude-standard','-z')
-        require(all(preflight.deployment_tooling_path(path) for path in paths),'INGRESS_AUTO_REVIEW_CLEAN_SOURCE_REQUIRED')
+        import activation as a
+        if a.v154_database_activation_scope(cfg):
+            # The multi-run coordinator has already revalidated the reviewed
+            # candidate receipt. Require the same clean-main source contract,
+            # not equality between immutable build revision and tooling HEAD.
+            import release_candidate_review as candidate
+            candidate.source_evidence(commands,cfg['release'])
+        else:
+            require(commands.git('rev-parse','HEAD')==cfg['release'],'INGRESS_AUTO_REVIEW_RELEASE_DRIFT')
+            paths=commands.paths('diff','--name-only','--no-renames','-z','HEAD','--')|commands.paths('ls-files','--others','--exclude-standard','-z')
+            require(all(preflight.deployment_tooling_path(path) for path in paths),'INGRESS_AUTO_REVIEW_CLEAN_SOURCE_REQUIRED')
     else:require(not subprocess.check_output(['git','status','--porcelain'],cwd=root),'INGRESS_AUTO_REVIEW_CLEAN_SOURCE_REQUIRED')
     subprocess.run(['git','merge-base','--is-ancestor',baseline,cfg['release']],cwd=root,check=True)
     subprocess.run(['git','merge-base','--is-ancestor',cfg['release'],'HEAD'],cwd=root,check=True)

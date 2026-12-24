@@ -1122,6 +1122,24 @@ FLY_CHECKPOINT_SQL = """SELECT json_build_object('count',count(*),'fingerprint',
  ON b.id=substring(r."secretRef" FROM 20) AND b."buildProjectId"=r."buildProjectId"
  WHERE r.provider='zoebuild-fly-preview-v1'"""
 
+# Read-only counterpart of the application's stale managed upload predicate.
+# Neither release preparation nor retirement reclaims these objects or debits
+# reservations. The durable journal stays in place for application recovery.
+RETAINED_MANAGED_UPLOADS_SQL = """SELECT count(*) FROM public."BuildManagedBinaryUploadIntent" i
+ JOIN public."BuildProject" b ON b.id=i."buildProjectId"
+ JOIN public."CodeProject" c ON c.id=b."codeProjectId"
+ JOIN public."PlatformResourceReservation" r ON r."userId"=i."ownerId"
+   AND r.resource='build_managed_binary_bytes'::"PlatformResourceKey" AND r."operationKey"=i."assetId"
+ WHERE c."ownerId"=i."ownerId" AND i.state='uploaded'
+ AND i."updatedAt" <= (CURRENT_TIMESTAMP AT TIME ZONE 'UTC') - INTERVAL '15 minutes'
+ AND c."currentVersion">i."plannedBaseVersion" AND r.state='settled' AND r."settledUnits"=i."byteLength"
+ AND i."assetId" ~ '^asset_[0-9a-f]{32}$' AND i.sha256 ~ '^[a-f0-9]{64}$'
+ AND i."objectKey"='project-media/'||i."ownerId"||'/'||i."buildProjectId"||'/'||i."assetId"||'/'||i.sha256
+ AND NOT EXISTS(SELECT 1 FROM public."BuildManagedBinaryRevision" m WHERE m."buildProjectId"=i."buildProjectId"
+   AND (m.manifest @> jsonb_build_object('bindings',jsonb_build_array(jsonb_build_object('assetId',i."assetId")))
+     OR m.manifest @> jsonb_build_object('bindings',jsonb_build_array(jsonb_build_object('objectKey',i."objectKey")))))
+ AND NOT EXISTS(SELECT 1 FROM public."BuildMediaAsset" a WHERE a."objectKey"=i."objectKey")"""
+
 INGRESS_REVIEW_COUNTS={
     'fly': {'retained_machine_pending': FLY_RETAINED_COUNT_SQL},
     'payments': {
@@ -1136,7 +1154,9 @@ INGRESS_REVIEW_COUNTS={
     'uploads': {
         'multipart_active': "SELECT count(*) FROM public.\"BuildMediaMultipartUpload\" WHERE phase NOT IN ('ready','rejected')",
         'managed_uncommitted': "SELECT count(*) FROM public.\"BuildManagedBinaryUploadIntent\" WHERE state <> 'committed'",
+        'managed_retained': RETAINED_MANAGED_UPLOADS_SQL,
     },
+    'publication': {'passive_pending': None}, # resolved by canonical publication classifier
     'provider': {
         'requests': 'SELECT count(*) FROM public."AiCreditProviderRequest"',
         'requests_without_receipt': 'SELECT count(*) FROM public."AiCreditProviderRequest" WHERE "receiptRecordedAt" IS NULL',
@@ -1147,9 +1167,10 @@ INGRESS_REVIEW_COUNTS={
 INGRESS_REVIEW_WORKLOADS={'queued_runs','running_runs','pending_publications','active_hosted_selections','checkpoints','inflight_media','inflight_deployments','inflight_fly'}
 
 def ingress_review_sql():
-    import rehearsal,cutover_coordinator as co
+    import rehearsal,cutover_coordinator as co,application_update_activation as act
     parts=["BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY", "SET LOCAL statement_timeout='20s'", "SET LOCAL lock_timeout='3s'", rehearsal.IDENT,"SELECT current_setting('transaction_read_only')",rehearsal.LEDGER,co.WORKLOAD_SQL]
-    for queries in INGRESS_REVIEW_COUNTS.values():
+    for area,queries in INGRESS_REVIEW_COUNTS.items():
+        if area=='publication':queries={'passive_pending':act.passive_pending_sql()}
         parts.append('SELECT json_build_object('+','.join("'"+k+"',("+v+")" for k,v in queries.items())+')')
     return '; '.join(parts+['ROLLBACK'])+';'
 
@@ -1172,7 +1193,11 @@ def ingress_review_database_proof(snapshot):
 def ingress_review_blockers(proof):
     from application_update_activation import fly_adjusted_counts
     counts=fly_adjusted_counts(proof['workloads'],proof['fly']['retained_machine_pending'])
-    return {**{k:v for k,v in counts.items() if k not in ('active_hosted_selections','checkpoints') and v},**{k:v for area,keys in [('payments',('checkout_without_session','builder_subscription_webhooks_unprocessed')),('uploads',('multipart_active','managed_uncommitted')),('provider',('held_reservations',))] for k in keys if (v:=proof[area][k])}}
+    passive=proof['publication']['passive_pending'];retained=proof['uploads']['managed_retained']
+    need(type(passive) is int and 0<=passive<=counts['pending_publications'] and type(retained) is int and 0<=retained<=proof['uploads']['managed_uncommitted'],'INGRESS_REVIEW_RETAINED_COUNT')
+    counts=dict(counts,pending_publications=counts['pending_publications']-passive)
+    uploads=dict(proof['uploads'],managed_uncommitted=proof['uploads']['managed_uncommitted']-retained)
+    return {**{k:v for k,v in counts.items() if k not in ('active_hosted_selections','checkpoints') and v},**{k:v for area,keys in [('payments',('checkout_without_session','builder_subscription_webhooks_unprocessed')),('uploads',('multipart_active','managed_uncommitted')),('provider',('held_reservations',))] for k in keys if (v:=(uploads if area=='uploads' else proof[area])[k])}}
 
 def ingress_review_references(evidence):
     # The whole snapshot is retained and bound in the root-owned retirement journal.
@@ -1232,6 +1257,11 @@ def retire_ingress_transaction(a,c,co,engine,new,doc,review,stage_pin,tool,d,dra
     need((identity[0],identity[1],identity[3])==(review['container_id'],review['image_id'],review['restart_count']) and svc['old_container_id']==identity[0] and svc['old_image_id']==identity[1] and svc['candidate_image_id']!=identity[1],'INGRESS_RETIREMENT_PREDECESSOR_DRIFT')
     need(a.ingress_enrolled(old) and act.routine_healthy(old),'INGRESS_RETIREMENT_PREDECESSOR_HEALTH')
     policy=old['HostConfig']['RestartPolicy'];need(policy['Name'] in ('','no','always','unless-stopped','on-failure') and type(policy['MaximumRetryCount']) is int,'INGRESS_RETIREMENT_RESTART_POLICY')
+    import release_retained_policy as retained
+    transition=None
+    if doc.get('release',{}).get('release')==retained.RECOVERED_SUCCESSOR_REV and old['Image']==retained.RECOVERED_SIGNER.split('@')[1]:
+        need(svc['candidate_image']==retained.RECOVERED_SUCCESSOR_SIGNER and auto_evidence is not None,'RECONCILIATION_SIGNER_SUCCESSOR_SCOPE')
+        transition={'prior_live_sha256':retained.ingress_reconciliation_start(engine.BASE),'old_config_sha256':old['Config']['Labels']['com.docker.compose.config-hash'],'restart_policy':copy.deepcopy(policy)}
     initial=a.ingress_probe(c,identity)
     need(initial['status']=='open' and initial['uncertain'] is True,'INGRESS_RETIREMENT_OPEN_UNCERTAIN_REQUIRED')
     need(type(drain_timeout) is int and 0<=drain_timeout<=180,'INGRESS_RETIREMENT_WAIT_BOUND')
@@ -1327,6 +1357,10 @@ def retire_ingress_transaction(a,c,co,engine,new,doc,review,stage_pin,tool,d,dra
             finally:c.configure(new)
         opening=True;a.ingress_open(c,candidate,reopen_guard,record)
         # Never use a historical uncertain process for a normal drain receipt.
+        if transition is not None:
+            after=c.inspect(c.D,'container',name);need(a.ingress_identity(after)==candidate and act.routine_healthy(after) and after['HostConfig']['RestartPolicy']==policy,'RECONCILIATION_SIGNER_SUCCESSOR_DRIFT')
+            new_hash=after['Config']['Labels']['com.docker.compose.config-hash'];need(HEX.fullmatch(new_hash),'RECONCILIATION_SIGNER_SUCCESSOR_CONFIG')
+            state['recovered_baseline_transition']={**transition,'new_config_sha256':new_hash}
         state.update(status='passed',candidate_identity=list(candidate),finished=engine.now());engine.atomic(path,state)
         print('INGRESS_RETIREMENT_SHA256='+sha(canonical(state)),flush=True)
         print('INGRESS_RETIREMENT=PASS',flush=True)
@@ -1349,7 +1383,7 @@ def retire_ingress_host(role,m,cfg,tool,request):
     review=validate_ingress_retirement(cfg,request);a.safe_root(engine.BASE,True);fd=engine.lock(engine.BASE/'deployment.lock')
     try:
         stage=read_stage(engine,a,m,cfg,'web',request['stage_sha256']);new=copy.deepcopy(m);new['SHA']=cfg['release'];new['IMAGES']['app']=cfg['app'];configure_signer(a,new,cfg,'web');c.configure(new);engine.health('web')
-        hashes=dict(m['CONFIGS']['web']);refresh_services(c,m,new,'web',[a.INGRESS_NAME],hashes);c.configure(new)
+        hashes=c.routine_config_hashes(m,'web');refresh_services(c,m,new,'web',[a.INGRESS_NAME],hashes);c.configure(new)
         for file,pin in stage['config_sha256'].items():need(c.file_digest(P(file))==pin,'INGRESS_RETIREMENT_STAGE_CONFIGURATION_DRIFT')
         with tempfile.TemporaryDirectory(prefix='zb-ingress-retirement-') as tmp:
             signer=plan_service(a,c,new,cfg,'web',a.INGRESS_NAME,P(tmp),True)

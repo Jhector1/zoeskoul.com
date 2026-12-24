@@ -154,6 +154,24 @@ def bind_coordinated(c,state,engine,m,observed,**kwargs):
             recovery.begin(state,m,observed['revision'],exc.tool)
 
 
+def multi_run_ingress_archive_identity(c,observed,plan,prior,current):
+    import application_update as app,application_update_activation as act
+    need(set(prior)==set(current) and {k:v for k,v in prior.items() if k not in ('source_sha256','plan_sha256')}=={k:v for k,v in current.items() if k not in ('source_sha256','plan_sha256')},'AUTO_MULTI_RUN_INGRESS_STAGE_SCOPE')
+    # The reviewed source contract has already checked all subsequent changes.
+    # Bind the former stage to its actual tooling commit, rather than treating
+    # arbitrary local plan/source drift as a replaceable receipt.
+    lo=observed['tooling_revision'];hi=plan['tooling_revision']
+    need(build.SHA.fullmatch(lo) and build.SHA.fullmatch(hi),'AUTO_MULTI_RUN_INGRESS_STAGE_REVISION')
+    revisions=[hi,lo,*c.git('rev-list','--ancestry-path','--max-count=129',lo+'..'+hi).splitlines()]
+    need(len(revisions)<=130 and all(build.SHA.fullmatch(r) for r in revisions),'AUTO_MULTI_RUN_INGRESS_STAGE_HISTORY')
+    matches=[r for r in set(revisions) if act.sha(act.canonical(dict(plan,tooling_revision=r)))==prior['plan_sha256']]
+    need(len(matches)==1,'AUTO_MULTI_RUN_INGRESS_STAGE_PLAN')
+    revision=matches[0];directory=HERE.relative_to(c.root).as_posix()
+    pins={name:build.sha(c.run(['git','show',revision+':'+directory+'/'+name],capture=True)) for name in app.PREPARE_MODULES}
+    need(build.sha(json.dumps(pins,sort_keys=True).encode())==prior['source_sha256'],'AUTO_MULTI_RUN_INGRESS_STAGE_SOURCE')
+    return dict(current,plan_sha256=prior['plan_sha256'])
+
+
 def archive_ingress_stage(state,path,identity,cfg):
     # No prepared, bound or authorized transaction may be replaced. Preserve
     # the old stage-only record in a private archive instead of deleting it.
@@ -438,7 +456,11 @@ def _bind_coordinated_once(c,state,engine,m,observed,*,discover=preparation.disc
             # Tool-only upgrades may also invalidate its source pin.
             if recover_ingress and prepared_path.exists() and read(prepared_path)['phase']=='staged':
                 need(not stage_path.exists() and not target.exists(),'AUTO_INGRESS_ALREADY_BOUND')
-                archive_ingress_stage(state,prepared_path,idem,cfg)
+                archive_identity=idem
+                if multi_run is not None:
+                    previous=read(prepared_path)['identity']
+                    if previous!=idem:archive_identity=multi_run_ingress_archive_identity(c,observed,plan,previous,idem)
+                archive_ingress_stage(state,prepared_path,archive_identity,cfg)
             p=stored(prepared_path,idem,('staged','prepared'))
             if recover_ingress and p is None:
                 need(not stage_path.exists() and not target.exists(),'AUTO_INGRESS_ALREADY_BOUND')

@@ -80,6 +80,11 @@ RECOVERED_REV='735ef93ded60cde9789dab035fd8f2897ded9802'
 RECOVERED_APP='ghcr.io/jhector1/zoeskoul-zoebuild@sha256:6f8da9e009ae79c6a54c6e88f91e24395794bc65f68485c6a4b38255519798ca'
 RECOVERED_SIGNER='ghcr.io/jhector1/zoeskoul-zoebuild-ingress-signer@sha256:0cb719e9bd075a4d3f11c58f0548ea14ce44508f15d891748a47d5f851fc117f'
 RECOVERED_RUNNER='ghcr.io/jhector1/zoeskoul-runner@sha256:2bae5665e86a990edd24a2b0c2e03c88ae65e9034a5a8787d803fcc7be63b9a8'
+# Only the reviewed V15.4 signer-only retirement can extend this one-time
+# incident proof. The paired historical policy and original receipt stay intact.
+RECOVERED_SIGNER_NAME='zoebuild-web-zoebuild-ingress-signer-1'
+RECOVERED_SUCCESSOR_REV='857ec6714edef2d490ab3d2b6fbc8fb22cb52879'
+RECOVERED_SUCCESSOR_SIGNER='ghcr.io/jhector1/zoeskoul-zoebuild-ingress-signer@sha256:b4e06dc42ebad213c26222ed56295077be153559b4279b576fa60913546ee7ae'
 SUPERSEDED_RUN='e851ea063b7c57e458b12380c7cf9f8c88917636b7229f7383d0b364ee8236d3'
 SUPERSEDED_REV='b425165e9400eda3914e1d73a308a0a2a7b1bb0c'
 SUPERSEDED_TOOL='734824cd18342c6aa27cbcc553f197dd9b621aac6f4cacaff89c0b244bf4b026'
@@ -177,7 +182,55 @@ def renderer_v18_config(e,row):
     return True
 
 
-def live_reconciliation(base,role,manual):
+def ingress_reconciliation_start(base):
+    # Called under the deployment lock, before the signer admission closes.
+    root=base/'runs'/SUPERSEDED_RUN;j=json.loads(read(root/'routine-journal.json',8388608))
+    recovered=reconciled(base,root,j);need(recovered is not None,'RECONCILIATION_SIGNER_BASELINE_REQUIRED')
+    value,manual,_,_=recovered
+    pin=value['proofs']['web']['live_sha256']
+    need(live_reconciliation(base,'web',manual)==pin,'RECONCILIATION_SIGNER_BASELINE_DRIFT')
+    return pin
+
+
+def retired_ingress_predecessor(base,e,row,prior_live):
+    # A passed, root-owned signer-only journal attests to the original
+    # transport quiescence and checked candidate Compose recreation. Rebuild
+    # the old proof with that exact predecessor; never rewrite its digest.
+    name=RECOVERED_SIGNER_NAME;cfg=row['Config'];labels=cfg['Labels'];restart=row['HostConfig']['RestartPolicy']
+    need(cfg['Image']==RECOVERED_SUCCESSOR_SIGNER and row['Image']==RECOVERED_SUCCESSOR_SIGNER.split('@')[1] and labels.get('org.opencontainers.image.revision')==RECOVERED_SUCCESSOR_REV,'RECONCILIATION_SIGNER_SUCCESSOR_IMAGE')
+    parent=base/'ingress-retirement';safe(parent,True);matches=[]
+    for directory in sorted(parent.iterdir()):
+        need(HEX.fullmatch(directory.name),'RECONCILIATION_SIGNER_JOURNAL_PATH');safe(directory,True)
+        j=json.loads(read(directory/'journal.json',8388608))
+        if j.get('candidate_identity',[None])[0]==row['Id']:matches.append((directory,j))
+    need(len(matches)==1,'RECONCILIATION_SIGNER_JOURNAL_COUNT')
+    directory,j=matches[0];old=j['old_identity'];new=j['candidate_identity'];transition=j['recovered_baseline_transition'];review=j['review'];auto=j['auto_evidence']
+    need(j['schema']==1 and j['status']=='passed' and j['historical_outcome']=='unknown' and j['candidate_image']==RECOVERED_SUCCESSOR_SIGNER and HEX.fullmatch(j['tool_sha256']) and HEX.fullmatch(j['stage_sha256']),'RECONCILIATION_SIGNER_JOURNAL')
+    need(len(old)==4 and old[0]==directory.name and old[1]==RECOVERED_SIGNER.split('@')[1] and old[0]!=row['Id'] and new==[row['Id'],row['Image'],row['State']['StartedAt'],row['RestartCount']],'RECONCILIATION_SIGNER_PROCESS')
+    need(transition=={'prior_live_sha256':prior_live,'old_config_sha256':e['candidate_hash'],'new_config_sha256':labels.get('com.docker.compose.config-hash'),'restart_policy':restart} and HEX.fullmatch(transition['new_config_sha256']),'RECONCILIATION_SIGNER_TRANSITION')
+    need(review['container_id']==old[0] and review['image_id']==old[1] and review['restart_count']==old[3] and review['disposition']=='retire-transport-only-preserve-unknown-no-replay' and review['historical_outcome']=='unknown','RECONCILIATION_SIGNER_REVIEW')
+    need(auto['baseline_revision']==RECOVERED_REV and auto['stage_sha256']==j['stage_sha256'] and auto['historical_outcome']=='unknown' and auto['external_provider_outcomes_verified'] is False and set(review['authority_evidence'])=={'upstream','generation','payments','uploads','database','provider','publication'} and all(v=='sha256:'+digest(canonical(auto))+':'+k for k,v in review['authority_evidence'].items()),'RECONCILIATION_SIGNER_REVIEW_PIN')
+    events=j['events'];expected=['historical-review-recorded','ingress-close-intent','historical-transport-wait','historical-transport-quiescent','stop-intent','stopped','historical-proxy-stopped','create-started','created-stopped','start-requested','docker-health-passed','restart-policy-intent','ingress-open-intent','ingress-open-verified']
+    need([x['event'] for x in events]==expected,'RECONCILIATION_SIGNER_EVENT_SEQUENCE')
+    details={x['event']:x['details'] for x in events}
+    q=details['historical-transport-quiescent']
+    need(details['historical-review-recorded']=={'outcome':'unknown','review_sha256':digest(canonical(review))} and details['ingress-close-intent']=={'previously_closed':False} and q['id']==old[0] and q['samples']==3 and q['drained'] is False and q['historical_outcome']=='unknown' and len(q['socket_samples'])==3 and all(x['fd_set_stable'] is True and not x['socket_counts']['upstream_3004'] for x in q['socket_samples']),'RECONCILIATION_SIGNER_DRAIN_PROOF')
+    need(details['stop-intent']=={'name':name,'id':old[0],'restart_policy':restart} and details['stopped']['id']==old[0] and details['historical-proxy-stopped']=={'id':old[0],'historical_outcome':'unknown'} and details['created-stopped']=={'service':name,'id':new[0],'image':new[1],'mode':'candidate'} and details['docker-health-passed']=={'service':name,'id':new[0],'mode':'candidate'} and details['restart-policy-intent']=={'id':new[0],'policy':restart} and details['ingress-open-verified']=={'id':new[0]},'RECONCILIATION_SIGNER_ACCEPTANCE')
+    stage_dir=base/'update-staging';safe(stage_dir,True);stage=json.loads(read(stage_dir/(j['stage_sha256']+'.json'),8388608))
+    need(digest(canonical(stage))==j['stage_sha256'] and stage['role']=='web' and stage['host']==socket.gethostname() and stage['baseline_manifest_sha256']==MANIFEST_PIN and stage['activation_authorized'] is False and stage['release']['release']==RECOVERED_SUCCESSOR_REV and stage['release']['runtime_policy']['ingress_signer_image']==RECOVERED_SUCCESSOR_SIGNER,'RECONCILIATION_SIGNER_STAGE')
+    plans=[x for x in stage['services'] if x['name']==name];need(len(plans)==1,'RECONCILIATION_SIGNER_STAGE_SERVICE');plan=plans[0]
+    need(plan['old_container_id']==old[0] and plan['old_image_id']==old[1] and plan['rollback_image']==RECOVERED_SIGNER and plan['candidate_image_id']==new[1] and plan['candidate_image']==RECOVERED_SUCCESSOR_SIGNER,'RECONCILIATION_SIGNER_STAGE_IDENTITY')
+    overlays=directory/'overlays';safe(overlays,True);overlay=overlays/(name+'-candidate.json')
+    need(read(overlay)==canonical(plan['overlays']['candidate'])+b'\n' and labels.get('com.docker.compose.project.config_files','').split(',')==plan['compose_files']+[str(overlay)] and labels.get('com.docker.compose.project')==plan['project'] and labels.get('com.docker.compose.service')==plan['service'] and labels.get('com.docker.compose.project.working_dir')==plan['working_directory'],'RECONCILIATION_SIGNER_OVERLAY')
+    # The original Compose inputs (including admin-support successor) must
+    # still match the stage. The next canonical stage repeats effective config
+    # and environment checks; never accept an unreviewed extra layer.
+    for file,pin in stage['config_sha256'].items():
+        p=Path(file);need(p.is_absolute() and p.resolve()==p and p.is_file() and not p.is_symlink() and digest(p.read_bytes())==pin,'RECONCILIATION_SIGNER_STAGE_CONFIG_DRIFT')
+    return {'id':old[0],'image_id':old[1],'config_sha256':e['candidate_hash'],'restart_policy':restart}
+
+
+def live_reconciliation(base,role,manual,prior_live=None):
     # The manual journal only proves an accepted prior rollout. Check its exact
     # selected images and Compose config hashes, not a generic healthy marker.
     entries={e['name']:e for e in manual['entries']};names=RECOVERED_NAMES[role]
@@ -192,7 +245,11 @@ def live_reconciliation(base,role,manual):
         if name in recorded_restart:need(restart==recorded_restart[name],'RECONCILIATION_RESTART_POLICY_DRIFT')
         if name in names:
             e=entries[name];ref=names[name]
-            need(e['new']==ref and e['new_id']==ref.split('@')[1] and row['Image']==e['new_id'] and cfg['Image']==ref and labels.get('org.opencontainers.image.revision')==RECOVERED_REV and HEX.fullmatch(e['candidate_hash']),'RECONCILIATION_LIVE_IMAGE_OR_CONFIG')
+            need(e['new']==ref and e['new_id']==ref.split('@')[1] and HEX.fullmatch(e['candidate_hash']),'RECONCILIATION_LIVE_IMAGE_OR_CONFIG')
+            if role=='web' and name==RECOVERED_SIGNER_NAME and prior_live is not None and row['Image']!=e['new_id']:
+                proof[name]=retired_ingress_predecessor(base,e,row,prior_live)
+                continue
+            need(row['Image']==e['new_id'] and cfg['Image']==ref and labels.get('org.opencontainers.image.revision')==RECOVERED_REV,'RECONCILIATION_LIVE_IMAGE_OR_CONFIG')
             if labels.get('com.docker.compose.config-hash')!=e['candidate_hash']:
                 need(role=='infra' and name=='zoebuild-runner-runner-1' and renderer_v18_config(e,row),'RECONCILIATION_LIVE_IMAGE_OR_CONFIG')
         else:
@@ -294,7 +351,7 @@ def discover(base,role,manifest_sha,revision,image,selected=None,live=None):
     if not matches and recovered is not None and (manifest_sha,revision,image)==(MANIFEST_PIN,RECOVERED_REV,RECOVERED_APP):
         value,manual,policy,bundle=recovered
         need(role=='web' or selected==HISTORICAL_RUN,'RECONCILIATION_SELECTED_SCOPE')
-        need(live_reconciliation(base,role,manual)==value['proofs'][role]['live_sha256'],'RECONCILIATION_BASELINE_DRIFT')
+        need(live_reconciliation(base,role,manual,prior_live=value['proofs'][role]['live_sha256'])==value['proofs'][role]['live_sha256'],'RECONCILIATION_BASELINE_DRIFT')
         policy['policy']['ingress_signer_image']=RECOVERED_SIGNER
         policy['scope']={'kind':'recovered-baseline','run_id':HISTORICAL_RUN,'revision':RECOVERED_REV,'reconciliation_sha256':digest(canonical(value)),'historical_scope':policy['scope']}
         return policy,bundle
