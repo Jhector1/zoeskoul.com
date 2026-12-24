@@ -156,6 +156,39 @@ def deployment_tooling_path(path):
     return path in permitted or path.startswith(prefix) and path.endswith(('.py','.md'))
 
 
+def observation(identity, images, web, resource, hosting, delta, reviewed_plan):
+    blockers = []
+    if any(delta.values()):
+        blockers.append('PLATFORM_MIGRATION_REVIEW_REQUIRED')
+    # These are the remaining activation prerequisites, not failed builds.
+    # No local inventory or prior review is sufficient to authorize switching.
+    if images.get('hosted_runtime_image') != hosting['currentImage']:
+        if 'hosted_runtime_image' not in images:
+            blockers.append('HOSTED_RUNTIME_CANDIDATE_NOT_BUILT')
+        else:
+            blockers.extend(hosting['blockers'])
+            blockers.append('HOSTED_RUNTIME_COORDINATOR_TRANSITION_REQUIRED')
+    blockers.append('CANONICAL_LIVE_PREPARATION_AND_BIND_REQUIRED')
+    result = {**identity,'images':images,
+              'web_baseline':web,'hosting_resources':resource,'hosting_rollout':hosting,
+              'source_migration_delta':delta,'activation_blockers':sorted(set(blockers)),
+              'activation_authorized':False}
+    if reviewed_plan is not None:
+        result['reviewed_source_migration_plan']=reviewed_plan
+        # A source plan is not proof of database state, permission, renewal
+        # compatibility or gateway activation. The existing guards remain.
+        # Only a column-adding migration (the domain redirect) requires the
+        # separate redirect-coordination transition; a pure additive migration
+        # (created tables only) has no reader-compatibility or redirect concern.
+        from application_update import hosted_bundle_identity_plan_matches
+        if hosted_bundle_identity_plan_matches(reviewed_plan):
+            result['activation_blockers'].append('HOSTED_BUNDLE_IDENTITY_COORDINATED_TRANSITION_REQUIRED')
+        if reviewed_plan.get('added_columns'):
+            result['activation_blockers'].append('DOMAIN_REDIRECT_COORDINATOR_TRANSITION_REQUIRED')
+        result['activation_blockers'].sort()
+    return result
+
+
 def review_release(c, state, *, host_probe=collect_hosts, migrations=migration_delta,
                    migration_review=reviewed_domain_redirect_plan, confirm=build.confirm_build):
     build.check_origin(c)
@@ -181,36 +214,9 @@ def review_release(c, state, *, host_probe=collect_hosts, migrations=migration_d
     reviewed_plan = migration_review(c.root,web['revision'],revision,delta)
     need(build.remote_head(c,'main') == revision and private_read(state/(revision+'.json')) == raw,
          'PREFLIGHT_RELEASE_DRIFT')
-    blockers = []
-    if any(delta.values()):
-        blockers.append('PLATFORM_MIGRATION_REVIEW_REQUIRED')
-    # These are the remaining activation prerequisites, not failed builds.
-    # No local inventory or prior review is sufficient to authorize switching.
-    if images.get('hosted_runtime_image') != hosting['currentImage']:
-        if 'hosted_runtime_image' not in images:
-            blockers.append('HOSTED_RUNTIME_CANDIDATE_NOT_BUILT')
-        else:
-            blockers.extend(hosting['blockers'])
-            blockers.append('HOSTED_RUNTIME_COORDINATOR_TRANSITION_REQUIRED')
-    blockers.append('CANONICAL_LIVE_PREPARATION_AND_BIND_REQUIRED')
-    result = {'schema':1,'phase':'observed','revision':revision,'branch':'main',
-              'run_id':rid,'build_receipt_sha256':build.sha(raw),'images':images,
-              'web_baseline':web,'hosting_resources':resource,'hosting_rollout':hosting,
-              'source_migration_delta':delta,'activation_blockers':sorted(set(blockers)),
-              'activation_authorized':False}
-    if reviewed_plan is not None:
-        result['reviewed_source_migration_plan']=reviewed_plan
-        # A source plan is not proof of database state, permission, renewal
-        # compatibility or gateway activation. The existing guards remain.
-        # Only a column-adding migration (the domain redirect) requires the
-        # separate redirect-coordination transition; a pure additive migration
-        # (created tables only) has no reader-compatibility or redirect concern.
-        from application_update import hosted_bundle_identity_plan_matches
-        if hosted_bundle_identity_plan_matches(reviewed_plan):
-            result['activation_blockers'].append('HOSTED_BUNDLE_IDENTITY_COORDINATED_TRANSITION_REQUIRED')
-        if reviewed_plan.get('added_columns'):
-            result['activation_blockers'].append('DOMAIN_REDIRECT_COORDINATOR_TRANSITION_REQUIRED')
-        result['activation_blockers'].sort()
+    result = observation({'schema':1,'phase':'observed','revision':revision,'branch':'main',
+                          'run_id':rid,'build_receipt_sha256':build.sha(raw)},
+                         images,web,resource,hosting,delta,reviewed_plan)
     target = state/(revision+'.preflight.json')
     build.atomic_receipt(target,result)
     print('RELEASE_PREFLIGHT_OBSERVATION=PASS')
@@ -224,8 +230,94 @@ def review_release(c, state, *, host_probe=collect_hosts, migrations=migration_d
     return result
 
 
+
+def multi_run_input(c, state, path, *, source=None):
+    """Consume a private reviewed receipt; never manufacture a legacy build receipt.
+
+    A subsequent tooling-only commit may consume the review, but the controller
+    package must be byte-identical and the reviewed HEAD must be its ancestor.
+    The observation records both tooling identities and the original receipt pin.
+    """
+    import release_candidate_review as review
+    source = source or review.source_evidence
+    path = Path(path)
+    need(path.parent.resolve() == state.resolve(), 'PREFLIGHT_MULTI_RUN_RECEIPT_DIRECTORY')
+    raw = private_read(path)
+    value = json.loads(raw)
+    fields = {'schema','phase','build_revision','tooling_revision','changed_paths','controller',
+              'components','retain_shared_web','activation_authorized','production_preflight_completed',
+              'descriptor_sha256'}
+    need(isinstance(value,dict) and set(value)==fields and value['schema']==1 and
+         value['phase']=='multi-run-candidate-reviewed' and value['retain_shared_web'] is True and
+         value['activation_authorized'] is False and value['production_preflight_completed'] is False,
+         'PREFLIGHT_MULTI_RUN_RECEIPT_SCOPE')
+    revision, reviewed = value['build_revision'], value['tooling_revision']
+    need(all(isinstance(x,str) and build.SHA.fullmatch(x) for x in (revision,reviewed)) and
+         path.name == revision+'.'+reviewed+'.multi-run-candidate.json', 'PREFLIGHT_MULTI_RUN_RECEIPT_IDENTITY')
+    need(isinstance(value['descriptor_sha256'],str) and re.fullmatch('[0-9a-f]{64}',value['descriptor_sha256']),
+         'PREFLIGHT_MULTI_RUN_DESCRIPTOR_PIN')
+    rows=value['components']
+    need(isinstance(rows,dict) and set(rows)==set(review.COMPONENTS),'PREFLIGHT_MULTI_RUN_COMPONENT_SCOPE')
+    review.descriptor({'schema':1,'revision':revision,'components':{
+        k:{'image':r['image'],'run_id':r['run_id']} for k,r in rows.items()}})
+    for key, row in rows.items():
+        _, workflow, job, steps = review.COMPONENTS[key]
+        need(set(row)=={'run_id','image','job','acceptance_steps','workflow','run_log_sha256'} and
+             row['workflow']==workflow and row['job']==job and row['acceptance_steps']==list(steps) and
+             isinstance(row['run_log_sha256'],str) and re.fullmatch('[0-9a-f]{64}',row['run_log_sha256']),
+             'PREFLIGHT_MULTI_RUN_EVIDENCE:'+key)
+    current=source(c,revision)
+    c.run(['git','merge-base','--is-ancestor',revision,reviewed])
+    c.run(['git','merge-base','--is-ancestor',reviewed,current['tooling_revision']])
+    reviewed_paths=c.paths('diff','--name-only','--no-renames','-z',revision,reviewed,'--')
+    need(value['changed_paths']==sorted(reviewed_paths) and all(
+         p==review.CONTROLLER or deployment_tooling_path(p) and '/recovery-evidence/' not in p
+         for p in reviewed_paths),'PREFLIGHT_MULTI_RUN_REVIEWED_PATH_DRIFT')
+    subsequent=c.paths('diff','--name-only','--no-renames','-z',reviewed,current['tooling_revision'],'--')
+    need(all(deployment_tooling_path(p) and '/recovery-evidence/' not in p for p in subsequent),
+         'PREFLIGHT_MULTI_RUN_SUBSEQUENT_SCOPE')
+    for p in subsequent:
+        entry=build.tree_entry(c,current['tooling_revision'],p)
+        need(re.fullmatch(rb'100(?:644|755) blob [0-9a-f]{40}\t'+re.escape(p.encode())+rb'\x00',entry),
+             'PREFLIGHT_MULTI_RUN_SUBSEQUENT_FILE:'+p)
+    need(current['controller']==value['controller'],'PREFLIGHT_MULTI_RUN_CONTROLLER_DRIFT')
+    return raw, value, current
+
+
+def review_multi_run(c,state,path,*,host_probe=collect_hosts,migrations=migration_delta,
+                     migration_review=reviewed_domain_redirect_plan,source=None):
+    first=multi_run_input(c,state,path,source=source)
+    raw,value,current=first
+    revision=value['build_revision']
+    images={k:r['image'] for k,r in value['components'].items()}
+    web, resource, hosting=host_probe()
+    delta=migrations(c.root,web['revision'],revision)
+    reviewed_plan=migration_review(c.root,web['revision'],revision,delta)
+    need(multi_run_input(c,state,path,source=source)==first,'PREFLIGHT_MULTI_RUN_RELEASE_DRIFT')
+    # This is deliberately not phase=observed: legacy preparation requires
+    # the single-run schema, including shared Web. No synthetic Web receipt.
+    identity={'schema':1,'phase':'multi-run-observed','revision':revision,'branch':'main',
+              'review_tooling_revision':value['tooling_revision'],'tooling_revision':current['tooling_revision'],
+              'candidate_receipt_sha256':build.sha(raw),'components':value['components'],
+              'controller':current['controller'],'retain_shared_web':True}
+    result=observation(identity,images,web,resource,hosting,delta,reviewed_plan)
+    result['activation_blockers']=sorted(set(result['activation_blockers']) | {
+        'MULTI_RUN_ACTIVATION_INTEGRATION_REQUIRED','RENDERER_ACTIVATION_INTEGRATION_REQUIRED'} |
+        ({'ROUTINE_DATABASE_ACTIVATION_RECOVERY_REQUIRED'} if 'DATABASE_LEASE_MAINTENANCE_REQUIRED' in result['activation_blockers'] else set()))
+    target=state/(revision+'.'+current['tooling_revision']+'.multi-run-preflight.json')
+    build.atomic_receipt(target,result)
+    print('MULTI_RUN_PREFLIGHT=PASS')
+    print('MULTI_RUN_PREFLIGHT_RECEIPT='+str(target))
+    print('RELEASE_PREFLIGHT_MIGRATION_DELTA='+json.dumps(delta,sort_keys=True))
+    print('RELEASE_ACTIVATION_BLOCKERS='+json.dumps(result['activation_blockers']))
+    print('RELEASE_STAGED=NO\nBUILD_DISPATCHED=NO\nPRODUCTION_MUTATED=NO\nACTIVATION_AUTHORIZED=NO')
+    return result
+
+
 def main():
-    argparse.ArgumentParser(description=__doc__).parse_args()
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--multi-run-receipt',type=Path)
+    args=parser.parse_args()
     root = Path(subprocess.check_output(['git','rev-parse','--show-toplevel'],text=True).strip()).resolve()
     need(HERE.parents[4] == root,'PREFLIGHT_WRONG_REPOSITORY')
     c = build.Commands(root)
@@ -236,7 +328,8 @@ def main():
          'PREFLIGHT_BUILD_RECEIPT_DIRECTORY')
     with (state/'lock').open('a') as lock:
         fcntl.flock(lock,fcntl.LOCK_EX | fcntl.LOCK_NB)
-        review_release(c,state)
+        if args.multi_run_receipt is None: review_release(c,state)
+        else: review_multi_run(c,state,args.multi_run_receipt)
 
 
 if __name__ == '__main__':

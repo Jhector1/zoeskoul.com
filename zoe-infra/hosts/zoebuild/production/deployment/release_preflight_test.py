@@ -135,5 +135,90 @@ class ReleasePreflightTests(unittest.TestCase):
             with self.assertRaises(OSError):p.private_read(link)
 
 
+
+class MultiRunPreflightTests(unittest.TestCase):
+    def setUp(self):
+        import release_candidate_review as review
+        import release_candidate_review_test as fixture
+        self.tmp=tempfile.TemporaryDirectory(); self.addCleanup(self.tmp.cleanup)
+        self.state=Path(self.tmp.name)
+        self.value=review.review(fixture.Fake(),fixture.fixture(),source=fixture.source)
+        self.value['descriptor_sha256']='1'*64
+        self.reviewed=self.value['tooling_revision']
+        self.head='c'*40
+        self.path=self.state/(REV+'.'+self.reviewed+'.multi-run-candidate.json')
+        self.change='zoe-infra/hosts/zoebuild/production/deployment/release_preflight.py'
+        self.current={'tooling_revision':self.head,'changed_paths':[review.CONTROLLER,self.change],
+                      'controller':self.value['controller']}
+        self.c=Mock(); self.c.root=self.state
+        # diff arguments: diff --name-only --no-renames -z base target --
+        self.c.paths.side_effect=lambda *a: set(self.value['changed_paths']) if a[4]==REV else {self.change}
+        self.c.run.return_value=b'100644 blob '+b'a'*40+b'\t'+self.change.encode()+b'\x00'
+        self.source=Mock(return_value=self.current)
+        self.probe=Mock(return_value=(WEB,RES,{**HOSTING,'blockers':['DATABASE_LEASE_MAINTENANCE_REQUIRED']}))
+        self.migrations=Mock(return_value=DELTA)
+        self.migration_review=Mock(return_value=None)
+        self.write()
+
+    def write(self):
+        self.path.write_bytes(raw(self.value)); self.path.chmod(0o600)
+
+    def observe(self):
+        with contextlib.redirect_stdout(io.StringIO()):
+            return p.review_multi_run(self.c,self.state,self.path,host_probe=self.probe,
+                migrations=self.migrations,migration_review=self.migration_review,source=self.source)
+
+    def test_exact_scope_uses_old_build_and_new_tooling(self):
+        result=self.observe()
+        self.assertEqual(result['phase'],'multi-run-observed')
+        self.assertEqual(result['revision'],REV)
+        self.assertEqual(result['review_tooling_revision'],self.reviewed)
+        self.assertEqual(result['tooling_revision'],self.head)
+        self.assertEqual(result['candidate_receipt_sha256'],b.sha(self.path.read_bytes()))
+        self.assertEqual(result['images'],{k:v['image'] for k,v in self.value['components'].items()})
+        self.assertTrue(result['retain_shared_web']); self.assertFalse(result['activation_authorized'])
+        self.assertIn('ROUTINE_DATABASE_ACTIVATION_RECOVERY_REQUIRED',result['activation_blockers'])
+        self.assertIn('RENDERER_ACTIVATION_INTEGRATION_REQUIRED',result['activation_blockers'])
+        self.assertEqual(self.migrations.call_args.args,(self.state,OLD,REV))
+        self.assertFalse((self.state/(REV+'.preflight.json')).exists())
+        self.assertEqual(json.loads((self.state/(REV+'.'+self.head+'.multi-run-preflight.json')).read_text()),result)
+        import release_automation
+        with self.assertRaisesRegex(RuntimeError,'AUTO_RELEASE_OBSERVATION'):release_automation.route(result)
+
+    def test_authorized_receipt_is_rejected(self):
+        self.value['activation_authorized']=True; self.write()
+        with self.assertRaisesRegex(RuntimeError,'RECEIPT_SCOPE'):self.observe()
+        self.probe.assert_not_called()
+
+    def test_shared_web_rejected(self):
+        self.value['components']['web_image']=self.value['components']['app_image']; self.write()
+        with self.assertRaisesRegex(RuntimeError,'COMPONENT_SCOPE'):self.observe()
+        self.probe.assert_not_called()
+
+    def test_bad_job_evidence_rejected(self):
+        self.value['components']['hosted_runtime_image']['job']='other'; self.write()
+        with self.assertRaisesRegex(RuntimeError,'EVIDENCE'):self.observe()
+        self.probe.assert_not_called()
+
+    def test_controller_drift_rejected(self):
+        self.current['controller']={'changed':True}
+        with self.assertRaisesRegex(RuntimeError,'CONTROLLER_DRIFT'):self.observe()
+        self.probe.assert_not_called()
+
+    def test_subsequent_application_changes_rejected(self):
+        self.c.paths.side_effect=[set(self.value['changed_paths']),{'apps/zoebuild/src/page.ts'}]
+        with self.assertRaisesRegex(RuntimeError,'SUBSEQUENT_SCOPE'):self.observe()
+        self.probe.assert_not_called()
+
+    def test_source_drift_during_observation_rejected(self):
+        self.source.side_effect=[self.current,{**self.current,'tooling_revision':'d'*40}]
+        with self.assertRaisesRegex(RuntimeError,'RELEASE_DRIFT'):self.observe()
+        self.assertFalse(list(self.state.glob('*.multi-run-preflight.json')))
+
+    def test_private_receipt_required(self):
+        self.path.chmod(0o644)
+        with self.assertRaisesRegex(RuntimeError,'RECEIPT_FILE'):self.observe()
+        self.probe.assert_not_called()
+
 if __name__=='__main__':
     unittest.main(verbosity=2)
