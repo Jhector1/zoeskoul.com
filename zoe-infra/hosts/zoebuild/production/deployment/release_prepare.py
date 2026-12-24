@@ -56,6 +56,7 @@ def application_policy(prior):
          'RELEASE_PREPARE_RETAINED_PAIRED_POLICY_REQUIRED')
     p=copy.deepcopy(prior)
     p.pop('coordinated_release',None)
+    p.pop('retain_shared_web',None)
     p.pop('database_rollout',None)
     p.pop('retain_published_runtimes',None)
     if p.pop('rpc_transport_transition',False):

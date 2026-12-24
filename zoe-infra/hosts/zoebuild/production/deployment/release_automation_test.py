@@ -192,6 +192,51 @@ class Tests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError,'ALREADY_PREPARED'):auto.refresh_publication_plan(state,path,new,resume=True)
             self.assertEqual(auto.read(path),old)
 
+    def test_explicit_shared_web_retention_policy(self):
+        from release_renderer_policy_test import REF,ID
+        import release_candidate_review as review
+        images=fixture()['images'];images.pop('web_image');images['renderer_image']=REF
+        renderer={'image':REF,'image_id':ID}
+        prior=prior_policy()
+        policy=auto.coordinated_policy(prior,images,None,retain_shared_web=True,renderer=renderer)
+        self.assertTrue(policy['retain_shared_web'])
+        self.assertNotIn('shared_web',policy)
+        self.assertIsNone(a.shared_web_settings(policy))
+        self.assertEqual(policy['renderer_image'],renderer)
+        self.assertEqual(set(images),set(review.COMPONENTS))
+        cfg=app.stage_arguments(prep.REV,images['app_image'],images['runner_image'],policy=policy)
+        self.assertNotIn(a.SHARED_WEB_NAME,app.planned_names(a,cfg,'web'))
+        self.assertEqual(a.runtime_environment(policy,'runner')[a.RENDERER_ENV],ID)
+        self.assertNotIn('retain_shared_web',auto.preparation.application_policy(policy))
+        with self.assertRaisesRegex(RuntimeError,'MULTI_RUN_ACTIVATION_INTEGRATION_REQUIRED'):
+            act.routine_approval({},cfg)
+        with self.assertRaisesRegex(RuntimeError,'ROUTINE_DATABASE_ACTIVATION_RECOVERY_REQUIRED'):
+            act.routine_approval({},{**cfg,'runtime_policy':{**policy,'database_rollout':{'fixture':True}}})
+        for bad in ({**policy,'retain_shared_web':False}, {**policy,'shared_web':shared(fixture()['images'])},
+                    {k:v for k,v in policy.items() if k!='renderer_image'},
+                    {k:v for k,v in policy.items() if k!='coordinated_release'}):
+            with self.assertRaises(RuntimeError):a.runtime_policy(bad)
+        for bad_images,bad_shared,bad_renderer,credit in (
+            ({**images,'web_image':fixture()['images']['web_image']},None,renderer,None),
+            (images,shared(fixture()['images']),renderer,None),
+            (images,None,None,None),
+            (images,None,{**renderer,'image':REF[:-1]+'b'},None),
+            (images,None,renderer,'598e1ccc-aec0-4a10-a26a-2c783e0388b7')):
+            with self.assertRaises(RuntimeError):auto.coordinated_policy(prior,bad_images,bad_shared,credit,retain_shared_web=True,renderer=bad_renderer)
+
+    def test_retained_web_source_exception_reuses_review(self):
+        import release_candidate_review as review
+        root=Path('/fixture');changed=[review.CONTROLLER, 'zoe-infra/hosts/zoebuild/production/deployment/activation.py']
+        with patch.object(build,'Commands') as commands,patch.object(review,'source_evidence',return_value={'changed_paths':sorted(changed)}) as source:
+            self.assertEqual(app.reviewed_retained_web_source(root,prep.REV,changed),review.CONTROLLER)
+            commands.assert_called_once_with(root)
+            source.assert_called_once_with(commands.return_value,prep.REV)
+            with self.assertRaisesRegex(RuntimeError,'UPDATE_REVIEWED_SOURCE_DRIFT'):
+                app.reviewed_retained_web_source(root,prep.REV,changed+['apps/zoebuild/unreviewed.ts'])
+            source.side_effect=RuntimeError('MULTI_RUN_CONTROLLER_NOT_REVIEWED')
+            with self.assertRaisesRegex(RuntimeError,'MULTI_RUN_CONTROLLER_NOT_REVIEWED'):
+                app.reviewed_retained_web_source(root,prep.REV,changed)
+
     def test_credit_funding_selection_is_explicit_and_pinned(self):
         import deploy as engine
         rev="598e1ccc-aec0-4a10-a26a-2c783e0388b7"

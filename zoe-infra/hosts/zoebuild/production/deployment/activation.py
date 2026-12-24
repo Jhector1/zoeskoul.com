@@ -317,7 +317,7 @@ V154_CONTROLLER_PINS={**STATIC_REUSE_NEXT_PINS,
     'controller/publication_runtime.py':'af5a570acb666b1b9eea9ed819dd6873ef126cef7430f68acbf72e3c6b42981e',
     'controller/publication_state.py':'022409c0b9fcc69e2e2466aab7fc1f016593f1256f817cbe4aa2dc7e557d889e'}
 
-RUNTIME_POLICY_KEYS={'fly_max_gateways','multipart_customer_upload','managed_replacement','runtime_dependency_export','project_thumbnails','ingress_signer_image','retained_ingress_signer_image','ingress_maintenance_progress','retained_storage_admission','custom_domains','shared_web','hosted_renewal','preview_budget','cloudflare_preview_signer','cloudflare_pages_worker','live_web_search','cloudflare_pages_preview','cloudflare_pages_runner','redirect_transition','coordinated_release','private_authority_hosting','rpc_transport_transition','database_rollout','retain_published_runtimes','renderer_image'}
+RUNTIME_POLICY_KEYS={'fly_max_gateways','multipart_customer_upload','managed_replacement','runtime_dependency_export','project_thumbnails','ingress_signer_image','retained_ingress_signer_image','ingress_maintenance_progress','retained_storage_admission','custom_domains','shared_web','hosted_renewal','preview_budget','cloudflare_preview_signer','cloudflare_pages_worker','live_web_search','cloudflare_pages_preview','cloudflare_pages_runner','redirect_transition','coordinated_release','private_authority_hosting','rpc_transport_transition','database_rollout','retain_published_runtimes','renderer_image','retain_shared_web'}
 
 PRIVATE_AUTHORITY_HOSTING_ENV={
     'ZOEBUILD_HOSTED_FENCED_PRODUCTION':'1',
@@ -399,8 +399,10 @@ def runtime_policy(value):
         renewal=value.get('hosted_renewal',{});need(value.get('custom_domains') is True and renewal.get('paired_domains') is True and not renewal.get('refresh_service') and not renewal.get('billing_acl_upgrade'),'UPDATE_REDIRECT_RENEWAL_SCOPE')
     if 'private_authority_hosting' in value:
         need(value['private_authority_hosting'] is True and value.get('custom_domains') is True and value.get('hosted_renewal',{}).get('paired_domains') is True,'PRIVATE_AUTHORITY_HOSTING_POLICY_SCOPE')
+    if 'retain_shared_web' in value:
+        need(value['retain_shared_web'] is True and value.get('coordinated_release') is True and 'shared_web' not in value and 'renderer_image' in value,'RETAIN_SHARED_WEB_SCOPE')
     if 'coordinated_release' in value:
-        need(value['coordinated_release'] is True and 'shared_web' in value and 'ingress_signer_image' in value and 'redirect_transition' not in value and value.get('custom_domains') is True and renewal_handoff_settings(value) is not None and value['hosted_renewal'].get('paired_domains') is True and not value['hosted_renewal'].get('refresh_service') and not value['hosted_renewal'].get('billing_acl_upgrade'),'COORDINATED_RELEASE_POLICY')
+        need(value['coordinated_release'] is True and ('shared_web' in value or value.get('retain_shared_web') is True) and 'ingress_signer_image' in value and 'redirect_transition' not in value and value.get('custom_domains') is True and renewal_handoff_settings(value) is not None and value['hosted_renewal'].get('paired_domains') is True and not value['hosted_renewal'].get('refresh_service') and not value['hosted_renewal'].get('billing_acl_upgrade'),'COORDINATED_RELEASE_POLICY')
     if 'database_rollout' in value:
         # The reviewed database-rollout proof is a read-only coverage baseline.
         # It is also carried by an app-only migration rehearsal so the infra
@@ -645,7 +647,7 @@ def runtime_environment(policy,service):
     # Only editor Web serves thumbnails or admits a capture request.
     result={names[k]:('true' if v else 'false') if k=='project_thumbnails' else str(int(v))
             for k,v in policy.items()
-            if k not in ('ingress_signer_image','retained_ingress_signer_image','shared_web','hosted_renewal','preview_budget','ingress_maintenance_progress','cloudflare_preview_signer','cloudflare_pages_worker','cloudflare_pages_preview','cloudflare_pages_runner','redirect_transition','coordinated_release','private_authority_hosting','rpc_transport_transition','database_rollout','retain_published_runtimes','renderer_image') and (k!='runtime_dependency_export' or service=='zoebuild-generation-worker')
+            if k not in ('ingress_signer_image','retained_ingress_signer_image','shared_web','hosted_renewal','preview_budget','ingress_maintenance_progress','cloudflare_preview_signer','cloudflare_pages_worker','cloudflare_pages_preview','cloudflare_pages_runner','redirect_transition','coordinated_release','private_authority_hosting','rpc_transport_transition','database_rollout','retain_published_runtimes','renderer_image','retain_shared_web') and (k!='runtime_dependency_export' or service=='zoebuild-generation-worker')
             and (k!='project_thumbnails' or service=='zoebuild') and (k!='live_web_search' or service=='zoebuild-generation-worker')}
     result.update(preview_env)
     if policy.get('redirect_transition') or policy.get('hosted_renewal',{}).get('retained_redirect_controller_pins'):result['ZOEBUILD_HOSTED_DOMAIN_REDIRECTS_ENABLED']='1'

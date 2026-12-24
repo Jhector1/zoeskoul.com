@@ -95,9 +95,15 @@ def manifest_plan(observed,credit_funding_revision=None,*,retain_published_runti
             'activation_authorized':False}
 
 
-def coordinated_policy(prior,images,shared,credit_funding_revision=None,*,database_rollout=None,retain_published_runtimes=False):
+def coordinated_policy(prior,images,shared,credit_funding_revision=None,*,database_rollout=None,retain_published_runtimes=False,retain_shared_web=False,renderer=None):
     import activation as a
-    need(shared.get('image')==images['web_image'],'AUTO_SHARED_WEB_IMAGE_DRIFT')
+    need(type(retain_shared_web) is bool,'AUTO_RETAIN_SHARED_WEB_SCOPE')
+    if retain_shared_web:
+        import release_candidate_review as review
+        need(set(images)==set(review.COMPONENTS) and shared is None and credit_funding_revision is None and renderer is not None,'AUTO_RETAIN_SHARED_WEB_SCOPE')
+        need(a.renderer_image_policy(renderer)['image']==images['renderer_image'],'AUTO_RENDERER_IMAGE_DRIFT')
+    else:
+        need(renderer is None and isinstance(shared,dict) and shared.get('image')==images.get('web_image'),'AUTO_SHARED_WEB_IMAGE_DRIFT')
     if credit_funding_revision is not None:
         requested={"mode":"live","topup_revision_id":credit_funding_revision}
         need("credit_funding" not in shared or shared["credit_funding"]==requested,"AUTO_CREDIT_FUNDING_HEAD_DRIFT")
@@ -109,7 +115,11 @@ def coordinated_policy(prior,images,shared,credit_funding_revision=None,*,databa
     # Availability is a reader-compatibility rollout, not a new commercial
     # approval. The host binds the flag only after testing all current,
     # candidate and immediate rollback application/Web readers.
-    p.update(coordinated_release=True,private_authority_hosting=True,ingress_signer_image=images['signer_image'],shared_web={**shared,'capability_availability':True})
+    p.update(coordinated_release=True,private_authority_hosting=True,ingress_signer_image=images['signer_image'])
+    if retain_shared_web:
+        p.update(retain_shared_web=True,renderer_image=copy.deepcopy(renderer))
+    else:
+        p['shared_web']={**shared,'capability_availability':True}
     if not retain_published_runtimes and p['hosted_renewal'].get('retained_redirect_controller_pins')==a.RPC_TRANSPORT_PRIOR_PINS:
         p['rpc_transport_transition']=True
     if database_rollout is not None:

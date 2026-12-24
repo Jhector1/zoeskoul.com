@@ -994,6 +994,9 @@ def routine_approval(s,cfg=None):
     # activation still requires retain_published_runtimes.
     schema_only=bool((cfg or {}).get('migration_plan'))
     need(not policy.get('database_rollout') or retained or schema_only,'ROUTINE_DATABASE_ACTIVATION_RECOVERY_REQUIRED')
+    # The retained shared-Web policy is available for preparation only until
+    # a reviewed multi-run receipt is bound through the complete coordinator.
+    need(not policy.get('retain_shared_web'),'MULTI_RUN_ACTIVATION_INTEGRATION_REQUIRED')
     if retained:
         import activation
         activation.runtime_policy(policy)

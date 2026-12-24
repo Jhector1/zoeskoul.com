@@ -519,6 +519,8 @@ def stage_arguments(revision,app,runner,migrations=None,policy=None,hosting=None
         # already forbids redirect_transition, which is the only post_schema
         # shape that would be incompatible here.
         need(app is not None and runner is not None and migrations is None and hosting is None,'UPDATE_COORDINATED_RELEASE_SCOPE')
+        if policy.get('retain_shared_web'):
+            need(post_schema is None,'UPDATE_RETAIN_SHARED_WEB_POST_SCHEMA_SCOPE')
     if policy and policy.get('hosted_renewal'):
         # Combined upgrades may only retain the enrolled paired renewal and
         # ingress signer. Host preparation and binding must still prove both
@@ -648,6 +650,15 @@ def retained_bundle_selftest():
     print('RETAINED_HOSTING_BUNDLE_SELF_TEST=PASS (exact archive, normal source packaging, six negative cases; no host access)')
 
 
+def reviewed_retained_web_source(root,revision,changed):
+    # Reuse candidate review's clean-main, ancestry, exact path and byte-for-byte
+    # controller package validation. Never allow arbitrary controller changes.
+    import release_candidate_review as review,release_build as build
+    evidence=review.source_evidence(build.Commands(root),revision)
+    need(sorted(changed)==evidence['changed_paths'],'UPDATE_REVIEWED_SOURCE_DRIFT')
+    return review.CONTROLLER
+
+
 def stage_local(engine,m,revision,app,runner,stage_pins=None,prepare_pins=None,migrations=None,policy=None,hosting=None,retirement=None,static_runtime=None,hosted_binding=None,schema_binding=None,post_schema=None):
     import io,zipfile
     cfg=stage_arguments(revision,app,runner,migrations,policy,hosting,post_schema)
@@ -682,6 +693,8 @@ def stage_local(engine,m,revision,app,runner,stage_pins=None,prepare_pins=None,m
         validate_migration_inventories(reviewed,git_migration_inventory(root,reviewed['baseline_revision']),git_migration_inventory(root,revision))
     changed=git('diff','--name-only','--no-renames',revision,'--').splitlines()+git('ls-files','--full-name','--others','--exclude-standard').splitlines()
     allowed={'zoe-infra/hosts/zoebuild/deploy.sh','zoe-infra/hosts/zoebuild/README.md','zoe-infra/production/image_retention.py','zoe-infra/hosts/zoebuild/publish-control/gateway_redirect_transition_test.py'}
+    if (policy or {}).get('retain_shared_web'):
+        allowed.add(reviewed_retained_web_source(root,revision,changed))
     if RENEWAL_COMPOSE_SOURCE in changed:
         original=subprocess.check_output(['git','show',revision+':'+RENEWAL_COMPOSE_SOURCE],cwd=root)
         current=(root/RENEWAL_COMPOSE_SOURCE).read_bytes()
