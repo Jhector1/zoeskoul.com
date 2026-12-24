@@ -574,13 +574,18 @@ RENDERER_ENV='ZOEBUILD_THUMBNAIL_RENDERER_IMAGE_ID'
 
 
 def renderer_image_policy(value):
-    # Registry manifests and local image configuration IDs are different
-    # objects. The reviewed pair is immutable; neither a tag nor a manifest
-    # digest alone can become the Runner's local image ID.
-    need(isinstance(value,dict) and set(value)=={'image','image_id'} and
+    # Classic Docker uses a config digest as Id; the production containerd
+    # image store uses the single-image manifest digest. Keep config provenance
+    # separate from the exact executable local ID in the latter policy.
+    need(isinstance(value,dict) and set(value) in ({'image','image_id'},{'image','image_id','config_id'}) and
          isinstance(value['image'],str) and re.fullmatch(r'ghcr\.io/jhector1/zoeskoul-zoebuild-thumbnail-renderer@sha256:[a-f0-9]{64}',value['image']) and
-         isinstance(value['image_id'],str) and re.fullmatch(r'sha256:[a-f0-9]{64}',value['image_id']) and
-         value['image'].split('@')[1]!=value['image_id'],'UPDATE_RENDERER_IMAGE_PIN')
+         isinstance(value['image_id'],str) and re.fullmatch(r'sha256:[a-f0-9]{64}',value['image_id']),'UPDATE_RENDERER_IMAGE_PIN')
+    digest=value['image'].split('@')[1]
+    if 'config_id' in value:
+        need(value['image_id']==digest and isinstance(value['config_id'],str) and
+             re.fullmatch(r'sha256:[a-f0-9]{64}',value['config_id']) and value['config_id']!=digest,'UPDATE_RENDERER_IMAGE_PIN')
+    else:
+        need(value['image_id']!=digest,'UPDATE_RENDERER_IMAGE_PIN')
     return value
 
 
@@ -593,13 +598,17 @@ def verify_renderer_available(c,policy):
     if settings is None:return
     user,executor=rootless(c,'zoebuild-exec')
     need(user.pw_uid==1001,'UPDATE_RENDERER_EXECUTOR_UID')
-    image=c.inspect(executor,'image',settings['image'])
-    need(image.get('Id')==settings['image_id'] and settings['image'] in (image.get('RepoDigests') or []) and
-         image.get('Os')=='linux' and image.get('Architecture')=='amd64','UPDATE_RENDERER_LOCAL_IMAGE_IDENTITY')
+    def identity(row):
+        need(row.get('Id')==settings['image_id'] and settings['image'] in (row.get('RepoDigests') or []) and
+             row.get('Os')=='linux' and row.get('Architecture')=='amd64','UPDATE_RENDERER_LOCAL_IMAGE_IDENTITY')
+        if 'config_id' in settings:
+            descriptor=row.get('Descriptor')
+            need(isinstance(descriptor,dict) and descriptor.get('digest')==settings['image_id'] and
+                 descriptor.get('mediaType') in ('application/vnd.oci.image.manifest.v1+json','application/vnd.docker.distribution.manifest.v2+json') and
+                 type(descriptor.get('size')) is int and 0<descriptor['size']<=1048576,'UPDATE_RENDERER_LOCAL_MANIFEST_DESCRIPTOR')
+    image=c.inspect(executor,'image',settings['image']);identity(image)
     # Look up the very ID the Runner will execute, not only the manifest.
-    exact=c.inspect(executor,'image',settings['image_id'])
-    need(exact.get('Id')==image['Id'] and exact.get('Os')=='linux' and exact.get('Architecture')=='amd64' and
-         settings['image'] in (exact.get('RepoDigests') or []),'UPDATE_RENDERER_LOCAL_IMAGE_IDENTITY')
+    exact=c.inspect(executor,'image',settings['image_id']);identity(exact)
 
 
 def verify_retained_renderer(c,policy,row):

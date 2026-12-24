@@ -639,7 +639,7 @@ def keep_build_auth(engine,m,enabled):
 
 
 def renderer_manifest(c,image):
-    """The manifest digest identifies the exact image config, not a mutable tag."""
+    """Bind the verified single manifest to the production containerd local ID."""
     import activation as a
     raw=c.run(['docker','buildx','imagetools','inspect','--raw',image],capture=True)
     need(isinstance(raw,bytes) and 0<len(raw)<=1048576,'AUTO_RENDERER_MANIFEST_SIZE')
@@ -653,7 +653,7 @@ def renderer_manifest(c,image):
         isinstance(value.get('layers'),list) and bool(value['layers']) and isinstance(value.get('config'),dict) and
         value['config'].get('mediaType') in ('application/vnd.oci.image.config.v1+json','application/vnd.docker.container.image.v1+json'),
         'AUTO_RENDERER_SINGLE_IMAGE_MANIFEST')
-    return a.renderer_image_policy({'image':image,'image_id':value['config'].get('digest')})
+    return a.renderer_image_policy({'image':image,'image_id':digest,'config_id':value['config'].get('digest')})
 
 
 def multi_run_preparation_input(c,state,path,*,source=None,migrations=preflight.migration_delta):

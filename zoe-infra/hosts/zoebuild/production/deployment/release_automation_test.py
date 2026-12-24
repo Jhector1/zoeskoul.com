@@ -726,7 +726,10 @@ class MultiRunBindingTests(unittest.TestCase):
                   'config':{'mediaType':'application/vnd.oci.image.config.v1+json','digest':'sha256:'+'f'*64}}
         raw=json.dumps(manifest).encode();ref=self.images['renderer_image'].split('@')[0]+'@sha256:'+build.sha(raw)
         c=Mock();c.run.return_value=raw+b'\n'
-        self.assertEqual(auto.renderer_manifest(c,ref),{'image':ref,'image_id':'sha256:'+'f'*64})
+        self.assertEqual(auto.renderer_manifest(c,ref),{'image':ref,'image_id':ref.split('@')[1],'config_id':'sha256:'+'f'*64})
+        invalid=json.dumps({**manifest,'config':{**manifest['config'],'digest':'invalid'}}).encode()
+        c.run.return_value=invalid
+        with self.assertRaisesRegex(RuntimeError,'UPDATE_RENDERER_IMAGE_PIN'):auto.renderer_manifest(c,ref.split('@')[0]+'@sha256:'+build.sha(invalid))
         c.run.return_value=raw+b'X'
         with self.assertRaisesRegex(RuntimeError,'MANIFEST_DIGEST'):auto.renderer_manifest(c,ref)
         raw=json.dumps({**manifest,'mediaType':'application/vnd.oci.image.index.v1+json'}).encode();c.run.return_value=raw

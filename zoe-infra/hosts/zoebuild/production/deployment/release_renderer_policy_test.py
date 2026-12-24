@@ -62,6 +62,25 @@ class RendererPolicyTests(unittest.TestCase):
         with patch.object(a,'rootless',return_value=(SimpleNamespace(pw_uid=1002),['other'])):
             with self.assertRaisesRegex(RuntimeError,'EXECUTOR_UID'):a.verify_renderer_available(c,POLICY)
 
+    def test_containerd_manifest_identity_and_exact_execution_pin(self):
+        digest=REF.split('@')[1]
+        policy={'renderer_image':{'image':REF,'image_id':digest,'config_id':ID}}
+        descriptor={'digest':digest,'mediaType':'application/vnd.oci.image.manifest.v1+json','size':1439}
+        image=dict(IMAGE,Id=digest,Descriptor=descriptor)
+        self.assertEqual(a.runtime_policy(policy),policy)
+        self.assertEqual(a.runtime_environment(policy,'runner'),{a.RENDERER_ENV:digest})
+        c=Mock();c.inspect.return_value=image
+        with patch.object(a,'rootless',return_value=(SimpleNamespace(pw_uid=1001),['rootless'])):
+            a.verify_renderer_available(c,policy)
+            self.assertEqual([x.args for x in c.inspect.call_args_list],[(['rootless'],'image',REF),(['rootless'],'image',digest)])
+            for bad in (None,dict(descriptor,digest=OLD),dict(descriptor,mediaType='application/vnd.oci.image.index.v1+json'),dict(descriptor,size=0)):
+                c.inspect.side_effect=[image,dict(image,Descriptor=bad)]
+                with self.assertRaisesRegex(RuntimeError,'LOCAL_MANIFEST_DESCRIPTOR'):a.verify_renderer_available(c,policy)
+            c.inspect.side_effect=[image,dict(image,RepoDigests=[])]
+            with self.assertRaisesRegex(RuntimeError,'LOCAL_IMAGE_IDENTITY'):a.verify_renderer_available(c,policy)
+        for bad in (dict(policy['renderer_image'],config_id=digest),dict(policy['renderer_image'],image_id=ID),dict(policy['renderer_image'],config_id=None)):
+            with self.assertRaisesRegex(RuntimeError,'UPDATE_RENDERER_IMAGE_PIN'):a.runtime_policy({'renderer_image':bad})
+
     def test_original_renderer_for_rollback(self):
         row={'Config':{'Env':['RUNNER_EXECUTION_POOL=zoebuild',a.RENDERER_ENV+'='+OLD]}}
         c=Mock();c.inspect.return_value=dict(IMAGE,Id=OLD)
