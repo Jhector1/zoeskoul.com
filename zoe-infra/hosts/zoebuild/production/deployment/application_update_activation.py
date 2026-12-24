@@ -906,7 +906,7 @@ def public_maintenance_status(v,now):
     elif status=='rolled-back' and 'rollback-health-passed' in names:phase='restored'
     elif status=='aborted-before-maintenance':phase='cancelled'
     elif status not in ('submitted','running'):phase='attention'
-    elif v.get('phase')=='rollback':phase='recovering'
+    elif v.get('phase') in ('rollback','database-resume'):phase='recovering'
     elif any(e['event']=='infra-phase-verified' and e['details'].get('phase')=='open' for e in events):phase='verifying'
     elif any(e['event']=='infra-phase-verified' and e['details'].get('phase')=='fence' for e in events):phase='updating'
     elif 'maintenance-started' in names:phase='draining'
@@ -1003,15 +1003,11 @@ def routine_record(d,v):
 def routine_approval(s,cfg=None):
     policy=(cfg or {}).get('runtime_policy',{})
     retained=policy.get('retain_published_runtimes') is True
-    # A schema-only migration apply never replaces a host or touches the
-    # retained published runtimes, so it is authorized even when a
-    # database-backed customer application is present. The actual coordinated
-    # activation still requires retain_published_runtimes.
+    import activation
+    v154=activation.v154_database_activation_scope(cfg)
     schema_only=bool((cfg or {}).get('migration_plan'))
-    need(not policy.get('database_rollout') or retained or schema_only,'ROUTINE_DATABASE_ACTIVATION_RECOVERY_REQUIRED')
-    # The retained shared-Web policy is available for preparation only until
-    # a reviewed multi-run receipt is bound through the complete coordinator.
-    need(not policy.get('retain_shared_web'),'MULTI_RUN_ACTIVATION_INTEGRATION_REQUIRED')
+    need(not policy.get('database_rollout') or retained or schema_only or v154,'ROUTINE_DATABASE_ACTIVATION_RECOVERY_REQUIRED')
+    need(not policy.get('retain_shared_web') or v154,'MULTI_RUN_ACTIVATION_INTEGRATION_REQUIRED')
     if retained:
         import activation
         activation.runtime_policy(policy)
@@ -2097,6 +2093,11 @@ def routine_transaction_entry(mode,extra=''):
         # reverted. A blocked maintenance before migration is safe to restore.
         if routine_schema_binding(cfg,pins) and any(e['event']=='platform-migrations-applied' for e in v.get('events',[])):need(mode!='transaction-rollback','ROUTINE_SCHEMA_ROLLBACK_REVIEW_REQUIRED')
         if mode=='transaction-approve':
+            if a.v154_database_activation_scope(cfg):
+                need(binding and doc['component_selected'] is True,'ROUTINE_V154_BOUND_ACTIVATION_REQUIRED')
+                evidence=doc['evidence']
+                if role=='web':need(evidence.get('renewal_retained_web') and evidence.get('retained_publications') and evidence.get('ingress_enrolled') is True,'ROUTINE_V154_WEB_PREPARATION_REQUIRED')
+                else:need(evidence.get('renewal_retained_infra') is True and 'v154_gateway_preflight' in evidence,'ROUTINE_V154_INFRA_PREPARATION_REQUIRED')
             need(not extra and v['status'] in ('new','aborted-before-maintenance'),'ROUTINE_APPROVAL_PRIOR_ATTEMPT');live=routine_live(m,cfg,role,doc)
             if role=='infra':
                 need(live['maintenance_ready'],'ROUTINE_MAINTENANCE_BUSY')

@@ -943,7 +943,7 @@ def monitor(sample,peer,scope,timeout,expected=None,colored=False,clock=time.mon
 
 def main(scope_raw,tool,timeout_raw,expected,color):
     scope=json.loads(scope_raw);rid=scope['run_id'];timeout=int(timeout_raw)
-    need(os.geteuid()==0 and set(scope)=={'schema','run_id','manifest_sha256','web_plan','infra_plan'} and scope['schema']==1 and all(isinstance(scope[k],str) and re.fullmatch('[a-f0-9]{64}',scope[k]) for k in ('run_id','manifest_sha256','web_plan','infra_plan')) and re.fullmatch('[a-f0-9]{64}',tool) and 1<=timeout<=7200 and expected in ('auto','deploy','rollback') and color in ('0','1'),'WATCH_ARGUMENTS')
+    need(os.geteuid()==0 and set(scope)=={'schema','run_id','manifest_sha256','web_plan','infra_plan'} and scope['schema']==1 and all(isinstance(scope[k],str) and re.fullmatch('[a-f0-9]{64}',scope[k]) for k in ('run_id','manifest_sha256','web_plan','infra_plan')) and re.fullmatch('[a-f0-9]{64}',tool) and 1<=timeout<=7200 and expected in ('auto','deploy','database-resume','rollback') and color in ('0','1'),'WATCH_ARGUMENTS')
     code=pathlib.Path('/var/lib/zoebuild-deploy')/'runs'/rid/('routine-code-'+tool);entry=code/'application_update_activation.py'
     def sample():
         # Reuse the installed package's own root/path/hash/receipt checks and
@@ -974,7 +974,7 @@ def routine_wait_local(m,cfg,pins,tool,timeout=3900,expected='auto'):
     try:
         markers=ssh(m,'web',cmd,timeout=timeout+120)
         outcome=markers.get('ROUTINE_MONITOR_OUTCOME') if isinstance(markers,dict) else None
-        require(outcome in ('deployed','rolled-back') and (expected=='auto' or outcome==('deployed' if expected=='deploy' else 'rolled-back')),'WATCH_TERMINAL_OUTCOME_UNVERIFIED')
+        require(outcome in ('deployed','rolled-back') and (expected=='auto' or outcome==('rolled-back' if expected=='rollback' else 'deployed')),'WATCH_TERMINAL_OUTCOME_UNVERIFIED')
         return outcome
     except KeyboardInterrupt:
         print('MONITOR_DETACHED: deployment job may still be running; use update-wait',file=sys.stderr,flush=True);raise SystemExit(130) from None
@@ -1000,6 +1000,7 @@ def routine_wait_selftest():
     for rows in ([row('running',True)],[row('interrupted-or-inactive',False)],[row('new',False)]):require(run(rows)[0]==21,'WATCH_UNKNOWN')
     require(run([row('rolled-back',False,[rbe],phase='rollback')],'drain-aborted','rollback')[0]==0,'WATCH_ROLLBACK')
     require(run([row('passed',False,[event])],expected='rollback')[0]==21,'WATCH_PHASE_SCOPE')
+    require(run([row('passed',False,[event],phase='database-resume')],expected='database-resume')[0]==0,'WATCH_DATABASE_RESUME')
     for rows,p in (([row('passed',False)],'opened'),([row('passed',False,[event])],'ready'),([row('running',True,[event]),row('running',True)],'opened'),([dict(row('passed',False,[event]),scope={})],'opened')):
         try:run(rows,p)
         except RuntimeError:pass
@@ -1340,7 +1341,7 @@ def main(rid,tool,project=''):
         name=co.WORKER
         if project:
             journal=act.routine_state(d,scope,role)
-            need(journal['status']=='passed' and journal.get('phase')=='deploy' and not co.unit_active(act.routine_unit(scope,role,'deploy')) and journal['events'] and journal['events'][-1]['event']=='technical-health-passed','GENERATION_PROJECT_DEPLOYMENT_NOT_ACCEPTED')
+            need(journal['status']=='passed' and (journal.get('phase')=='deploy' or journal.get('phase')=='database-resume' and __import__('activation').v154_database_activation_scope(cfg)) and not co.unit_active(act.routine_unit(scope,role,journal['phase'])) and journal['events'] and journal['events'][-1]['event']=='technical-health-passed','GENERATION_PROJECT_DEPLOYMENT_NOT_ACCEPTED')
             worker=act.routine_row(c,co,doc,name,'candidate' if doc['component_selected'] else 'old',journal)
             need(act.routine_healthy(worker),'GENERATION_PROJECT_WORKER_UNHEALTHY')
             v=sample_project(c,authority,project)

@@ -301,9 +301,6 @@ def review_multi_run(c,state,path,*,host_probe=collect_hosts,migrations=migratio
               'candidate_receipt_sha256':build.sha(raw),'components':value['components'],
               'controller':current['controller'],'retain_shared_web':True}
     result=observation(identity,images,web,resource,hosting,delta,reviewed_plan)
-    result['activation_blockers']=sorted(set(result['activation_blockers']) | {
-        'MULTI_RUN_ACTIVATION_INTEGRATION_REQUIRED','RENDERER_ACTIVATION_INTEGRATION_REQUIRED'} |
-        ({'ROUTINE_DATABASE_ACTIVATION_RECOVERY_REQUIRED'} if 'DATABASE_LEASE_MAINTENANCE_REQUIRED' in result['activation_blockers'] else set()))
     target=state/(revision+'.'+current['tooling_revision']+'.multi-run-preflight.json')
     build.atomic_receipt(target,result)
     print('MULTI_RUN_PREFLIGHT=PASS')

@@ -432,6 +432,19 @@ def runtime_policy(value):
         need('redirect_transition' not in value,'RETAINED_REDIRECT_NO_REPLAY')
     return value
 
+def v154_database_activation_scope(cfg):
+    # Only the complete, no-schema coordinated successor is eligible.
+    # Host-side approval still requires both immutable bindings and live proofs.
+    if not isinstance(cfg,dict) or set(cfg)!={'release','app','runner','runtime_policy'}:return False
+    policy=cfg['runtime_policy']
+    if not isinstance(policy,dict) or not all(k in policy for k in ('v154_controller_transition','database_rollout','renderer_image','ingress_signer_image')):return False
+    if not all(policy.get(k) is True for k in ('coordinated_release','retain_shared_web','private_authority_hosting','custom_domains')):return False
+    if not cfg['app'] or not cfg['runner']:return False
+    import application_update as app
+    try:return app.stage_arguments(cfg['release'],cfg['app'],cfg['runner'],policy=policy)==cfg
+    except (RuntimeError,KeyError,TypeError,ValueError):return False
+
+
 RECOVERED_GATEWAY_SHA256='437866a7aa05d8f219c988f10fdba6daba1a5353de27a573615a99e867dcc00c'
 def renewal_handoff_policy(value):
     required={'bundle_sha256','compose_sha256','compatibility'}

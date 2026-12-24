@@ -713,7 +713,7 @@ def web_handoff(d,m,cfg,s,doc,expected,assert_fenced,record,preflight=False):
     # published runtimes, so it is authorized even with a database-backed
     # customer application; the coordinated replacement still requires
     # retain_published_runtimes (mirrors routine_approval).
-    need(not (cfg.get('runtime_policy') or {}).get('database_rollout') or (cfg.get('runtime_policy') or {}).get('retain_published_runtimes') is True or bool(cfg.get('migration_plan')),'ROUTINE_DATABASE_ACTIVATION_RECOVERY_REQUIRED')
+    need(not (cfg.get('runtime_policy') or {}).get('database_rollout') or (cfg.get('runtime_policy') or {}).get('retain_published_runtimes') is True or bool(cfg.get('migration_plan')) or a.v154_database_activation_scope(cfg),'ROUTINE_DATABASE_ACTIVATION_RECOVERY_REQUIRED')
     trace=diagnostics(d,'preflight' if preflight else 'handoff')
     trace('handoff-initial-proof-begin')
     try:
@@ -1050,7 +1050,7 @@ def infra_handoff(d,m,cfg,doc,q,server,assert_fenced,record,save):
     # A schema-only migration apply never replaces a host or touches retained
     # published runtimes; the coordinated replacement still requires
     # retain_published_runtimes (mirrors routine_approval).
-    need(not (cfg.get('runtime_policy') or {}).get('database_rollout') or (cfg.get('runtime_policy') or {}).get('retain_published_runtimes') is True or bool(cfg.get('migration_plan')),'ROUTINE_DATABASE_ACTIVATION_RECOVERY_REQUIRED')
+    need(not (cfg.get('runtime_policy') or {}).get('database_rollout') or (cfg.get('runtime_policy') or {}).get('retain_published_runtimes') is True or bool(cfg.get('migration_plan')) or a.v154_database_activation_scope(cfg),'ROUTINE_DATABASE_ACTIVATION_RECOVERY_REQUIRED')
     expected=doc['evidence']['retained_hosting'];mode=infra_mode(cfg,doc,q);validate_request(q,q['scope'],expected['active'],mode,cfg=cfg);policy=settings(cfg)
     need(policy is not None,'RENEWAL_HANDOFF_POLICY_REQUIRED')
     def fenced():assert_fenced();need(server.ask('fenced') is True,'RENEWAL_WEB_FENCE')

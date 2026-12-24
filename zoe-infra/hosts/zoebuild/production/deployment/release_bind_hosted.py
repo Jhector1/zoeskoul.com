@@ -212,14 +212,24 @@ def binding_scope(m,value):
     return cfg,pins,tool
 
 
-def activate(c,state,engine,m,value,*,confirm_live_credit_funding=False):
+def activation_source_current(c,value,source_guard=None):
+    if source_guard is not None:source_guard()
+    else:need(build.remote_head(c,'main')==value['identity']['release']['release'],'RELEASE_ACTIVATION_SOURCE_REVISION')
+    need(source_pin()==value['identity']['source_sha256'],'RELEASE_ACTIVATION_SOURCE_PIN')
+
+
+def activate(c,state,engine,m,value,*,confirm_live_credit_funding=False,source_guard=None):
     import application_update_activation as act
     cfg,pins,tool=binding_scope(m,value);revision=cfg['release'];target=state/(revision+'.hosted-bind.json')
     act.routine_approval(act.routine_scope(m,cfg,pins,tool),cfg)
     engine.require_live_credit_confirmation('update-activate',cfg.get('runtime_policy'),confirm_live_credit_funding)
-    need(value['phase']=='bound' and json.loads(preflight.private_read(target))==value and build.remote_head(c,'main')==revision and source_pin()==value['identity']['source_sha256'],'RELEASE_ACTIVATION_SCOPE')
+    import activation as a
+    need(not a.v154_database_activation_scope(cfg) or callable(source_guard),'RELEASE_MULTI_RUN_SOURCE_GUARD_REQUIRED')
+    need(value['phase']=='bound' and json.loads(preflight.private_read(target))==value,'RELEASE_ACTIVATION_SCOPE')
+    activation_source_current(c,value,source_guard)
     engine.verify_pages_cutover_local('update-activate',cfg['runtime_policy'])
-    need(build.remote_head(c,'main')==revision and source_pin()==value['identity']['source_sha256'],'RELEASE_ACTIVATION_DRIFT')
+    activation_source_current(c,value,source_guard)
+    need(json.loads(preflight.private_read(target))==value,'RELEASE_ACTIVATION_DRIFT')
     # Persist before either host can authorize. A disconnected submit must
     # never be retried blindly; --wait or --status are read-only reattachment.
     intent={**value,'phase':'activation-intent','activation_authorized':True}
@@ -244,7 +254,7 @@ def read_transaction_status(engine,m,scope,tool,role,*,require_unapproved=False)
     return row
 
 
-def resume_before_maintenance(c,state,engine,m,value,*,read_status=read_transaction_status,confirm_live_credit_funding=False):
+def resume_before_maintenance(c,state,engine,m,value,*,read_status=read_transaction_status,confirm_live_credit_funding=False,source_guard=None):
     """A fresh operator-authorized submit only after proven zero maintenance.
     The installed coordinator independently rechecks both hosts at submission,
     retains the aborted journal and refuses any ambiguous mutation outcome.
@@ -253,7 +263,10 @@ def resume_before_maintenance(c,state,engine,m,value,*,read_status=read_transact
     cfg,pins,tool=binding_scope(m,value);revision=cfg['release']
     target=state/(revision+'.hosted-bind.json')
     engine.require_live_credit_confirmation('update-activate',cfg.get('runtime_policy'),confirm_live_credit_funding)
-    need(value['phase']=='activation-intent' and json.loads(preflight.private_read(target))==value and build.remote_head(c,'main')==revision and source_pin()==value['identity']['source_sha256'],'RELEASE_RESUME_SCOPE')
+    import activation as a
+    need(not a.v154_database_activation_scope(cfg) or callable(source_guard),'RELEASE_MULTI_RUN_SOURCE_GUARD_REQUIRED')
+    need(value['phase']=='activation-intent' and json.loads(preflight.private_read(target))==value,'RELEASE_RESUME_SCOPE')
+    activation_source_current(c,value,source_guard)
     scope=act.routine_scope(m,cfg,pins,tool)
     infra=read_status(engine,m,scope,tool,'infra')
     web=read_status(engine,m,scope,tool,'web')
@@ -269,17 +282,20 @@ def resume_before_maintenance(c,state,engine,m,value,*,read_status=read_transact
     # journal edits on the laptop. The installed submit checks readiness again.
     engine.verify_pages_cutover_local('update-activate',cfg['runtime_policy'])
     act.routine_peer_local(engine,m,cfg,pins,tool,'status')
-    need(build.remote_head(c,'main')==revision and source_pin()==value['identity']['source_sha256'] and json.loads(preflight.private_read(target))==value,'RELEASE_RESUME_DRIFT')
+    activation_source_current(c,value,source_guard)
+    need(json.loads(preflight.private_read(target))==value,'RELEASE_RESUME_DRIFT')
     # Existing transaction approves both roles idempotently and archives its
     # exact prior aborted journal only upon a proven safe retry.
     act.routine_peer_local(engine,m,cfg,pins,tool,'activate')
     wait(state,engine,m,value)
 
 
-def wait(state,engine,m,value):
+def wait(state,engine,m,value,*,expected='deploy'):
     cfg,pins,tool=binding_scope(m,value)
     need(value['phase'] in ('activation-intent','deployed'),'RELEASE_ACTIVATION_NOT_REQUESTED')
-    need(engine.routine_wait_local(m,cfg,pins,tool,expected='deploy')=='deployed','RELEASE_MONITOR_UNCONFIRMED')
+    import activation as a
+    need(expected=='deploy' or expected=='database-resume' and a.v154_database_activation_scope(cfg),'RELEASE_MONITOR_PHASE_SCOPE')
+    need(engine.routine_wait_local(m,cfg,pins,tool,expected=expected)=='deployed','RELEASE_MONITOR_UNCONFIRMED')
     build.atomic_receipt(state/(cfg['release']+'.hosted-bind.json'),{**value,'phase':'deployed'})
     if cfg.get('runtime_policy',{}).get('retain_published_runtimes'):
         print('PLATFORM_RELEASE_ACTIVATED=PASS\nPUBLISHED_RUNTIME_AND_GATEWAY_RETAINED=YES\nHOSTED_RUNTIME_UPGRADE_DEFERRED=YES\nCUSTOMER_ACCEPTANCE_TESTS_REQUIRED=YES\nIMAGE_PRUNE_REQUESTED=NO')

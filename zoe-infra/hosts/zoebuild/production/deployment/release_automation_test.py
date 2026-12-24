@@ -655,8 +655,63 @@ class MultiRunBindingTests(unittest.TestCase):
         self.engine.retention_local.assert_not_called();self.kw['shared'].assert_not_called();peer.assert_not_called()
         self.assertFalse((self.state/(prep.REV+'.json')).exists())
         cfg,pins,tool=auto.binding.binding_scope(stage.M,v)
-        with self.assertRaisesRegex(RuntimeError,'ROUTINE_DATABASE_ACTIVATION_RECOVERY_REQUIRED'):act.routine_approval({},cfg)
+        self.assertTrue(a.v154_database_activation_scope(cfg))
+        self.assertTrue(act.routine_approval({},cfg)['maintenance_authorized'])
         again,peer=self.run_prepare();self.assertEqual(again,v);self.assertEqual(self.dispatch.call_count,4);peer.assert_called_once()
+    def action(self,action,**kwargs):
+        kw={k:self.kw[k] for k in ('source','migrations','renderer')}
+        return auto.run_multi_run_action(self.c,self.state,self.engine,stage.M,self.path,action,**kw,**kwargs)
+    def target(self):return self.state/(prep.REV+'.hosted-bind.json')
+    def test_activation_uses_exact_receipts_and_persists_intent(self):
+        v,_=self.run_prepare();self.engine.routine_wait_local.return_value='deployed'
+        def dispatch(*args):
+            if args[-1]=='activate':self.assertEqual(auto.read(self.target())['phase'],'activation-intent')
+        with patch.object(act,'routine_peer_local',side_effect=dispatch) as peer:
+            self.action('activate')
+            self.assertEqual([x.args[-1] for x in peer.call_args_list],['status','activate'])
+            self.assertEqual(auto.read(self.target())['phase'],'deployed')
+            with self.assertRaisesRegex(RuntimeError,'ALREADY_REQUESTED'):self.action('activate')
+            self.assertEqual(peer.call_count,2)
+        self.assertEqual(self.dispatch.call_count,4)
+    def test_activation_refuses_drift_and_incomplete_scope(self):
+        v,_=self.run_prepare();cfg,pins,tool=auto.binding.binding_scope(stage.M,v)
+        for missing in ('renderer_image','v154_controller_transition','database_rollout','ingress_signer_image','retain_shared_web'):
+            policy=copy.deepcopy(cfg['runtime_policy']);policy.pop(missing)
+            self.assertFalse(a.v154_database_activation_scope({**cfg,'runtime_policy':policy}))
+        with patch.object(act,'routine_peer_local') as peer:
+            with self.assertRaisesRegex(RuntimeError,'SOURCE_GUARD_REQUIRED'):auto.binding.activate(self.c,self.state,self.engine,stage.M,v)
+            self.kw['renderer'].return_value={**self.renderer,'image_id':'sha256:'+'e'*64}
+            with self.assertRaisesRegex(RuntimeError,'BOUND_POLICY_DRIFT'):self.action('activate')
+            peer.assert_not_called()
+    def test_historical_preflight_and_successor_baseline(self):
+        self.observed['activation_blockers']=sorted(set(self.observed['activation_blockers'])|auto.HISTORICAL_MULTI_RUN_BLOCKERS)
+        build.atomic_receipt(self.path,self.observed)
+        v,_=self.run_prepare();cfg,_,_=auto.binding.binding_scope(stage.M,v)
+        policy=auto.preparation.application_policy(cfg['runtime_policy'])
+        self.assertEqual(policy['hosted_renewal']['retained_redirect_controller_pins'],a.V154_CONTROLLER_PINS)
+        self.assertNotIn('v154_controller_transition',policy)
+    def test_resume_database_only_from_verified_boundary(self):
+        v,_=self.run_prepare();build.atomic_receipt(self.target(),{**v,'phase':'activation-intent','activation_authorized':True})
+        self.engine.routine_wait_local.return_value='deployed'
+        checkpoint={'count':1,'fingerprint':'a'*32}
+        web={'status':'blocked','phase':'deploy','prior':'new','checkpoint':checkpoint,'renewal_handoff':{'container':'fixture'},'systemd_active':False,
+             'events':[{'event':n,'details':d} for n,d in [('checkpoint-before',checkpoint),('fresh-backup-intent',{}),('fresh-backup-verified',{'backup':'/fixture'}),('infra-phase-submit',{'phase':'replace'})]]}
+        infra={'status':'ready','systemd_active':False}
+        with patch.object(act,'routine_peer_local') as peer:
+            for w,i in (({**web,'containers':{'web':'candidate'}},infra),(web,{**infra,'systemd_active':True})):
+                with self.assertRaises(RuntimeError):self.action('resume',read_status=Mock(side_effect=[w,i]))
+                peer.assert_not_called()
+            self.action('resume',read_status=Mock(side_effect=[web,infra]))
+            self.assertEqual(peer.call_args.args[-1],'resume-database')
+            self.assertEqual(self.engine.routine_wait_local.call_args.kwargs['expected'],'database-resume')
+            self.assertEqual(auto.read(self.target())['phase'],'deployed')
+    def test_resume_active_job_reattaches_without_dispatch(self):
+        v,_=self.run_prepare();build.atomic_receipt(self.target(),{**v,'phase':'activation-intent','activation_authorized':True})
+        self.engine.routine_wait_local.return_value='deployed'
+        with patch.object(act,'routine_peer_local') as peer:
+            self.action('resume',read_status=Mock(return_value={'status':'running','phase':'database-resume','systemd_active':True}))
+            peer.assert_not_called()
+            self.assertEqual(self.engine.routine_wait_local.call_args.kwargs['expected'],'database-resume')
     def test_receipt_drift_is_rejected_before_dispatch(self):
         for field,val in (('candidate_receipt_sha256','0'*64),('activation_authorized',True),('images',{**self.images,'web_image':'wrong'}),('source_migration_delta',{'added':['bad'],'removed':[],'modified':[]})):
             build.atomic_receipt(self.path,{**self.observed,field:val})
