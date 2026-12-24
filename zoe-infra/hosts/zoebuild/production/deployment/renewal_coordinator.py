@@ -804,7 +804,7 @@ def web_handoff(d,m,cfg,s,doc,expected,assert_fenced,record,preflight=False):
             try:proc.wait(timeout=5)
             except subprocess.TimeoutExpired:proc.kill();proc.wait(timeout=5)
 
-def retained_web_guard(m,cfg,doc,expected,handoff):
+def retained_web_guard(m,cfg,doc,expected,handoff,*,return_proof=False):
     # Capture only nonsecret configuration while the original worker is
     # still alive. The returned proof is valid after that worker is stopped.
     coverage,db_scope=retained_coverage(cfg,expected);count=len(expected)
@@ -834,7 +834,7 @@ def retained_web_guard(m,cfg,doc,expected,handoff):
                 proof=web.retained_probe(ref,revision,env,container,count,coverage,timeout=min(3,max(.001,deadline-time.monotonic())),**db_scope)
                 if db_scope:retained_active_proof(cfg,expected,proof,container)
                 else:need(proof=={'schema':1,'container':container,'mode':'active','routes':count,'coverage_sha256':coverage},'RENEWAL_RETAINED_WEB_PROOF')
-                return True
+                return proof if return_proof else True
             except (RuntimeError,subprocess.SubprocessError,ValueError,KeyError):
                 if time.monotonic()>=deadline:raise RuntimeError('RENEWAL_RETAINED_WEB_COVERAGE_LOST') from None
                 time.sleep(.1)
@@ -882,7 +882,7 @@ def retained_web_recovery_guard(m,cfg,doc,expected,handoff,*,return_proof=False)
 
 
 def database_runtime_request(scope,nonce,phase):
-    need(phase in ('replace','open') and isinstance(nonce,str) and re.fullmatch('[a-f0-9]{64}',nonce),'RENEWAL_RUNTIME_PEER_SCOPE')
+    need(phase in ('replace','open','resume-replace') and isinstance(nonce,str) and re.fullmatch('[a-f0-9]{64}',nonce),'RENEWAL_RUNTIME_PEER_SCOPE')
     return {'operation':'routine-database-runtime','scope':scope,'nonce':nonce,'phase':phase}
 
 
@@ -897,7 +897,7 @@ def database_runtime_scope(cfg,expected):
     return retained_active_request(cfg,expected)
 
 
-def database_runtime_web_handle(m,cfg,doc,expected,handoff,assert_fenced):
+def database_runtime_web_handle(m,cfg,doc,expected,handoff,assert_fenced,*,fresh_probe=None):
     """Only two read-only callbacks; reconstruct the proof from the stopped
     original worker, not from a prior success flag or a peer-supplied identity.
     The Web coordinator owns its deployment lock and local public fence.
@@ -905,7 +905,11 @@ def database_runtime_web_handle(m,cfg,doc,expected,handoff,assert_fenced):
     request=database_runtime_scope(cfg,expected)
     need(callable(assert_fenced),'RENEWAL_RUNTIME_PEER_SCOPE')
     assert_fenced()
-    probe=retained_web_recovery_guard(m,cfg,doc,expected,handoff,return_proof=True)
+    # A live transaction captures the original worker configuration before
+    # stopping it. Its name may already refer to the replacement by open.
+    # A restarted transaction must reconstruct from the exact stopped original.
+    need(fresh_probe is None or callable(fresh_probe),'RENEWAL_RUNTIME_CALLBACK_SCOPE')
+    probe=fresh_probe if fresh_probe is not None else retained_web_recovery_guard(m,cfg,doc,expected,handoff,return_proof=True)
     def handle(action,data,deadline):
         need(time.monotonic()<deadline,'RENEWAL_PEER_DEADLINE')
         assert_fenced()
@@ -918,12 +922,12 @@ def database_runtime_web_handle(m,cfg,doc,expected,handoff,assert_fenced):
     return handle
 
 
-def database_runtime_web_phase(d,m,cfg,scope,doc,expected,handoff,phase,assert_fenced,record):
+def database_runtime_web_phase(d,m,cfg,scope,doc,expected,handoff,phase,assert_fenced,record,*,fresh_probe=None):
     """Use the existing release-bound forced-command SSH identity. No reverse
     credential or command forwarding. Loss of the connection withholds the
     Infra worker's next mutation acknowledgement.
     """
-    handle=database_runtime_web_handle(m,cfg,doc,expected,handoff,assert_fenced)
+    handle=database_runtime_web_handle(m,cfg,doc,expected,handoff,assert_fenced,fresh_probe=fresh_probe)
     nonce=secrets.token_hex(32);request=database_runtime_request(scope,nonce,phase)
     cmd=peer.transport_command(scope,lambda scope,role,create=False:(d/'coordinator-peer',m))
     assert_fenced();record('infra-phase-submit',{'phase':phase})
@@ -932,7 +936,7 @@ def database_runtime_web_phase(d,m,cfg,scope,doc,expected,handoff,phase,assert_f
         ch=Channel(proc.stdout.fileno(),proc.stdin.fileno(),time.monotonic()+3590)
         ch.send(request,10);value=client(ch,nonce,handle,idle_timeout=360)
         proc.stdin.close();need(proc.wait(timeout=5)==0,'RENEWAL_PEER_EXIT')
-        need(value=={'phase':phase,'status':{'replace':'ready','open':'opened'}[phase]},'RENEWAL_RUNTIME_PEER_RESULT')
+        need(value=={'phase':phase,'status':{'replace':'ready','resume-replace':'ready','open':'opened'}[phase]},'RENEWAL_RUNTIME_PEER_RESULT')
         assert_fenced();record('infra-phase-verified',{'phase':phase})
     finally:
         if proc.poll() is None:

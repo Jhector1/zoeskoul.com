@@ -83,7 +83,7 @@ class DatabaseActivationRecovery(unittest.TestCase):
 
     def test_database_runtime_peer_requests_exact_scope_and_phase(self):
         scope={'run_id':'a'*64};nonce='b'*64
-        for phase in ('replace','open'):
+        for phase in ('replace','open','resume-replace'):
             request=r.database_runtime_request(scope,nonce,phase)
             r.validate_database_runtime_request(request,scope)
             for bad in (dict(request,scope={}),dict(request,phase='fence'),dict(request,nonce='short'),dict(request,operation='routine-submit'),dict(request,extra=True)):
@@ -152,5 +152,82 @@ class DatabaseActivationRecovery(unittest.TestCase):
         for change in ({'migration_plan':{'fixture':True}}, {'runtime_policy':{**cfg['runtime_policy'],'retain_published_runtimes':True}}, {'runtime_policy':{}}):
             self.assertFalse(tx.routine_database_runtime_required({**cfg,**change}))
         with self.assertRaisesRegex(RuntimeError,'ROUTINE_DATABASE_ACTIVATION_RECOVERY_REQUIRED'):tx.routine_approval({},cfg)
+
+    def test_live_captured_proof_survives_worker_replacement(self):
+        cfg=self.runtime_config();prior={'container':self.identity,'image':self.db['renewalImage'],'revision':self.db['renewalRevision'],
+               'key_sha256':r.sha(PUBLIC.encode()),'domain_mode':'paired'}
+        doc={'evidence':{'renewal_retained_web':prior}}
+        handoff={'owner':'independent','coverage':self.coverage,'container':self.identity,'gateway_replaced':True}
+        with patch.object(r,'worker_identity',return_value={'worker':1}),patch.object(r.web,'original_worker',return_value={}) as original,patch.object(r.enrollment,'env_from_worker',return_value={}),patch.object(r,'public_key',return_value=PUBLIC),patch.object(r.web,'retained_probe',return_value=self.reply) as probe,patch.object(r,'retained_web_recovery_guard',side_effect=AssertionError('original already replaced')):
+            guard=r.retained_web_guard({'PLATFORM_SYSTEM_ID':'123'},cfg,doc,self.routes,handoff,return_proof=True)
+            original.side_effect=AssertionError('original already replaced')
+            handle=r.database_runtime_web_handle({},cfg,doc,self.routes,handoff,Mock(),fresh_probe=guard)
+            request=r.retained_active_request(cfg,self.routes)
+            self.assertEqual(handle('active',request,float('inf')),self.reply)
+            self.assertEqual(handle('active',request,float('inf')),self.reply)
+            original.assert_called_once();self.assertEqual(probe.call_count,3)
+            probe.return_value={**self.reply,'database_count':2}
+            with patch.object(r.time,'monotonic',side_effect=[0,0,0,7]):
+                with self.assertRaises(RuntimeError):handle('active',request,float('inf'))
+
+    def web_resume_fixture(self):
+        def event(name,detail):return {'event':name,'details':detail}
+        checkpoint={'count':1,'fingerprint':'a'*32}
+        v={'status':'blocked','phase':'deploy','prior':'new','checkpoint':checkpoint,'renewal_handoff':{'container':self.identity},
+            'events':[event('checkpoint-before',checkpoint),event('fresh-backup-intent',{}),event('fresh-backup-verified',{'backup':'/var/backups/zoebuild-deploy-web-test'}),event('infra-phase-submit',{'phase':'replace'})]}
+        return v
+
+    def test_web_resume_history_admits_only_pre_overlay_boundary(self):
+        v=self.web_resume_fixture();backup=v['events'][2]['details']['backup']
+        self.assertEqual(tx.routine_database_web_resume_history(v),backup)
+        resumed={**v,'phase':'database-resume','prior':'blocked','events':v['events']+[
+            {'event':'infra-phase-submit','details':{'phase':'resume-replace'}},
+            {'event':'infra-phase-verified','details':{'phase':'resume-replace'}}]}
+        self.assertEqual(tx.routine_database_web_resume_history(resumed),backup)
+        for bad in ({**v,'status':'passed'}, {**v,'containers':{'web':'candidate'}}, {**v,'overlays':{'web':'candidate'}},
+                    {**v,'checkpoint':{}}, {**v,'events':v['events'][:-1]},
+                    {**v,'events':v['events']+[{'event':'infra-phase-verified','details':{'phase':'open'}}]},
+                    {**v,'events':v['events']+[{'event':'infra-phase-verified','details':{'phase':'resume-replace'}}]},
+                    {**v,'events':v['events']+[{'event':'create-intent','details':{}}]},
+                    {**v,'events':v['events']+[{'event':'start-requested','details':{'service':'web'}}]}):
+            with self.subTest(bad=bad),self.assertRaises(RuntimeError):tx.routine_database_web_resume_history(bad)
+
+    def test_web_resume_reuses_tail_only_after_reauthenticated_ready(self):
+        v=self.web_resume_fixture();cfg=self.runtime_config();guard=Mock();fence=Mock();record=Mock();scope={'run_id':'a'*64};doc={}
+        for status,expected_phase in [('fenced','replace'),('ready','resume-replace'),('blocked','resume-replace'),('interrupted-or-inactive','resume-replace')]:
+            with patch.object(tx,'routine_database_web_resume_context',return_value=({},True,True,True,('auth','worker','web','signer'),('auth','worker','web','signer','receiver'),self.routes,guard,fence)),patch.object(tx,'routine_rpc',side_effect=[{'status':status,'active':False,'phase_ready':status in ('fenced','ready')},{'status':'ready','active':False,'phase_ready':True}]),patch.object(r,'database_runtime_web_phase') as peer,patch.object(tx,'routine_web_finish') as finish:
+                tx.routine_database_web_resume(None,{},cfg,{},'web',scope,doc,v,record)
+                peer.assert_called_once_with(None,{},cfg,scope,doc,self.routes,v['renewal_handoff'],expected_phase,fence,record,fresh_probe=guard)
+                finish.assert_called_once();self.assertIs(finish.call_args.args[-1],guard)
+        for remote in ({'status':'opened','active':False,'phase_ready':False},{'status':'ready','active':True,'phase_ready':False},{'status':'fenced','active':False,'phase_ready':False}):
+            with patch.object(tx,'routine_database_web_resume_context',return_value=({},True,True,True,(),(),self.routes,guard,fence)),patch.object(tx,'routine_rpc',return_value=remote),patch.object(r,'database_runtime_web_phase') as peer,patch.object(tx,'routine_web_finish') as finish:
+                with self.assertRaises(RuntimeError):tx.routine_database_web_resume(None,{},cfg,{},'web',scope,doc,v,record)
+                peer.assert_not_called();finish.assert_not_called()
+
+    def test_infra_resume_does_not_repeat_runner_or_controller_replacement(self):
+        from contextlib import ExitStack
+        cfg=self.runtime_config();digest=h.sha(a.canonical(self.plan));key=(f.PROJECT,self.plan['projects'][0]['releases'][0]['digest'])
+        v={'status':'blocked','phase':'replace','prior':'fenced','events':[
+            {'event':'hosted-runtime-switch-intent','details':{'planSha256':digest}},
+            {'event':'static-runtime-originals-retained','details':{'planSha256':digest,'policySha256':'a'*64,'candidatePolicySha256':'b'*64}},
+            {'event':'static-runtime-release-intent','details':{'projectId':key[0],'objectSha256':key[1],'restore':False}}],
+            'renewal_handoff':{'redirect_gateway':{'after':{'active':self.routes}}}}
+        engine,c,co,admission,act,app=[Mock() for _ in range(6)];co.RUNNER='runner';act.preview_runner_environment.return_value=False
+        authority=Mock();probe=Mock();record=Mock();doc={'component_selected':True};binding={'result':{'plan_sha256':digest}}
+        with ExitStack() as st:
+            def mock(obj,name,**kw):return st.enter_context(patch.object(obj,name,**kw))
+            mock(tx,'routine_modules',return_value=(engine,c,co,admission,act,app));mock(tx,'routine_current',return_value={});mock(tx,'routine_hosted_binding',return_value=binding);mock(tx,'routine_hosted_plan',return_value=self.plan)
+            mock(tx,'routine_database_runtime_authority',return_value=authority);mock(tx,'routine_gateway_fence',return_value={'Id':'runner'});mock(tx,'routine_live_config');admission.old_snapshot.return_value=True
+            mock(h,'database_rollout_authority');switch=mock(tx,'routine_static_switch');selected=mock(tx,'routine_static_selected');routes=mock(h,'verify_static_routes',return_value=True)
+            proof=mock(tx,'routine_infra_proof',return_value=('ready',False,True));save=mock(tx,'routine_save')
+            tx.routine_database_infra_resume(None,{},cfg,{},'infra',{},doc,v,record,probe)
+            self.assertTrue(switch.call_args.kwargs['resume']);self.assertIs(switch.call_args.kwargs['probe_web'],probe);selected.assert_not_called();save.assert_called_once()
+            co.stop_old.assert_not_called();co.ops.recreate_stopped.assert_not_called();co.ops.start_prepared.assert_not_called()
+            switch.reset_mock();save.reset_mock()
+            tx.routine_database_infra_resume(None,{},cfg,{},'infra',{},doc,{**v,'status':'ready','static_runtime_selected':{'receipt':True}},record,probe)
+            switch.assert_not_called();selected.assert_called_once();routes.assert_called_once();save.assert_called_once()
+            switch.reset_mock();save.reset_mock()
+            with self.assertRaises(RuntimeError):tx.routine_database_infra_resume(None,{},cfg,{},'infra',{},doc,{**v,'events':v['events'][:1]},record,probe)
+            switch.assert_not_called();save.assert_not_called()
 
 if __name__=='__main__':unittest.main()
