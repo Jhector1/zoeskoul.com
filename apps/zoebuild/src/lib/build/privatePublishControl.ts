@@ -1,5 +1,5 @@
 import "server-only";
-import {hostedControlFailureClass} from "./hostedPublicationFailureEvidence";
+import {hostedControlFailureClass,hostedControlFailureFenceCode} from "./hostedPublicationFailureEvidence";
 import { ZOEBUILD_HOSTING_LIMITS } from "@zoeskoul/build-executor-contracts";
 import { spawn } from "node:child_process";
 import { Readable } from "node:stream";
@@ -15,6 +15,14 @@ import type {PendingHostedPublication} from "./hostedPublicationRecovery";
 const ID=/^[A-Za-z0-9_-]{4,128}$/;
 const HEX=/^[a-f0-9]{64}$/;
 const MAX_BYTES=ZOEBUILD_HOSTING_LIMITS.publicationObjectBytes;
+type ControlFailureEvidence=Readonly<{controllerClass?:string;controllerFenceCode?:string}>;
+type HostedControlFailure=Error&{controllerClass?:string;controllerFenceCode?:string;code?:string};
+function controlFailure(message:string,evidence:ControlFailureEvidence):HostedControlFailure {
+  const error=new Error(message) as HostedControlFailure;
+  if(evidence.controllerClass)error.controllerClass=evidence.controllerClass;
+  if(evidence.controllerFenceCode){error.controllerFenceCode=evidence.controllerFenceCode;error.code=evidence.controllerFenceCode;}
+  return error;
+}
 async function runProductionControlCommand(operation:"fenced-ack"|"fenced-apply"|"prepare-runtime"|"renew-runtime-grant"|"renew-route-grant"|"commit-runtime"|"admit-runtime"|"renewal-owner-status",bytes:Uint8Array|undefined,hostedProject:string,productionArgs:string[],stream?: (signal:AbortSignal)=>AsyncIterable<Uint8Array>):Promise<string> {
   if (!ID.test(hostedProject) || !["fenced-ack","fenced-apply","prepare-runtime","renew-runtime-grant","renew-route-grant","commit-runtime","admit-runtime","renewal-owner-status"].includes(operation)) throw new Error("Invalid hosted command");
   if(operation==="renewal-owner-status"&&(hostedProject!=="renewal-service"||bytes!==undefined||stream))throw Error("Invalid hosted renewal status command");
@@ -27,17 +35,35 @@ async function runProductionControlCommand(operation:"fenced-ack"|"fenced-apply"
     let size=0; const chunks:Buffer[]=[];
     let stderrSize=0;const stderr:Buffer[]=[];
     const stop=new AbortController();let written=!stream,settled=false;
-    const diagnostic=(reason:string,exitCode?:number|null)=>{
-      const controllerClass=stderrSize<=4096?hostedControlFailureClass(Buffer.concat(stderr).toString("utf8")):undefined;
-      console.warn("[ZOE-HOSTED-CONTROL-FAILURE]",{operation,projectId:hostedProject,reason,...(typeof exitCode==="number"?{exitCode}:{}),...(controllerClass?{controllerClass}:{})});
+    let inputFailure:string|undefined;
+    const readEvidence=():ControlFailureEvidence=>{
+      if(stderrSize>4096)return {};
+      const text=Buffer.concat(stderr).toString("utf8");
+      const controllerClass=hostedControlFailureClass(text);
+      const controllerFenceCode=hostedControlFailureFenceCode(text);
+      return {...(controllerClass?{controllerClass}:{}),...(controllerFenceCode?{controllerFenceCode}:{})};
     };
-    const fail=(reason:string)=>{if(settled)return;settled=true;clearTimeout(timer);diagnostic(reason);stop.abort();child.kill();reject(new Error("Private publishing control unavailable"));};
+    const diagnostic=(reason:string,exitCode?:number|null,evidence:ControlFailureEvidence=readEvidence())=>{
+      console.warn("[ZOE-HOSTED-CONTROL-FAILURE]",{operation,projectId:hostedProject,reason,...(typeof exitCode==="number"?{exitCode}:{}),...evidence});
+    };
+    const fail=(reason:string)=>{if(settled)return;settled=true;clearTimeout(timer);const evidence=readEvidence();diagnostic(reason,undefined,evidence);stop.abort();child.kill();reject(controlFailure("Private publishing control unavailable",evidence));};
     const timer=setTimeout(()=>fail("timeout"),(operation==="fenced-apply" || operation==="prepare-runtime" || operation==="commit-runtime") ? 480_000 : (operation==="renew-runtime-grant"||operation==="renew-route-grant"||operation==="renewal-owner-status") ? 7_000 : 30_000);
-    child.on("error",()=>fail("ssh-process")); child.stdin.on("error",()=>fail("stdin"));
+    child.on("error",()=>fail("ssh-process"));
+    // A controller denial closes stdin early. Record that secondary condition
+    // and wait for the child exit/stderr so the primary fence code is retained.
+    child.stdin.on("error",()=>{if(settled||inputFailure)return;inputFailure="stdin";stop.abort();});
     child.stderr?.on("data",(chunk:Buffer)=>{stderrSize+=chunk.length;if(stderrSize<=4096)stderr.push(chunk);else stderr.length=0;});
     child.stdout.on("data",(chunk:Buffer)=>{size+=chunk.length;if(size>65536)fail("response-limit");else chunks.push(chunk);});
-    child.on("close",code=>{if(settled)return;settled=true;clearTimeout(timer);if(code===0 && size<=65536 && written)resolve(Buffer.concat(chunks).toString("utf8"));else {diagnostic(code===0?"incomplete-input":"remote-exit",code);stop.abort();reject(new Error("Private publishing control failed"));}});
-    if(stream)void pipeline(Readable.from(stream(stop.signal)),child.stdin,{signal:stop.signal}).then(()=>{written=true;},()=>fail("input-stream"));
+    child.on("close",code=>{
+      if(settled)return;
+      const evidence=readEvidence();
+      if(code===0 && size<=65536 && written && !inputFailure){settled=true;clearTimeout(timer);resolve(Buffer.concat(chunks).toString("utf8"));return;}
+      settled=true;clearTimeout(timer);
+      const reason=code===0?(inputFailure??"incomplete-input"):"remote-exit";
+      diagnostic(reason,code,evidence);stop.abort();
+      reject(controlFailure("Private publishing control failed",evidence));
+    });
+    if(stream)void pipeline(Readable.from(stream(stop.signal)),child.stdin,{signal:stop.signal}).then(()=>{written=true;},()=>{if(settled||inputFailure)return;inputFailure="input-stream";stop.abort();});
     else child.stdin.end(bytes);
   });
 }

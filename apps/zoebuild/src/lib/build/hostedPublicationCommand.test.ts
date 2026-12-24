@@ -89,6 +89,18 @@ test("explicit retry is allowed for a completed compile failure with no publicat
 test("ambiguous provider failure is retained and never recompiled or redispatched",async()=>{
  await enqueueHostedPublication(client,s);h.publish.mockImplementation(async()=>{prior={id:row!.meta.operationId,requestedByOwnerId:s.ownerId,action:"publish",expectedGeneration:BigInt(row!.meta.expectedGeneration),targetSourceVersion:row!.sourceVersion};throw Error("unknown outcome");});await advanceHostedPublication(client);const previous=row?.meta.operationId;assert.equal(row?.status,"failed");assert.equal((await enqueueHostedPublication(client,s)).status,"failed");await advanceHostedPublication(client);assert.equal(row?.meta.operationId,previous);assert.equal(h.compile.mock.calls.length,1);assert.equal(h.publish.mock.calls.length,1);
 });
+test("records sanitized exact controller fence codes instead of unconfirmed runtime cause",async()=>{
+ const warn=vi.spyOn(console,"warn").mockImplementation(()=>{});
+ try{
+  await enqueueHostedPublication(client,s);
+  h.publish.mockRejectedValue(Object.assign(new Error("Private publishing control failed"),{controllerFenceCode:"HOSTING_RESOURCE_BUDGET_EXHAUSTED"}));
+  await advanceHostedPublication(client);
+  assert.equal(row?.status,"failed");
+  assert.equal(row?.errorCode,"HOSTED_PUBLICATION_HOSTED_RUNTIME_HOSTING_RESOURCE_BUDGET_EXHAUSTED");
+  assert.ok(warn.mock.calls.some(([label,data])=>label==="[ZOE-HOSTED-PUBLICATION-FAILURE]"&&data.code==="HOSTING_RESOURCE_BUDGET_EXHAUSTED"));
+  assert.equal(JSON.stringify(warn.mock.calls).includes("Private publishing control failed"),false);
+ }finally{warn.mockRestore();}
+});
 test("a different or foreign pending operation cannot reset a completed command",async()=>{
  await enqueueHostedPublication(client,s);h.compile.mockRejectedValue(Error("compile failure"));await advanceHostedPublication(client);
  const previous=row!.meta.operationId;

@@ -13,8 +13,18 @@ it("reports JSX in a TypeScript data file at its actual location", () => {
 it.each(["js", "jsx", "ts", "tsx"])("reports malformed %s without resolving imports", extension => {
   const path = `src/routes/index.${extension}`;
   expect(inspectZoeDraftSyntax(path, 'import x from "./missing";\nconst y = ;')).toEqual([
-    { path, line: 2, column: 11, code: "TS1109", message: "Expression expected." },
+    { path, line: 2, column: 11, code: "TS1109", message: "Expression expected.",
+      excerpt: "const y = ;", startColumn: 1 },
   ]);
+});
+
+it("includes the exact bounded source line for over-escaped regex syntax errors",()=>{
+  const path="src/components/Sections.tsx";
+  const source="export function Section(){return null}\nconst tokens=html.match(/<!--[\\\\s\\\\S]*?-->|<\\\\/?[a-z][^>]*>|[^<]+/gi)||[]\n";
+  const [diagnostic]=inspectZoeDraftSyntax(path,source);
+  expect(diagnostic).toMatchObject({path,line:2,code:expect.stringMatching(/^TS\d+$/),
+    excerpt:source.split("\n")[1],startColumn:1});
+  expect(diagnostic?.column).toBeGreaterThan(0);
 });
 
 

@@ -51,6 +51,32 @@ function repeatedCompilerRejection(current:Observation|undefined,observations:re
   }
   return false;
 }
+function syntaxDiagnosticSignature(diagnostics:readonly unknown[]):string|null{
+  if(!diagnostics.length||diagnostics.length>16)return null;
+  const keys:string[]=[];
+  for(const value of diagnostics){
+    const d=record(value);
+    if(!d||typeof d.path!=="string"||typeof d.code!=="string"||
+      !/^(?:TS\d{4,5}|LOCAL_IMPORT_PATH|ROOT_RELATIVE_NAVIGATION|SOURCE_PATH_OR_SHAPE_DENIED)$/.test(d.code))return null;
+    keys.push(JSON.stringify([d.path,d.code,typeof d.excerpt==="string"?d.excerpt.slice(0,240):null]));
+  }
+  return JSON.stringify(keys.sort());
+}
+function repeatedSyntaxRejection(observations:readonly Observation[],draftSha256:string,diagnostics:readonly unknown[]):boolean{
+  const signature=syntaxDiagnosticSignature(diagnostics);
+  if(!signature)return false;
+  // Only a changed candidate with the same current syntax pattern proves the
+  // previous repair method failed. Unchanged retries are handled by the loop.
+  for(let i=observations.length-1;i>=0;i--){
+    const prior=observations[i]!;
+    if(prior.action==="candidate-syntax-rejected"&&typeof prior.arguments.draftSha256==="string"&&/^[a-f0-9]{64}$/.test(prior.arguments.draftSha256)&&prior.arguments.draftSha256!==draftSha256){
+      const preserved=record(prior.response)?.diagnostics;
+      if(Array.isArray(preserved)&&syntaxDiagnosticSignature(preserved)===signature)return true;
+    }
+    if(/^(?:candidate-|standalone-).*?(?:passed)$/.test(prior.action))return false;
+  }
+  return false;
+}
 const patchErrors=new Set(["PATCH_ANCHOR_MISSING","PATCH_ANCHOR_AMBIGUOUS","PATCH_SOURCE_STALE","PATCH_RANGE_MISMATCH","PATCH_RANGE_OVERLAP","PATCH_SELECTOR_MIXED","PATCH_SELECTOR_INVALID"]);
 
 /** Repair guidance is derived from current owner-scoped draft bytes and durable
@@ -84,7 +110,8 @@ export function currentZoeAgentRepairStrategy(input:Readonly<{
   // This is a strategy switch within the original budget, not an extension of
   // the existing no-progress guard. A genuinely missing range remains readable.
   const repeatedCompiler=kind===verification?.action&&repeatedCompilerRejection(verification,observations,drafts);
-  const alternate=consecutiveNonCorrections>=2||repeatedCompiler;
+  const repeatedSyntax=kind==="syntax"&&repeatedSyntaxRejection(observations,draftSha256,input.syntaxDiagnostics);
+  const alternate=consecutiveNonCorrections>=2||repeatedCompiler||repeatedSyntax;
   let patchRecovery:PatchRecovery|undefined;
   if(patch){
     const path=patch.path;
@@ -108,7 +135,8 @@ export function currentZoeAgentRepairStrategy(input:Readonly<{
     }
     patchRecovery={error:patch.error,path,sha256:patch.sha256,matchingOffsets:offsets,moreMatches:patch.moreMatches===true,...(sourcePage?{sourcePage}:{}),instruction:"The rejected batch was not applied. Never retry its selector unchanged. Use the current exact bytes and SHA-256; choose an intended matching offset only after inspecting it. If the anchor is absent, choose a new exact anchor or stage a complete current file when permitted. A full replacement must preserve unrelated content and obey all saved-source inspection and path guards. Never infer an intended occurrence from an offset alone."};
   }
-  return {kind,instruction,mode:alternate?"change-repair-method":"diagnose-and-repair",...(patchRecovery?{patchRecovery}:{}),nextAction:repeatedCompiler?
+  return {kind,instruction,mode:alternate?"change-repair-method":"diagnose-and-repair",...(patchRecovery?{patchRecovery}:{}),nextAction:repeatedSyntax?
+    "A changed candidate was rejected with the same current syntax diagnostic codes and paths. The previous correction did not remove that syntax error pattern. Reassess the exact line, column and source excerpt, compare the preceding repair observations and choose a different evidence-supported correction. Do not repeat the previous edit or submit an unchanged draft; inspect only missing prerequisites, stay inside existing repair scope and verify the corrected source again.":repeatedCompiler?
     "A changed candidate was rejected with the same compiler codes, staged paths and reported subjects. The previous correction did not remove that diagnostic pattern. Reassess the actual current expression, importer/exporter or dependency API contract and compare the preceding repair observations. Choose a different evidence-supported correction; do not repeat the previous edit or make unrelated changes. A matching pattern is not proof of the same underlying error. Inspect only missing prerequisites, stay inside existing repair scope and verify the corrected source again.":alternate?
     "The last actions inspected source or rejected a patch without a source correction. Change repair method now: if the current evidence establishes the cause, use one concrete exact patch, or stage a complete corrected visible file when permitted. If the current diagnosis truly lacks necessary evidence, request only the specific missing range or contract. Do not repeat already returned pages, the rejected selector, or an unchanged proposal. Do not make speculative edits merely to avoid a pause.":
     "Use one evidence-supported repair action. Inspect only a missing prerequisite. Verify changed source using the existing gates, then continue unfinished implementation; no diagnostic or strategy is proof of a completed application."};

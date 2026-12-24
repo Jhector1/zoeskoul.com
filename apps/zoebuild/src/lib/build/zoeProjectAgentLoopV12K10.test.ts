@@ -411,7 +411,9 @@ describe("durable intermediate verification",()=>{
     await expect(runZoeProjectAgent({...common,restoreCheckpoint:old,resumeCheckpoint:true,
       generate:async(_,step)=>{expect(step).toBeGreaterThanOrEqual(12);expect(builds).toBe(2);expect(saved?.phase).toBe("working");
         return {text:call("read",{path:"src/App.tsx",limit:24000})};}})).rejects.toMatchObject({code:"AGENT_INSPECTION_INCOMPLETE"});
-    expect(builds).toBe(2);expect(saved?.nextStep).toBe(24);
+    // Repeated reads of the exact visible source are not progress; the slice
+    // pauses after the existing three-action guard instead of spending to 24.
+    expect(builds).toBe(2);expect(saved?.nextStep).toBe(15);
   });
 });
 
@@ -1372,5 +1374,69 @@ describe("ordinary existing-edit final-first lifecycle",()=>{
       generate:async()=>({text:call("stage",{edits:[draft]})}),verifyCandidate:async candidate=>{builds++;expect(candidate.verificationPurpose).toBe("intermediate");return {state:"passed"};}})).rejects.toMatchObject({code:"AGENT_INSPECTION_INCOMPLETE"});
     expect(builds).toBe(1);expect(state).toMatchObject({phase:"working",stagedEdits:[draft]});
     expect(state?.observations.at(-1)?.action).toBe("candidate-intermediate-passed");
+  });
+});
+
+describe("ordinary TanStack syntax repair with unchanged pre-existing anchors",()=>{
+  it("reports exact syntax evidence before validation and repairs with a minimal patch",async()=>{
+    const {prepareTanstackReviewedEdit}=await import("./zoeTanstackEditProposal");
+    const path="src/components/Sections.tsx";
+    const saved="export function Sections({handle}:{handle:string}){\n  return <nav><a href=\"/pages/launch-updates\">Updates</a><a href={'/collections/'+handle}>Collections</a></nav>;\n}\n";
+    const brokenLine="  const tokens=html.match(/<!--[\\\\s\\\\S]*?-->|<\\\\/?[a-z][^>]*>|[^<]+/gi)||[]";
+    const fixedLine="  const tokens=html.match(/<!--[\\s\\S]*?-->|<\\/?[a-z][^>]*>|[^<]+/gi)||[]";
+    const broken=saved+"function safe(html:string){\n"+brokenLine+"\n  return tokens.length\n}\n";
+    const fixed=broken.replace(brokenLine,fixedLine);
+    const baseWorkspace=workspace({
+      "src/router.tsx":"export const router = {}",
+      "src/routes/__root.tsx":"export const Route = {}",
+      [path]:saved,
+    });
+    const active=`file:${path}`;
+    const ws={...baseWorkspace,activeFileId:active,entryFileId:active,openTabs:[active]} as WorkspaceStateV2;
+    const validateCandidate=(candidate:Parameters<NonNullable<Parameters<typeof runZoeProjectAgent>[0]["validateCandidate"]>>[0])=>{
+      try{prepareTanstackReviewedEdit({workspace:ws,baseVersion:2,summary:candidate.summary,drafts:candidate.edits,fullyInspectedPaths:candidate.fullyReadPaths});return null;}
+      catch(error){return error&&typeof error==="object"&&"code" in error&&typeof error.code==="string"?error.code:"BUILD_EDIT_INVALID";}
+    };
+    const prompts:string[]=[];let state:ZoeAgentCheckpointState|undefined;
+    const steps=[
+      call("stage",{edits:[{path,content:broken,create:false}]}),
+      call("propose",{summary:"Apply typography update"}),
+      call("patch",{patches:[{path,before:brokenLine,after:fixedLine,offset:-1,sha256:""}]}),
+      call("propose",{summary:"Typed typography update"}),
+    ];
+    const result=await runZoeProjectAgent({
+      workspace:ws,userRequest:"Add a safe rich text helper while preserving navigation",conversation:[],system:"Implement",
+      project:{title:"Myriam",stackId:"tanstack-start-v1",sourceVersion:2,activePath:path},
+      checkpoint:async next=>{state=structuredClone(next);},validateCandidate,
+      generate:async(request,step)=>{
+        prompts.push(request.user);expect(step).toBeLessThan(steps.length);
+        if(step===1){
+          const view=JSON.parse(request.user) as {currentSyntaxDiagnostics:Array<{path:string;line:number;column:number;excerpt:string}>;compilerRepairSourcePages:Array<{path:string;content:string;sha256:string}>;repairStrategy:{kind:string}};
+          expect(view.currentSyntaxDiagnostics[0]).toMatchObject({path,line:5,excerpt:expect.stringContaining("\\\\s")});
+          expect(view.currentSyntaxDiagnostics[0]!.column).toBeGreaterThan(0);
+          expect(view.compilerRepairSourcePages[0]?.content).toContain(brokenLine);
+          expect(view.compilerRepairSourcePages[0]?.sha256).toMatch(/^[a-f0-9]{64}$/);
+          expect(view.repairStrategy.kind).toBe("syntax");
+        }
+        if(step===2){
+          const view=JSON.parse(request.user) as {observations:Array<{action:string;response:Record<string,unknown>}>;currentSyntaxDiagnostics:unknown[]};
+          expect(view.observations.some(item=>item.action==="candidate-syntax-rejected"&&Array.isArray(item.response.sourceExcerpts))).toBe(true);
+          expect(view.observations.some(item=>item.response.reason==="CANDIDATE_VALIDATION_FAILED")).toBe(false);
+          expect(view.currentSyntaxDiagnostics.length).toBeGreaterThan(0);
+          expect(JSON.stringify(view.observations.at(-1))).not.toContain("sourcePolicyIssues");
+        }
+        if(step===3){
+          const view=JSON.parse(request.user) as {currentSyntaxDiagnostics:unknown[];compilerRepairSourcePages?:unknown};
+          expect(view.currentSyntaxDiagnostics).toEqual([]);
+          expect(view.compilerRepairSourcePages).toBeUndefined();
+        }
+        return {text:steps[step]!};
+      },
+    });
+    expect(JSON.parse(result.text).edits).toEqual([{path,content:fixed,create:false}]);
+    expect(result.fullyReadPaths).toContain(path);
+    expect(state?.stagedEdits).toEqual([{path,content:fixed,create:false}]);
+    expect(prompts).toHaveLength(4);
+    expect(ws.nodes.find(node=>node.kind==="file"&&node.name==="Sections.tsx")).toMatchObject({content:saved});
   });
 });

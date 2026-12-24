@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { WorkspaceStateV2 } from "@zoeskoul/learner-workspace/ide/types";
 import { pathOf } from "@zoeskoul/learner-workspace/ide/fsTree";
 import { isTanstackEditableSource, isTanstackSourceWorkspace, tanstackPageUrl,
-  tanstackRoutePattern } from "./zoeTanstackSourcePolicy";
+  tanstackRoutePattern, tanstackSourcePolicyDiagnostic } from "./zoeTanstackSourcePolicy";
 import { applyZoeEditsToWorkspace, listZoeEditableFiles, sha256, validateZoeEdits } from "./zoeTargetedSourceEdit";
 
 function workspace(sources: Record<string,string>): WorkspaceStateV2 {
@@ -132,6 +132,20 @@ describe("P3B7E4A TanStack Start target edit boundary",()=>{
     expect(sourceMap(next).get("src/routes/cart.tsx")).toBe(after);
     expect(sourceMap(next).get("src/components/Header.tsx")).toBe(sharedAfter);
     expect(sourceMap(ws).get("src/routes/cart.tsx")).toBe(before);
+  });
+  it("allows unchanged pre-existing root-relative anchors while rejecting new or changed destinations",()=>{
+    const path="src/components/Sections.tsx";
+    const before='export function Sections({handle}:{handle:string}){\n  return <nav><a href="/pages/launch-updates">Updates</a><a href={\'/collections/\'+handle}>Collections</a></nav>;\n}\n';
+    const ws=workspace({...Object.fromEntries(sourceMap(base())),[path]:before});
+    const near=before.replace("Updates","Launch updates");
+    expect(()=>validateZoeEdits(ws,[edit(path,before,`${near}const edited = true;\n`)])).not.toThrow();
+    expect(()=>validateZoeEdits(ws,[edit(path,before,before.replace("/pages/launch-updates","/pages/other"))])).toThrow();
+    const added=before.replace("</nav>",'<a href="/pages/launch-updates">Again</a></nav>');
+    expect(()=>validateZoeEdits(ws,[edit(path,before,added)])).toThrow();
+    const diagnostic=tanstackSourcePolicyDiagnostic(path,added,undefined,before);
+    expect(diagnostic).toMatchObject({path,code:"ROOT_RELATIVE_NAVIGATION",excerpt:expect.stringContaining('href="/pages/launch-updates"')});
+    if(diagnostic&&"line" in diagnostic)expect(diagnostic.line).toBeGreaterThan(0);
+    if(diagnostic&&"column" in diagnostic)expect(diagnostic.column).toBeGreaterThan(0);
   });
   it("rejects duplicates, invalid structured data, and existing-path overwrite",()=>{
     const ws=base();const e=edit("src/data/new.json","",'{"ok":true}',true);

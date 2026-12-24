@@ -1,5 +1,6 @@
 import ts from "typescript";
 import {posix} from "node:path";
+import {zoeSourceLineExcerpt} from "./zoeProjectFileTools";
 
 export type ZoeDraftSyntaxDiagnostic = Readonly<{
   path: string;
@@ -7,7 +8,15 @@ export type ZoeDraftSyntaxDiagnostic = Readonly<{
   column: number;
   code: string;
   message: string;
+  /** Bounded exact source line around the diagnostic, omitted for secret-shaped files. */
+  excerpt?: string;
+  startColumn?: number;
 }>;
+
+function located(path:string,content:string,line:number,column:number,code:string,message:string):ZoeDraftSyntaxDiagnostic{
+  const source=zoeSourceLineExcerpt(content,line,column);
+  return {path,line,column,code,message,...(source?{excerpt:source.text,startColumn:source.startColumn}:{})};
+}
 
 /** Inspect just this file. No emit, project config, imports, filesystem or plugins. */
 export function inspectZoeDraftSyntax(path: string, content: string): readonly ZoeDraftSyntaxDiagnostic[] {
@@ -41,10 +50,8 @@ function inspectFile(path:string,content:string,structural:boolean):readonly Zoe
   const diagnostics=structural&&syntax.length===0?program.getSemanticDiagnostics(source).filter(d=>Object.prototype.hasOwnProperty.call(fixedMessages,d.code)):syntax;
   return diagnostics.slice(0, structural?8:4).map(diagnostic => {
     const location = source.getLineAndCharacterOfPosition(diagnostic.start ?? 0);
-    return {
-      path, line: location.line + 1, column: location.character + 1, code: `TS${diagnostic.code}`,
-      message: structural?(fixedMessages[diagnostic.code]??"TypeScript syntax rejected."):ts.flattenDiagnosticMessageText(diagnostic.messageText, " ").slice(0, 240),
-    };
+    return located(path,content,location.line + 1,location.character + 1,`TS${diagnostic.code}`,
+      structural?(fixedMessages[diagnostic.code]??"TypeScript syntax rejected."):ts.flattenDiagnosticMessageText(diagnostic.messageText, " ").slice(0, 240));
   });
 }
 
@@ -71,7 +78,7 @@ export function inspectZoeDraftRelativeImports(path:string,content:string,hasFil
     const corrected=posix.relative(directory,alternative);
     if(!corrected.startsWith("../"))continue;
     const location=source.getLineAndCharacterOfPosition(node.getStart(source));
-    diagnostics.push({path,line:location.line+1,column:location.character+1,code:"LOCAL_IMPORT_PATH",message:`Relative import ${spec} does not resolve in the snapshot. Existing target: ${corrected}. Dotted route filenames do not create directories. Inspect and correct the import before building.`});
+    diagnostics.push(located(path,content,location.line+1,location.character+1,"LOCAL_IMPORT_PATH",`Relative import ${spec} does not resolve in the snapshot. Existing target: ${corrected}. Dotted route filenames do not create directories. Inspect and correct the import before building.`));
     if(diagnostics.length>=8)break;
   }
   return diagnostics;

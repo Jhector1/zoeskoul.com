@@ -466,12 +466,12 @@ export async function advanceHostedPublication(client:PrismaClient){
  }catch(error){
   // The exact journal survives any ambiguous outcome. No synthetic success,
   // credential redispatch or repeat DDL. An operator may recover an existing ack.
-  const errorCode=progress.phase==="PRODUCTION_BUILD"?buildFailureCode(error):`HOSTED_PUBLICATION_${progress.phase}_UNCONFIRMED`;
+  const failureCode=progress.phase==="HOSTED_RUNTIME"?hostedPublicationFailureCode(error):undefined;
+  const errorCode=progress.phase==="PRODUCTION_BUILD"?buildFailureCode(error):failureCode&&failureCode!=="HOSTED_RUNTIME_CAUSE_UNCONFIRMED"?`HOSTED_PUBLICATION_${progress.phase}_${failureCode}`:`HOSTED_PUBLICATION_${progress.phase}_UNCONFIRMED`;
   if(progress.phase==="HOSTED_RUNTIME"){
    // Never log arbitrary exception text or provider response bodies. These
    // closed codes locate the failed preparation/activation guard only.
-   const code=hostedPublicationFailureCode(error);
-   console.warn("[ZOE-HOSTED-PUBLICATION-FAILURE]",{projectId:s.projectId,attemptId:operationId,stage:progress.phase,code});
+   console.warn("[ZOE-HOSTED-PUBLICATION-FAILURE]",{projectId:s.projectId,attemptId:operationId,stage:progress.phase,code:failureCode});
   }
   // Only the known Runner capacity refusal can retry a superseding build.
   // Other failures of a replacement remain terminal until reviewed.

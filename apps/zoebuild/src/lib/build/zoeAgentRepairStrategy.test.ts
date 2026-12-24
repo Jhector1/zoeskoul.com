@@ -83,4 +83,21 @@ describe("repeated compiler patterns across candidate revisions",()=>{
   expect(currentZoeAgentRepairStrategy({...base,observations})).toMatchObject({kind:"candidate-build-rejected",mode:"change-repair-method"});
   expect(currentZoeAgentRepairStrategy({...base,observations,syntaxDiagnostics:[diagnostic]})).toMatchObject({kind:"syntax",mode:"diagnose-and-repair"});
  });
+ it("changes syntax repair method only when changed source repeats the diagnostic pattern",()=>{
+  const diagnostic={path,code:"TS1005",line:2,column:1};
+  const prior={action:"candidate-syntax-rejected",arguments:{draftSha256:oldDigest},response:{diagnostics:[diagnostic]}};
+  const changed={...prior,arguments:{draftSha256}};
+  const staged={action:"stage",arguments:{},response:{paths:[path]}};
+  expect(currentZoeAgentRepairStrategy({...base,observations:[prior,staged],syntaxDiagnostics:[{...diagnostic,line:9}]}))
+    .toMatchObject({kind:"syntax",mode:"change-repair-method"});
+  expect(currentZoeAgentRepairStrategy({...base,observations:[changed,staged],syntaxDiagnostics:[{...diagnostic,line:2}]}))
+    .toMatchObject({kind:"syntax",mode:"diagnose-and-repair"});
+  const withExcerpt={...diagnostic,excerpt:"const a = /\\s/;"};
+  const otherExcerpt={...diagnostic,line:8,excerpt:"const b = /\\d/;"};
+  const priorWithExcerpt={...prior,response:{diagnostics:[withExcerpt]}};
+  expect(currentZoeAgentRepairStrategy({...base,observations:[priorWithExcerpt,staged],syntaxDiagnostics:[otherExcerpt]}))
+    .toMatchObject({kind:"syntax",mode:"diagnose-and-repair"});
+  expect(currentZoeAgentRepairStrategy({...base,observations:[priorWithExcerpt,staged],syntaxDiagnostics:[{...withExcerpt,line:9}]}))
+    .toMatchObject({kind:"syntax",mode:"change-repair-method"});
+ });
 });

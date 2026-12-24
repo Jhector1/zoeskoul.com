@@ -179,8 +179,9 @@ export function validateZoeEdits(
       typeof beforeSha256 !== "string" || !/^[a-f0-9]{64}$/.test(beforeSha256)) {
       throw new ZoeEditInputError("BUILD_EDIT_INVALID", "Edit target or content is invalid.");
     }
+    const baseContent = create ? "" : deterministicHome ? originalHome! : permitted.get(path) ?? "";
     if (tanstackWorkspace && typeof path === "string" && typeof content === "string" &&
-        !isTanstackEditableSource(path, content, scope)) {
+        !isTanstackEditableSource(path, content, scope, baseContent)) {
       throw new ZoeEditInputError("BUILD_TANSTACK_SOURCE_UNSAFE", "TanStack edits must target validated UI routes or presentation modules.");
     }
     if (!tanstackWorkspace && create && isZoeReactPageSourcePath(path) &&

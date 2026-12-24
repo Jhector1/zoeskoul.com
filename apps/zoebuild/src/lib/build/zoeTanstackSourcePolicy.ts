@@ -1,3 +1,5 @@
+import {zoeSourceLineExcerpt} from "./zoeProjectFileTools";
+
 /**
  * E4A: conservative, server-authoritative edit boundary for TanStack Start UI.
  * Backend routes, server functions, secrets, router bootstrap and generated files
@@ -9,7 +11,71 @@ const SEGMENT = /^[A-Za-z][A-Za-z0-9_-]*$/;
 const ROUTE_SEGMENT = /^[a-z][a-z0-9-]{0,47}$/;
 const ROUTE_PARAM = /^\$[A-Za-z][A-Za-z0-9_]{0,47}$/;
 const ROUTE_DECLARATION = /\bcreateFileRoute\s*\(\s*(["'`])([^"'`\r\n]+)\1\s*\)/g;
-const ROOT_RELATIVE_ANCHOR = /\bhref\s*=\s*(?:["']\/|\{\s*["'`]\/)/;
+
+type RootRelativeAnchor = Readonly<{offset:number;value:string}>;
+
+function expressionEnd(content:string,start:number):number {
+  let depth=1;
+  for(let i=start;i<content.length;i++){
+    const ch=content[i]!;
+    if(ch==='"'||ch==="'"||ch==="`"){
+      const quote=ch;i++;
+      while(i<content.length){
+        if(content[i]==="\\"){i+=2;continue;}
+        if(content[i]===quote)break;
+        i++;
+      }
+      if(i>=content.length)return -1;
+      continue;
+    }
+    if(ch==="{")depth++;
+    else if(ch==="}"&&--depth===0)return i;
+  }
+  return -1;
+}
+
+/** Extract exact root-relative href expressions. Existing source may retain
+ * identical occurrences; only newly introduced destinations are violations. */
+function rootRelativeAnchors(content:string):RootRelativeAnchor[] {
+  const anchors:RootRelativeAnchor[]=[];
+  const attribute=/\bhref\s*=\s*/g;
+  let match:RegExpExecArray|null;
+  while((match=attribute.exec(content))){
+    const start=match.index;
+    const index=attribute.lastIndex;
+    const quote=content[index];
+    if(quote==='"'||quote==="'"){
+      const end=content.indexOf(quote,index+1);
+      if(end<0){attribute.lastIndex=index+1;continue;}
+      const value=content.slice(index+1,end);
+      if(value.startsWith("/"))anchors.push({offset:start,value:`${quote}${value}${quote}`});
+      attribute.lastIndex=end+1;
+      continue;
+    }
+    if(quote==="{"){
+      const end=expressionEnd(content,index+1);
+      if(end<0)break;
+      const expression=content.slice(index+1,end).trim();
+      if((expression.startsWith('"/')||expression.startsWith("'/")||expression.startsWith("`/"))){
+        anchors.push({offset:start,value:`{${expression}}`});
+      }
+      attribute.lastIndex=end+1;
+    }
+  }
+  return anchors;
+}
+
+function newRootRelativeAnchors(content:string,baseline:string):RootRelativeAnchor[] {
+  const remaining=new Map<string,number>();
+  for(const anchor of rootRelativeAnchors(baseline))remaining.set(anchor.value,(remaining.get(anchor.value)??0)+1);
+  const added:RootRelativeAnchor[]=[];
+  for(const anchor of rootRelativeAnchors(content)){
+    const count=remaining.get(anchor.value)??0;
+    if(count>0)remaining.set(anchor.value,count-1);
+    else added.push(anchor);
+  }
+  return added;
+}
 const SOURCE_FOLDERS = new Set([
   "components", "layouts", "hooks", "data", "lib", "utils", "context", "providers", "styles",
 ]);
@@ -182,25 +248,28 @@ export function isTanstackInspectableSource(path: string, content: string, scope
 }
 
 /** Candidate validation is stricter than inspection eligibility. The same
- * candidate guard applies to new files and replacements; it is not an iframe
- * security boundary or a substitute for trusted compilation/browser tests. */
-export function isTanstackEditableSource(path: string, content: string, scope?:TanstackSourceScope): boolean {
+ * candidate guard applies to new files and replacements; unchanged pre-existing
+ * anchors are retained, while newly introduced destinations remain forbidden.
+ * This is not an iframe security boundary or a substitute for compilation. */
+export function isTanstackEditableSource(path: string, content: string, scope?:TanstackSourceScope, baselineContent = ""): boolean {
   return isTanstackInspectableSource(path, content, scope) &&
-    (!/\.(?:tsx|jsx)$/.test(path) || !ROOT_RELATIVE_ANCHOR.test(content));
+    (!/\.(?:tsx|jsx)$/.test(path) || newRootRelativeAnchors(content,baselineContent).length===0);
 }
 
 /** Model-facing explanation of the existing guard, never a new permission.
  * Coordinates are derived from the current private candidate (UTF-16 offsets).
- * Do not copy the offending literal or unrelated source into the diagnostic. */
-export function tanstackSourcePolicyDiagnostic(path:string,content:string,scope?:TanstackSourceScope) {
+ * The bounded source excerpt names the exact offending line for repair. */
+export function tanstackSourcePolicyDiagnostic(path:string,content:string,scope?:TanstackSourceScope,baselineContent="") {
   if(!isTanstackInspectableSource(path,content,scope))return {path,code:"SOURCE_PATH_OR_SHAPE_DENIED" as const,
     instruction:"This source is not admitted by the current application source policy. Preserve unrelated files and use a supported application-owned path and source shape."};
-  const match=/\.(?:tsx|jsx)$/.test(path)?ROOT_RELATIVE_ANCHOR.exec(content):null;
+  const match=/\.(?:tsx|jsx)$/.test(path)?newRootRelativeAnchors(content,baselineContent)[0]:undefined;
   if(!match)return null;
-  const offset=match.index;
-  return {path,code:"ROOT_RELATIVE_NAVIGATION" as const,offset,
-    line:content.slice(0,offset).split("\n").length,column:offset-content.lastIndexOf("\n",offset-1),
-    instruction:"The source policy matched a root-relative href here. For internal navigation use the TanStack Router Link component with to (and params when needed). For application assets use the existing base-aware asset helper. Preserve the intended behavior; do not change protected or generated files. Patch the current staged file, not the saved snapshot."};
+  const offset=match.offset;
+  const line=content.slice(0,offset).split("\n").length,column=offset-content.lastIndexOf("\n",offset-1);
+  const excerpt=zoeSourceLineExcerpt(content,line,column);
+  return {path,code:"ROOT_RELATIVE_NAVIGATION" as const,offset,line,column,
+    ...(excerpt?{excerpt:excerpt.text,startColumn:excerpt.startColumn}:{}),
+    instruction:"The source policy matched a newly introduced root-relative href here. For internal navigation use the TanStack Router Link component with to (and params when needed). For application assets use the existing base-aware asset helper. Preserve the intended behavior and unchanged pre-existing source; do not change protected or generated files. Patch the current staged file, not the saved snapshot."};
 }
 
 /** New source files follow the same candidate boundary as replacements. */

@@ -102,10 +102,26 @@ test("logs only the controlled remote error class and command, never stderr or c
  try{
   h.spawn.mockImplementation(()=>{
    const child=Object.assign(new EventEmitter(),{stdin:new PassThrough(),stdout:new PassThrough(),stderr:new PassThrough(),kill:()=>{}});
-   child.stdin.resume();child.stdin.on("finish",()=>setImmediate(()=>{child.stderr.write("credential=private-value\nPRODUCTION_CONTROL_FAILED=FenceError\n");child.emit("close",1);}));return child;
+   child.stdin.resume();child.stdin.on("finish",()=>setImmediate(()=>{child.stderr.write("credential=private-value\nPRODUCTION_CONTROL_FAILED=FenceError\nPRODUCTION_CONTROL_FENCE_CODE=HOSTING_RESOURCE_MEMORY_HEADROOM\n");child.emit("close",1);}));return child;
   });
   await assert.rejects(invokeHostedRuntimeAdmission("owner-123",input,bytes,"alpha.sites.zoebuild.test","b".repeat(64),false),/Private publishing control failed/);
-  assert.deepEqual(warn.mock.calls,[["[ZOE-HOSTED-CONTROL-FAILURE]",{operation:"admit-runtime",projectId:input.projectId,reason:"remote-exit",exitCode:1,controllerClass:"FenceError"}]]);
+  assert.deepEqual(warn.mock.calls,[["[ZOE-HOSTED-CONTROL-FAILURE]",{operation:"admit-runtime",projectId:input.projectId,reason:"remote-exit",exitCode:1,controllerClass:"FenceError",controllerFenceCode:"HOSTING_RESOURCE_MEMORY_HEADROOM"}]]);
   assert.ok(!JSON.stringify(warn.mock.calls).includes("private-value"));
+ }finally{warn.mockRestore();}
+}));
+
+test("controller fence code survives an early exit that closes streaming stdin",async()=>configured(async()=>{
+ const warn=vi.spyOn(console,"warn").mockImplementation(()=>{});
+ try{
+  h.spawn.mockImplementation(()=>{
+   const child=Object.assign(new EventEmitter(),{stdin:new PassThrough(),stdout:new PassThrough(),stderr:new PassThrough(),kill:()=>{}});
+   child.stdin.on("data",()=>{child.stderr.write("PRODUCTION_CONTROL_FAILED=FenceError\nPRODUCTION_CONTROL_FENCE_CODE=HOSTING_RESOURCE_BUDGET_EXHAUSTED\n");child.emit("close",1);child.stdin.destroy(Object.assign(Error("EPIPE"),{code:"EPIPE"}));});
+   return child;
+  });
+  await assert.rejects(invokeHostedRuntimeAdmission("owner-123",input,bytes,"alpha.sites.zoebuild.test","b".repeat(64),false),
+    error=>error instanceof Error&&error.message==="Private publishing control failed"&&
+      (error as Error&{controllerFenceCode?:string}).controllerFenceCode==="HOSTING_RESOURCE_BUDGET_EXHAUSTED"&&
+      (error as Error&{code?:string}).code==="HOSTING_RESOURCE_BUDGET_EXHAUSTED");
+  assert.deepEqual(warn.mock.calls,[["[ZOE-HOSTED-CONTROL-FAILURE]",{operation:"admit-runtime",projectId:input.projectId,reason:"remote-exit",exitCode:1,controllerClass:"FenceError",controllerFenceCode:"HOSTING_RESOURCE_BUDGET_EXHAUSTED"}]]);
  }finally{warn.mockRestore();}
 }));
