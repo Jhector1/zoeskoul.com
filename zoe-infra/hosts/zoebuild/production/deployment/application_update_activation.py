@@ -578,7 +578,7 @@ def routine_live(m,cfg,role,doc):
     all_names=m['WEB_NAMES' if role=='web' else 'INFRA_NAMES']
     new=copy.deepcopy(m);ref,rev=(cfg[key],cfg['release']) if selected else app.component_reference(c,names,key)
     new['SHA']=rev;new['IMAGES'][key]=ref;app.configure_signer(a,new,cfg,role);c.configure(new);engine.health(role);c.verify_shared_web_maintenance_mount(m,role)
-    hashes=dict(m['CONFIGS'][role]);compose_names=[n for n in all_names if n in m['SERVICES']]
+    hashes=c.routine_config_hashes(m,role);compose_names=[n for n in all_names if n in m['SERVICES']]
     app.refresh_services(c,m,new,role,compose_names,hashes);c.configure(new)
     if not (role=='web' and a.shared_web_settings(cfg.get('runtime_policy'))):need(hashes==doc['config_sha256'],'ROUTINE_CONFIG_DRIFT')
     def baseline():

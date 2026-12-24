@@ -794,7 +794,7 @@ def refresh_services(c,m,new,role,names,hashes):
         for path in files:
             q=P(path);need(q.is_absolute() and not q.is_symlink() and q.resolve()==q and q.is_file(),'UPDATE_CONFIG_PATH:'+name)
             h=c.file_digest(q);need(isinstance(h,str) and HEX.fullmatch(h),'UPDATE_CONFIG_HASH:'+name)
-            if path in m['CONFIGS'][role]:need(h==m['CONFIGS'][role][path],'UPDATE_CONFIG_DRIFT:'+name)
+            if path in m['CONFIGS'][role]:need(h==hashes.get(path,m['CONFIGS'][role][path]),'UPDATE_CONFIG_DRIFT:'+name)
             else:
                 st=q.lstat();need(stat.S_ISREG(st.st_mode) and st.st_uid==0 and not st.st_mode&0o022,'UPDATE_UNREVIEWED_OVERLAY:'+name)
             hashes[path]=h
@@ -940,8 +940,7 @@ def stage_host(role,m,cfg,tool):
         c.configure(new);engine.health(role);c.verify_shared_web_maintenance_mount(m,role);before=c.snapshot(c.D)
         # Verify the original reviewed Compose layers and collect additional
         # live overlay hashes. Observed layers are evidence, not authorization.
-        for path,h in m['CONFIGS'][role].items():need(c.file_digest(P(path))==h,'UPDATE_BASE_CONFIG_DRIFT:'+P(path).name)
-        hashes=dict(m['CONFIGS'][role]);retained={}
+        hashes=c.routine_config_hashes(m,role);retained={}
         refresh_services(c,m,new,role,names,hashes)
         c.configure(new);c.stage(c.D,key)
         if a.INGRESS_NAME in names:
@@ -1405,7 +1404,7 @@ def prepare_host(role,m,cfg,tool,pins):
         staged=read_stage(engine,a,m,cfg,role,pins[role]) if selected else None
         new=copy.deepcopy(m);ref,rev=(cfg[key],cfg['release']) if selected else component_reference(c,names,key)
         new['SHA']=rev;new['IMAGES'][key]=ref;configure_signer(a,new,cfg,role);c.configure(new);engine.health(role);c.verify_shared_web_maintenance_mount(m,role);before=c.snapshot(c.D)
-        hashes=dict(m['CONFIGS'][role]);refresh_services(c,m,new,role,names,hashes);c.configure(new)
+        hashes=c.routine_config_hashes(m,role);refresh_services(c,m,new,role,names,hashes);c.configure(new)
         # Preparation never pulls: staged and rollback images must already exist.
         need(c.valid_image(c.inspect(c.D,'image',ref),ref),'UPDATE_PREPARED_IMAGE_IDENTITY')
         with tempfile.TemporaryDirectory(prefix='zb-update-prepare-',dir=engine.BASE) as tmp:

@@ -34,6 +34,48 @@ PUBLIC_MAINTENANCE_DIRECTORY='/var/lib/zoebuild-deploy/public-maintenance'
 PUBLIC_MAINTENANCE_TARGET='/run/zoebuild-maintenance'
 
 
+# The already deployed admin-support feature added exactly one setting to the
+# shared Web overlay. Preserve the historical manifest identity and authenticate
+# the successor bytes at every routine stage/prepare/live-review boundary.
+ADMIN_SUPPORT_COMPOSE='/opt/zoeskoul/secrets/zoebuild-v1-release/compose.v1-platform-web.override.json'
+ADMIN_SUPPORT_BEFORE='7f4c754956576d119f96f8c6de9956b38b356e977fdba0c6b87612b12c4602d3'
+ADMIN_SUPPORT_AFTER='829a341f246fbf56981dac8d41e0bad0be9628766812ba24ad8e1eff8c71b0ad'
+ADMIN_SUPPORT_BACKUP_SUFFIX='.bak-1797911104'
+ADMIN_SUPPORT_FLAG='ZOEBUILD_ADMIN_SUPPORT_ENABLED'
+
+
+def reviewed_admin_support_transition(path,expected,actual):
+    need(str(path)==ADMIN_SUPPORT_COMPOSE and expected==ADMIN_SUPPORT_BEFORE and actual==ADMIN_SUPPORT_AFTER,'ADMIN_SUPPORT_CONFIG_PIN')
+    backup=path.with_name(path.name+ADMIN_SUPPORT_BACKUP_SUFFIX)
+    def read(p,pin):
+        st=p.lstat()
+        need(p.resolve()==p and stat.S_ISREG(st.st_mode) and st.st_uid==0 and not st.st_mode&0o022 and st.st_size<=2097152,'ADMIN_SUPPORT_CONFIG_PATH')
+        raw=p.read_bytes();need(hashlib.sha256(raw).hexdigest()==pin,'ADMIN_SUPPORT_CONFIG_BYTES')
+        try:return json.loads(raw)
+        except (ValueError,UnicodeError):raise RuntimeError('ADMIN_SUPPORT_CONFIG_JSON') from None
+    before=read(backup,expected);after=read(path,actual)
+    try:
+        env=after['services']['web']['environment'];old_env=before['services']['web']['environment']
+        need(isinstance(env,dict) and isinstance(old_env,dict) and ADMIN_SUPPORT_FLAG not in old_env,'ADMIN_SUPPORT_CONFIG_DELTA')
+        flag=env.pop(ADMIN_SUPPORT_FLAG,None)
+        need(type(flag) in (str,int) and str(flag)=='1' and before==after,'ADMIN_SUPPORT_CONFIG_DELTA')
+    except (KeyError,TypeError,AttributeError):raise RuntimeError('ADMIN_SUPPORT_CONFIG_DELTA') from None
+    row=inspect(D,'container','zoeskoul-web');labels=row['Config']['Labels']
+    need(row['State']['Running'] and row['State'].get('Health',{}).get('Status')=='healthy' and labels.get('com.docker.compose.project')=='web' and labels.get('com.docker.compose.service')=='web' and str(path) in labels.get('com.docker.compose.project.config_files','').split(',') and [v for v in row['Config']['Env'] if v.startswith(ADMIN_SUPPORT_FLAG+'=')]==[ADMIN_SUPPORT_FLAG+'=1'],'ADMIN_SUPPORT_LIVE_CONFIG')
+    print('REVIEWED_ADMIN_SUPPORT_BASELINE=PASS SHARED_WEB_MUTATED=NO',flush=True)
+
+
+def routine_config_hashes(m,role):
+    pins=dict(m['CONFIGS'][role])
+    for name,expected in pins.items():
+        path=pathlib.Path(name);actual=file_digest(path)
+        if actual==expected:continue
+        need(role=='web' and name==ADMIN_SUPPORT_COMPOSE and expected==ADMIN_SUPPORT_BEFORE and actual==ADMIN_SUPPORT_AFTER,'UPDATE_BASE_CONFIG_DRIFT:'+path.name)
+        reviewed_admin_support_transition(path,expected,actual)
+        pins[name]=actual
+    return pins
+
+
 def maintenance_manifest_transition(m,compose_bytes):
     import copy
     # Only the previously accepted two-line bind-mount addition is authorized.

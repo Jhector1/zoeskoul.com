@@ -437,4 +437,43 @@ class ReconciliationTests(unittest.TestCase):
 
 
 
+class ReviewedConfigBaselineTests(unittest.TestCase):
+    def test_exact_admin_support_successor_and_fail_closed(self):
+        import checks as c
+        import stat
+        from types import SimpleNamespace
+        from contextlib import ExitStack
+        with tempfile.TemporaryDirectory() as tmp,ExitStack() as stack:
+            path=Path(tmp).resolve()/'platform-web.json';backup=path.with_name(path.name+c.ADMIN_SUPPORT_BACKUP_SUFFIX)
+            other=path.with_name('other.json');other.write_bytes(b'other')
+            before={'services':{'web':{'environment':{'OTHER':'retained'}},'scheduler':{'image':'retained'}}}
+            after=copy.deepcopy(before);after['services']['web']['environment'][c.ADMIN_SUPPORT_FLAG]='1'
+            backup.write_text(json.dumps(before));path.write_text(json.dumps(after));backup.chmod(0o600);path.chmod(0o600)
+            old=c.file_digest(backup);new=c.file_digest(path);other_pin=c.file_digest(other)
+            m={'CONFIGS':{'web':{str(path):old,str(other):other_pin},'infra':{str(path):old}}};saved=copy.deepcopy(m)
+            row={'State':{'Running':True,'Health':{'Status':'healthy'}},'Config':{'Labels':{'com.docker.compose.project':'web','com.docker.compose.service':'web','com.docker.compose.project.config_files':str(path)},'Env':[c.ADMIN_SUPPORT_FLAG+'=1']}}
+            real=Path.lstat
+            def owned(p,*args,**kwargs):
+                st=real(p,*args,**kwargs);return SimpleNamespace(st_uid=0,st_mode=st.st_mode,st_size=st.st_size)
+            for key,value in [('ADMIN_SUPPORT_COMPOSE',str(path)),('ADMIN_SUPPORT_BEFORE',old),('ADMIN_SUPPORT_AFTER',new)]:stack.enter_context(patch.object(c,key,value))
+            stack.enter_context(patch.object(Path,'lstat',owned));inspect=stack.enter_context(patch.object(c,'inspect',return_value=row))
+            self.assertEqual(c.routine_config_hashes(m,'web'),{str(path):new,str(other):other_pin});self.assertEqual(m,saved)
+            inspect.assert_called_once_with(c.D,'container','zoeskoul-web')
+            with self.assertRaisesRegex(RuntimeError,'UPDATE_BASE_CONFIG_DRIFT'):c.routine_config_hashes(m,'infra')
+            row['Config']['Env']=[]
+            with self.assertRaisesRegex(RuntimeError,'ADMIN_SUPPORT_LIVE_CONFIG'):c.routine_config_hashes(m,'web')
+            row['Config']['Env']=[c.ADMIN_SUPPORT_FLAG+'=1'];path.chmod(0o622)
+            with self.assertRaisesRegex(RuntimeError,'ADMIN_SUPPORT_CONFIG_PATH'):c.routine_config_hashes(m,'web')
+            path.chmod(0o600);backup.write_text('{}')
+            with self.assertRaisesRegex(RuntimeError,'ADMIN_SUPPORT_CONFIG_BYTES'):c.routine_config_hashes(m,'web')
+            backup.write_text(json.dumps(before));other.write_bytes(b'bad')
+            with self.assertRaisesRegex(RuntimeError,'UPDATE_BASE_CONFIG_DRIFT:other.json'):c.routine_config_hashes(m,'web')
+            other.write_bytes(b'other');after['services']['scheduler']['image']='unreviewed';path.write_text(json.dumps(after))
+            with self.assertRaisesRegex(RuntimeError,'UPDATE_BASE_CONFIG_DRIFT'):c.routine_config_hashes(m,'web')
+            with patch.object(c,'ADMIN_SUPPORT_AFTER',c.file_digest(path)):
+                with self.assertRaisesRegex(RuntimeError,'ADMIN_SUPPORT_CONFIG_DELTA'):c.routine_config_hashes(m,'web')
+            path.write_text(json.dumps(before));inspect.reset_mock()
+            self.assertEqual(c.routine_config_hashes(m,'web'),saved['CONFIGS']['web']);inspect.assert_not_called()
+
+
 if __name__=='__main__':unittest.main(verbosity=2)
