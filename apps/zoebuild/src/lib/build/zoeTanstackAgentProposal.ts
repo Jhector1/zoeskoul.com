@@ -104,7 +104,7 @@ export async function generateTanstackAgentProposal(input: Readonly<{
     ...(input.mediaOptimization?{mediaOptimization:true as const}:{}),
     ...(input.mediaGenerate?{mediaGenerate:input.mediaGenerate}:{}),
     ...(input.optionalImageGeneration?{optionalImageGeneration:true as const}:{}),
-    ...(input.verifyBuild ? {validateIntermediateCandidate:(candidate:Parameters<typeof validate>[0])=>validate(candidate,true),verifyCandidate:async (candidate:Parameters<NonNullable<Parameters<typeof runZoeProjectAgent>[0]["verifyCandidate"]>>[0])=>{
+    ...(input.verifyBuild ? {preferFinalVerification:true as const,validateIntermediateCandidate:(candidate:Parameters<typeof validate>[0])=>validate(candidate,true),verifyCandidate:async (candidate:Parameters<NonNullable<Parameters<typeof runZoeProjectAgent>[0]["verifyCandidate"]>>[0])=>{
       if(input.savedRepairPaths&&!savedRepairAllowsEdits({savedVersion:input.project.sourceVersion,paths:input.savedRepairPaths},candidate.edits))throw new ZoeEditInputError("SAVED_REPAIR_SCOPE_CHANGED","The repair exceeded its approved source files.");
       const reviewed=prepareTanstackReviewedEdit({workspace:input.workspace,baseVersion:input.project.sourceVersion,
         requestedPage:candidate.verificationPurpose==="intermediate"?null:input.requestedPage,summary:candidate.summary,drafts:candidate.edits,

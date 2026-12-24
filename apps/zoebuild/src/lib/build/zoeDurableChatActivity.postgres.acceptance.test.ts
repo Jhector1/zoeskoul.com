@@ -51,7 +51,11 @@ it.runIf(process.env.ZOEBUILD_DURABLE_CHAT_ACCEPTANCE==="LOCAL_ONLY")("persists 
     expect(reply.role).toBe("assistant");
     expect(await execution.appendReply(reply.text)).toEqual(reply);
     await expect(execution.appendReply("Conflicting terminal reply")).rejects.toThrow("AGENT_REPLY_CONFLICT");
+    await execution.markVerificationRecovery();expect((await readZoeAgentExecution(scope)).stage).toBe("recovering-verification");
+    await execution.clearVerificationRecovery();expect((await readZoeAgentExecution(scope)).stage).toBeNull();
+    await execution.clearVerificationRecovery();expect((await readZoeAgentExecution(scope)).stage).toBeNull();
     await execution.markSaving();expect((await readZoeAgentExecution(scope)).stage).toBe("saving");
+    await execution.clearVerificationRecovery();expect((await readZoeAgentExecution(scope)).stage).toBe("saving");
     await execution.finish(true);
     const finished=await readZoeAgentExecution(scope);
     expect(finished).toMatchObject({state:"idle",executionId:null,continuationRequested:false,autoApplyRequested:false});

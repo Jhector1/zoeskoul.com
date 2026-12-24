@@ -1,5 +1,5 @@
 import "server-only";
-import { ZOEBUILD_PREVIEW_TRANSPORT_LIMITS } from "@zoeskoul/build-executor-contracts";
+import { detachedNativeAvMime, ZOEBUILD_PREVIEW_TRANSPORT_LIMITS } from "@zoeskoul/build-executor-contracts";
 import {NATIVE_PREVIEW_COMMERCE_PATH} from "@/lib/commerce/nativePreviewCommerceContract";
 import {requireOwnedReactPreviewHead,ReactPreviewRequestError} from "./reactPreviewServer";
 import {requireRunnerActorKey} from "@/lib/server/runnerActorKey";
@@ -95,6 +95,7 @@ export async function serveNativePreviewApplication(request:Request,buildProject
   let path:string,bodyBase64="";
   let failureStage="request-target";
   let runnerStatus:number|null=null;
+  let mediaResponse:Response|undefined;
   const started=performance.now();
   const authorizationMs=started-gatewayStarted;
   try{
@@ -125,14 +126,43 @@ export async function serveNativePreviewApplication(request:Request,buildProject
     }
     failureStage="actor";
     const actorKey=await requireRunnerActorKey(grant.userId);
+    // A full AV GET must not be rewritten into an unsolicited partial response.
+    // Use the existing verified source stream only for exact saved public media;
+    // explicit ranges, query-bearing Vite requests and other paths stay native.
+    failureStage="media-selection";
+    const publicPath=request.method==="GET"&&search===""&&!request.headers.has("range")&&
+      request.headers.get("x-tsr-serverfn")!=="true"?"public"+pathname.split("/").map(decodeURIComponent).join("/"):"";
+    const mediaModule=detachedNativeAvMime(publicPath)?await import("./nativePreviewManagedMedia"):null;
+    const media=mediaModule?await mediaModule.resolveLargeNativePreviewMedia({ownerId:grant.userId,buildProjectId},identity.sourceVersion,publicPath):null;
     failureStage="runner-fetch";
     const runnerStarted=performance.now();
-    const result=await proxyNativeDevelopmentApplicationAtRunner({actorKey,previewId:grant.previewId,buildProjectId,
-      sourceVersion:project.sourceVersion,signal:request.signal,requestId,request:{operation:"native-application-http",path,method:request.method,
+    const fetchNative=(method:string)=>proxyNativeDevelopmentApplicationAtRunner({actorKey,previewId:grant.previewId,buildProjectId,
+      sourceVersion:project.sourceVersion,signal:request.signal,requestId,request:{operation:"native-application-http",path,method,
         accept:(request.headers.get("accept")??"*/*").slice(0,256),contentType:(request.headers.get("content-type")??"").slice(0,180),
         cookie:healthProbe?"":applicationCookieHeader(request.headers.get("cookie")),range:(request.headers.get("range")??"").slice(0,180),
         host,origin:applicationOrigin,serverFn:!healthProbe&&request.headers.get("x-tsr-serverfn")==="true",bodyBase64,
         ...(fetchSite===null?{}:{fetchSite})}});
+    if(media&&mediaModule){
+      const head=await fetchNative("HEAD");
+      failureStage="runner-revision";
+      if(head.sourceVersion!==identity.sourceVersion)throw new Error("stale");
+      if(mediaModule.matchesNativePreviewMediaHead(media,head.response)){
+        failureStage="saved-head";
+        await exactProject(identity);
+        await checkDurablePreviewGrant(token,identity);
+        failureStage="media-stream";
+        mediaResponse=await mediaModule.streamNativePreviewManagedMedia(request,media,requestId);
+        // The stream first verifies the complete immutable object. Recheck the
+        // saved head and durable grant before exposing any of its spooled bytes.
+        failureStage="saved-head";
+        await exactProject(identity);
+        failureStage="grant-touch";
+        await touchDurablePreviewGrant(token,identity);
+        return mediaResponse;
+      }
+    }
+    failureStage="runner-fetch";
+    const result=await fetchNative(request.method);
     const runnerMs=performance.now()-runnerStarted;
     const recheckStarted=performance.now();
     failureStage="runner-revision";
@@ -170,6 +200,7 @@ export async function serveNativePreviewApplication(request:Request,buildProject
     headers.delete("Timing-Allow-Origin");
     return new Response(nativeResponseHasBody(request.method,result.response.status)?bytes:null,{status:result.response.status,headers});
   }catch(error){
+    await mediaResponse?.body?.cancel().catch(()=>{});
     // Fixed categories only: never log URLs, cookies, tokens, source, payloads,
     // exception messages or any browser-supplied header values.
     if(failureStage==="runner-fetch" && error instanceof Error){
@@ -184,7 +215,9 @@ export async function serveNativePreviewApplication(request:Request,buildProject
     const databaseUnavailable=runnerError?.code==="PREVIEW_DATABASE_UNAVAILABLE"&&runnerStatus===503;
     const staleRoute=runnerError?.code==="PREVIEW_ROUTE_STALE"&&runnerStatus===410;
     const temporaryTransport = runnerError?.code === "PREVIEW_TRANSPORT_UNAVAILABLE" || databaseUnavailable;
-    const status = staleRoute ? 503 : temporaryTransport && (runnerStatus === 503 || runnerStatus === 504) ? runnerStatus : 502;
+    const mediaStatus=failureStage==="media-stream"&&error instanceof Error&&error.name==="MediaHttpError"
+      ? (error as Error&{status?:unknown}).status : undefined;
+    const status = mediaStatus===429||mediaStatus===503 ? mediaStatus : staleRoute ? 503 : temporaryTransport && (runnerStatus === 503 || runnerStatus === 504) ? runnerStatus : 502;
     const headers = new Headers({"Cache-Control":"no-store","X-Request-Id":requestId});
     if (status === 503 && (request.method === "GET" || request.method === "HEAD")) headers.set("Retry-After","1");
     if(staleRoute)headers.set("X-ZoeBuild-Preview-Recovery","stale-route");

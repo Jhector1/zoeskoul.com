@@ -26,6 +26,7 @@ import { ZOE_AGENT_STEPS_PER_SLICE, zoeAgentExecutionEnd } from "./zoeAgentStepB
 import { inspectZoeDraftSyntax, inspectZoeDraftRelativeImports, type ZoeDraftSyntaxDiagnostic } from "./zoeDraftSyntax";
 import {normalizeZoeAgentPublicUpdate} from "./zoeChatActivity";
 import {publicZoeActivityText} from "./zoePublicActivityText";
+import {recordZoeDraftTransition,retainZoeDraftTransitions,ZOE_DRAFT_TRANSITION} from "./zoeAgentEditConvergence";
 import {classifyZoeProposalRejection,readZoeProposalRejectionCategory,type ZoeProposalRejectionCategory} from "./zoeProposalRejectionEvidence";
 
 /**
@@ -78,6 +79,7 @@ export type ZoeAgentFailureProgress = Readonly<{
   actionCounts: Readonly<Record<string, number>>;
   madeProgress?: boolean;
   retainedMediaCount?: number;
+  editConvergenceStalled?: true;
   equivalentRejectionBudgetExhausted?: true;
   equivalentRejectionCategory?: ZoeProposalRejectionCategory;
 }>;
@@ -233,6 +235,8 @@ export async function runZoeProjectAgent(input: Readonly<{
   savedRepairPaths?:readonly string[];
   /** Pure, authoritative candidate validation; never writes or runs a build. */
   validateCandidate?: (candidate: Readonly<{summary:string; edits:readonly {path:string;content:string;create:boolean}[]; fullyReadPaths:readonly string[]}>) => string | null;
+  /** Server-selected ordinary existing-edit strategy. Final verification is still required. */
+  preferFinalVerification?: true;
   /** Intermediate builds use the same verifier without requiring the final requested page. */
   validateIntermediateCandidate?: (candidate: Readonly<{summary:string; edits:readonly {path:string;content:string;create:boolean}[]; fullyReadPaths:readonly string[]}>) => string | null;
   /** Authenticated isolated build, not a model action or source save. */
@@ -265,6 +269,7 @@ export async function runZoeProjectAgent(input: Readonly<{
   let browserPlanCorrections:readonly ZoeBrowserPlanCorrection[]=input.restoreCheckpoint?.browserPlanCorrections??[];
   const repairPaths=input.savedRepairPaths?new Set(input.savedRepairPaths):null;
   if(repairPaths&&(!input.checkpoint||input.sourceScope!==undefined||input.mediaTool||input.mediaGenerate||input.mediaOptimization||input.shopifyDiscovery||input.databaseSchema||input.restoreCheckpoint?.stagedEdits.some(e=>e.create||!repairPaths.has(e.path))))throw new ZoeProjectAgentError("AGENT_INVALID_RESPONSE");
+  const finalFirst=input.preferFinalVerification===true && input.project.sourceVersion>0 && input.project.stackId==="tanstack-start-v1" && !!input.checkpoint && !!input.verifyCandidate && !input.sourceScope && !input.functionalVerification && !input.mediaOptimization && !input.shopifyDiscovery && !input.databaseSchema && !input.savedRepairPaths;
   const tools = createZoeProjectFileTools(input.workspace,input.sourceScope);
   // Reading a saved file is not permission to edit it. Expose the very same
   // path predicate used by staging, including the reviewed repair-only scope.
@@ -914,6 +919,7 @@ export async function runZoeProjectAgent(input: Readonly<{
     if (!input.checkpoint) return;
     if(needsAgentImageIntegrationRecovery(observations,[...stagedEdits.values()])&&!observations.some(item=>item.action==="media-integration-recovery"))
       observations.unshift({action:"media-integration-recovery",arguments:{},response:{instruction:"Use existing paid assets until this operation finishes; do not dispatch replacement images."}});
+    if(finalFirst)retainZoeDraftTransitions(observations);
     // Bound repeated read observations, not the generated draft. Preserve the
     // most recent build evidence even if older than the working observation window.
     if(input.validateIntermediateCandidate && observations.length>24){
@@ -922,7 +928,7 @@ export async function runZoeProjectAgent(input: Readonly<{
       const recovery=needsAgentImageIntegrationRecovery(observations,[...stagedEdits.values()]);
       const recoveryRejections=recovery?observations.slice(observations.map(item=>item.action).lastIndexOf("media_generate")+1).filter(item=>item.action==="model-step-rejected").slice(-2):[];
       const old=observations.splice(0,observations.length-24);
-      observations.unshift(...old.filter(item=>item.action==="media_generate"||item.action==="media-generation-declined"||item.action==="media-integration-recovery"||item.action===PROPOSAL_REJECTION_ATTEMPT||recoveryRejections.includes(item)));
+      observations.unshift(...old.filter(item=>item.action==="media_generate"||item.action==="media-generation-declined"||item.action==="media-integration-recovery"||item.action===PROPOSAL_REJECTION_ATTEMPT||item.action===ZOE_DRAFT_TRANSITION||recoveryRejections.includes(item)));
       const evidence=[...old].reverse().find(item=>typeof item.arguments.draftSha256==="string");
       if(evidence && !observations.some(item=>typeof item.arguments.draftSha256==="string"))observations.unshift(evidence);
       const functional=[...old].reverse().find(item=>item.action==="candidate-functional-rejected" && item.arguments.draftSha256===draftDigest());
@@ -994,7 +1000,7 @@ export async function runZoeProjectAgent(input: Readonly<{
       throw new ZoeProjectAgentError("AGENT_BUILD_PAUSED",undefined,feedback.verificationPause);
     }
     if(feedback.state==="passed" && intermediate){
-      observations.push({action:"candidate-intermediate-passed",arguments:{draftSha256:draftDigest()},response:{state:"passed",instruction:"The current working draft passed the isolated verification checks. It is not a final proposal, functional test, or saved revision. Continue the original requested implementation or propose when complete."}});
+      observations.push({action:"candidate-intermediate-passed",arguments:{draftSha256:draftDigest()},response:{state:"passed",instruction:"The current working draft passed the isolated verification checks. It is not a final proposal, functional test, or saved revision. Compare the current draft against the original request. If the requested edit is complete, submit the functional plan only when required by this task, then propose the existing edits without further refinements. Only modify the draft again for a concrete unmet requirement or trusted rejection; do not repeatedly restyle the same file."}});
       await preserveCheckpoint(state.nextStep,undefined,"working",state);
       return null;
     }
@@ -1080,6 +1086,10 @@ export async function runZoeProjectAgent(input: Readonly<{
     // the current authoritative validator can change without a source digest
     // change. Re-evaluate pure preflight before spending another model call.
     if(previous?.arguments.draftSha256===digest && previous.action!=="candidate-intermediate-preflight")return null;
+    // An ordinary edit does not need a speculative production build simply
+    // because its model slice ends. Repair evidence and previous structural
+    // preflight failures still use the existing intermediate verifier.
+    if(finalFirst && !["candidate-syntax-rejected","candidate-build-rejected","candidate-build-investigation","candidate-runtime-rejected","candidate-browser-rejected","candidate-source-investigation","candidate-intermediate-preflight"].includes(previous?.action??""))return null;
     const candidate={summary:"Intermediate working draft verification",edits:[...stagedEdits.values()],fullyReadPaths:inspectedPaths()};
     const code=input.validateIntermediateCandidate(candidate);
     if(code){
@@ -1220,10 +1230,11 @@ export async function runZoeProjectAgent(input: Readonly<{
   // visible to the model, or it repeatedly requests a nonexistent draft path.
   // Fresh pages are never treated as redundant and there is no lifetime cap.
   let consecutiveIneffectiveActions=0;
+  let editConvergenceStalled=false;
   let stoppedAt:number|undefined;
   let lastWorkingCheckpoint:ZoeAgentCheckpointState|undefined;
   for (let step = startStep; step < maxSteps; step++) {
-    if(equivalentRejectionBudgetExhausted()||consecutiveIneffectiveActions>=3||repeatedStandaloneRepairReads>=3){stoppedAt=step;break;}
+    if(editConvergenceStalled||equivalentRejectionBudgetExhausted()||consecutiveIneffectiveActions>=3||repeatedStandaloneRepairReads>=3){stoppedAt=step;break;}
     lastWorkingCheckpoint=undefined;
     let actionProcessed = true;
     let proposalSummary: string | undefined;
@@ -1232,7 +1243,7 @@ export async function runZoeProjectAgent(input: Readonly<{
     let repeatedSyntaxProposal = false;
     let actionKind: InspectionAction["kind"] | undefined;
     const guardRepeatedActions = !!input.checkpoint && input.contextPayloadBytes!==undefined;
-    const draftBeforeStep = guardRepeatedActions ? draftDigest() : null;
+    const draftBeforeStep = guardRepeatedActions || finalFirst ? draftDigest() : null;
     const observationCountBeforeStep = observations.length;
     try {
     const currentStagedSources:Array<{path:string;create:boolean;sha256:string;content:string;nextOffset:number|null}>=[];
@@ -1370,6 +1381,7 @@ export async function runZoeProjectAgent(input: Readonly<{
       ...(latestBuild && latestBuild.arguments.draftSha256!==draftDigest()?{draftVerification:{
         state:"changed-since-verification",instruction:"Earlier diagnostics apply to a different draft digest. Inspect the current source and current syntax feedback; do not assume an earlier error still exists. If the implementation is complete, propose the current draft for verification."}}:{}),
       ...(input.sourceScope==="standalone-draft"?{}:{stepsRemaining:maxSteps-step}),
+      ...(finalFirst&&stagedEdits.size?{completionGuidance:"Compare the current staged files with the original request. When the requested change is implemented, propose the existing draft with empty edits and patches. Do not restyle it again or repeat an already applied edit. Make another source change only for a specific unmet requirement or concrete verifier rejection. Verification does not save the draft; the server performs final verification after propose."}:{}),
       ...(input.sourceScope==="standalone-draft"?{implementationGuidance:stagedEdits.size===0?
         "No implementation is staged yet. Use the available source to make the first coherent requested change now if possible. Inspect only a genuinely missing prerequisite. Do not require every related file to be visible at once.":
         "Continue implementing the requested functionality from the current private draft. Fetch only missing source needed for the next change; propose when complete."}:{}),
@@ -1854,12 +1866,15 @@ export async function runZoeProjectAgent(input: Readonly<{
           consecutiveIneffectiveActions=(repeatedInspection || repeatedSyntaxProposal || (repeatedAction && draftBeforeStep===draftDigest()))
             ? consecutiveIneffectiveActions+1 : 0;
         }
+        if(finalFirst && draftBeforeStep!==null && (actionKind==="stage"||actionKind==="patch"||actionKind==="unstage") && lastResponseCorrectionStep!==step){
+          editConvergenceStalled=recordZoeDraftTransition(observations,step+1,draftBeforeStep,draftDigest());
+        }
         // Do not stop a productive repair merely because subsequent paid reads
         // are redundant. Verify the newly changed candidate at this ordinal,
         // then let the model act on fresh evidence. The existing guard remains
         // in force for an unchanged failure or already verified candidate.
         const repairBoundary=(consecutiveIneffectiveActions>=3||repeatedStandaloneRepairReads>=3) && hasUnverifiedCompilerRepair();
-        const candidate=!equivalentRejectionBudgetExhausted() && proposalSummary===undefined && (step+1===maxSteps || repairBoundary) ? intermediateCandidate() : null;
+        const candidate=!editConvergenceStalled && !equivalentRejectionBudgetExhausted() && proposalSummary===undefined && (step+1===maxSteps || repairBoundary) ? intermediateCandidate() : null;
         if(candidate){
           const pending=await preserveCheckpoint(step+1,candidate.summary,"verification-pending",undefined,"intermediate");
           if(!pending)throw new ZoeProjectAgentError("AGENT_INVALID_RESPONSE");
@@ -1876,7 +1891,7 @@ export async function runZoeProjectAgent(input: Readonly<{
   // no-progress pause. A new final rejection is actionable evidence; let
   // the existing authorized continuation process it at the next ordinal.
   let finalVerificationAdvanced=false;
-  if(!equivalentRejectionBudgetExhausted() && lastWorkingCheckpoint && (consecutiveIneffectiveActions>=3 || repeatedStandaloneRepairReads>=3 || progressDigest()===initialProgress)){
+  if(!editConvergenceStalled && !equivalentRejectionBudgetExhausted() && lastWorkingCheckpoint && (consecutiveIneffectiveActions>=3 || repeatedStandaloneRepairReads>=3 || progressDigest()===initialProgress)){
     const finalization=await finalizeStalledDraft(lastWorkingCheckpoint);
     if(finalization.result)return finalization.result;
     finalVerificationAdvanced=finalization.attempted;
@@ -1896,11 +1911,12 @@ export async function runZoeProjectAgent(input: Readonly<{
     actionCounts,
     ...(retainedAgentImageEvidence(observations).length?{retainedMediaCount:retainedAgentImageEvidence(observations).length}:{}),
     // A redundant inspection streak stops this execution slice, not the task.
+    ...(editConvergenceStalled?{editConvergenceStalled:true as const}:{}),
     ...(exhausted?{equivalentRejectionBudgetExhausted:true as const,...(exhausted.category?{equivalentRejectionCategory:exhausted.category}:{})}:{}),
     // Do not erase actual newly staged standalone implementation progress from
     // the reply: an already authorized continuation can use the next ordinal.
     // An unchanged subsequent slice still pauses under the existing guard.
-    madeProgress:!equivalentRejectionBudgetExhausted() && (finalVerificationAdvanced || (input.sourceScope==="standalone-draft" && draftDigest()!==initialDraftDigest) || (stoppedAt===undefined && consecutiveIneffectiveActions<3 && repeatedStandaloneRepairReads<3 && (progressDigest()!==initialProgress ||
+    madeProgress:!editConvergenceStalled && !equivalentRejectionBudgetExhausted() && (finalVerificationAdvanced || (input.sourceScope==="standalone-draft" && draftDigest()!==initialDraftDigest) || (stoppedAt===undefined && consecutiveIneffectiveActions<3 && repeatedStandaloneRepairReads<3 && (progressDigest()!==initialProgress ||
       (lastResponseCorrectionStep===maxSteps-1 && responseCorrections>0)))),
   });
 }

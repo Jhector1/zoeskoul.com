@@ -354,7 +354,16 @@ export async function advanceHostedPublication(client:PrismaClient){
     const p=await tx.buildProject.findFirst({where:ownedWhere(s,sourceVersion),select:{id:true,hostedActivation:{select:{generation:true}}}});
     if(!p||(p.hostedActivation?.generation??0n)!==expectedGeneration){await tx.buildRun.updateMany({where:{...exact,summary:PUBLICATION_RETRY_PENDING_SUMMARY},data:{summary:"Publication retry stopped; saved revision changed",meta:stoppedMeta}});return;}
     if(await hostedManagementBusy(tx,s)||!await publicationMutationGateAvailable(tx,s.projectId)||await hasUnresolvedHostedPublicationAllocation(tx,s.projectId))return;
-    if(await tx.buildHostedPublicationOperation.findFirst({where:{id:operationId},select:{id:true}})||await tx.buildHostedPublicationOperation.findFirst({where:{buildProjectId:s.projectId,completedAt:null,supersededBy:null},select:{id:true}}))return;
+    if(await tx.buildHostedPublicationOperation.findFirst({where:{id:operationId},select:{id:true}}))return;
+    const pending=await tx.buildHostedPublicationOperation.findFirst({where:{buildProjectId:s.projectId,completedAt:null,supersededBy:null},select:{id:true}});
+    // A capacity-rejected replacement never reached hosted runtime. Preserve
+    // its original predecessor and re-prove eligibility inside the retry CAS.
+    // A different or already superseded admission is not permission to retry.
+    if(meta.supersedes){
+     if(pending?.id!==meta.supersedes||!await readSupersessionPredecessor(tx,s,meta.supersedes,sourceVersion)){
+      await tx.buildRun.updateMany({where:{...exact,summary:PUBLICATION_RETRY_PENDING_SUMMARY},data:{summary:"Publication retry stopped; predecessor changed",meta:stoppedMeta}});return;
+     }
+    }else if(pending)return;
     if(Date.now()>=retry!.deadlineMs!)return;
     const old=await tx.buildRun.findFirst({where:{...exact,summary:PUBLICATION_RETRY_PENDING_SUMMARY,completedAt:{not:null}}});if(!old)return;
     // Archive the terminal operation and replace only via exact CAS inside
@@ -460,7 +469,9 @@ export async function advanceHostedPublication(client:PrismaClient){
    const code=hostedPublicationFailureCode(error);
    console.warn("[ZOE-HOSTED-PUBLICATION-FAILURE]",{projectId:s.projectId,attemptId:operationId,stage:progress.phase,code});
   }
-  const retry=progress.phase==="PRODUCTION_BUILD"&&!meta.supersedes&&retryablePublicationBuild(errorCode)?schedulePublicationRetry(meta.automaticRetry,Date.now()):null;
+  // Only the known Runner capacity refusal can retry a superseding build.
+  // Other failures of a replacement remain terminal until reviewed.
+  const retry=progress.phase==="PRODUCTION_BUILD"&&(!meta.supersedes||errorCode===buildPrefix+"RUNNER_RATE_LIMITED")&&retryablePublicationBuild(errorCode)?schedulePublicationRetry(meta.automaticRetry,Date.now()):null;
   await client.buildRun.updateMany({where:running,data:{status:"failed",completedAt:new Date(),errorCode,summary:retry?PUBLICATION_RETRY_PENDING_SUMMARY:"Publication requires reconciliation; no preparation replay",...(retry?{meta:{...meta,automaticRetry:retry}}:{})}});
  }
 }

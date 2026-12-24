@@ -21,7 +21,7 @@ import {durableGenerationBinding,GENERATION_RECOVERY_LIMIT} from "@/lib/build/zo
 import { claimZoeAgentExecution, stopZoeAgentExecution, ZoeAgentExecutionError } from "@/lib/build/zoeAgentExecution";
 import { ZOE_AGENT_EXECUTION_HEADER, ZOE_AGENT_STOP_HEADER, isZoeOperationUuid } from "@/lib/build/aiBillingOperationIdentity";
 import {ZOE_EDIT_REQUEST_MAX_BYTES} from "@/lib/build/zoeSourceEditLimits";
-import { continueZoeGeneration, readZoeGenerationCommit, requestedZoeBackgroundSave, type ZoeGenerationPause, type ZoeGenerationReply } from "@/lib/build/zoeGenerationContinuation";
+import { continueZoeGeneration, ZOE_MAX_EXISTING_EDIT_AUTOMATIC_RESUMES, readZoeGenerationCommit, requestedZoeBackgroundSave, type ZoeGenerationPause, type ZoeGenerationReply } from "@/lib/build/zoeGenerationContinuation";
 import {mayAutoApplyVerifiedTanstackEdit} from "@/lib/build/zoeAutoApplyStyleEdit";
 import { zoeAgentExecutionEnd } from "@/lib/build/zoeAgentStepBudget";
 import {canUpgradeZoeAgentExistingMedia,reconcileVerificationCheckpoint} from "@/lib/build/zoeAgentCheckpointState";
@@ -335,6 +335,11 @@ export async function executeZoeEdit(req: Request, ctx: { params: Promise<{build
        !error.progress || error.progress.modelSteps!==durableNextStep)return null;
     const madeProgress=error.progress.madeProgress===true;
     const retainedImages=error.progress.retainedMediaCount??0;
+    if(error.progress.editConvergenceStalled){
+      console.warn("[ZOE-EDIT-CONVERGENCE-PAUSED]",{requestId,buildProjectId,sourceVersion:baseVersion,nextStep:durableNextStep,stagedFiles:checkpointFiles});
+      return {nextStep:durableNextStep,stagedFiles:checkpointFiles,madeProgress:false,
+        message:`Generation paused because successive edits repeated the same source. ${checkpointFiles} generated file(s) and ${retainedImages} completed image(s) are preserved. Review the draft before resuming; the verified revision is unchanged.`};
+    }
     if(error.progress.equivalentRejectionBudgetExhausted){
       console.warn("[ZOE-PROPOSAL-REJECTION-LIMIT]",{requestId,buildProjectId,sourceVersion:baseVersion,nextStep:durableNextStep,stagedFiles:checkpointFiles,category:error.progress.equivalentRejectionCategory??"unclassified"});
       return {nextStep:durableNextStep,stagedFiles:checkpointFiles,madeProgress:false,
@@ -858,6 +863,7 @@ export async function executeZoeEdit(req: Request, ctx: { params: Promise<{build
             await measureZoeAssistantPhase("checkpoint_write",()=>checkpointStore.preserve(evidence?{...state,verifiedCandidate:evidence}:state,previous),{requestId,stepIndex:state.nextStep});
             checkpointFiles=state.stagedEdits.length;
             durableNextStep=state.nextStep; durableWorking=state.phase==="working";
+            if(previous?.phase==="verification-pending"&&(state.phase==="working"||state.phase==="proposal-ready"))await execution?.clearVerificationRecovery();
           },requireRuntimeReceipt:true,verifyBuild:async (proposal,browserChecks)=>{
             await executionCheck();
             generationStage="build_verification";
@@ -1216,6 +1222,7 @@ export async function executeZoeEdit(req: Request, ctx: { params: Promise<{build
         // fresh funding/ownership checks; never widen privileged execution.
         const outcome=(await continueZoeGeneration({
           initial, enabled:backgroundAuthorized || (standaloneDraft && !verificationRequested && !providerRecovery && !!checkpointStore && !!execution && !req.signal.aborted && !disconnected), afterStep:start, check:()=>{}, onPause:()=>{},
+          ...(!standaloneDraft&&project.sourceVersion>0?{maxAutomaticResumes:ZOE_MAX_EXISTING_EDIT_AUTOMATIC_RESUMES}:{}),
           resume:async pause=>{
             await recheckFundingAuthority();
             const checkpoint=await checkpointStore?.read();

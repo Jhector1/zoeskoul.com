@@ -195,6 +195,32 @@ test("a newer saved revision queues an exact eligible replacement and archives t
  await advanceHostedPublication(client);assert.equal(h.publish.mock.calls[1]?.[7],previous);assert.equal(row?.status,"succeeded");
 });
 
+test.each([true,false])("a rate-limited superseding build retries only with a still-eligible predecessor (%s)",async eligible=>{
+ await enqueueHostedPublication(client,s);const predecessor=row!.meta.operationId;
+ h.publish.mockImplementationOnce(async()=>{prior={id:predecessor,requestedByOwnerId:s.ownerId,action:"publish",expectedGeneration:0n,targetSourceVersion:1};throw Error("unstarted failure");});
+ await advanceHostedPublication(client);version=2;h.predecessor.mockResolvedValue({evidence:{snapshotSha256}});
+ await enqueueHostedPublication(client,s);const replacement=row!.meta.operationId;
+ h.compile.mockRejectedValueOnce(Object.assign(Error("busy"),{status:429,code:"ZOEBUILD_BUILD_CAPACITY_EXHAUSTED"}));
+ await advanceHostedPublication(client);
+ assert.equal(row!.errorCode,"HOSTED_PUBLICATION_PRODUCTION_BUILD_RUNNER_RATE_LIMITED");
+ assert.equal((await readHostedPublicationCommand(client,s))?.retry?.state,"reconciling");
+ const at=Date.now()-1000;row!.meta.automaticRetry={count:0,notBeforeMs:at,deadlineMs:at+30*60_000};row!.updatedAt=new Date(Date.now()-60_000);
+ h.predecessor.mockResolvedValue(eligible?{evidence:{snapshotSha256}}:null);
+ await advanceHostedPublication(client);
+ assert.equal(row!.status,eligible?"queued":"failed");
+ assert.equal(row!.meta.supersedes,predecessor);
+ assert.equal(h.publish.mock.calls.length,1);
+ if(eligible){assert.notEqual(row!.meta.operationId,replacement);assert.equal(archived.length,2);await advanceHostedPublication(client);assert.equal(row!.status,"succeeded");assert.equal(h.publish.mock.calls[1]?.[7],predecessor);}
+ else{assert.equal(row!.meta.operationId,replacement);assert.equal(row!.meta.automaticRetry,undefined);assert.equal(archived.length,1);}
+});
+test("a superseding build with an uncertain transport failure is not automatically replayed",async()=>{
+ await enqueueHostedPublication(client,s);const predecessor=row!.meta.operationId;
+ h.publish.mockImplementationOnce(async()=>{prior={id:predecessor,requestedByOwnerId:s.ownerId,action:"publish",expectedGeneration:0n,targetSourceVersion:1};throw Error("unstarted failure");});
+ await advanceHostedPublication(client);version=2;h.predecessor.mockResolvedValue({evidence:{snapshotSha256}});await enqueueHostedPublication(client,s);
+ h.compile.mockRejectedValueOnce(Error("Runner fetch failed for /build/jobs/production-build"));await advanceHostedPublication(client);
+ assert.equal(row!.status,"failed");assert.equal(row!.meta.automaticRetry,undefined);assert.equal(h.publish.mock.calls.length,1);
+});
+
 test("reads the actual persisted production stages while work is running",async()=>{
  await enqueueHostedPublication(client,s);
  assert.equal((await readHostedPublicationCommand(client,s))?.phase,null);

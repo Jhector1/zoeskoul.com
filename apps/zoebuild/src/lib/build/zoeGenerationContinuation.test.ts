@@ -11,6 +11,16 @@ describe("bounded durable generation continuation",()=>{
     const result=await continueZoeGeneration({initial:pause(36),enabled:true,afterStep:24,check:()=>{},onPause:()=>{},resume});
     expect(result).toEqual(complete);expect(resume).toHaveBeenCalledTimes(4);
   });
+  it("pauses a continually changing existing draft at the automatic execution budget",async()=>{
+    const resume=vi.fn().mockResolvedValueOnce(pause(24)).mockResolvedValueOnce(pause(36));
+    const result=await continueZoeGeneration({initial:pause(12),enabled:true,afterStep:0,maxAutomaticResumes:2,check:()=>{},onPause:()=>{},resume});
+    expect(resume).toHaveBeenCalledTimes(2);
+    expect(result?.paused).toMatchObject({nextStep:36,stagedFiles:8,madeProgress:false});
+    expect(result?.paused?.message).toContain("execution budget");
+    const complete:ZoeGenerationReply={ok:true,clarification:"finished"};
+    const explicitResume=vi.fn().mockResolvedValueOnce(complete);
+    expect(await continueZoeGeneration({initial:pause(48),enabled:true,afterStep:36,maxAutomaticResumes:2,check:()=>{},onPause:()=>{},resume:explicitResume})).toEqual(complete);
+  });
   it("does not dispatch for no progress, no opt-in, failed, missing or stale replies",async()=>{
     for(const [initial,enabled] of [[pause(36,false),true],[pause(36),false],[{ok:false},true],[null,true],[pause(24),true]] as const){
       const resume=vi.fn();expect(await continueZoeGeneration({initial,enabled,afterStep:24,check:()=>{},onPause:()=>{},resume})).toEqual(initial);expect(resume).not.toHaveBeenCalled();

@@ -6,8 +6,10 @@ import {checkDurablePreviewGrant,lookupDurablePreviewGrant,touchDurablePreviewGr
 import {NATIVE_PREVIEW_SESSION_COOKIE} from "./reactPreviewApplicationAdmission";
 import {nativePreviewApplicationOrigin} from "./reactPreviewApplicationOrigin";
 import {serveNativePreviewApplication} from "./reactPreviewApplicationGateway";
+import {resolveLargeNativePreviewMedia,matchesNativePreviewMediaHead,streamNativePreviewManagedMedia} from "./nativePreviewManagedMedia";
 import {RunnerHttpError} from "@zoeskoul/platform-server/server/runnerClient";
 vi.mock("server-only",()=>({}));
+vi.mock("./nativePreviewManagedMedia",()=>({resolveLargeNativePreviewMedia:vi.fn(),matchesNativePreviewMediaHead:vi.fn(),streamNativePreviewManagedMedia:vi.fn()}));
 vi.mock("@zoeskoul/platform-server/prisma",()=>({prisma:{}}));
 vi.mock("./reactPreviewServer",()=>({ReactPreviewRequestError:class extends Error {},requireOwnedReactPreviewHead:vi.fn()}));
 vi.mock("@/lib/server/runnerActorKey",()=>({requireRunnerActorKey:vi.fn()}));
@@ -88,6 +90,50 @@ describe("native application gateway ownership and revision fences",()=>{
    expect(fetch.mock.calls.at(-1)?.[0].request).not.toHaveProperty("fetchSite");
  });
  it("forwards native media range requests through the current fenced Runner",async()=>{vi.mocked(proxyNativeDevelopmentApplicationAtRunner).mockResolvedValueOnce({sourceVersion:8,response:{status:206,headers:{"content-type":"video/mp4","content-range":"bytes 0-1/4"},bodyBase64:"AQI=",setCookies:[]}} as never);const result=await read("/videos/demo.mp4",{headers:{range:"bytes=0-1"}});expect(result.status).toBe(206);expect(new Uint8Array(await result.arrayBuffer())).toEqual(new Uint8Array([1,2]));expect(proxyNativeDevelopmentApplicationAtRunner).toHaveBeenCalledWith(expect.objectContaining({request:expect.objectContaining({range:"bytes=0-1",path:"/videos/demo.mp4"})}));});
+ it("streams only an exact oversized saved AV GET after live HEAD and revision/grant checks",async()=>{
+   const fetch=vi.mocked(proxyNativeDevelopmentApplicationAtRunner);
+   const media={scope:{ownerId:grant.userId,buildProjectId:project},binding:{path:"public/media/movie.mp4",byteLength:19943427,mimeType:"video/mp4"},fileName:"movie.mp4"} as never;
+   vi.mocked(resolveLargeNativePreviewMedia).mockResolvedValueOnce(media);
+   vi.mocked(matchesNativePreviewMediaHead).mockReturnValueOnce(true);
+   fetch.mockResolvedValueOnce({sourceVersion:8,response:{status:200,headers:{"content-type":"video/mp4","content-length":"19943427"},bodyBase64:"",setCookies:[]}});
+   vi.mocked(streamNativePreviewManagedMedia).mockResolvedValueOnce(new Response("verified bytes"));
+   expect(await (await read("/media/movie.mp4")).text()).toBe("verified bytes");
+   expect(resolveLargeNativePreviewMedia).toHaveBeenCalledWith({ownerId:grant.userId,buildProjectId:project},8,"public/media/movie.mp4");
+   expect(fetch).toHaveBeenCalledTimes(1);
+   expect(fetch).toHaveBeenCalledWith(expect.objectContaining({sourceVersion:8,request:expect.objectContaining({method:"HEAD",path:"/media/movie.mp4"})}));
+   expect(requireOwnedReactPreviewHead).toHaveBeenCalledTimes(3);
+   expect(checkDurablePreviewGrant).toHaveBeenCalledTimes(2);
+   expect(touchDurablePreviewGrant).toHaveBeenCalledWith(token,identity);
+ });
+ it("does not serve R2 bytes for stale runtime, mismatched HEAD, or noneligible AV requests",async()=>{
+   const fetch=vi.mocked(proxyNativeDevelopmentApplicationAtRunner);
+   const media={} as never;
+   vi.mocked(resolveLargeNativePreviewMedia).mockResolvedValueOnce(media);
+   fetch.mockResolvedValueOnce(response(7) as never);
+   expect((await read("/media/movie.mp4")).status).toBe(502);
+   expect(streamNativePreviewManagedMedia).not.toHaveBeenCalled();
+   vi.mocked(resolveLargeNativePreviewMedia).mockResolvedValueOnce(media);
+   vi.mocked(matchesNativePreviewMediaHead).mockReturnValueOnce(false);
+   expect(await (await read("/media/movie.mp4")).text()).toBe("ok");
+   expect(fetch.mock.calls.slice(-2).map(([arg])=>arg.request)).toEqual([expect.objectContaining({method:"HEAD"}),expect.objectContaining({method:"GET"})]);
+   await read("/media/movie.mp4?url&import");
+   await read("/media/movie.mp4",{headers:{range:"bytes=0-5"}});
+   await read("/media/movie.mp4",{method:"HEAD"});
+   expect(resolveLargeNativePreviewMedia).toHaveBeenCalledTimes(2);
+   expect(streamNativePreviewManagedMedia).not.toHaveBeenCalled();
+ });
+ it("cancels the prepared private stream if the saved head or grant changes before delivery",async()=>{
+   for(const changed of ["head","grant"]){
+     const cancel=vi.fn();
+     vi.mocked(resolveLargeNativePreviewMedia).mockResolvedValueOnce({} as never);
+     vi.mocked(matchesNativePreviewMediaHead).mockReturnValueOnce(true);
+     vi.mocked(streamNativePreviewManagedMedia).mockResolvedValueOnce(new Response(new ReadableStream({cancel})));
+     if(changed==="head")vi.mocked(requireOwnedReactPreviewHead).mockResolvedValueOnce({sourceVersion:8,commerceEnabled:false}).mockResolvedValueOnce({sourceVersion:8,commerceEnabled:false}).mockResolvedValueOnce({sourceVersion:9,commerceEnabled:false});
+     else vi.mocked(touchDurablePreviewGrant).mockRejectedValueOnce(Error("revoked"));
+     expect((await read("/media/movie.mp4")).status).toBe(502);
+     expect(cancel).toHaveBeenCalledTimes(1);
+   }
+ });
  it("retains media representation length on HEAD and the verified range length on GET",async()=>{
    const fetch=vi.mocked(proxyNativeDevelopmentApplicationAtRunner);
    fetch.mockResolvedValueOnce({sourceVersion:8,response:{status:200,headers:{"content-type":"audio/mp4","content-length":"1048576","accept-ranges":"bytes"},bodyBase64:"",setCookies:[]}} as never);

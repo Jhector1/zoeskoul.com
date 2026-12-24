@@ -1323,3 +1323,54 @@ it("identifies protected patch targets and advertises the admitted page without 
     }});
   expect(JSON.parse(result.text).edits).toEqual([{path:page,create:false,content:original.replace("<main>Terms</main>","<main>Updated terms</main>")}]);
 });
+
+describe("ordinary existing-edit final-first lifecycle",()=>{
+  const path="src/routes/terms.tsx", original='export const terms = "Original";';
+  const draft={path,create:false,content:'export const terms = "Updated";'};
+  const other={...draft,content:'export const terms = "Alternative";'};
+  const common={workspace:workspace({[path]:original}),project:{title:"Terms",stackId:"tanstack-start-v1",sourceVersion:7,activePath:path},
+    userRequest:"Improve Terms layout",conversation:[],system:"Implement",preferFinalVerification:true as const,
+    validateCandidate:()=>null,validateIntermediateCandidate:()=>null};
+  it("does not build merely because a slice ends, then verifies an explicitly finalized exact draft once",async()=>{
+    let state:ZoeAgentCheckpointState|undefined,builds=0;
+    const checkpoint=async(s:ZoeAgentCheckpointState)=>{state=structuredClone(s);};
+    const verifyCandidate=async(candidate:Parameters<NonNullable<Parameters<typeof runZoeProjectAgent>[0]["verifyCandidate"]>>[0])=>{
+      builds++;expect(candidate.verificationPurpose).toBeUndefined();expect(candidate.edits).toEqual([draft]);
+      return {state:"passed" as const};};
+    await expect(runZoeProjectAgent({...common,maxSteps:2,checkpoint,verifyCandidate,
+      generate:async(_,step)=>({text:step===0?call("read",{path,limit:24000}):call("stage",{edits:[draft]})})})).rejects.toMatchObject({code:"AGENT_INSPECTION_INCOMPLETE",progress:{madeProgress:true}});
+    expect(builds).toBe(0);expect(state).toMatchObject({nextStep:2,phase:"working",stagedEdits:[draft]});
+    const result=await runZoeProjectAgent({...common,maxSteps:5,checkpoint,verifyCandidate,restoreCheckpoint:state,resumeCheckpoint:true,
+      generate:async(request,step)=>{expect(step).toBe(2);expect(request.user).toContain("completionGuidance");return {text:call("propose",{summary:"Updated Terms"})};}});
+    expect(builds).toBe(1);expect(result.steps).toBe(3);expect(state).toMatchObject({nextStep:3,phase:"proposal-ready",stagedEdits:[draft]});
+  });
+  it("preserves a cycling draft without another build or automatic continuation",async()=>{
+    let state:ZoeAgentCheckpointState|undefined;const paid:number[]=[];
+    await expect(runZoeProjectAgent({...common,maxSteps:10,checkpoint:async s=>{state=structuredClone(s);},
+      verifyCandidate:async()=>{throw Error("unexpected build");},generate:async(_,step)=>{
+        paid.push(step);return{text:step===0?call("read",{path,limit:24000}):call("stage",{edits:[step%2===1?draft:other]})};}
+    })).rejects.toMatchObject({code:"AGENT_INSPECTION_INCOMPLETE",progress:{madeProgress:false,editConvergenceStalled:true}});
+    expect(paid).toEqual([0,1,2,3,4,5]);expect(state).toMatchObject({nextStep:6,phase:"working",stagedEdits:[draft]});
+  });
+  it("pauses repeated unchanged stage actions across a restored slice without discarding the draft",async()=>{
+    let state:ZoeAgentCheckpointState|undefined;const paid:number[]=[];
+    const checkpoint=async(s:ZoeAgentCheckpointState)=>{state=structuredClone(s);};
+    const generate=async(_:unknown,step:number)=>{paid.push(step);return{text:step===0?call("read",{path,limit:24000}):call("stage",{edits:[draft],summary:`Refinement ${step}`})};};
+    const verifyCandidate=async()=>{throw Error("unexpected build");};
+    await expect(runZoeProjectAgent({...common,maxSteps:4,checkpoint,generate,verifyCandidate})).rejects.toMatchObject({code:"AGENT_INSPECTION_INCOMPLETE",progress:{madeProgress:true}});
+    expect(state).toMatchObject({nextStep:4,phase:"working",stagedEdits:[draft]});
+    await expect(runZoeProjectAgent({...common,maxSteps:8,checkpoint,generate,verifyCandidate,restoreCheckpoint:state,resumeCheckpoint:true})).rejects.toMatchObject({code:"AGENT_INSPECTION_INCOMPLETE",progress:{madeProgress:false,editConvergenceStalled:true}});
+    expect(paid).toEqual([0,1,2,3,4]);expect(state).toMatchObject({nextStep:5,phase:"working",stagedEdits:[draft]});
+  });
+  it("preserves real compiler repair verification at the slice boundary",async()=>{
+    const rejected={path,content:'export const terms = "Broken";',create:false};
+    const digest=createHash("sha256").update(JSON.stringify([rejected])).digest("hex");
+    const restored:ZoeAgentCheckpointState={nextStep:1,phase:"working",stagedEdits:[rejected],fullyReadPaths:[path],inspected:[[path,[{start:0,end:original.length}]]],responseCorrections:0,
+      observations:[{action:"candidate-build-rejected",arguments:{draftSha256:digest,verificationPurpose:"final"},response:{diagnostics:[{path,code:"TS2322"}]}}]};
+    let state:ZoeAgentCheckpointState|undefined,builds=0;
+    await expect(runZoeProjectAgent({...common,maxSteps:2,restoreCheckpoint:restored,resumeCheckpoint:true,checkpoint:async s=>{state=structuredClone(s);},
+      generate:async()=>({text:call("stage",{edits:[draft]})}),verifyCandidate:async candidate=>{builds++;expect(candidate.verificationPurpose).toBe("intermediate");return {state:"passed"};}})).rejects.toMatchObject({code:"AGENT_INSPECTION_INCOMPLETE"});
+    expect(builds).toBe(1);expect(state).toMatchObject({phase:"working",stagedEdits:[draft]});
+    expect(state?.observations.at(-1)?.action).toBe("candidate-intermediate-passed");
+  });
+});

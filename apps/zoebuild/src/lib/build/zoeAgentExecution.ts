@@ -209,6 +209,17 @@ export async function claimZoeAgentExecution(scope:Scope & {sourceVersion:number
         AND EXISTS (SELECT 1 FROM "BuildProject" b JOIN "CodeProject" c ON c.id=b."codeProjectId" WHERE b.id=${buildProjectId} AND c."ownerId"=${userId} AND c."archivedAt" IS NULL AND b.status<>'archived' AND c."currentVersion"=${sourceVersion})`;
       if(changed!==1){await this.check();throw new ZoeAgentExecutionError("AGENT_EXECUTION_SCOPE_CHANGED");}
     },
+    async clearVerificationRecovery() {
+      // Presentation only: the caller has already persisted the exact
+      // checkpoint transition out of verification-pending. Do not clear
+      // another execution's status or a concurrent saving/authorization stage.
+      await this.check();
+      await client.$executeRaw`UPDATE "BuildRun" r SET meta=r.meta-'progressStage', "updatedAt"=clock_timestamp() AT TIME ZONE 'UTC'
+        WHERE r.id=${executionId} AND r."buildProjectId"=${buildProjectId} AND r.status='running' AND r."errorCode" IS NULL
+        AND r.meta->>'kind'=${KIND} AND r.meta->>'userId'=${userId} AND r.meta->>'operationId'=${operationId} AND r.meta->>'sourceVersion'=${String(sourceVersion)}
+        AND r.meta->>'progressStage'='recovering-verification'
+        AND EXISTS (SELECT 1 FROM "BuildProject" b JOIN "CodeProject" c ON c.id=b."codeProjectId" WHERE b.id=${buildProjectId} AND c."ownerId"=${userId} AND c."archivedAt" IS NULL AND b.status<>'archived' AND c."currentVersion"=${sourceVersion})`;
+    },
     async check() {
       try{await scope.ownership?.check();}catch{throw new ZoeAgentExecutionError("AGENT_EXECUTION_SCOPE_CHANGED");}
       await checkZoeAgentExecution({client,userId,buildProjectId,executionId,operationId,sourceVersion});

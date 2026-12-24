@@ -35,16 +35,23 @@ export function readZoeGenerationPause(value:unknown):ZoeGenerationPause|null {
  * request still passes through the server's task, owner, funding and ordinal
  * gates. Never retry a failed, unknown, canceled, stale, non-progressing or
  * unfunded request. */
+// An execution authorization is bounded, not the lifetime of a project or
+// draft. Explicit resume can authorize another window without losing source.
+export const ZOE_MAX_AUTOMATIC_RESUMES = 4;
+export const ZOE_MAX_EXISTING_EDIT_AUTOMATIC_RESUMES = 2;
 export async function continueZoeGeneration(input:Readonly<{
-  initial:ZoeGenerationReply|null; enabled:boolean; afterStep:number;
+  initial:ZoeGenerationReply|null; enabled:boolean; afterStep:number; maxAutomaticResumes?:number;
   check:()=>void; onPause:(pause:ZoeGenerationPause)=>void;
   resume:(pause:ZoeGenerationPause)=>Promise<ZoeGenerationReply|null>;
 }>):Promise<ZoeGenerationReply|null> {
-  let reply=input.initial, previous=input.afterStep;
+  let reply=input.initial, previous=input.afterStep, resumed=0;
+  const max=input.maxAutomaticResumes??ZOE_MAX_AUTOMATIC_RESUMES;
+  if(!Number.isSafeInteger(max)||max<0||max>ZOE_MAX_AUTOMATIC_RESUMES)throw Error("GENERATION_CONTINUATION_BUDGET_INVALID");
   while(true){
     const pause=reply?.ok===true?readZoeGenerationPause(reply.paused):null;
     if(!pause || reply?.proposal || reply?.clarification || !input.enabled || !pause.madeProgress || pause.nextStep<=previous)break;
-    input.check(); input.onPause(pause); previous=pause.nextStep;
+    if(resumed>=max)return {...reply,paused:{...pause,madeProgress:false,message:`Automatic generation reached its execution budget. ${pause.stagedFiles} generated file(s) are preserved. Review the draft before resuming; the verified revision is unchanged.`}};
+    input.check(); input.onPause(pause); previous=pause.nextStep;resumed++;
     reply=await input.resume(pause); input.check();
   }
   return reply;
