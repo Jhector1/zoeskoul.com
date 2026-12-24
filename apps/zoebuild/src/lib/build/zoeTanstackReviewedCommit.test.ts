@@ -118,6 +118,12 @@ describe("P3B7E4B2D trusted reviewed TanStack source commit",()=>{
     expect(d.verify).toHaveBeenCalledTimes(1);
     expect(persist).toHaveBeenCalledTimes(1);
   });
+  it("requires the one next durable revision before acknowledging a save",async()=>{
+    for(const sourceVersion of [12,14]){
+      await expect(commitVerifiedTanstackReviewedEdit(build(),{...deps().dependencies,
+        persist:async()=>({sourceVersion})})).rejects.toThrow("invalid version");
+    }
+  });
   it("reports project disappearance without claiming saved source",async()=>{
     const d=deps();const persist=vi.fn(async (_request:Parameters<Dependencies["persist"]>[0])=>null);
     expect(await commitVerifiedTanstackReviewedEdit(build(),{...d.dependencies,persist})).toMatchObject({kind:"not-found"});

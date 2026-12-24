@@ -1,3 +1,5 @@
+import {fetchAuthoritativeCurrentBuildProject} from "./fetchAuthoritativeAppliedProject";
+import {mayHydrateObservedSavedHead} from "./preparedDependencyReplayPolicy";
 import {describe,expect,it,vi} from "vitest";
 import {createDevelopmentPreviewEditorLifecycle} from "./reactPreviewDevelopmentEditorLifecycle";
 import {DevelopmentBrowserSessionError} from "./reactPreviewDevelopmentBrowserSession";
@@ -313,3 +315,26 @@ describe("Phase 4E3B saved-revision editor integration",()=>{
     paused=false;await f.lifecycle.renewIfDue();await flush();expect(f.controller.restart.mock.calls).toEqual([[7]]);expect(f.lifecycle.readyDocument()?.sourceVersion).toBe(7);f.lifecycle.dispose();
   });
  });
+
+it("adopts a verified AI save once after a lost reply and duplicate task observations",async()=>{
+  const f=make();
+  try{
+    f.lifecycle.savedRevision(8,true);await flush();
+    const observe=async(currentVersion:number,dirty:boolean)=>{
+      const latest=await fetchAuthoritativeCurrentBuildProject({buildProjectId:"project",fetchImpl:async()=>Response.json({
+        ok:true,project:{buildProjectId:"project",codeProjectId:"source",title:"Saved",
+          sourceVersion:currentVersion,workspace:{version:2,nodes:[]}},
+      })});
+      if(!dirty&&mayHydrateObservedSavedHead(8,9,latest.sourceVersion))f.lifecycle.savedRevision(latest.sourceVersion,true);
+      await flush();
+    };
+    await observe(8,false);
+    await observe(9,true);
+    expect(f.controller.update).not.toHaveBeenCalled();
+    await observe(9,false);
+    await observe(9,false);
+    expect(f.controller.update).toHaveBeenCalledExactlyOnceWith(9);
+    expect(f.lifecycle.readyDocument()?.sourceVersion).toBe(9);
+    expect(f.controller.restart).not.toHaveBeenCalled();
+  }finally{f.lifecycle.dispose();}
+});

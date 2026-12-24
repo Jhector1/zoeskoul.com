@@ -168,7 +168,7 @@ export async function commitVerifiedTanstackReviewedEdit(
   // untrusted verification and source objects are not HTTP inputs to persist.
   const saved = await dependencies.persist({workspace:candidate,baseVersion:input.baseVersion,...(native?{verifiedVariants:native.verifiedVariants}:{})});
   if (!saved) { report(false); return {kind:"not-found",verification:verifiedReceipt}; }
-  if (!Number.isSafeInteger(saved.sourceVersion) || (input.baseVersion===0?saved.sourceVersion!==1:saved.sourceVersion < input.sourceVersion)) {
+  if (!Number.isSafeInteger(saved.sourceVersion) || saved.sourceVersion!==input.baseVersion+1) {
     throw new Error("Verified source persistence returned an invalid version.");
   }
   report(true);

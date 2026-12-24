@@ -71,7 +71,7 @@ export async function recoverDurableGeneration(row:Row,port:GenerationSupervisor
     let checkpoint:Checkpoint;
     try{checkpoint=await port.checkpoint(scope);}catch{return dispose("retry");}
     if(checkpoint&&(checkpoint.sourceVersion!==scope.sourceVersion||checkpoint.draft.funding!==grant.funding))return dispose("pause");
-    if(!checkpoint&&grant.body.resumeCheckpoint===true)return dispose("pause");
+    if(!checkpoint&&(grant.body.resumeCheckpoint===true||m.progressStage==="saving"))return dispose("pause");
     if(checkpoint&&grant.body.savedRepair!==undefined&&JSON.stringify(checkpoint.draft.savedRepair)!==JSON.stringify(grant.body.savedRepair))return dispose("pause");
     if(grant.body.verificationOnly===true&&(!checkpoint||!verificationRetryCheckpointCurrent(checkpoint.draft.state,grant.body.verificationDraftSha256)))return dispose("pause");
     if(!checkpoint&&Object.prototype.hasOwnProperty.call(m,"connectorHandoff")){

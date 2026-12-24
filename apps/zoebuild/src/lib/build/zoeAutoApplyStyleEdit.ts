@@ -4,7 +4,7 @@ import { isTanstackEditableSource } from "./zoeTanstackSourcePolicy";
 /** Client opt-in is not an authorization boundary. Server validates exact owner source. */
 type Candidate = Readonly<{
   baseVersion: number;
-  edits: readonly Readonly<{path: string; create?: true; beforeSha256: string; content: string}>[];
+  edits: readonly Readonly<{path: string; create?: true; beforeSha256: string; content: string; beforePreview?:string}>[];
   buildVerification?: Readonly<{state: "passed" | "failed" | "not-run"; sourceVersion: number;
     snapshotSha256?:string|null; artifactSha256?:string|null; browser?:"not-run"|"smoke-passed"|"smoke-failed"}>;
 }>;
@@ -86,15 +86,23 @@ export function mayAutoApplyPresentationCreation(input: AutoApplyInput): boolean
  * The server still revalidates paths, source hashes, ownership, compilation and
  * the version CAS on PATCH. This is never a client attestation or funding grant. */
 export function mayAutoApplyVerifiedTanstackEdit(input:AutoApplyInput):boolean {
+  const receipt=input.proposal.buildVerification;
+  return receipt?.state==="passed" && receipt.browser==="smoke-passed" &&
+    /^[a-f0-9]{64}$/.test(receipt.snapshotSha256??"") && /^[a-f0-9]{64}$/.test(receipt.artifactSha256??"") &&
+    eligibleTanstackSaveScope(input);
+}
+
+/** Eligibility to enter the mandatory reviewed verifier, never authority to write.
+ * beforePreview comes from previewZoeEdits on the owned base. validateZoeEdits
+ * independently reads and checks the actual workspace again during commit. */
+export function eligibleTanstackSaveScope(input:AutoApplyInput):boolean {
   if(!canAutoApply(input,true))return false;
-  const {edits,buildVerification:receipt}=input.proposal;
-  if(receipt?.state!=="passed" || receipt.browser!=="smoke-passed" ||
-    !/^[a-f0-9]{64}$/.test(receipt.snapshotSha256??"") || !/^[a-f0-9]{64}$/.test(receipt.artifactSha256??"") ||
-    !Array.isArray(edits) || !edits.length || edits.length>ZOE_EDIT_MAX_FILES)return false;
+  const {edits}=input.proposal;
+  if(!Array.isArray(edits) || !edits.length || edits.length>ZOE_EDIT_MAX_FILES)return false;
   const paths=new Set<string>();
   for(const edit of edits){
     if(!edit || typeof edit.path!=="string" || paths.has(edit.path) || typeof edit.content!=="string" ||
-       !edit.content.trim() || !isTanstackEditableSource(edit.path,edit.content) ||
+       !edit.content.trim() || !isTanstackEditableSource(edit.path,edit.content,undefined,edit.create?"":edit.beforePreview??"") ||
        (edit.create===true?edit.beforeSha256!==EMPTY_SOURCE_SHA256:!existingEdit(edit)))return false;
     paths.add(edit.path);
   }

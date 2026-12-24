@@ -902,7 +902,7 @@ export default function ProjectBuilderShell(props: {
       active=payload.executionState==="running"||payload.executionState==="stopping";
       const executionChanged=lastExecutionRevision!==payload.executionRevision;
       lastExecutionRevision=payload.executionRevision;
-      refreshPending=refreshPending||wasActive!==active||executionChanged||tasks.some(task=>task.phase==="proposal-ready");
+      refreshPending=refreshPending||wasActive!==active||executionChanged;
       // A background commit advances the canonical source even without a
       // browser reply. Adopt only by reading the saved head, never by PATCH.
       if(view.assistantChecking||view.applyingFileEdit||view.applyingPlan)return;
@@ -2197,7 +2197,7 @@ export default function ProjectBuilderShell(props: {
           {props.project.stackId==="tanstack-start-v1"&&savedExecutionState===undefined&&!assistantChecking&&!pendingWatchHandoff?<p role="status" className={activityStyles.shimmer}>Checking saved generation status…</p>:null}
           {previewSourceVersion===0&&initialPresentation.recoveryNotice?<p role="status" className={activityStyles.shimmer}>{initialPresentation.recoveryNotice}</p>:null}
           {retainedAuthorization?<RetainedGenerationReauthorization key={`${props.project.buildProjectId}:${retainedAuthorization.executionId}:${retainedAuthorization.operationId}:${retainedAuthorization.sourceVersion}`} projectId={props.project.buildProjectId} target={retainedAuthorization} disabled={assistantChecking||codeDirty||codeDirtyRef.current||applyingPlan||applyingFileEdit||stopRequested||Boolean(historySwitch)} onRefresh={()=>{if(currentChatProjectRef.current===props.project.buildProjectId)setSavedTaskRefresh(v=>v+1);}} onReconnect={()=>{if(currentChatProjectRef.current===props.project.buildProjectId)setAssistantAuthNeeded(true);}}/>:null}
-          {(savedTasks.length>0||olderSavedTasks.length>0)&&!pendingFileEdit ? <section aria-label="Saved generation work" className={actionStyles.savedDraft}>
+          {(savedTasks.length>0||olderSavedTasks.length>0)&&!pendingFileEdit&&savedTaskList?.stage!=="saving" ? <section aria-label="Saved generation work" className={actionStyles.savedDraft}>
             <div className={actionStyles.savedDraftHeading}>
               <strong><ZoeFileGlyph name="file"/>{savedTasks.length?"Saved draft":"Older drafts"}</strong>
               <button type="button" onClick={()=>setSavedTaskRefresh(value=>value+1)} disabled={assistantChecking||applyingFileEdit||applyingPlan} aria-label="Refresh saved drafts" title="Refresh saved drafts"><ZoeFileGlyph name="refresh"/></button>

@@ -154,11 +154,14 @@ export async function claimZoeAgentExecution(scope:Scope & {sourceVersion:number
       const clientTurnId=`${hash.slice(0,8)}-${hash.slice(8,12)}-4${hash.slice(13,16)}-8${hash.slice(17,20)}-${hash.slice(20,32)}`;
       return appendChatRow(clientTurnId,"activity",JSON.stringify(checked),checked);
     },
-    /** One immutable ordinary assistant reply per execution, not per task:
-     * an explicitly resumed task may legitimately have another outcome. */
-    async appendReply(text:string,waitForAuthorization?:ConnectorHandoff) {
+    /** Identical proposal replies share one logical turn across worker epochs.
+     * A changed candidate, new verification result or ordinary reply remains distinct. */
+    async appendReply(text:string,waitForAuthorization?:ConnectorHandoff,proposalDigest?:string) {
       if(waitForAuthorization&&(!parseConnectorHandoff(waitForAuthorization)||!scope.continuationGrant))throw new ZoeAgentExecutionError("AGENT_EXECUTION_SCOPE_CHANGED");
-      const hash=createHash("sha256").update(JSON.stringify(["agent-terminal-reply-v1",buildProjectId,userId,operationId,executionId])).digest("hex");
+      const identity=proposalDigest
+        ? ["agent-proposal-v1",buildProjectId,userId,operationId,sourceVersion,proposalDigest,text]
+        : ["agent-terminal-reply-v1",buildProjectId,userId,operationId,executionId];
+      const hash=createHash("sha256").update(JSON.stringify(identity)).digest("hex");
       const clientTurnId=`${hash.slice(0,8)}-${hash.slice(8,12)}-4${hash.slice(13,16)}-8${hash.slice(17,20)}-${hash.slice(20,32)}`;
       if(!parseZoeChatSubmission({clientTurnId,role:"assistant",text}))throw Error("AGENT_REPLY_INVALID");
       const row=readZoeStoredAssistantReply(await appendChatRow(clientTurnId,"assistant",text,undefined,waitForAuthorization));
@@ -191,10 +194,10 @@ export async function claimZoeAgentExecution(scope:Scope & {sourceVersion:number
       const changed=await client.$executeRaw`UPDATE "BuildRun" SET meta=jsonb_set(meta,'{initialHandoffStarted}','true'::jsonb),"updatedAt"=clock_timestamp() AT TIME ZONE 'UTC' WHERE id=${executionId} AND "buildProjectId"=${buildProjectId} AND status='running' AND "errorCode" IS NULL AND meta->>'kind'=${KIND} AND meta->>'userId'=${userId} AND meta->>'operationId'=${operationId} AND meta->>'initialHandoffStarted'='false'`;
       if(changed!==1)throw new ZoeAgentExecutionError("AGENT_EXECUTION_SCOPE_CHANGED");
     },
-    async markSaving() {
+    async markSaving(saveGrant?:SealedGenerationGrant) {
       // The actual reviewed-save boundary, not an elapsed-time guess. No
       // source mutation is performed by this progress update.
-      const changed=await client.$executeRaw`UPDATE "BuildRun" r SET meta=jsonb_set(r.meta,'{progressStage}','"saving"'::jsonb), "updatedAt"=clock_timestamp() AT TIME ZONE 'UTC'
+      const changed=await client.$executeRaw`UPDATE "BuildRun" r SET meta=jsonb_set(r.meta,'{progressStage}','"saving"'::jsonb)||${JSON.stringify(saveGrant?{continuationGrant:saveGrant}:{})}::jsonb, "updatedAt"=clock_timestamp() AT TIME ZONE 'UTC'
         WHERE r.id=${executionId} AND r."buildProjectId"=${buildProjectId} AND r.status='running' AND r."errorCode" IS NULL
         AND r.meta->>'kind'=${KIND} AND r.meta->>'userId'=${userId} AND r.meta->>'operationId'=${operationId}
         AND EXISTS (SELECT 1 FROM "BuildProject" b JOIN "CodeProject" c ON c.id=b."codeProjectId" WHERE b.id=${buildProjectId} AND c."ownerId"=${userId} AND c."archivedAt" IS NULL AND b.status<>'archived' AND c."currentVersion"=${sourceVersion})`;

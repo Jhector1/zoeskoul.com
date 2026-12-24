@@ -1,3 +1,4 @@
+import type {TanstackCandidateBuildVerification} from "./zoeTanstackWorkerCandidate";
 import { canonicalRegisteredFullStackManifest } from "@zoeskoul/build-preparation";
 import type { WorkspaceStateV2 } from "@zoeskoul/learner-workspace/ide/types";
 import { pathOf } from "@zoeskoul/learner-workspace/ide/fsTree";
@@ -106,6 +107,8 @@ export function prepareTanstackReviewedEdit(input: Readonly<{
   baseVersion: number;
   summary: string;
   drafts: readonly TanstackDraftEdit[];
+  /** Server result for these edits, informational only. Save rebinds the exact snapshot. */
+  verification?:TanstackCandidateBuildVerification;
   fullyInspectedPaths: readonly string[];
   requestedPage?: string | null;
   /** Internal draft assembly only; ordinary reviewed apply never supplies it. */
@@ -173,8 +176,21 @@ export function prepareTanstackReviewedEdit(input: Readonly<{
   // Full workspace policy is checked in memory. No persistence, build, or preview is performed.
   applyZoeEditsToWorkspace(workspace, checked, input.sourceScope);
   const summary = input.summary.trim() || "Proposed TanStack source changes";
-  return previewZoeEdits(baseVersion, workspace,
-    `${summary} Production build and browser rendering are not verified.`, checked);
+  const verified=input.verification;
+  if(!verified || verified.state!=="passed" || verified.reason!=="runner-passed" || verified.sourceVersion!==baseVersion)
+    return previewZoeEdits(baseVersion, workspace,
+      `${summary} Production build and browser rendering are not verified.`, checked);
+  const verifiedMessage=verified?.runtimeSmoke?.state==="passed" && verified.runtimeSmoke.functionalVerification
+    ? `Isolated candidate build, HTTP runtime, browser smoke and ${verified.runtimeSmoke.functionalVerification.stepsPassed} selected functional steps passed. Other interactions are not verified.`
+    : verified?.browser==="smoke-passed"
+    ? "Isolated candidate build, HTTP runtime and home-page browser smoke passed. Functional interactions are not verified."
+    : verified?.runtimeSmoke?.state==="passed"
+    ? "Isolated candidate build and HTTP runtime smoke passed. Browser behavior is not verified."
+    : "Isolated candidate build passed. Browser behavior is not verified.";
+  // Reserve space for the server result even when the model supplied a long summary.
+  return {...previewZoeEdits(baseVersion,workspace,`${summary.slice(0,599-verifiedMessage.length)} ${verifiedMessage}`,checked),
+    buildVerification:{state:"passed",sourceVersion:verified.sourceVersion,snapshotSha256:verified.snapshotSha256,
+      artifactSha256:verified.artifactSha256,reason:verified.reason,message:verifiedMessage,browser:verified.browser}};
 }
 
 /** Reject retired stacks. TanStack proposal POST and verified reviewed PATCH

@@ -1,5 +1,5 @@
 import {checkV1DatabaseAuthoring} from "@/lib/billing/v1DatabaseAuthoringAccess";
-import {canRetryVerificationOnly,verificationRetryCheckpointCurrent} from "./zoeVerificationRetryPolicy";
+import {canRetryVerificationOnly,verificationRetryCheckpointCurrent,verificationRetryDraftDigest} from "./zoeVerificationRetryPolicy";
 import "server-only";
 import {readZoeSavedRepairScope,savedRepairAllowsEdits} from "./zoeSavedRepairScope";
 import {readZoeRepairProvenance,matchesSavedRepairProvenance} from "./zoeSavedRepairScope";
@@ -17,12 +17,12 @@ import {zoeProviderHoldMessage} from "@/lib/build/zoePublicActivityText";
 import {isZoeAgentContextPreflightRejection} from "@/lib/build/zoeAgentContextWindow";
 import {agentCommitEditsDigest,readOwnedAgentCommitOutcome,type ZoeAgentCommitScope} from "@/lib/build/zoeAgentCommitOutcome";
 import {acquireGenerationAdmission} from "@/lib/build/zoeGenerationAdmission";
-import {durableGenerationBinding,GENERATION_RECOVERY_LIMIT} from "@/lib/build/zoeDurableGenerationGrant";
+import {durableGenerationBinding,GENERATION_RECOVERY_LIMIT,sealGenerationGrant} from "@/lib/build/zoeDurableGenerationGrant";
 import { claimZoeAgentExecution, stopZoeAgentExecution, ZoeAgentExecutionError } from "@/lib/build/zoeAgentExecution";
 import { ZOE_AGENT_EXECUTION_HEADER, ZOE_AGENT_STOP_HEADER, isZoeOperationUuid } from "@/lib/build/aiBillingOperationIdentity";
 import {ZOE_EDIT_REQUEST_MAX_BYTES} from "@/lib/build/zoeSourceEditLimits";
 import { continueZoeGeneration, ZOE_MAX_EXISTING_EDIT_AUTOMATIC_RESUMES, readZoeGenerationCommit, requestedZoeBackgroundSave, type ZoeGenerationPause, type ZoeGenerationReply } from "@/lib/build/zoeGenerationContinuation";
-import {mayAutoApplyVerifiedTanstackEdit} from "@/lib/build/zoeAutoApplyStyleEdit";
+import {eligibleTanstackSaveScope,mayAutoApplyVerifiedTanstackEdit} from "@/lib/build/zoeAutoApplyStyleEdit";
 import { zoeAgentExecutionEnd } from "@/lib/build/zoeAgentStepBudget";
 import {canUpgradeZoeAgentExistingMedia,reconcileVerificationCheckpoint} from "@/lib/build/zoeAgentCheckpointState";
 import {parseStandaloneProviderRecovery} from "@/lib/build/zoeStandaloneProviderRecovery";
@@ -304,7 +304,11 @@ export async function executeZoeEdit(req: Request, ctx: { params: Promise<{build
   // before attempting delivery. A storage failure never retries a provider call.
   const withStoredReply=async <T extends Record<string,unknown>>(outcome:T,text:string|undefined)=>{
     if(recoveryPending||!terminalPersistenceEnabled||!execution||!text?.trim())return outcome;
-    try{return {...outcome,storedReply:await execution.appendReply(text)};}
+    try{
+      const proposal=(outcome as ZoeGenerationReply).proposal;
+      const digest=proposal?.savedTaskId?agentCommitEditsDigest(proposal.edits):null;
+      return {...outcome,storedReply:digest?await execution.appendReply(text,undefined,digest):await execution.appendReply(text)};
+    }
     catch{console.error("[ZoeBuild agent] terminal chat unavailable",{requestId});return outcome;}
   };
   const storeGenerationReply=async(outcome:ZoeGenerationReply):Promise<ZoeGenerationReply>=>withStoredReply(outcome,
@@ -538,10 +542,12 @@ export async function executeZoeEdit(req: Request, ctx: { params: Promise<{build
       // No second scheduler. Leave the same sealed continuation grant with the
       // existing independent worker; its epoch limit, expiry and ownership
       // checks apply to model-free verification recovery as well.
+      const binding=durableGenerationBinding(req);
+      const recoveries=binding?binding.grant.recoveries+(binding.priorRunning?1:0):GENERATION_RECOVERY_LIMIT;
+      const canRecover=()=>!!binding&&binding.grant.expiresAt>Date.now()&&recoveries<GENERATION_RECOVERY_LIMIT;
       const deferPreparedVerification=async(state:NonNullable<typeof restored>["state"]):Promise<boolean>=>{
-        const binding=durableGenerationBinding(req);
         if(!standaloneDraft||!backgroundAuthorized||!execution||!checkpointStore||!binding||
-          binding.grant.expiresAt<=Date.now()||binding.grant.recoveries+(binding.priorRunning?1:0)>=GENERATION_RECOVERY_LIMIT||
+          !canRecover()||
           state.sourceScope!=="standalone-draft"||!canRetryVerificationOnly(state))return false;
         await recheckFundingAuthority();
         const current=await checkpointStore.read();
@@ -552,9 +558,8 @@ export async function executeZoeEdit(req: Request, ctx: { params: Promise<{build
       };
       let failedInputCountOrdinal:number|undefined;
       const deferModelInputCount=async(error:unknown):Promise<ZoeGenerationPause|null>=>{
-        const binding=durableGenerationBinding(req);
         if(failedInputCountOrdinal===undefined||!recoverableMeteredInputCount(error)||!backgroundAuthorized||!execution||!checkpointStore||!binding||
-          binding.grant.expiresAt<=Date.now()||binding.grant.recoveries+(binding.priorRunning?1:0)>=GENERATION_RECOVERY_LIMIT)return null;
+          !canRecover())return null;
         await recheckFundingAuthority();
         const current=await checkpointStore.read();
         if(!current||current.state.phase!=="working"||current.state.nextStep!==failedInputCountOrdinal||current.state.pendingImage||current.funding!==funding)return null;
@@ -613,31 +618,63 @@ export async function executeZoeEdit(req: Request, ctx: { params: Promise<{build
       if(standaloneMigrationRequested && restored?.state.observations.at(-1)?.action!=="standalone-draft-prepared")
         return result(requestId,{ok:false,code:"BUILD_STANDALONE_DRAFT_NOT_PREPARED",message:"Complete the private source draft before requesting migration. No model call was sent."},409);
       const savedTaskId=checkpointStore?meteringOperationId.split(":").at(-1):undefined;
-      const finalizeAuthorizedProposal=async(outcome:ZoeGenerationReply,retained?:TanstackCandidateBuildVerification):Promise<ZoeGenerationReply>=>{
-        // The admitted request, not reconnect or a browser retry, authorizes the
-        // exact verified server proposal. Use the same reviewed-save implementation.
-        // No automatic save for placement, unverified proposals, or unmetered work.
-        if((backgroundAuthorized&&backgroundSaveRequested||project.sourceVersion===0&&resumeRequested&&body?.autoApplyVerified===true&&!req.signal.aborted&&!disconnected)&&savedTaskId&&execution&&outcome.proposal?.savedTaskId===savedTaskId&&
-          mayAutoApplyVerifiedTanstackEdit({enabled:true,fresh:true,stackId:project.stackId,sourceVersion:project.sourceVersion,
-            chatSourceVersion:project.sourceVersion,dirty:false,proposal:retained?{...outcome.proposal,buildVerification:retained}:outcome.proposal})){
+      const finalizeAuthorizedProposal=async(outcome:ZoeGenerationReply):Promise<ZoeGenerationReply>=>{
+        const proposal=outcome.proposal;
+        if((backgroundAuthorized&&backgroundSaveRequested||project.sourceVersion===0&&resumeRequested&&body?.autoApplyVerified===true&&!req.signal.aborted&&!disconnected)&&savedTaskId&&execution&&proposal?.savedTaskId===savedTaskId){
+          const scope={fresh:true,stackId:project.stackId,sourceVersion:project.sourceVersion,
+            chatSourceVersion:project.sourceVersion,dirty:false,proposal};
+          // Older ready drafts may have no retained evidence. Re-enter only the
+          // mandatory verifier in reviewed apply, never a model or repair slice.
+          const verifyMissing=resumeRequested&&restored?.state.phase==="proposal-ready"&&
+            !restored.state.verifiedCandidate&&!proposal.buildVerification&&eligibleTanstackSaveScope({enabled:true,...scope});
+          if(!verifyMissing&&!mayAutoApplyVerifiedTanstackEdit({enabled:true,...scope}))
+            return storeGenerationReply({ok:false,code:"BUILD_EDIT_BUILD_NOT_VERIFIED",message:"The proposal could not be approved for automatic saving. The private draft is preserved. No source revision was saved."});
+
+          // Narrow the existing grant atomically with the saving transition.
+          // A crash can now only resume this draft, even if the original
+          // request was a full intent. Do not renew its deadline or budget.
+          const deferStorageFailure=(error:unknown):never=>{
+            // Keep the existing epoch alive if storage failed between the
+            // durable proposal checkpoint and the saving transition.
+            if(canRecover()&&!(error instanceof ZoeAgentExecutionError)&&
+               (!(error instanceof ZoeAgentCheckpointError)||error.code==="AGENT_CHECKPOINT_UNAVAILABLE"))
+              recoveryPending=true;
+            throw error;
+          };
+          const current=await checkpointStore?.read().catch(deferStorageFailure);
+          if(!current||current.funding!==funding||current.state.phase!=="proposal-ready"||
+             !sameCheckpointCandidateEdits(current.state.stagedEdits,proposal.edits))
+            throw new ZoeAgentCheckpointError("AGENT_CHECKPOINT_CONFLICT");
+          const verificationDraftSha256=verificationRetryDraftDigest(current.state);
+          if(!verificationRetryCheckpointCurrent(current.state,verificationDraftSha256))
+            throw new ZoeAgentCheckpointError("AGENT_CHECKPOINT_CONFLICT");
+          const saveGrant=binding?sealGenerationGrant({...binding.scope,rowId:executionId},{
+            ...binding.grant,recoveries,route:"edit",body:{baseVersion:project.sourceVersion,resumeCheckpoint:true,
+              autoContinue:true,autoApplyVerified:true,verificationOnly:true,verificationDraftSha256}
+          }):undefined;
           await recheckFundingAuthority();
-          await execution.markSaving();
-          const automaticBody={baseVersion:project.sourceVersion,savedTaskId,edits:outcome.proposal.edits,requireWorkerVerification:true};
+          await execution.markSaving(saveGrant).catch(deferStorageFailure);
+          const automaticBody={baseVersion:project.sourceVersion,savedTaskId,edits:proposal.edits,requireWorkerVerification:true};
           const response=await applyReviewedEdit(req,ctx,{ownerId:access.userId!,freeFunding,operationId:meteringOperationId,executionId,body:automaticBody}).catch(()=>null);
           const value=await response?.json().catch(()=>null) as Record<string,unknown>|null|undefined;
           const committed=response?.ok&&value?.ok===true?readZoeGenerationCommit({...value,baseVersion:project.sourceVersion}):null;
           if(committed)return {ok:true,committed};
           if(value?.code==="AGENT_EXECUTION_STOPPED")throw new ZoeAgentExecutionError("AGENT_EXECUTION_STOPPED");
-          // A lost acknowledgement is not permission to apply again. The exact
-          // checkpoint outcome, if committed, remains available from task status.
-          const failure:ZoeGenerationReply={ok:false,code:typeof value?.code==="string"?value.code:"BUILD_EDIT_APPLY_UNCONFIRMED",
-            message:response?.status===409&&value?.code==="BUILD_EDIT_BUILD_NOT_VERIFIED"
+          const code=typeof value?.code==="string"?value.code:"BUILD_EDIT_APPLY_UNCONFIRMED";
+          const retryable=!response||response.status>=500||response.status===429||response.ok;
+          if(retryable&&canRecover()){
+            // finish() keeps only a still-running epoch. If the transaction
+            // won, its durable outcome and single chat receipt already own completion.
+            recoveryPending=true;
+            return {ok:false,code,message:"Save confirmation pending. Retrying the saved candidate automatically."};
+          }
+          return storeGenerationReply({ok:false,code,message:
+            code==="BUILD_SOURCE_CONFLICT"||code==="BUILD_EDIT_STALE"||code==="BUILD_EDIT_ALREADY_COMMITTED"
+              ? "Saved source changed. Refresh the editor before continuing. No newer changes were overwritten."
+              : code==="BUILD_EDIT_BUILD_NOT_VERIFIED"
               ? "Save-time verification did not pass. The proposal is preserved and no source was saved by this attempt. Refresh saved source and Saved generation work before resuming save. No new AI request was dispatched for the save."
-              : "Automatic save did not return a confirmed commit receipt. Refresh saved source and Saved generation work before retrying. No new AI request was dispatched for the save."};
-          return storeGenerationReply(failure);
+              : "Automatic save did not return a confirmed commit receipt. Refresh saved source and Saved generation work before retrying. No new AI request was dispatched for the save."});
         }
-        if(verificationOnly&&backgroundSaveRequested&&outcome.ok===true&&outcome.proposal)
-          return storeGenerationReply({ok:false,code:"BUILD_EDIT_BUILD_NOT_VERIFIED",message:"The exact candidate is not eligible for verified save. The private proposal remains available; no new AI request was dispatched."});
         return storeGenerationReply(outcome);
       };
       // Recovery of already-completed source is not generation. The PATCH
@@ -646,9 +683,9 @@ export async function executeZoeEdit(req: Request, ctx: { params: Promise<{build
         const state=restored.state;
         if(placementReceipt)requirePlacementReference(state.stagedEdits,placementReceipt);
         const proposal=prepareTanstackReviewedEdit({workspace:placement?.workspace??project.workspace,baseVersion:project.sourceVersion,requestedPage,
-          summary:state.proposalSummary!,drafts:state.stagedEdits,fullyInspectedPaths:state.fullyReadPaths});
+          summary:state.proposalSummary!,drafts:state.stagedEdits,fullyInspectedPaths:state.fullyReadPaths,verification:state.verifiedCandidate});
         await executionCheck();
-        const work=finalizeAuthorizedProposal({ok:true,proposal:{...proposal,savedTaskId}},state.verifiedCandidate);
+        const work=finalizeAuthorizedProposal({ok:true,proposal:{...proposal,savedTaskId}});
         const outcome=await work;executionSucceeded=outcome.ok===true;
         return result(requestId,outcome,outcome.ok===false?409:200);
       }
@@ -1766,8 +1803,10 @@ async function applyReviewedEdit(req:Request,ctx:{params:Promise<{buildProjectId
         catch{throw new ZoeAgentCheckpointError("AGENT_CHECKPOINT_CONFLICT");}
         requirePlacementReference(validateZoeEdits(placement.workspace,body.edits),frozen);
       }
-      if(automatic&&(!task||!task.draft.state.verifiedCandidate||!hasRetainableCandidateEvidence(task.draft.state.verifiedCandidate)))
-        return result(requestId,{ok:false,code:"BUILD_EDIT_BUILD_NOT_VERIFIED",message:"The exact saved verification evidence is unavailable."},409);
+      // The verifier below validates retained evidence against the rebuilt
+      // request or obtains fresh evidence. Persistence requires its exact CAS digest.
+      if(automatic&&task?.draft.funding!==(freeFunding?"free_generation":"paid"))
+        return result(requestId,{ok:false,code:"AGENT_CHECKPOINT_FUNDING_CHANGED"},409);
       if(taskOperation && (!task || task.sourceVersion!==project.sourceVersion || task.draft.state.phase!=="proposal-ready" ||
         !sameCheckpointCandidateEdits(validateZoeEdits(project.workspace,body.edits),task.draft.state.stagedEdits)))
         return await recoverCommit() ?? result(requestId,{ok:false,code:"AGENT_CHECKPOINT_CONFLICT",message:"The saved proposal changed. Reopen the saved task; no source was replaced."},409);

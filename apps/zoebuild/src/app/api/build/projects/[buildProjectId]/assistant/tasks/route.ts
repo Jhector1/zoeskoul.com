@@ -1,5 +1,5 @@
 import {prepareTanstackReviewedEdit} from "@/lib/build/zoeTanstackEditProposal";
-import {canRetryVerificationOnly} from "@/lib/build/zoeVerificationRetryPolicy";
+import {canRetryVerificationOnly,verificationRetryDraftDigest} from "@/lib/build/zoeVerificationRetryPolicy";
 import {pendingShopifyContentApproval,readShopifyApprovalReceipt,shopifyApprovalScopes,shopifyApprovalFileRequest,readShopifyApprovalAsset,matchesShopifyApprovalSource} from "@/lib/build/zoeShopifyApproval";
 import {shopifyAgentPreviewRoutingMatches} from "@/lib/build/zoeShopifyDiscoveryTool";
 import {observeShopifyOwnerDiscovery} from "@/lib/commerce/shopifyOwnerContent";
@@ -15,7 +15,6 @@ import {readZoeAgentExecution} from "@/lib/build/zoeAgentExecution";
 import {readOwnedInitialBuildGeneration} from "@/lib/build/initialBuildGenerationAuthority";
 import type {InitialBuildGeneration} from "@/lib/build/initialBuildGenerationContract";
 import {acquireZoeTaskWatch,createZoeTaskWatchResponse,ZOE_TASK_WATCH_CONNECTIONS_PER_HOUR} from "@/lib/build/zoeTaskWatch";
-import {createHash} from "node:crypto";
 import {ZOE_TASK_STATUS_READS_PER_HOUR} from "@/lib/build/zoeSavedGenerationTasks";
 import {NextResponse} from "next/server";
 import {ZOE_AGENT_MAX_NEXT_STEP} from "@/lib/build/zoeAgentStepBudget";
@@ -78,7 +77,7 @@ export async function GET(req:Request,ctx:{params:Promise<{buildProjectId:string
         // Only the explicit proposal inspection needs the full saved source.
         const full=await getBuildProjectCommand({access,buildProjectId,reader:createPrismaBuildProjectReader(prisma,{allowUncommitted:true})});
         if(!full||full.status==="archived"||full.sourceVersion!==project.sourceVersion)return reply({ok:false,code:"AGENT_CHECKPOINT_CONFLICT"},409);
-        const proposal=prepareTanstackReviewedEdit({workspace:full.workspace,baseVersion:project.sourceVersion,requestedPage:owned.draft.requestedPage,summary:state.proposalSummary,drafts:state.stagedEdits,fullyInspectedPaths:state.fullyReadPaths});
+        const proposal=prepareTanstackReviewedEdit({workspace:full.workspace,baseVersion:project.sourceVersion,requestedPage:owned.draft.requestedPage,summary:state.proposalSummary,drafts:state.stagedEdits,fullyInspectedPaths:state.fullyReadPaths,verification:state.verifiedCandidate});
         return reply({ok:true,proposal:{...proposal,savedTaskId:id}});
       }
       if(query.get("resumeMetadata")==="1"){
@@ -94,10 +93,15 @@ export async function GET(req:Request,ctx:{params:Promise<{buildProjectId:string
       });
       const latestVerification=state.observations.filter(item=>typeof item.arguments.draftSha256==="string").at(-1);
       const verificationCode=latestVerification?.response && typeof latestVerification.response==="object" ? (latestVerification.response as Record<string,unknown>).code : null;
-      const evidence={verificationPause:state.verificationPause??null,verificationInterruption:state.verificationInterruption??null,
+      const evidence={
+        retainedVerification:state.verifiedCandidate?{
+          sourceVersion:state.verifiedCandidate.sourceVersion,verifiedAt:state.verifiedCandidate.commitBinding?.verifiedAt,
+          browser:state.verifiedCandidate.browser,runtime:state.verifiedCandidate.runtimeSmoke?.state,
+        }:null,
+        verificationPause:state.verificationPause??null,verificationInterruption:state.verificationInterruption??null,
         functionalPlanCorrectionCount:state.browserPlanCorrections?.length??0,latestVerification:latestVerification?{action:latestVerification.action,code:typeof verificationCode==="string"&&/^[A-Z][A-Z0-9_]{1,99}$/.test(verificationCode)?verificationCode:null}:null,nextStep:state.nextStep,phase:state.phase,stagedFileCount:state.stagedEdits.length,
         fullyReadFiles:state.fullyReadPaths.length,actionCounts,recentActions:diagnostics,
-        draftSha256:createHash("sha256").update(JSON.stringify([...state.stagedEdits].sort((a,b)=>a.path.localeCompare(b.path)))).digest("hex")};
+        draftSha256:verificationRetryDraftDigest(state)};
       if(new URL(req.url).searchParams.get("diagnostics")==="1")return reply({ok:true,evidence,commit:null});
       const response=reply({ok:true,draft:{sourceVersion:owned.sourceVersion,files:state.stagedEdits},evidence,commit:null});
       response.headers.set("Content-Disposition",`attachment; filename="zoebuild-working-draft-${owned.sourceVersion===0?"initial":`v${owned.sourceVersion}`}.json"`);

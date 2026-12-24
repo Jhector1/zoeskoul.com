@@ -59,7 +59,7 @@ it("requires explicit owner resume, current execution and admitted reuse before 
 it("uses the shared reviewed save only for an explicitly authorized verified server proposal",()=>{
   expect(edit).toContain("(backgroundAuthorized&&backgroundSaveRequested||project.sourceVersion===0&&resumeRequested&&body?.autoApplyVerified===true&&!req.signal.aborted&&!disconnected)&&savedTaskId&&execution");
   expect(edit).toContain("mayAutoApplyVerifiedTanstackEdit({enabled:true");
-  expect(edit).toContain("await recheckFundingAuthority();\n          await execution.markSaving();\n          const automaticBody=");
+  expect(edit).toContain("await recheckFundingAuthority();\n          await execution.markSaving(saveGrant).catch(deferStorageFailure);\n          const automaticBody=");
   expect(edit).toContain("await applyReviewedEdit(req,ctx,{ownerId:access.userId!,freeFunding,operationId:meteringOperationId,executionId,body:automaticBody})");
   expect(edit).toContain("return applyReviewedEdit(req,ctx);");
   expect(edit).toContain("taskOperation!==automatic.operationId");

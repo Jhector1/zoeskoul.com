@@ -146,24 +146,10 @@ export async function generateTanstackAgentProposal(input: Readonly<{
     summary: typeof record.summary === "string" ? record.summary : "Proposed TanStack source changes",
     drafts: record.edits as Array<{path:string;content:string;create:boolean}>,
     fullyInspectedPaths: output.fullyReadPaths,
+    verification:observed.passed,
   });
   if(input.savedRepairPaths&&!savedRepairAllowsEdits({savedVersion:input.project.sourceVersion,paths:input.savedRepairPaths},proposal.edits))throw new ZoeEditInputError("SAVED_REPAIR_SCOPE_CHANGED","The repair exceeded its approved source files.");
-  const verified=observed.passed;
-  // Informational evidence only. The reviewed PATCH remains independently
-  // authorized and validates its own candidate. No browser-provided receipt
-  // or model claim can authorize a save.
-  const verifiedMessage=verified?.runtimeSmoke?.state==="passed" && verified.runtimeSmoke.functionalVerification
-    ? `Isolated candidate build, HTTP runtime, browser smoke and ${verified.runtimeSmoke.functionalVerification.stepsPassed} selected functional steps passed. Other interactions are not verified.`
-    : verified?.browser==="smoke-passed"
-    ? "Isolated candidate build, HTTP runtime and home-page browser smoke passed. Functional interactions are not verified."
-    : verified?.runtimeSmoke?.state==="passed"
-    ? "Isolated candidate build and HTTP runtime smoke passed. Browser behavior is not verified."
-    : "Isolated candidate build passed. Browser behavior is not verified.";
-  return {kind:"proposal",proposal:verified ? {...proposal,
-    summary:proposal.summary.replace(/ Production build and browser rendering are not verified\.$/,` ${verifiedMessage}`),
-    buildVerification:{state:"passed",sourceVersion:verified.sourceVersion,snapshotSha256:verified.snapshotSha256,
-      artifactSha256:verified.artifactSha256,reason:verified.reason,message:verifiedMessage,browser:verified.browser}}
-    : proposal,reasoningSummary:output.metadata.reasoningSummary};
+  return {kind:"proposal",proposal,reasoningSummary:output.metadata.reasoningSummary};
 }
 
 /** Internal GEN9F draft authoring entrypoint. It shares the original model,

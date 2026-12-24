@@ -19,6 +19,12 @@ function fixture(initial:Row=row,overrides:Partial<GenerationSupervisorPort>={})
  const port:GenerationSupervisorPort={ownership:async()=>owner,reload:async()=>current,open:()=>grant,authority:async()=>"ready",checkpoint:async()=>null,dispatch,disposition,now:()=>1000,uuid:()=>next,...overrides};return {port,owner,dispatch,disposition,setCurrent:(r:Row|null)=>{current=r;}};
 }
 describe("durable generation reconstruction",()=>{
+ it("never restarts original intent when a saving epoch loses its checkpoint",async()=>{
+   const saving={...row,id:uuid,status:"running" as const,meta:{continuationGrant:{fixture:true},progressStage:"saving"}};
+   const f=fixture(saving);
+   expect(await recoverDurableGeneration(saving,f.port)).toBe("paused");
+   expect(f.dispatch).not.toHaveBeenCalled();
+ });
  it("preserves pre-cutover grants even after their old browser deadline until explicit reauthorization",async()=>{
    const running={...row,id:uuid,status:"running" as const};
    const f=fixture(running,{open:()=>({...grant,expiresAt:999}),authority:async()=>"reauthorization_required"});

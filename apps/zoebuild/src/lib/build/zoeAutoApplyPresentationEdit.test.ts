@@ -107,6 +107,14 @@ describe("COMMIT1 automatic application of complete verified candidates",()=>{
     expect(mayAutoApplyPresentationCreation(verified)).toBe(false);
     expect(mayAutoApplyVerifiedTanstackEdit(verified)).toBe(true);
   });
+  it("preserves pre-existing navigation but rejects new root-relative anchors",()=>{
+    const beforePreview='export const Header=()=> <a href="/legacy">Before</a>';
+    const existing={...component,beforePreview,content:beforePreview.replace("Before","After")};
+    const eligible=(content:string)=>mayAutoApplyVerifiedTanstackEdit({...verified,
+      proposal:{...verified.proposal,edits:[{...existing,content}]}});
+    expect(eligible(existing.content)).toBe(true);
+    expect(eligible(existing.content.replace("/legacy","/added"))).toBe(false);
+  });
   it("retains freshness, source integrity, scope and verification fences",()=>{
     for(const override of [{enabled:false},{fresh:false},{dirty:true},{sourceVersion:8},{chatSourceVersion:8},{stackId:"react-vite-v1"}])
       expect(mayAutoApplyVerifiedTanstackEdit({...verified,...override})).toBe(false);
