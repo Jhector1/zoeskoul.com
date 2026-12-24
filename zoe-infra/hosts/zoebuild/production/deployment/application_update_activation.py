@@ -1502,7 +1502,7 @@ def routine_renewal_endpoint(d,m,cfg,pins,role,s,doc,q,preflight=False):
         def fence():
             routine_renewal_runner_guard(c,co,admission,a,app,new,doc,preflight)
         trace=renewal.diagnostics(d,'preflight' if preflight else 'handoff')
-        ch=renewal.Channel(sys.stdin.fileno(),sys.stdout.fileno(),time.monotonic()+(1795 if (mode=='redirect-refresh' or renewal.rpc_transition(cfg)) and not preflight else 295));server=renewal.Server(ch,q['nonce'],trace)
+        ch=renewal.Channel(sys.stdin.fileno(),sys.stdout.fileno(),time.monotonic()+(1795 if renewal.controller_transition(cfg) and not preflight else 295));server=renewal.Server(ch,q['nonce'],trace)
         with contextlib.redirect_stdout(sys.stderr):
             try:
                 fence();routine_retained_hosting(c,co,new,doc)

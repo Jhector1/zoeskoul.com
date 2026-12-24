@@ -821,4 +821,94 @@ class Coordinator(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError,'RENEWAL_COMPOSE_CREDENTIAL_PATH_SCOPE'):
             r.profile_bytes(source.replace(str(r.enrollment.LEGACY_ROOT/'ssh_key').encode(),b'/tmp/unknown-key'))
 
+    def v154_fixture(self):
+        from types import SimpleNamespace as NS
+        import copy
+        routes={'project-db':{'operationId':'operation','deploymentId':'deployment','fence':'1','sourceVersion':1,
+            'artifactHash':'a'*64,'objectSha256':'b'*64,'activatedAt':'fixture','hostname':'example.test'}}
+        container={'id':'c'*64,'image_id':'sha256:'+'d'*64,'started_at':'fixture','restart_count':0}
+        db={'schema':1,'routes':1,'databaseCoverage':{'projects':['project-db'],'sha256':'e'*64},
+            'routeCoverage':r.owner.route_coverage(routes,database_projects=['project-db']),
+            'renewalImage':'ghcr.io/jhector1/zoeskoul-zoebuild@sha256:'+'f'*64,'renewalRevision':'1'*40,
+            'serviceIdentity':container,'activationAuthorized':False,'productionMutated':False}
+        target={'controller_pins':r.a.V154_CONTROLLER_PINS,'bundle_sha256':'2'*64}
+        cfg={'runtime_policy':{'database_rollout':db,'hosted_renewal':{'paired_domains':True},'v154_controller_transition':target}}
+        expected={'active':routes,'controller':str(r.controller_path(r.a.RPC_TRANSPORT_PRIOR_PINS)),
+                  'controllerPins':r.a.RPC_TRANSPORT_PRIOR_PINS}
+        selected=r.controller_path(r.a.V154_CONTROLLER_PINS)
+        review={'controller':str(selected),'bundle_sha256':target['bundle_sha256'],'gateway':{'fixture':True}}
+        doc={'release':cfg,'evidence':{'retained_hosting':expected,'renewal_retained_infra':True,'v154_gateway_preflight':review}}
+        reply={'schema':1,'container':container,'mode':'active','routes':1,'coverage_sha256':db['routeCoverage'],
+               'database_count':1,'database_coverage_sha256':db['databaseCoverage']['sha256']}
+        return NS(cfg=cfg,expected=expected,doc=doc,db=db,container=container,selected=selected,target=target,review=review,reply=reply)
+
+    def test_v154_handoff_reuses_exact_controller_and_live_database_callback(self):
+        from unittest.mock import call
+        x=self.v154_fixture();server=Mock();server.ask.return_value=x.reply;fence=Mock();record=Mock();receipt={'reviewed':True}
+        def switch(*args,**kw):
+            self.assertEqual(args[:9],(None,{},x.expected,Path(x.expected['controller']),r.a.RPC_TRANSPORT_PRIOR_PINS,
+                            r.a.V154_CONTROLLER_PINS,Path('/fixture/bundle'),x.target['bundle_sha256'],Path('/fixture/run')))
+            self.assertEqual(kw,{'database_rollout':x.db});self.assertIs(args[10],record)
+            args[9]();return receipt
+        with patch.object(r,'v154_bundle',return_value=(Path('/fixture/bundle'),x.selected)), \
+             patch.object(r,'v154_preparation',return_value=x.review) as preflight, \
+             patch.object(r.gateway,'switch_redirect_protocol',side_effect=switch) as mutate, \
+             patch.object(r,'redirect_selected') as verify:
+            self.assertEqual(r.v154_handoff(None,{},x.cfg,x.doc,server,fence,record,x.container,PUBLIC,Path('/fixture/run')),receipt)
+            mutate.assert_called_once();verify.assert_called_once_with(None,{},x.cfg,x.expected,receipt,PUBLIC)
+            request=r.retained_active_request(x.cfg,x.expected['active'])
+            self.assertEqual(server.ask.call_args_list,[call('active',request,timeout=10)]*4)
+            self.assertEqual(fence.call_count,4);preflight.assert_called_once()
+
+    def test_v154_handoff_denies_wrong_renewal_identity_or_preflight(self):
+        import copy
+        x=self.v154_fixture();server=Mock();server.ask.return_value=x.reply;fence=Mock();record=Mock()
+        with patch.object(r,'v154_bundle',return_value=(Path('/fixture/bundle'),x.selected)), \
+             patch.object(r,'v154_preparation',return_value=x.review) as preflight, \
+             patch.object(r.gateway,'switch_redirect_protocol') as mutate,patch.object(r,'redirect_selected'):
+            def run(container=None):return r.v154_handoff(None,{},x.cfg,x.doc,server,fence,record,container or x.container,PUBLIC,Path('/fixture/run'))
+            with self.assertRaisesRegex(RuntimeError,'RENEWAL_V154_RETAINED_SCOPE'):run({**x.container,'restart_count':1})
+            server.ask.return_value={**x.reply,'database_coverage_sha256':'0'*64}
+            with self.assertRaises(RuntimeError):run()
+            server.ask.return_value=x.reply;preflight.return_value={**x.review,'bundle_sha256':'0'*64}
+            with self.assertRaisesRegex(RuntimeError,'RENEWAL_V154_PREPARATION_DRIFT'):run()
+            preflight.return_value=x.review
+            wrong=copy.deepcopy(x.cfg);wrong['runtime_policy']['v154_controller_transition']['controller_pins']=r.a.RPC_TRANSPORT_NEXT_PINS
+            with self.assertRaisesRegex(RuntimeError,'V154_CONTROLLER_POLICY'):r.v154_transition(wrong)
+            mutate.assert_not_called()
+
+    def test_v154_selected_and_static_proofs_keep_database_scope(self):
+        x=self.v154_fixture();receipt={'gateway':{'candidate_unit_sha256':'2'*64,'process':{}},'after':{'fixture':True}}
+        auth=Mock();auth.read_bytes.return_value=b'fixture';p=Mock();observed=receipt['after'];scope={'database_coverage':x.db['databaseCoverage']}
+        with patch.object(r,'redirect_control_selected',return_value=(p,x.selected,auth,b'fixture')), \
+             patch.object(r.hosting,'retained_platform_snapshot',return_value=observed) as snapshot, \
+             patch.object(r.gateway,'stable') as stable,patch.object(r.gateway,'same'),patch.object(r.gateway,'probe'), \
+             patch.object(r.os.path,'lexists',return_value=False),patch.object(r.owner,'marker',return_value=b'independent\n'), \
+             patch.object(r.control,'fresh_grants') as grants,patch.object(r.hosting,'validate_static_selected_snapshot') as selected:
+            self.assertEqual(r.redirect_selected(None,{'HOSTING_DOMAIN':'fixture'},x.cfg,x.expected,receipt),observed)
+            stable.assert_called_once_with(x.expected,observed,r.sha(b'fixture'),'2'*64,r.a.V154_CONTROLLER_PINS,x.selected)
+            snapshot.assert_called_with(None,{'HOSTING_DOMAIN':'fixture'},verify=True,**scope)
+            grants.assert_called_with(p,x.selected,x.expected['active'],min_remaining=1000,timeout=6,**scope)
+            plan={'version':2,'databaseCoverage':x.db['databaseCoverage']}
+            self.assertEqual(r.redirect_static_selected(None,{},x.cfg,x.expected,receipt,plan,'3'*64),observed)
+            snapshot.assert_called_with(None,{},verify=True,**scope)
+            selected.assert_called_once_with(plan,receipt['after'],observed,policy_sha256='3'*64)
+            grants.assert_called_with(p,x.selected,x.expected['active'],min_remaining=1000,timeout=6,**scope)
+            with self.assertRaisesRegex(RuntimeError,'RENEWAL_V154_STATIC_DATABASE_SCOPE'):
+                r.redirect_static_selected(None,{},x.cfg,x.expected,receipt,{'version':1},'3'*64)
+
+    def test_v154_retained_proof_dispatch_and_activation_gate(self):
+        import application_update_activation as tx
+        x=self.v154_fixture();receipt={'fixture':True}
+        handoff={'phase':'independent-proved','retained_existing':True,'owner':{'owner':'independent'},
+                 'snapshot_sha256':r.sha(r.canonical(x.expected)),'redirect_gateway':receipt}
+        self.assertTrue(r.controller_transition(x.cfg))
+        with patch.object(r.owner,'marker',return_value=b'independent\n'),patch.object(r,'redirect_selected') as verify:
+            r.retained_proof(None,{},x.doc,handoff)
+            verify.assert_called_once_with(None,{},x.cfg,x.expected,receipt)
+            with self.assertRaisesRegex(RuntimeError,'RENEWAL_REDIRECT_HANDOFF_SCOPE'):
+                r.retained_proof(None,{},x.doc,{k:v for k,v in handoff.items() if k!='redirect_gateway'})
+        with self.assertRaisesRegex(RuntimeError,'ROUTINE_DATABASE_ACTIVATION_RECOVERY_REQUIRED'):
+            tx.routine_approval({},x.cfg)
+
 if __name__=='__main__':unittest.main(verbosity=2)

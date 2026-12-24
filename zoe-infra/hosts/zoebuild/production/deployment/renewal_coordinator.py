@@ -115,6 +115,16 @@ def rpc_transition(cfg):
     return True
 
 
+def v154_transition(cfg):
+    value=(cfg.get('runtime_policy') or {}).get('v154_controller_transition')
+    if value is None:return None
+    return a.v154_controller_policy(value)
+
+
+def controller_transition(cfg):
+    return bool(redirect_transition(cfg) or rpc_transition(cfg) or v154_transition(cfg))
+
+
 def replacement_mode(cfg,prior):
     if redirect_transition(cfg):
         need(prior is not None and prior.get('domain_mode')=='paired' and prior.get('image')!=cfg.get('app'),'RENEWAL_REDIRECT_REPLACEMENT_SCOPE')
@@ -387,14 +397,47 @@ def initial_key_preflight(c,m,expected,policy):
     print('RENEWAL_INITIAL_SSH_SCOPE_PREFLIGHT=PASS NO_KEY_WRITES=YES',flush=True)
 
 
-def v154_preparation(c,m,cfg,expected):
-    policy=cfg['runtime_policy'];target=a.v154_controller_policy(policy['v154_controller_transition'])
-    selected=gateway.static_reuse_successor(expected,target['controller_pins'],policy['database_rollout'])
+def v154_bundle(cfg,expected):
+    target=v154_transition(cfg);need(target is not None,'RENEWAL_V154_BUNDLE_SCOPE')
+    selected=gateway.static_reuse_successor(expected,target['controller_pins'],cfg['runtime_policy']['database_rollout'])
     bundle=HERE/'v154-hosting.tar.gz'
     hosting.bundle_files(bundle,{'BUNDLE_SHA':target['bundle_sha256']},
                          {'controller_pins':target['controller_pins'],'new_controller':str(selected)})
-    return {'controller':str(selected),'bundle_sha256':target['bundle_sha256'],
+    return bundle,selected
+
+
+def v154_preparation(c,m,cfg,expected):
+    _,selected=v154_bundle(cfg,expected)
+    return {'controller':str(selected),'bundle_sha256':v154_transition(cfg)['bundle_sha256'],
             'gateway':gateway.preflight(c,m,expected)}
+
+
+def v154_handoff(c,m,cfg,doc,server,assert_fenced,record,container,public,run_dir):
+    """Use the exact reviewed controller successor; never change renewal owner.
+
+    Caller owns both deployment fences and the authenticated callback channel.
+    The routine-level database activation gate remains a separate requirement.
+    """
+    expected=doc['evidence']['retained_hosting'];target=v154_transition(cfg)
+    need(target is not None and doc['evidence'].get('renewal_retained_infra') is True,
+         'RENEWAL_V154_RETAINED_SCOPE')
+    db=a.database_rollout_policy(cfg['runtime_policy']['database_rollout'])
+    need(container==db['serviceIdentity'] and not redirect_transition(cfg) and not rpc_transition(cfg),
+         'RENEWAL_V154_RETAINED_SCOPE')
+    def guard():
+        assert_fenced()
+        proof=server.ask('active',retained_active_request(cfg,expected['active']),timeout=10)
+        retained_active_proof(cfg,expected['active'],proof,container)
+    guard()
+    need(v154_preparation(c,m,cfg,expected)==doc['evidence'].get('v154_gateway_preflight'),
+         'RENEWAL_V154_PREPARATION_DRIFT')
+    bundle,_=v154_bundle(cfg,expected)
+    guard()
+    result=gateway.switch_redirect_protocol(c,m,expected,P(expected['controller']),expected['controllerPins'],
+        target['controller_pins'],bundle,target['bundle_sha256'],run_dir,guard,record,database_rollout=db)
+    redirect_selected(c,m,cfg,expected,result,public)
+    guard()
+    return result
 
 
 def infra_preparation(c,m,cfg):
@@ -741,13 +784,13 @@ def web_handoff(d,m,cfg,s,doc,expected,assert_fenced,record,preflight=False):
     cmd=peer.transport_command(s,lambda scope,role,create=False:(d/'coordinator-peer',m))
     proc=subprocess.Popen(cmd,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,bufsize=0)
     try:
-        ch=Channel(proc.stdout.fileno(),proc.stdin.fileno(),time.monotonic()+(1800 if (mode=='redirect-refresh' or rpc_transition(cfg)) and not preflight else 300));ch.send(request,10);value=client(ch,nonce,handle,trace)
+        ch=Channel(proc.stdout.fileno(),proc.stdin.fileno(),time.monotonic()+(1800 if controller_transition(cfg) and not preflight else 300));ch.send(request,10);value=client(ch,nonce,handle,trace)
         proc.stdin.close();need(proc.wait(timeout=5)==0,'RENEWAL_PEER_EXIT')
         if preflight:
             need(value=={'preflight':'passed','coverage':request['coverage'],'container':prior['container']},'RENEWAL_PREFLIGHT_RESULT')
             assert_fenced();web.original_worker(identity);trace('preflight-passed');return value
         selected=prior if mode=='retained' else standby
-        need(selected is not None and value=={'owner':'independent','coverage':request['coverage'],'container':selected['container'],'gateway_replaced':mode=='redirect-refresh' or rpc_transition(cfg)},'RENEWAL_HANDOFF_RESULT')
+        need(selected is not None and value=={'owner':'independent','coverage':request['coverage'],'container':selected['container'],'gateway_replaced':controller_transition(cfg)},'RENEWAL_HANDOFF_RESULT')
         assert_fenced();web.original_worker(identity)
         if mode=='retained':need(existing_web(m,cfg,doc,expected)==prior,'RENEWAL_RETAINED_WEB_DRIFT')
         else:web.probe(m['PLATFORM_SYSTEM_ID'],cfg['app'],cfg['release'],identity,'active',expected_container=standby['container'],routes=len(expected),coverage=request['coverage'],paired_transition=mode=='paired-upgrade',**({'redirect_transition':True} if mode=='redirect-refresh' else {}))
@@ -764,7 +807,7 @@ def retained_web_guard(m,cfg,doc,expected,handoff):
     # Capture only nonsecret configuration while the original worker is
     # still alive. The returned proof is valid after that worker is stopped.
     coverage,db_scope=retained_coverage(cfg,expected);count=len(expected)
-    need(set(handoff)=={'owner','coverage','container','gateway_replaced'} and handoff['owner']=='independent' and handoff['coverage']==coverage and handoff['gateway_replaced'] is bool(redirect_transition(cfg) or rpc_transition(cfg)),'RENEWAL_RETAINED_WEB_HANDOFF')
+    need(set(handoff)=={'owner','coverage','container','gateway_replaced'} and handoff['owner']=='independent' and handoff['coverage']==coverage and handoff['gateway_replaced'] is controller_transition(cfg),'RENEWAL_RETAINED_WEB_HANDOFF')
     identity=worker_identity(doc);original=web.original_worker(identity)
     env=enrollment.env_from_worker(original,m['PLATFORM_SYSTEM_ID']);container=dict(handoff['container'])
     prior=doc.get('evidence',{}).get('renewal_retained_web')
@@ -805,7 +848,7 @@ def retained_web_recovery_guard(m,cfg,doc,expected,handoff):
     plan, then proves the already-running independent service and coverage.
     """
     coverage,db_scope=retained_coverage(cfg,expected);count=len(expected)
-    need(set(handoff)=={'owner','coverage','container','gateway_replaced'} and handoff['owner']=='independent' and handoff['coverage']==coverage and handoff['gateway_replaced'] is bool(redirect_transition(cfg) or rpc_transition(cfg)),'RENEWAL_RETAINED_WEB_HANDOFF')
+    need(set(handoff)=={'owner','coverage','container','gateway_replaced'} and handoff['owner']=='independent' and handoff['coverage']==coverage and handoff['gateway_replaced'] is controller_transition(cfg),'RENEWAL_RETAINED_WEB_HANDOFF')
     identity=worker_identity(doc);original=enrollment.inspect('container',enrollment.WORKER)
     need(web.identity(original)==identity,'RENEWAL_WEB_ORIGINAL_WORKER_DRIFT')
     env=enrollment.env_from_retained_worker(original,m['PLATFORM_SYSTEM_ID']);container=dict(handoff['container'])
@@ -872,9 +915,11 @@ def redirect_bundle(cfg,expected):
 
 
 def redirect_control_selected(c,m,cfg,expected,receipt,public=None,owner_mode=b'independent\n'):
-    policy=settings(cfg);rpc=rpc_transition(cfg);prior=retained_gateway_control(policy) if rpc else candidate_control(policy)
+    policy=settings(cfg);rpc=rpc_transition(cfg);v154=v154_transition(cfg)
+    prior=P(expected['controller']) if v154 else retained_gateway_control(policy) if rpc else candidate_control(policy)
     need(set(receipt)=={'schema','before','after','gateway','legacy_grants_preserved','prior_control_revoked','customer_containers_replaced'} and receipt['schema']==1 and receipt['before']==expected and receipt['legacy_grants_preserved'] is True and receipt['prior_control_revoked'] is True and receipt['customer_containers_replaced'] is False,'RENEWAL_REDIRECT_RECEIPT_SCOPE')
-    if rpc:selected,_,_=gateway.rpc_successor_files(expected)
+    if v154:_,selected=v154_bundle(cfg,expected)
+    elif rpc:selected,_,_=gateway.rpc_successor_files(expected)
     else:_,selected=redirect_bundle(cfg,expected)
     p,_=a.rootless(c,'zoebuild-publish');need(p.pw_uid==m['HOSTING_UID'],'RENEWAL_REDIRECT_PUBLISHER')
     auth=P(p.pw_dir)/'.ssh/authorized_keys';hosting.safe_file(auth,(0,p.pw_uid));raw=auth.read_bytes()
@@ -883,19 +928,25 @@ def redirect_control_selected(c,m,cfg,expected,receipt,public=None,owner_mode=b'
     if public is not None:
         control.renewal_key(public)
         need(raw.decode().splitlines().count(f'restrict,command="/usr/bin/python3 -B {selected}/{control.CONTROL} --ssh-renewal" {public}')==1,'RENEWAL_REDIRECT_KEY_MISMATCH')
-    need(hosting.old_controller_pins(prior)==(a.RPC_TRANSPORT_PRIOR_PINS if rpc else policy['compatibility']['candidate']) and hosting.safe_file(prior/control.CONTROL,(0,)).st_mode&0o777==0o600 and hosting.safe_file(selected/control.CONTROL,(0,)).st_mode&0o777==0o644,'RENEWAL_REDIRECT_CONTROL_MODE')
+    prior_pins=expected['controllerPins'] if v154 else a.RPC_TRANSPORT_PRIOR_PINS if rpc else policy['compatibility']['candidate']
+    need(hosting.old_controller_pins(prior)==prior_pins and hosting.safe_file(prior/control.CONTROL,(0,)).st_mode&0o777==0o600 and hosting.safe_file(selected/control.CONTROL,(0,)).st_mode&0o777==0o644,'RENEWAL_REDIRECT_CONTROL_MODE')
+    if v154:
+        need(hosting.old_controller_pins(selected)==v154['controller_pins'],'RENEWAL_V154_CONTROL_DRIFT')
+        verify_retired_rpc_controls(v154['controller_pins'])
     need(not os.path.lexists(gateway.TEMP_UNIT),'RENEWAL_REDIRECT_TEMP_UNIT')
     return p,selected,auth,raw
 
 
 def redirect_selected(c,m,cfg,expected,receipt,public=None,owner_mode=b'independent\n'):
     p,selected,auth,raw=redirect_control_selected(c,m,cfg,expected,receipt,public,owner_mode)
-    plan={'controller_pins':a.RPC_TRANSPORT_NEXT_PINS} if rpc_transition(cfg) else redirect_transition(cfg)
-    observed=hosting.retained_platform_snapshot(c,m,verify=True)
+    v154=v154_transition(cfg)
+    plan=v154 or ({'controller_pins':a.RPC_TRANSPORT_NEXT_PINS} if rpc_transition(cfg) else redirect_transition(cfg))
+    scope={'database_coverage':gateway.static_reuse_scope(expected,v154['controller_pins'],cfg['runtime_policy']['database_rollout'])} if v154 else {}
+    observed=hosting.retained_platform_snapshot(c,m,verify=True,**scope)
     gateway.stable(expected,observed,sha(raw),receipt['gateway']['candidate_unit_sha256'],plan['controller_pins'],selected)
     need(observed==receipt['after'] and not os.path.lexists(gateway.TEMP_UNIT),'RENEWAL_REDIRECT_SNAPSHOT_DRIFT')
     gateway.same(c,receipt['gateway']['process']);gateway.probe(c,receipt['gateway']['process'],[receipt['gateway']['process']],m['HOSTING_DOMAIN'])
-    control.fresh_grants(p,selected,expected['active'],min_remaining=1000,timeout=6)
+    control.fresh_grants(p,selected,expected['active'],min_remaining=1000,timeout=6,**scope)
     need(owner.marker()==owner_mode and auth.read_bytes()==raw,'RENEWAL_REDIRECT_PROOF_DRIFT')
     return observed
 
@@ -905,9 +956,15 @@ def redirect_static_selected(c,m,cfg,original,receipt,plan,policy_sha256):
     # and static containers. Keep the gateway closure and keys pinned;
     # authorize only the separately reviewed static receipt/container delta.
     p,selected,auth,raw=redirect_control_selected(c,m,cfg,original,receipt)
-    previous=receipt['after'];observed=hosting.retained_platform_snapshot(c,m,verify=True)
+    v154=v154_transition(cfg)
+    scope={}
+    if v154:
+        coverage=gateway.static_reuse_scope(original,v154['controller_pins'],cfg['runtime_policy']['database_rollout'])
+        need(plan['version']==2 and plan.get('databaseCoverage')==coverage,'RENEWAL_V154_STATIC_DATABASE_SCOPE')
+        scope={'database_coverage':coverage}
+    previous=receipt['after'];observed=hosting.retained_platform_snapshot(c,m,verify=True,**scope)
     hosting.validate_static_selected_snapshot(plan,previous,observed,policy_sha256=policy_sha256)
-    control.fresh_grants(p,selected,original['active'],min_remaining=1000,timeout=6)
+    control.fresh_grants(p,selected,original['active'],min_remaining=1000,timeout=6,**scope)
     need(owner.marker()==b'independent\n' and auth.read_bytes()==raw,'RENEWAL_REDIRECT_STATIC_DRIFT')
     return observed
 
@@ -961,15 +1018,19 @@ def infra_handoff(d,m,cfg,doc,q,server,assert_fenced,record,save):
         proof=server.ask('active',retained_active_request(cfg,expected['active']),timeout=10);container=retained_active_proof(cfg,expected['active'],proof)
         fenced();existing_infra(c,m,cfg,expected,q['public_key'])
         evidence={'phase':'independent-proved','retained_existing':True,'owner':{'owner':'independent'},'snapshot_sha256':sha(canonical(expected))}
-        rpc=rpc_transition(cfg)
-        if rpc:
+        rpc=rpc_transition(cfg);v154=v154_transition(cfg)
+        if v154:
+            need(not rpc,'RENEWAL_V154_RETAINED_SCOPE')
+            def guarded():fenced();worker()
+            evidence['redirect_gateway']=v154_handoff(c,m,cfg,doc,server,guarded,record,container,q['public_key'],d)
+        elif rpc:
             need('rpc_gateway_preflight' in doc['evidence'],'RPC_TRANSPORT_GATEWAY_REVIEW_REQUIRED')
             _,_,manifest=gateway.rpc_successor_files(expected)
             def guarded():fenced();worker()
             evidence['redirect_gateway']=gateway.switch_redirect_protocol(c,m,expected,P(expected['controller']),a.RPC_TRANSPORT_PRIOR_PINS,a.RPC_TRANSPORT_NEXT_PINS,None,manifest,d,guarded,record,rpc_transport=True)
             redirect_selected(c,m,cfg,expected,evidence['redirect_gateway'],q['public_key']);guarded()
         save(evidence);record('renewal-existing-owner-proved',{'coverage':q['coverage']})
-        server.finish({'owner':'independent','coverage':q['coverage'],'container':container,'gateway_replaced':rpc});return evidence
+        server.finish({'owner':'independent','coverage':q['coverage'],'container':container,'gateway_replaced':bool(rpc or v154)});return evidence
     bundle=HERE/'hosting.tar.gz'
     plan=control.prepare(__import__('checks'),m,expected,bundle,policy['bundle_sha256'],q['public_key'],policy['compatibility'])
     # The control transaction journals each write. Do not replay an uncertain
@@ -1012,7 +1073,7 @@ def retained_proof(c,m,doc,handoff):
     # identity, exact key and gateway delta and a fresh grant cycle.
     need(handoff['phase']=='independent-proved' and handoff['owner']['owner']=='independent' and owner.marker()==b'independent\n','RENEWAL_RETAINED_OWNER')
     expected=doc['evidence']['retained_hosting'];base={k:v for k,v in handoff.items() if k not in ('gateway','redirect_gateway')}
-    if redirect_transition(doc['release']) or rpc_transition(doc['release']):
+    if controller_transition(doc['release']):
         need(doc['evidence'].get('renewal_retained_infra') is True and base=={'phase':'independent-proved','retained_existing':True,'owner':{'owner':'independent'},'snapshot_sha256':sha(canonical(expected))} and 'redirect_gateway' in handoff and 'gateway' not in handoff,'RENEWAL_REDIRECT_HANDOFF_SCOPE')
         redirect_selected(c,m,doc['release'],expected,handoff['redirect_gateway']);return
     need('redirect_gateway' not in handoff,'RENEWAL_REDIRECT_HANDOFF_UNREVIEWED')
