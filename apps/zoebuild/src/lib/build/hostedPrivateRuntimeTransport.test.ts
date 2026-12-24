@@ -21,7 +21,7 @@ test("smoke receipt requires exact identities and cannot be confused with public
 test("transport streams the original framed bundle and dependencies to only the pinned production command",async()=>configured(async()=>{
  const chunks:Buffer[]=[];
  h.spawn.mockImplementation((file:string,args:string[],options:unknown)=>{
-  assert.equal(file,"/usr/bin/ssh");assert.equal(args.at(-1),"prepare-runtime project-123");assert.ok(args.includes("StrictHostKeyChecking=yes"));assert.deepEqual(options,{shell:false,stdio:["pipe","pipe","ignore"]});
+  assert.equal(file,"/usr/bin/ssh");assert.equal(args.at(-1),"prepare-runtime project-123");assert.ok(args.includes("StrictHostKeyChecking=yes"));assert.deepEqual(options,{shell:false,stdio:["pipe","pipe","pipe"]});
   const child=Object.assign(new EventEmitter(),{stdin:new PassThrough(),stdout:new PassThrough(),kill:()=>{}});
   child.stdin.on("data",(chunk:Buffer)=>chunks.push(chunk));child.stdin.on("finish",()=>setImmediate(()=>{child.stdout.write(JSON.stringify(receipt));child.emit("close",0);}));return child;
  });
@@ -94,4 +94,18 @@ test("verified R2 body reaches pinned prepare and commit as exact V1 wire bytes"
  await invokeHostedPrivateRuntime("owner-123",intent,verified,async()=>new Response("dependency-fixture",{headers:{"content-type":"application/vnd.zoebuild.dependency-tree-v1"}}));
  assert.equal(command,"prepare-runtime project-123");assert.deepEqual(Buffer.concat(chunks),Buffer.concat([Buffer.from(`ZBHOST1\n${original.length}\n`),frame,Buffer.from("dependency-fixture")]));
  chunks.length=0;assert.equal(await invokeHostedRuntimeCommit("owner-123",intent,verified),"fixture-ack");assert.equal(command,"commit-runtime project-123");assert.deepEqual(Buffer.concat(chunks),frame);assert.equal(reads,3);
+}));
+
+
+test("logs only the controlled remote error class and command, never stderr or credentials",async()=>configured(async()=>{
+ const warn=vi.spyOn(console,"warn").mockImplementation(()=>{});
+ try{
+  h.spawn.mockImplementation(()=>{
+   const child=Object.assign(new EventEmitter(),{stdin:new PassThrough(),stdout:new PassThrough(),stderr:new PassThrough(),kill:()=>{}});
+   child.stdin.resume();child.stdin.on("finish",()=>setImmediate(()=>{child.stderr.write("credential=private-value\nPRODUCTION_CONTROL_FAILED=FenceError\n");child.emit("close",1);}));return child;
+  });
+  await assert.rejects(invokeHostedRuntimeAdmission("owner-123",input,bytes,"alpha.sites.zoebuild.test","b".repeat(64),false),/Private publishing control failed/);
+  assert.deepEqual(warn.mock.calls,[["[ZOE-HOSTED-CONTROL-FAILURE]",{operation:"admit-runtime",projectId:input.projectId,reason:"remote-exit",exitCode:1,controllerClass:"FenceError"}]]);
+  assert.ok(!JSON.stringify(warn.mock.calls).includes("private-value"));
+ }finally{warn.mockRestore();}
 }));

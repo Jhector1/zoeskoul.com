@@ -1,3 +1,4 @@
+import {hostedPublicationFailureCode} from "./hostedPublicationFailureEvidence";
 import "server-only";
 import {publicationPhaseSummary,readPublicationPhase,type PublicationPhase,parsePublicationRetry,schedulePublicationRetry,PUBLICATION_RETRY_PENDING_SUMMARY,PUBLICATION_RETRY_DELAYS_MS,type PublicationRetry,type PublicationRetryView} from "./publicationProgress";
 import {createHash,randomUUID} from "node:crypto";
@@ -456,8 +457,7 @@ export async function advanceHostedPublication(client:PrismaClient){
   if(progress.phase==="HOSTED_RUNTIME"){
    // Never log arbitrary exception text or provider response bodies. These
    // closed codes locate the failed preparation/activation guard only.
-   const known=["FENCED_ARTIFACT_RECORD_CONFLICT","FENCED_DEPLOYMENT_RECORD_CONFLICT","FENCED_ARTIFACT_INVALID","FENCED_SOURCE_OR_GENERATION_CHANGED","FENCED_OPERATION_PENDING","FENCED_DATABASE_PREPARATION_MISSING","FENCED_SCOPE_INVALID","FENCED_RELEASE_DISABLED","HOSTED_PRODUCTION_DATABASE_PREPARATION_DENIED","HOSTED_PREPARATION_IDENTITY_INVALID","HOSTED_PREPARATION_SCOPE_DENIED","HOSTED_PREPARATION_SOURCE_UNAVAILABLE","HOSTED_PREPARATION_SNAPSHOT_MISMATCH","HOSTED_PREPARATION_TRANSPORT_UNAVAILABLE","HOSTED_PREPARATION_PRIOR_RECEIPT_INVALID","HOSTED_PREPARATION_PRIOR_BINDING_INVALID","OPERATION_PENDING","STALE_GENERATION","WRITE_CONFLICT","TARGET_MISMATCH","HOSTED_DATABASE_RUNTIME_RECONCILIATION_REQUIRED","HOSTED_STATIC_RUNTIME_RECONCILIATION_REQUIRED","P2002","P2034"];
-   const code=known.find(c=>(error instanceof Error&&error.message===c)||(error&&typeof error==="object"&&"code" in error&&error.code===c))??"HOSTED_RUNTIME_CAUSE_UNCONFIRMED";
+   const code=hostedPublicationFailureCode(error);
    console.warn("[ZOE-HOSTED-PUBLICATION-FAILURE]",{projectId:s.projectId,attemptId:operationId,stage:progress.phase,code});
   }
   const retry=progress.phase==="PRODUCTION_BUILD"&&!meta.supersedes&&retryablePublicationBuild(errorCode)?schedulePublicationRetry(meta.automaticRetry,Date.now()):null;

@@ -1,4 +1,5 @@
 import "server-only";
+import {hostedControlFailureClass} from "./hostedPublicationFailureEvidence";
 import { ZOEBUILD_HOSTING_LIMITS } from "@zoeskoul/build-executor-contracts";
 import { spawn } from "node:child_process";
 import { Readable } from "node:stream";
@@ -22,15 +23,21 @@ async function runProductionControlCommand(operation:"fenced-ack"|"fenced-apply"
   if((operation==="renew-runtime-grant"||operation==="renew-route-grant")&&(!hostedProject||!productionArgs||!bytes||bytes.byteLength>65536||stream))throw Error("Invalid hosted grant command");
   if(operation==="prepare-runtime" && (!hostedProject||!productionArgs||!stream||bytes!==undefined)) throw new Error("Invalid private runtime command");
   return new Promise<string>((resolve,reject)=>{
-    const child=spawn("/usr/bin/ssh",productionArgs,{shell:false,stdio:["pipe","pipe","ignore"]});
+    const child=spawn("/usr/bin/ssh",productionArgs,{shell:false,stdio:["pipe","pipe","pipe"]});
     let size=0; const chunks:Buffer[]=[];
-    const stop=new AbortController();let written=!stream;
-    const fail=()=>{clearTimeout(timer); stop.abort(); child.kill(); reject(new Error("Private publishing control unavailable"));};
-    const timer=setTimeout(fail,(operation==="fenced-apply" || operation==="prepare-runtime" || operation==="commit-runtime") ? 480_000 : (operation==="renew-runtime-grant"||operation==="renew-route-grant"||operation==="renewal-owner-status") ? 7_000 : 30_000);
-    child.on("error",fail); child.stdin.on("error",fail);
-    child.stdout.on("data",(chunk:Buffer)=>{size+=chunk.length;if(size>65536)fail();else chunks.push(chunk);});
-    child.on("close",code=>{clearTimeout(timer);if(code===0 && size<=65536 && written)resolve(Buffer.concat(chunks).toString("utf8"));else {stop.abort();reject(new Error("Private publishing control failed"));}});
-    if(stream)void pipeline(Readable.from(stream(stop.signal)),child.stdin,{signal:stop.signal}).then(()=>{written=true;},fail);
+    let stderrSize=0;const stderr:Buffer[]=[];
+    const stop=new AbortController();let written=!stream,settled=false;
+    const diagnostic=(reason:string,exitCode?:number|null)=>{
+      const controllerClass=stderrSize<=4096?hostedControlFailureClass(Buffer.concat(stderr).toString("utf8")):undefined;
+      console.warn("[ZOE-HOSTED-CONTROL-FAILURE]",{operation,projectId:hostedProject,reason,...(typeof exitCode==="number"?{exitCode}:{}),...(controllerClass?{controllerClass}:{})});
+    };
+    const fail=(reason:string)=>{if(settled)return;settled=true;clearTimeout(timer);diagnostic(reason);stop.abort();child.kill();reject(new Error("Private publishing control unavailable"));};
+    const timer=setTimeout(()=>fail("timeout"),(operation==="fenced-apply" || operation==="prepare-runtime" || operation==="commit-runtime") ? 480_000 : (operation==="renew-runtime-grant"||operation==="renew-route-grant"||operation==="renewal-owner-status") ? 7_000 : 30_000);
+    child.on("error",()=>fail("ssh-process")); child.stdin.on("error",()=>fail("stdin"));
+    child.stderr?.on("data",(chunk:Buffer)=>{stderrSize+=chunk.length;if(stderrSize<=4096)stderr.push(chunk);else stderr.length=0;});
+    child.stdout.on("data",(chunk:Buffer)=>{size+=chunk.length;if(size>65536)fail("response-limit");else chunks.push(chunk);});
+    child.on("close",code=>{if(settled)return;settled=true;clearTimeout(timer);if(code===0 && size<=65536 && written)resolve(Buffer.concat(chunks).toString("utf8"));else {diagnostic(code===0?"incomplete-input":"remote-exit",code);stop.abort();reject(new Error("Private publishing control failed"));}});
+    if(stream)void pipeline(Readable.from(stream(stop.signal)),child.stdin,{signal:stop.signal}).then(()=>{written=true;},()=>fail("input-stream"));
     else child.stdin.end(bytes);
   });
 }

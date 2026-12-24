@@ -1,4 +1,5 @@
 import "server-only";
+import {observeHostedRuntimeSubstage} from "./hostedPublicationFailureEvidence";
 import { createHash, randomUUID } from "node:crypto";
 import type { PrismaClient } from "@zoeskoul/db";
 import type { TanstackPublishArtifactReference } from "./tanstackPublishArtifact";
@@ -104,17 +105,20 @@ export async function publishFencedRelease(client:PrismaClient,s:Scope,generatio
   // operation. Keep activation fenced until the hosted runtime consumer exists.
   if(production){
     const {prepareOwnedHostedProductionDatabase,admitPreparedHostedProductionRuntime,dispatchPreparedHostedPrivateRuntime,dispatchOwnedHostedDatabasePrivateRuntime,commitPreparedHostedProductionRuntime}=await import("./hostedProductionDatabasePreparation");
-    const publication=await (supersedes?prepareOwnedHostedProductionDatabase(client,input,ref,process.env,supersedes):prepareOwnedHostedProductionDatabase(client,input,ref));
+    const publication=await observeHostedRuntimeSubstage(s.projectId,operationId,"database-preparation",()=>supersedes?prepareOwnedHostedProductionDatabase(client,input,ref,process.env,supersedes):prepareOwnedHostedProductionDatabase(client,input,ref));
     // A real backend caller with the original attested dependency stream may
     // continue through private runtime preparation and the provider fence.
     // Browser activation and public serving remain separately gated.
     if(!dependencies)return publication;
     const row=await client.buildRun.findFirst({where:{id:`hosted-db:${input.operationId}`,buildProjectId:s.projectId,status:"succeeded",completedAt:{not:null}},select:{meta:true}});
     const m=row?.meta;need(m&&typeof m==="object"&&!Array.isArray(m)&&typeof m.databaseRequired==="boolean","FENCED_DATABASE_PREPARATION_MISSING");
-    await admitPreparedHostedProductionRuntime(client,input,ref,bytes,s.hostname,m.databaseRequired);
-    if(m.databaseRequired)await dispatchOwnedHostedDatabasePrivateRuntime(client,input,ref,bytes,dependencies);
-    else await dispatchPreparedHostedPrivateRuntime(client,input,ref,bytes,dependencies);
-    return commitPreparedHostedProductionRuntime(client,input,ref,bytes);
+    const databaseRequired=m.databaseRequired;
+    await observeHostedRuntimeSubstage(s.projectId,operationId,"admission",()=>admitPreparedHostedProductionRuntime(client,input,ref,bytes,s.hostname,databaseRequired));
+    await observeHostedRuntimeSubstage(s.projectId,operationId,"runtime-preparation",async()=>{
+      if(databaseRequired)await dispatchOwnedHostedDatabasePrivateRuntime(client,input,ref,bytes,dependencies);
+      else await dispatchPreparedHostedPrivateRuntime(client,input,ref,bytes,dependencies);
+    });
+    return observeHostedRuntimeSubstage(s.projectId,operationId,"commit",()=>commitPreparedHostedProductionRuntime(client,input,ref,bytes));
   }
   // Existing executor persists the intent before invoking the provider.
   return executeOwnedFencedPublication(client,input);

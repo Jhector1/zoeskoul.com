@@ -79,6 +79,7 @@ import { selectZoeReactDesignEvidence } from "@/lib/build/zoeReactDesignEvidence
 import { runZoeProjectAgent, ZoeProjectAgentError, readZoeProjectAgentActivityAction } from "@/lib/build/zoeProjectAgentLoop";
 import { recoverableMeteredAgentStep, recoverableMeteredInputCount, MAX_METERED_AGENT_CONTEXT_PAYLOAD_UTF8_BYTES } from "@/lib/build/meteredAiJsonExecution";
 import { diagnoseZoeEditFailure, type ZoeEditFailureStage } from "@/lib/build/zoeEditFailureDiagnostic";
+import {zoeEquivalentProposalPauseMessage} from "./zoeProposalRejectionEvidence";
 import { planZoeReactPageEdit, verifyZoeReactEditSources } from "@/lib/build/zoeReactEditReadiness";
 import { verifyZoeReactCandidateAtRunner } from "@/lib/build/zoeReactIsolatedBuild";
 import { linkZoeStaticPageInHome, isZoeStaticPagePath, type ZoeStaticPagePath } from "@/lib/build/zoeStaticPageLinks";
@@ -334,8 +335,11 @@ export async function executeZoeEdit(req: Request, ctx: { params: Promise<{build
        !error.progress || error.progress.modelSteps!==durableNextStep)return null;
     const madeProgress=error.progress.madeProgress===true;
     const retainedImages=error.progress.retainedMediaCount??0;
-    if(error.progress.equivalentRejectionBudgetExhausted)return {nextStep:durableNextStep,stagedFiles:checkpointFiles,madeProgress:false,
-      message:`Repeated proposals encountered equivalent rejection evidence. Further automatic AI requests stopped. ${checkpointFiles} draft file(s)${retainedImages?` and ${retainedImages} completed image(s)`:""} are preserved; the verified revision is unchanged. Review the retained failure before requesting more work.`};
+    if(error.progress.equivalentRejectionBudgetExhausted){
+      console.warn("[ZOE-PROPOSAL-REJECTION-LIMIT]",{requestId,buildProjectId,sourceVersion:baseVersion,nextStep:durableNextStep,stagedFiles:checkpointFiles,category:error.progress.equivalentRejectionCategory??"unclassified"});
+      return {nextStep:durableNextStep,stagedFiles:checkpointFiles,madeProgress:false,
+        message:zoeEquivalentProposalPauseMessage(error.progress.equivalentRejectionCategory,checkpointFiles,retainedImages)};
+    }
     if(retainedImages>0)return {nextStep:durableNextStep,stagedFiles:checkpointFiles,madeProgress,
       message:madeProgress?`Generation retained ${retainedImages} completed image(s) and ${checkpointFiles} staged file(s). Authorized continuation can reuse them; verified source is unchanged.`:
       `Generation paused without new progress. ${retainedImages} completed image(s) and ${checkpointFiles} staged file(s) remain in the saved task. Resume integration without requesting replacement images.`};

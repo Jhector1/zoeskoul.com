@@ -1266,7 +1266,7 @@ describe("V15AQ durable repeated proposal rejection budget",()=>{
     expect(attempts(saved)).toHaveLength(2);
     // Compaction of ordinary read observations cannot reset paid attempts.
     const restored={...saved!,observations:[...saved!.observations,...Array.from({length:30},()=>({action:"list",arguments:{prefix:"src/"},response:{entries:[]}}))]};
-    await expect(runZoeProjectAgent({...common,maxSteps:10,restoreCheckpoint:restored,resumeCheckpoint:true,generate:async(_,step)=>{paid.push(step);return{text:step===4?stage(4):proposal(5)};}})).rejects.toMatchObject(rejected);
+    await expect(runZoeProjectAgent({...common,maxSteps:10,restoreCheckpoint:restored,resumeCheckpoint:true,generate:async(_,step)=>{paid.push(step);return{text:step===4?stage(4):proposal(5)};}})).rejects.toMatchObject({...rejected,progress:{...rejected.progress,equivalentRejectionCategory:"candidate-validation"}});
     expect(paid).toEqual([0,1,2,3,4,5]);expect(saved?.nextStep).toBe(6);expect(saved?.phase).toBe("working");expect(saved?.stagedEdits).toEqual([draft(5)]);
     expect(attempts(saved)).toHaveLength(3);
     await expect(runZoeProjectAgent({...common,maxSteps:10,restoreCheckpoint:saved,resumeCheckpoint:true,generate:async()=>{throw Error("unexpected paid request");}})).rejects.toMatchObject(rejected);
@@ -1294,4 +1294,32 @@ describe("V15AQ durable repeated proposal rejection budget",()=>{
     const result=await runZoeProjectAgent({...common,restoreCheckpoint:saved,verifyCandidate:async()=>({state:"passed"}),generate:async()=>{throw Error("unexpected paid request");}});
     expect(paid).toBe(2);expect(JSON.parse(result.text).edits).toEqual([draft(1)]);expect(saved?.phase).toBe("proposal-ready");
   });
+});
+
+
+it("identifies protected patch targets and advertises the admitted page without weakening the write boundary",async()=>{
+  const root="src/routes/__root.tsx",page="src/routes/terms.tsx";
+  const original='export const Route = createFileRoute("/terms")({component: Terms}); function Terms(){return <main>Terms</main>}';
+  const rootSource='export const Route = "protected";';
+  const saved:ZoeAgentCheckpointState[]=[];
+  const result=await runZoeProjectAgent({workspace:workspace({[root]:rootSource,[page]:original}),
+    userRequest:"Improve the terms page",conversation:[],system:"Implement",project:{title:"Terms",stackId:"tanstack-start-v1",sourceVersion:6,activePath:page},
+    maxSteps:5,checkpoint:async state=>{saved.push(state);},generate:async(request,step)=>{
+      const context=JSON.parse(request.user);
+      if(step===0){
+        expect(context.initialInventory.entries).toEqual(expect.arrayContaining([expect.objectContaining({path:root,draftPathAllowed:false}),expect.objectContaining({path:page,draftPathAllowed:true})]));
+        return {text:call("propose",{patches:[{path:root,before:"protected",after:"changed"}]})};
+      }
+      if(step===1){
+        expect(context.observations.at(-1).response).toMatchObject({reason:"PROTECTED_DRAFT_PATH",path:root,patchIndex:0});
+        expect(saved.at(-1)?.stagedEdits).toEqual([]);
+        return {text:call("list",{prefix:"src/routes/",limit:20})};
+      }
+      if(step===2){
+        expect(context.observations.at(-1).response.entries).toEqual(expect.arrayContaining([expect.objectContaining({path:root,draftPathAllowed:false}),expect.objectContaining({path:page,draftPathAllowed:true})]));
+        return {text:call("read",{path:page,limit:24000})};
+      }
+      return {text:call("propose",{summary:"Updated terms",patches:[{path:page,before:"<main>Terms</main>",after:"<main>Updated terms</main>"}]})};
+    }});
+  expect(JSON.parse(result.text).edits).toEqual([{path:page,create:false,content:original.replace("<main>Terms</main>","<main>Updated terms</main>")}]);
 });

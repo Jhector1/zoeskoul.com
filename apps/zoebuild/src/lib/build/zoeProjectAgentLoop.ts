@@ -26,6 +26,7 @@ import { ZOE_AGENT_STEPS_PER_SLICE, zoeAgentExecutionEnd } from "./zoeAgentStepB
 import { inspectZoeDraftSyntax, inspectZoeDraftRelativeImports, type ZoeDraftSyntaxDiagnostic } from "./zoeDraftSyntax";
 import {normalizeZoeAgentPublicUpdate} from "./zoeChatActivity";
 import {publicZoeActivityText} from "./zoePublicActivityText";
+import {classifyZoeProposalRejection,readZoeProposalRejectionCategory,type ZoeProposalRejectionCategory} from "./zoeProposalRejectionEvidence";
 
 /**
  * Read-only model-directed source inspection. The caller supplies an owner-verified,
@@ -78,6 +79,7 @@ export type ZoeAgentFailureProgress = Readonly<{
   madeProgress?: boolean;
   retainedMediaCount?: number;
   equivalentRejectionBudgetExhausted?: true;
+  equivalentRejectionCategory?: ZoeProposalRejectionCategory;
 }>;
 
 export class ZoeProjectAgentError extends Error {
@@ -264,6 +266,13 @@ export async function runZoeProjectAgent(input: Readonly<{
   const repairPaths=input.savedRepairPaths?new Set(input.savedRepairPaths):null;
   if(repairPaths&&(!input.checkpoint||input.sourceScope!==undefined||input.mediaTool||input.mediaGenerate||input.mediaOptimization||input.shopifyDiscovery||input.databaseSchema||input.restoreCheckpoint?.stagedEdits.some(e=>e.create||!repairPaths.has(e.path))))throw new ZoeProjectAgentError("AGENT_INVALID_RESPONSE");
   const tools = createZoeProjectFileTools(input.workspace,input.sourceScope);
+  // Reading a saved file is not permission to edit it. Expose the very same
+  // path predicate used by staging, including the reviewed repair-only scope.
+  const draftPathAllowed=(path:string,create=false)=>
+    (!repairPaths||(!create&&repairPaths.has(path)))&&
+    (input.project.stackId!=="tanstack-start-v1"||isTanstackDraftPath(path,input.sourceScope));
+  const draftPathInstruction="This path is outside the current edit scope. Do not retry it or include it in a patch batch. Choose an existing path with draftPathAllowed=true or an authorized application-owned path. Inspect the actual page/component and preserve protected files. Path admission is not content or build approval.";
+  const describeDraftPath=<T extends {path:string}>(file:T)=>({...file,draftPathAllowed:draftPathAllowed(file.path)});
   if (input.maxSteps !== undefined && (!Number.isSafeInteger(input.maxSteps) || input.maxSteps < 1 || input.maxSteps > ZOE_PROJECT_AGENT_MAX_STEPS)) {
     throw new ZoeProjectAgentError("AGENT_INVALID_RESPONSE");
   }
@@ -422,7 +431,7 @@ export async function runZoeProjectAgent(input: Readonly<{
     }
   }
 
-  function stageExactPatches(rawPatches: readonly unknown[]): (ZoeExactSourcePatchFailure & {path?:string;requestedOffset?:number}) | null {
+  function stageExactPatches(rawPatches: readonly unknown[]): (ZoeExactSourcePatchFailure & {path?:string;requestedOffset?:number;instruction?:string}) | null {
     if (rawPatches.length === 0) return {error:"EMPTY_PATCHES",patchIndex:-1};
     // All-or-nothing within one patch batch. Preserve the existing saved-source
     // coverage and path guards before consulting any content or returning offsets.
@@ -444,8 +453,7 @@ export async function runZoeProjectAgent(input: Readonly<{
       // same unique-anchor semantics, never gain range authority by omission.
       const omitted=patch.offset===undefined&&patch.sha256===undefined;
       if(!omitted&&(typeof patch.offset!=="number"||!Number.isSafeInteger(patch.offset)||typeof patch.sha256!=="string"))throw new ZoeProjectAgentError("AGENT_INVALID_RESPONSE");
-      if(repairPaths&&!repairPaths.has(patch.path))return {error:"PROTECTED_DRAFT_PATH",patchIndex:index};
-      if(input.project.stackId==="tanstack-start-v1" && !isTanstackDraftPath(patch.path,input.sourceScope))return {error:"PROTECTED_DRAFT_PATH",patchIndex:index};
+      if(!draftPathAllowed(patch.path))return {error:"PROTECTED_DRAFT_PATH",patchIndex:index,path:patch.path,instruction:draftPathInstruction};
       const current = candidate.get(patch.path);
       if (current?.create !== true) {
         const missing = validateReadCoverage([{path:patch.path,content:"",create:false}]);
@@ -843,24 +851,25 @@ export async function runZoeProjectAgent(input: Readonly<{
     // One compact record per consumed ordinal. Do not use draftSha256 here:
     // that field identifies actual candidate verification evidence elsewhere.
     // Keep the genuine rejection last for the existing repair strategy.
-    observations.splice(Math.max(0,observations.length-1),0,{action:PROPOSAL_REJECTION_ATTEMPT,arguments:{nextStep,signature},response:{}});
+    observations.splice(Math.max(0,observations.length-1),0,{action:PROPOSAL_REJECTION_ATTEMPT,arguments:{nextStep,signature,category:classifyZoeProposalRejection(observation)},response:{}});
     // Keep the same bounded history of rejection attempts as the ordinary
     // observation window, independently of intervening read/edit actions.
     const attempts=observations.filter(o=>o.action===PROPOSAL_REJECTION_ATTEMPT);
     for(const expired of attempts.slice(0,Math.max(0,attempts.length-24)))observations.splice(observations.indexOf(expired),1);
   }
-  function equivalentRejectionBudgetExhausted():boolean {
-    if(!guardEquivalentRejections)return false;
+  function exhaustedEquivalentRejection():{category?:ZoeProposalRejectionCategory}|null {
+    if(!guardEquivalentRejections)return null;
     const counts=new Map<string,Set<number>>();
     for(const o of observations){
       const {signature,nextStep}=o.arguments;
       if(o.action!==PROPOSAL_REJECTION_ATTEMPT || typeof signature!=="string" || !/^[a-f0-9]{64}$/.test(signature) || typeof nextStep!=="number" || !Number.isSafeInteger(nextStep) || nextStep<1)continue;
       const ordinals=counts.get(signature)??new Set<number>();
       ordinals.add(nextStep);counts.set(signature,ordinals);
-      if(ordinals.size>=ZOE_PROJECT_AGENT_MAX_EQUIVALENT_REJECTIONS)return true;
+      if(ordinals.size>=ZOE_PROJECT_AGENT_MAX_EQUIVALENT_REJECTIONS)return {category:readZoeProposalRejectionCategory(o.arguments.category)};
     }
-    return false;
+    return null;
   }
+  const equivalentRejectionBudgetExhausted=()=>exhaustedEquivalentRejection()!==null;
   function checkpointState(nextStep:number,proposalSummary?:string,
       phase:ZoeAgentCheckpointState["phase"]=proposalSummary===undefined?"working":"proposal-ready",
       verificationPurpose?:"intermediate",pendingImage?:ZoeAgentImageIntent):ZoeAgentCheckpointState {
@@ -1328,7 +1337,7 @@ export async function runZoeProjectAgent(input: Readonly<{
       ...(targeted ? {requestedPage:targeted.requestedPage} : {}),
       availableFileCount: tools.count,
       initialInventory: step === 0 || input.contextPayloadBytes!==undefined ? {
-        entries:(input.contextPayloadBytes!==undefined?[...entries].sort((a,b)=>a.path.localeCompare(b.path)):initialInventory.entries).map(({path,characters,imports}) => ({path,characters,imports})),
+        entries:(input.contextPayloadBytes!==undefined?[...entries].sort((a,b)=>a.path.localeCompare(b.path)):initialInventory.entries).map(({path,characters,imports}) => describeDraftPath({path,characters,imports})),
         nextOffset:input.contextPayloadBytes!==undefined?null:initialInventory.nextOffset,
       } : undefined,
       observations:input.contextPayloadBytes!==undefined?observations.filter(item=>{
@@ -1364,6 +1373,7 @@ export async function runZoeProjectAgent(input: Readonly<{
       ...(input.sourceScope==="standalone-draft"?{implementationGuidance:stagedEdits.size===0?
         "No implementation is staged yet. Use the available source to make the first coherent requested change now if possible. Inspect only a genuinely missing prerequisite. Do not require every related file to be visible at once.":
         "Continue implementing the requested functionality from the current private draft. Fetch only missing source needed for the next change; propose when complete."}:{}),
+      ...(input.project.stackId==="tanstack-start-v1"?{draftPathPolicy:{instruction:"Inspection does not grant write permission. Use draftPathAllowed=true in inventory/list results for existing edit targets. Protected paths may be read only when the existing file tool permits it; do not edit them. New paths still require server admission. For a protected-path rejection remove that path from the entire next patch/proposal and implement the intended change in an admitted page/component instead."}}:{}),
       fullyReadPaths: inspectedPaths(),
       stagedPaths: [...stagedEdits.keys()],
       stagedFiles: [...stagedEdits.values()].map(({path,create,content})=>({path,create:authoritativeDraftKind(path,create),characters:content.length})),
@@ -1534,7 +1544,7 @@ export async function runZoeProjectAgent(input: Readonly<{
       const rejected:Array<{path:string;code:string}>=[];
       const admissible=canonicalDraft?edits.filter(raw=>{
         const edit=raw as {path:string;content:string;create:boolean};
-        const code=(repairPaths&&(edit.create||!repairPaths.has(edit.path)))||!isTanstackDraftPath(edit.path,input.sourceScope)?"PROTECTED_DRAFT_PATH":
+        const code=!draftPathAllowed(edit.path,edit.create)?"PROTECTED_DRAFT_PATH":
           validateReadCoverage([edit]).length?"EXISTING_SOURCE_NOT_FULLY_READ":null;
         if(code)rejected.push({path:edit.path,code});
         return !code;
@@ -1549,7 +1559,8 @@ export async function runZoeProjectAgent(input: Readonly<{
       const unchanged=canonicalDraft?removeUnchangedDrafts():[];
       if(rejected.length){
         observations.push({action:"propose-rejected",arguments:{},response:{reason:"DRAFT_ACTION_PARTIALLY_ACCEPTED",
-          rejected,acceptedPaths:admissible.map(raw=>(raw as {path:string}).path),unchanged,stagedFileCount:stagedEdits.size}});
+          rejected,acceptedPaths:admissible.map(raw=>(raw as {path:string}).path),unchanged,stagedFileCount:stagedEdits.size,
+          ...(rejected.some(item=>item.code==="PROTECTED_DRAFT_PATH")?{instruction:draftPathInstruction}:{})}});
         compactStagedReadObservations();
         continue;
       }
@@ -1735,8 +1746,9 @@ export async function runZoeProjectAgent(input: Readonly<{
         const response=await input.mediaTool({kind:action.kind,path:action.path,query:action.query});
         observations.push({action:action.kind,arguments:{path:action.path,query:action.query},response});
       } else if (action.kind === "list") {
+        const page=tools.list({prefix:action.prefix,offset:action.offset,limit:action.limit});
         observations.push({action:"list", arguments:{prefix:action.prefix, offset:action.offset, limit:action.limit},
-          response:tools.list({prefix:action.prefix,offset:action.offset,limit:action.limit})});
+          response:{...page,entries:page.entries.map(describeDraftPath)}});
       } else if (action.kind === "inspect") {
         const response=inspectPlan(action);
         if(guardRepeatedActions)repeatedInspection=inspectResponseAlreadyVisible(response,deliveredContext);
@@ -1875,6 +1887,7 @@ export async function runZoeProjectAgent(input: Readonly<{
   for (const observation of observations) {
     actionCounts[observation.action] = (actionCounts[observation.action] ?? 0) + 1;
   }
+  const exhausted=exhaustedEquivalentRejection();
   throw new ZoeProjectAgentError("AGENT_INSPECTION_INCOMPLETE", {
     modelSteps: stoppedAt??maxSteps,
     fullyReadFiles: inspectedPaths().length,
@@ -1883,7 +1896,7 @@ export async function runZoeProjectAgent(input: Readonly<{
     actionCounts,
     ...(retainedAgentImageEvidence(observations).length?{retainedMediaCount:retainedAgentImageEvidence(observations).length}:{}),
     // A redundant inspection streak stops this execution slice, not the task.
-    ...(equivalentRejectionBudgetExhausted()?{equivalentRejectionBudgetExhausted:true as const}:{}),
+    ...(exhausted?{equivalentRejectionBudgetExhausted:true as const,...(exhausted.category?{equivalentRejectionCategory:exhausted.category}:{})}:{}),
     // Do not erase actual newly staged standalone implementation progress from
     // the reply: an already authorized continuation can use the next ordinal.
     // An unchanged subsequent slice still pauses under the existing guard.
