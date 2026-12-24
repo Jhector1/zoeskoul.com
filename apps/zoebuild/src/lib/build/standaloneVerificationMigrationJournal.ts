@@ -176,9 +176,20 @@ export async function reconcileProductionMigrationHistory(input:ProductionHistor
  need(await held());
 }
 /** Reopen only from the exact suspended binding with verified history and
- * privileges. The caller must also own the durable publication authority. */
+ * privileges. An earlier exact attempt may already have opened the same
+ * runtime before failing later; that open state is verified read-only rather
+ * than reopened a second time. The caller must also own the durable
+ * publication authority. */
 export async function reopenProductionMigrationRuntime(input:ProductionHistoryInput){
  const {history,binding,admin,fenceBinding,authorize}=productionHistoryContext(input);
+ need(await authorize());
+ const observed=await observeProductionRuntimeFence(admin.connect,admin.fence,binding);
+ need(await authorize());
+ if(observed.state==="open"&&observed.binding===null){
+  await verifyOpenProductionRuntime(admin.connect,admin.fence,binding,authorize,session=>verifyMigrationHistory(session,history));
+  return;
+ }
+ need(observed.state==="suspended"&&observed.binding===fenceBinding);
  await reopenProductionRuntime(admin.connect,admin.fence,binding,fenceBinding,authorize,session=>verifyMigrationHistory(session,history));
 }
 

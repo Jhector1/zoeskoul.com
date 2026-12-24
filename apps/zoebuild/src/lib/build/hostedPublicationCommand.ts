@@ -19,6 +19,7 @@ import {readVerifiedHostedBundle} from "./verifiedHostedBundle";
 import {productionHostedConfig,productionHostedScope} from "./hostedProductionPolicy";
 import {reserveHostedHostname} from "./hostedHostname";
 import {publishFencedRelease,recoverFailedFencedRelease} from "./hostedFencedRelease";
+import {retainedHostedDependencySource} from "./hostedRetainedDependencyStream";
 import {publicationMutationGateAvailable} from "./projectProductionRecordInsertJournal";
 import {advanceHostedManagement,hostedManagementBusy} from "./hostedManagementCommand";
 import {readSupersessionPredecessor} from "./hostedPublicationSupersession";
@@ -386,17 +387,20 @@ export async function advanceHostedPublication(client:PrismaClient){
   }
   if(!recovered&&row.status==="failed"){
    // Existing runtime claims are never redispatched. Probe rotated above.
-   try{recovered=await recoverFailedFencedRelease(client,s,{operationId,sourceVersion,expectedGeneration,snapshotSha256:meta.snapshotSha256},createZoeBuildPrivateR2PublishBundleStore,async (expected:TanstackPublishArtifactReference)=>{
+   try{recovered=await recoverFailedFencedRelease(client,s,{operationId,sourceVersion,expectedGeneration,snapshotSha256:meta.snapshotSha256},createZoeBuildPrivateR2PublishBundleStore,async (expected:TanstackPublishArtifactReference,retainedBundle)=>{
     const authorize=async()=>{
       need(await client.buildRun.findFirst({where:exact,select:{id:true}}));
       const saved=await savedRequest(client,s);need(saved.sourceVersion===sourceVersion&&saved.snapshotSha256===meta.snapshotSha256);
       return saved;
     };
     const saved=await authorize(),actorKey=await requireRunnerActorKey(s.ownerId);
-    // A failed database publication must not be rebuilt in the ordinary lane.
-    // Reconcile existing acknowledgments; an artifact reconstruction needs its
-    // own retained isolated verification proof, not a second migration.
-    need(!saved.databaseRequired);
+    // A failed database publication is never rebuilt in the ordinary lane.
+    // Its exact retained bundle already carries the isolated verification
+    // proof; renew only the short-lived dependency export stream for it.
+    if(saved.databaseRequired){
+      need(retainedBundle&&expected.ownerId===s.ownerId&&expected.buildProjectId===s.projectId&&expected.sourceVersion===sourceVersion&&expected.snapshotSha256===meta.snapshotSha256);
+      return retainedHostedDependencySource({ownerId:s.ownerId,projectId:s.projectId,sourceVersion,expected,request:saved.request,bundle:retainedBundle,actorKey,authorize:async()=>{await authorize();}});
+    }
     // Reuse Runner's original request identity; an expired result may be
     // rebuilt, but only a byte-identical, fully verified bundle can continue.
     const execution=verifiedExecution(await executeTrustedProductionBuildAtRunner({actorKey,request:saved.request,requestId:operationId}));

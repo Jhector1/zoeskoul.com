@@ -1,7 +1,7 @@
 import "server-only";
 import {createHash} from "node:crypto";
 import {isDeepStrictEqual} from "node:util";
-import {initialProductionRuntimeFenceBinding,observeProductionRuntimeFence,type PrismaClient} from "@zoeskoul/db";
+import {initialProductionRuntimeFenceBinding,observeProductionRuntimeFence,type Prisma,type PrismaClient} from "@zoeskoul/db";
 import {createRegisteredProductionBuildJob} from "@zoeskoul/build-preparation";
 import {configuredStandaloneDatabaseAdmin,createStandaloneDatabaseCredentialResolver,createStandaloneDatabaseJournal,ensureProductionDatabase,readOwnedProductionDatabaseBinding,verifyStandaloneDatabaseAdmission,type ProductionDatabaseScope,type DevelopmentDatabaseCredential} from "@zoeskoul/platform-server/projects/standaloneDatabaseCoordinator";
 import {resolveAuthorityPlatformIdentity} from "../../../scripts/zoebuild-worker-platform-identity.cjs";
@@ -26,6 +26,38 @@ const PROVIDER="zoebuild-hosted-production-database-v1";
 const RUNTIME_PROVIDER="zoebuild-hosted-private-runtime-v1";
 const ID=/^[A-Za-z0-9_-]{4,128}$/;
 const SHA=/^[a-f0-9]{64}$/;
+
+/** Claim the unique runtime BuildRun before any provider work. Ordinary
+ * dispatch never reopens a prior claim. The explicit recovery path may reopen
+ * only the exact terminal failed claim for this operation, identity and
+ * metadata using a CAS update. */
+async function claimHostedRuntimeRun(client:PrismaClient,input:Readonly<{
+  id:string;buildProjectId:string;operation:"deploy";provider:string;sourceVersion:number;
+  meta:Prisma.InputJsonObject;summary:string;failedErrorCode:string;
+}>,reopenFailedClaim:boolean,duplicateMessage:string){
+  const run={id:input.id,buildProjectId:input.buildProjectId,operation:input.operation,provider:input.provider,sourceVersion:input.sourceVersion};
+  if(reopenFailedClaim){
+    const prior=await client.buildRun.findUnique({
+      where:{id:input.id},
+      select:{id:true,buildProjectId:true,operation:true,provider:true,sourceVersion:true,status:true,errorCode:true,completedAt:true,meta:true},
+    });
+    if(prior){
+      const exact=prior.id===input.id&&prior.buildProjectId===input.buildProjectId&&prior.operation===input.operation&&
+        prior.provider===input.provider&&prior.sourceVersion===input.sourceVersion&&
+        prior.status==="failed"&&prior.errorCode===input.failedErrorCode&&prior.completedAt instanceof Date&&
+        isDeepStrictEqual(prior.meta,input.meta);
+      if(!exact)throw Error(duplicateMessage);
+      const reopened=await client.buildRun.updateMany({
+        where:{...run,status:"failed",errorCode:input.failedErrorCode,completedAt:prior.completedAt,meta:{equals:input.meta}},
+        data:{status:"running",startedAt:new Date(),completedAt:null,errorCode:null,summary:input.summary},
+      });
+      if(reopened.count!==1)throw Error(duplicateMessage);
+      return;
+    }
+  }
+  try{await client.buildRun.create({data:{...run,status:"running" as const,errorCode:null,completedAt:null,meta:input.meta,startedAt:new Date(),summary:input.summary},select:{id:true}});}
+  catch(error){if(error&&typeof error==="object"&&"code" in error&&error.code==="P2002")throw Error(duplicateMessage);throw error;}
+}
 type Input=Extract<PendingHostedPublication,{target:HostedPublicationTarget}> & Readonly<{ownerId:string}>;
 type PreparationDiagnostic="HOSTED_PREPARATION_IDENTITY_INVALID"|"HOSTED_PREPARATION_SCOPE_DENIED"|"HOSTED_PREPARATION_SOURCE_UNAVAILABLE"|"HOSTED_PREPARATION_SNAPSHOT_MISMATCH"|"HOSTED_PREPARATION_TRANSPORT_UNAVAILABLE"|"HOSTED_PREPARATION_PRIOR_RECEIPT_INVALID"|"HOSTED_PREPARATION_PRIOR_BINDING_INVALID";
 function need(value:unknown,diagnostic?:PreparationDiagnostic):asserts value{if(!value)throw Error(diagnostic??"HOSTED_PRODUCTION_DATABASE_PREPARATION_DENIED");}
@@ -170,7 +202,7 @@ export async function admitPreparedHostedProductionRuntime(client:PrismaClient,i
  * publication. The original verified bundle and dependency source are required;
  * the immutable host admission must already exist for this exact operation.
  * No provider replay after an unknown outcome, no credentials and no activation. */
-export async function dispatchPreparedHostedPrivateRuntime(client:PrismaClient,input:Input,ref:TanstackPublishArtifactReference,bytes:HostedBundle,dependencies:HostedDependencySource){
+export async function dispatchPreparedHostedPrivateRuntime(client:PrismaClient,input:Input,ref:TanstackPublishArtifactReference,bytes:HostedBundle,dependencies:HostedDependencySource,reopenFailedClaim=false){
  const {ownerId,projectId,operationId}=input;
  const target=Object.freeze({...input.target});
  const intent=Object.freeze({...input,target});
@@ -184,7 +216,7 @@ export async function dispatchPreparedHostedPrivateRuntime(client:PrismaClient,i
  need(await prepared());
  const meta={kind:RUNTIME_PROVIDER,ownerId,operationId,deploymentId:target.deploymentId,snapshotSha256:ref.snapshotSha256,artifactHash:target.artifactHash,objectSha256:target.objectSha256};
  const run={id:`hosted-runtime:${operationId}`,buildProjectId:projectId,operation:"deploy" as const,provider:RUNTIME_PROVIDER,sourceVersion:target.sourceVersion,status:"running" as const,errorCode:null,completedAt:null};
- await client.buildRun.create({data:{...run,meta,startedAt:new Date(),summary:"Prepare private hosted runtime"},select:{id:true}});
+ await claimHostedRuntimeRun(client,{id:run.id,buildProjectId:projectId,operation:"deploy",provider:RUNTIME_PROVIDER,sourceVersion:target.sourceVersion,meta,summary:"Prepare private hosted runtime",failedErrorCode:"HOSTED_STATIC_RUNTIME_RECONCILIATION_REQUIRED"},reopenFailedClaim,"duplicate runtime claim");
  let revoked=false;
  const authorize=async()=>!revoked&&await prepared()&&!!await client.buildRun.findFirst({where:{...run,meta:{equals:meta}},select:{id:true}})&&!revoked;
  try{
@@ -221,7 +253,7 @@ export type HostedDatabaseRuntimeDispatch=(input:Readonly<{
  * A consumed claim stays pending after an ambiguous error; do not reopen or
  * resend a secret blindly. The host adapter and renewable authorization poll
  * must be connected before calling this from the public publishing path. */
-export async function dispatchPreparedHostedDatabaseRuntime(client:PrismaClient,input:Input,ref:TanstackPublishArtifactReference,bytes:HostedBundle,dispatch:HostedDatabaseRuntimeDispatch,env:Readonly<Record<string,string|undefined>>=process.env):Promise<HostedDatabaseRuntimeReceipt>{
+export async function dispatchPreparedHostedDatabaseRuntime(client:PrismaClient,input:Input,ref:TanstackPublishArtifactReference,bytes:HostedBundle,dispatch:HostedDatabaseRuntimeDispatch,env:Readonly<Record<string,string|undefined>>=process.env,reopenFailedClaim=false):Promise<HostedDatabaseRuntimeReceipt>{
  const {ownerId,projectId,operationId}=input;
  const target=Object.freeze({...input.target});
  const intent=Object.freeze({...input,target});
@@ -252,7 +284,7 @@ export async function dispatchPreparedHostedDatabaseRuntime(client:PrismaClient,
  const run={id:`hosted-runtime:${operationId}`,buildProjectId:projectId,operation:"deploy" as const,provider:RUNTIME_PROVIDER,sourceVersion:scope.sourceVersion,status:"running" as const,errorCode:null,completedAt:null};
  const receipt:HostedDatabaseRuntimeReceipt={state:"private-runtime-ready",projectId,operationId,objectSha256:target.objectSha256,publicRouting:false,databaseAdmitted:true};
  // A single durable claim precedes any vault access or runtime LOGIN.
- await client.buildRun.create({data:{...run,meta,startedAt:new Date(),summary:"Prepare database-connected private hosted runtime"},select:{id:true}});
+ await claimHostedRuntimeRun(client,{id:run.id,buildProjectId:projectId,operation:"deploy",provider:RUNTIME_PROVIDER,sourceVersion:scope.sourceVersion,meta,summary:"Prepare database-connected private hosted runtime",failedErrorCode:"HOSTED_DATABASE_RUNTIME_RECONCILIATION_REQUIRED"},reopenFailedClaim,"duplicate database runtime claim");
  let revoked=false;
  const authorize=async()=>{
   if(revoked||!await prepared())return false;
@@ -291,14 +323,14 @@ export async function dispatchPreparedHostedDatabaseRuntime(client:PrismaClient,
 /** Connect the exact existing runtime claim to the production SSH adapter.
  * Durable grant renewal belongs to the independent worker, not this request.
  * The host waits for the independent grant writer, not a request-owned lease. */
-export async function dispatchOwnedHostedDatabasePrivateRuntime(client:PrismaClient,input:Input,ref:TanstackPublishArtifactReference,bytes:HostedBundle,dependencies:HostedDependencySource){
+export async function dispatchOwnedHostedDatabasePrivateRuntime(client:PrismaClient,input:Input,ref:TanstackPublishArtifactReference,bytes:HostedBundle,dependencies:HostedDependencySource,reopenFailedClaim=false){
  const {projectHostedProductionRuntimeGrant}=await import("./hostedProductionRuntimeGrant");
  const {invokeHostedDatabasePrivateRuntime}=await import("./privatePublishControl");
  return dispatchPreparedHostedDatabaseRuntime(client,input,ref,bytes,async dispatch=>{
   const grant=await projectHostedProductionRuntimeGrant(client,{projectId:input.projectId,ownerId:input.ownerId,operationId:input.operationId});
   need(grant&&grant.phase==="pending"&&grant.projectId===input.projectId&&grant.operationId===input.operationId&&grant.objectSha256===input.target.objectSha256&&grant.resourceId===dispatch.credential.resourceId&&grant.allocationId===dispatch.credential.allocationId&&grant.database===dispatch.credential.database&&await dispatch.authorize());
   return invokeHostedDatabasePrivateRuntime(input.ownerId,input,dispatch,dependencies);
- });
+ },process.env,reopenFailedClaim);
 }
 
 /** Continue the same publication, not a second command or a new migration.

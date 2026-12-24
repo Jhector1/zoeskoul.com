@@ -1,6 +1,7 @@
 import "server-only";
 import {observeHostedRuntimeSubstage} from "./hostedPublicationFailureEvidence";
 import { createHash, randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import type { PrismaClient } from "@zoeskoul/db";
 import type { TanstackPublishArtifactReference } from "./tanstackPublishArtifact";
 import type { PendingHostedPublication } from "./hostedPublicationRecovery";
@@ -124,10 +125,52 @@ export async function publishFencedRelease(client:PrismaClient,s:Scope,generatio
   return executeOwnedFencedPublication(client,input);
 }
 
-/** Recover the exact failed publication. Existing runtime claims are never
- * replayed. If no claim ever existed, a worker may obtain a fresh attestation
- * for exactly the retained bundle and continue the original operation. */
-export async function recoverFailedFencedRelease(client:PrismaClient,s:{ownerId:string;projectId:string},expected:{operationId:string;sourceVersion:number;expectedGeneration:bigint;snapshotSha256:string},store:()=>Store,renewDependencies?:(ref:TanstackPublishArtifactReference)=>Promise<HostedDependencySource>,mode:"failed-continuation"|"acknowledgement-only"="failed-continuation"){
+type RuntimeClaimRow=Readonly<{
+  id:string;buildProjectId:string;operation:string;provider:string;sourceVersion:number|null;
+  status:string;errorCode:string|null;completedAt:Date|null;meta:unknown;
+}>;
+type EvidenceKind="static"|"database";
+const PRIVATE_RUNTIME_PROVIDER="zoebuild-hosted-private-runtime-v1";
+const PRIVATE_RUNTIME_FAILURE={
+  static:"HOSTED_STATIC_RUNTIME_RECONCILIATION_REQUIRED",
+  database:"HOSTED_DATABASE_RUNTIME_RECONCILIATION_REQUIRED",
+} as const;
+
+function readRuntimeClaim(client:PrismaClient,operationId:string){
+  return client.buildRun.findUnique({where:{id:`hosted-runtime:${operationId}`},select:{id:true,buildProjectId:true,operation:true,provider:true,sourceVersion:true,status:true,errorCode:true,completedAt:true,meta:true}}) as Promise<RuntimeClaimRow|null>;
+}
+
+/** Only an exact terminal failed private-runtime claim matching this
+ * publication target, evidence kind and metadata may be resumed. */
+function runtimeFailureKind(row:RuntimeClaimRow,s:{ownerId:string;projectId:string},input:PendingHostedPublication&{ownerId:string},snapshotSha256:string):EvidenceKind|null {
+  const target=input.target;
+  if(input.action!=="publish"||!target||row.id!==`hosted-runtime:${input.operationId}`||row.buildProjectId!==s.projectId||
+     row.operation!=="deploy"||row.provider!==PRIVATE_RUNTIME_PROVIDER||row.sourceVersion!==target.sourceVersion||
+     row.status!=="failed"||!(row.completedAt instanceof Date)||!Number.isFinite(row.completedAt.getTime()))return null;
+  const base={kind:PRIVATE_RUNTIME_PROVIDER,ownerId:s.ownerId,operationId:input.operationId,deploymentId:target.deploymentId,
+    snapshotSha256,artifactHash:target.artifactHash,objectSha256:target.objectSha256};
+  if(row.errorCode===PRIVATE_RUNTIME_FAILURE.static&&isDeepStrictEqual(row.meta,base))return "static";
+  if(row.errorCode===PRIVATE_RUNTIME_FAILURE.database){
+    const meta=row.meta as Record<string,unknown>|null;
+    return meta&&typeof meta==="object"&&!Array.isArray(meta)&&meta.databaseRequired===true&&meta.binding&&
+      typeof meta.binding==="object"&&!Array.isArray(meta.binding)&&isDeepStrictEqual(meta,{...base,databaseRequired:true,binding:meta.binding})?"database":null;
+  }
+  return null;
+}
+
+function sameRuntimeClaim(a:RuntimeClaimRow|null,b:RuntimeClaimRow|null){
+  return !!a&&!!b&&a.id===b.id&&a.buildProjectId===b.buildProjectId&&a.operation===b.operation&&a.provider===b.provider&&
+    a.sourceVersion===b.sourceVersion&&a.status===b.status&&a.errorCode===b.errorCode&&
+    (a.completedAt instanceof Date)&&(b.completedAt instanceof Date)&&a.completedAt.getTime()===b.completedAt.getTime()&&
+    isDeepStrictEqual(a.meta,b.meta);
+}
+
+/** Recover the exact failed publication. A missing runtime claim may obtain a
+ * fresh attestation for exactly the retained bundle. An exact terminal failed
+ * private-runtime claim may be resumed only under a bounded, cooldown-gated
+ * hosted-resume claim with CAS; unknown, running or succeeded claims never
+ * replay a provider mutation. */
+export async function recoverFailedFencedRelease(client:PrismaClient,s:{ownerId:string;projectId:string},expected:{operationId:string;sourceVersion:number;expectedGeneration:bigint;snapshotSha256:string},store:()=>Store,renewDependencies?:(ref:TanstackPublishArtifactReference,retained?:HostedBundle)=>Promise<HostedDependencySource>,mode:"failed-continuation"|"acknowledgement-only"="failed-continuation"){
   const p=await client.buildProject.findFirst({where:{id:s.projectId,stackId:"tanstack-start-v1",status:{not:"archived"},codeProject:{ownerId:s.ownerId,archivedAt:null}},select:{hostedHostname:{select:{hostname:true}}}});
   if(!p?.hostedHostname)return false;
   const scope={...s,hostname:p.hostedHostname.hostname};scopeWhere(scope);
@@ -143,13 +186,28 @@ export async function recoverFailedFencedRelease(client:PrismaClient,s:{ownerId:
   const {readHostedPreparationEvidence}=await import("./hostedRetainedReleaseAdmission");
   const ready=await readHostedPreparationEvidence(client,s,input.target,input.operationId);
   let evidence=ready;
+  let failedRuntime:RuntimeClaimRow|null=null;
+  let runtimeKind:EvidenceKind|null=null;
   if(!evidence&&renewDependencies&&process.env.ZOEBUILD_GENERATION_WORKER_PROCESS==="1"&&process.env.ZOEBUILD_RUNTIME_DEPENDENCY_EXPORT==="1"){
     // A missing success receipt alone is NOT proof of absence of dispatch.
-    if(await client.buildRun.findUnique({where:{id:`hosted-runtime:${input.operationId}`},select:{id:true}}))return false;
+    // Inspect any existing claim before reading secondary evidence so a
+    // foreign/running/malformed claim fails closed without extra work.
+    const runtime=await readRuntimeClaim(client,input.operationId);
+    if(runtime){
+      runtimeKind=runtimeFailureKind(runtime,s,input,expected.snapshotSha256);
+      if(!runtimeKind)return false;
+      failedRuntime=runtime;
+    }
     const {readHostedDatabasePreparationEvidence}=await import("./hostedRetainedReleaseAdmission");
-    evidence=await readHostedDatabasePreparationEvidence(client,s,input.target,input.operationId);
+    const databaseEvidence=await readHostedDatabasePreparationEvidence(client,s,input.target,input.operationId);
+    if(!databaseEvidence||(runtimeKind&&databaseEvidence.kind!==runtimeKind))return false;
+    if(runtimeKind==="database"){
+      const meta=failedRuntime!.meta as {binding?:unknown};
+      if(!databaseEvidence||databaseEvidence.kind!=="database"||!isDeepStrictEqual(meta.binding,databaseEvidence.binding))return false;
+    }
+    evidence=databaseEvidence;
   }
-  if(!evidence||evidence.snapshotSha256!==expected.snapshotSha256)return false;
+  if(!evidence||evidence.snapshotSha256!==expected.snapshotSha256||(evidence.kind!=="static"&&evidence.kind!=="database"))return false;
   const t=input.target;
   const key=fencedBundleKey(s.ownerId,s.projectId,t);
   const d=await client.buildDeployment.findFirst({where:{id:t.deploymentId,buildProjectId:s.projectId,sourceVersion:t.sourceVersion,artifactHash:t.artifactHash,providerRef:t.objectSha256,hostname:scope.hostname,environment:"production",kind:HOSTED_RUNTIME_KIND,provider:HOSTED_RUNTIME_PROVIDER,status:"ready"},select:{buildArtifact:{select:{kind:true,provider:true,buildProjectId:true,sourceVersion:true,artifactHash:true,outputPath:true,fileCount:true,totalBytes:true}}}});
@@ -165,24 +223,27 @@ export async function recoverFailedFencedRelease(client:PrismaClient,s:{ownerId:
   // plan, database identity, pending journal, runtime receipt and fresh grant.
   const {commitPreparedHostedProductionRuntime,admitPreparedHostedProductionRuntime,dispatchPreparedHostedPrivateRuntime,dispatchOwnedHostedDatabasePrivateRuntime}=await import("./hostedProductionDatabasePreparation");
   if(!ready){
-    if(!renewDependencies||await client.buildRun.findUnique({where:{id:`hosted-runtime:${input.operationId}`},select:{id:true}}))return false;
+    if(!renewDependencies)return false;
     if(evidence.kind==="database"&&await checkV1Feature(s.ownerId,"database"))return false;
-    // Only the database-free pre-dispatch path can retry a terminal failed
-    // renewal. Admission is idempotent for the exact immutable intent.
-    // A runtime claim, even without a receipt, always blocks redispatch.
+    if(failedRuntime){
+      const current=await readRuntimeClaim(client,input.operationId);
+      if(!current||runtimeFailureKind(current,s,input,evidence.snapshotSha256)!==runtimeKind||!sameRuntimeClaim(current,failedRuntime))return false;
+    }else if(await client.buildRun.findUnique({where:{id:`hosted-runtime:${input.operationId}`},select:{id:true}}))return false;
+    // Admission is idempotent for the exact immutable intent. The bounded
+    // hosted-resume claim serializes one retry and permits reopening only the
+    // exact terminal failed runtime claim for this operation.
     const claim={id:`hosted-resume:${input.operationId}`,buildProjectId:s.projectId,operation:"deploy" as const,provider:"zoebuild-hosted-publication-resume-v1",sourceVersion:t.sourceVersion};
     const identity={ownerId:s.ownerId,operationId:input.operationId,objectSha256:t.objectSha256};
     const prior=await client.buildRun.findUnique({where:{id:claim.id},select:{buildProjectId:true,operation:true,provider:true,sourceVersion:true,status:true,completedAt:true,errorCode:true,meta:true}});
     let attempt=1;
     if(prior){
-      if(evidence.kind!=="static"||prior.buildProjectId!==claim.buildProjectId||prior.operation!==claim.operation||prior.provider!==claim.provider||prior.sourceVersion!==claim.sourceVersion||prior.status!=="failed"||prior.errorCode!=="HOSTED_RESUME_REVIEW_REQUIRED"||!prior.completedAt)return false;
+      if(prior.buildProjectId!==claim.buildProjectId||prior.operation!==claim.operation||prior.provider!==claim.provider||prior.sourceVersion!==claim.sourceVersion||prior.status!=="failed"||prior.errorCode!=="HOSTED_RESUME_REVIEW_REQUIRED"||!prior.completedAt)return false;
       const m=prior.meta;
       if(!m||typeof m!=="object"||Array.isArray(m)||m.ownerId!==identity.ownerId||m.operationId!==identity.operationId||m.objectSha256!==identity.objectSha256||Object.keys(m).some(k=>!["ownerId","operationId","objectSha256","attempt"].includes(k)))return false;
       // Existing failed receipts from before retry support count as attempt 1.
       const previous=m.attempt===undefined?1:m.attempt;
       if(typeof previous!=="number"||!Number.isSafeInteger(previous)||previous<1||previous>=3)return false;
       if(Date.now()-prior.completedAt.getTime()<(previous===1?30_000:120_000))return false;
-      if(await client.buildRun.findUnique({where:{id:`hosted-runtime:${input.operationId}`},select:{id:true}}))return false;
       attempt=previous+1;
       const priorMeta={...identity,...(m.attempt===undefined?{}:{attempt:previous})};
       const claimed=await client.buildRun.updateMany({where:{...claim,status:"failed",completedAt:prior.completedAt,errorCode:"HOSTED_RESUME_REVIEW_REQUIRED",meta:{equals:priorMeta}},data:{status:"running",startedAt:new Date(),completedAt:null,errorCode:null,meta:{...identity,attempt},summary:"Renew exact hosted dependency evidence"}});
@@ -191,11 +252,14 @@ export async function recoverFailedFencedRelease(client:PrismaClient,s:{ownerId:
       try{await client.buildRun.create({data:{...claim,status:"running",startedAt:new Date(),meta:{...identity,attempt},summary:"Renew exact hosted dependency evidence"}});}catch(e){if(e&&typeof e==="object"&&"code" in e&&e.code==="P2002")return false;throw e;}
     }
     try{
-      const dependencies=await renewDependencies(ref);
-      if(await client.buildRun.findUnique({where:{id:`hosted-runtime:${input.operationId}`},select:{id:true}}))throw Error("FENCED_RUNTIME_ALREADY_CLAIMED");
+      const dependencies=await renewDependencies(ref,bytes);
+      if(failedRuntime){
+        const current=await readRuntimeClaim(client,input.operationId);
+        if(!current||runtimeFailureKind(current,s,input,evidence.snapshotSha256)!==runtimeKind||!sameRuntimeClaim(current,failedRuntime))throw Error("FENCED_RUNTIME_CLAIM_CHANGED");
+      }else if(await client.buildRun.findUnique({where:{id:`hosted-runtime:${input.operationId}`},select:{id:true}}))throw Error("FENCED_RUNTIME_ALREADY_CLAIMED");
       await admitPreparedHostedProductionRuntime(client,input,ref,bytes,scope.hostname,evidence.kind==="database");
-      if(evidence.kind==="database")await dispatchOwnedHostedDatabasePrivateRuntime(client,input,ref,bytes,dependencies);
-      else await dispatchPreparedHostedPrivateRuntime(client,input,ref,bytes,dependencies);
+      if(evidence.kind==="database")await dispatchOwnedHostedDatabasePrivateRuntime(client,input,ref,bytes,dependencies,failedRuntime!==null);
+      else await dispatchPreparedHostedPrivateRuntime(client,input,ref,bytes,dependencies,failedRuntime!==null);
       await client.buildRun.updateMany({where:{...claim,status:"running",meta:{equals:{...identity,attempt}}},data:{status:"succeeded",completedAt:new Date(),summary:"Private runtime evidence renewed"}});
     }catch{
       await client.buildRun.updateMany({where:{...claim,status:"running",meta:{equals:{...identity,attempt}}},data:{status:"failed",completedAt:new Date(),errorCode:"HOSTED_RESUME_REVIEW_REQUIRED",summary:"Exact runtime continuation requires review"}});

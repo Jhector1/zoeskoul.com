@@ -90,7 +90,10 @@ describe("Persistent production migration fence",()=>{
   await reconcileProductionMigrationHistory(input);expect(f.read().login).toBe(false);expect(f.control.granted).toBe(true);
   expect(f.calls).not.toContain(`ALTER ROLE "${names.runtimeRole}" LOGIN`);
   await reopenProductionMigrationRuntime(input);expect(await f.observe()).toEqual({state:"open",binding:null});
-  await expect(reopenProductionMigrationRuntime(input)).rejects.toThrow();
+  const beforeOpen=f.calls.length;
+  await reopenProductionMigrationRuntime(input);expect(await f.observe()).toEqual({state:"open",binding:null});
+  expect(f.calls.slice(beforeOpen).some(s=>s.startsWith("ALTER ROLE")||s.startsWith("GRANT CONNECT"))).toBe(false);
+  await expect(reopenProductionMigrationRuntime({...input,history:[{name:"20260101_init",checksum:"f".repeat(64)}]})).rejects.toThrow();
   await f.suspend();expect(await f.observe()).toEqual({state:"suspended",binding:fenceBinding});
  });
  it("refuses active sessions, protected migration metadata access, and foreign cluster/roles",async()=>{

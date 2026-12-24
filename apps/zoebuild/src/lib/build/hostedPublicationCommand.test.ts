@@ -3,7 +3,7 @@ import {isDeepStrictEqual} from "node:util";
 import {beforeEach,afterEach,test,vi} from "vitest";
 import {createHash} from "node:crypto";
 import type {PrismaClient} from "@zoeskoul/db";
-const h=vi.hoisted(()=>({saved:vi.fn(),build:vi.fn(),feature:vi.fn(),compile:vi.fn(),databaseCompile:vi.fn(),databaseRecovery:vi.fn(),stage:vi.fn(),read:vi.fn(),hostname:vi.fn(),publish:vi.fn(),recover:vi.fn(),stream:vi.fn(),media:vi.fn(),predecessor:vi.fn(),quiescent:vi.fn(),restoreHealth:vi.fn(),acquire:vi.fn(),check:vi.fn(),close:vi.fn(),sourceWriter:vi.fn(),saveSource:vi.fn()}));
+const h=vi.hoisted(()=>({saved:vi.fn(),build:vi.fn(),feature:vi.fn(),compile:vi.fn(),databaseCompile:vi.fn(),databaseRecovery:vi.fn(),stage:vi.fn(),read:vi.fn(),hostname:vi.fn(),publish:vi.fn(),recover:vi.fn(),stream:vi.fn(),media:vi.fn(),predecessor:vi.fn(),quiescent:vi.fn(),restoreHealth:vi.fn(),acquire:vi.fn(),check:vi.fn(),close:vi.fn(),sourceWriter:vi.fn(),saveSource:vi.fn(),retainedDependency:vi.fn()}));
 vi.mock("server-only",()=>({}));
 vi.mock("@zoeskoul/build-preparation",()=>({createRegisteredProductionBuildJob:h.build,REGISTERED_FULLSTACK_MANIFEST:"fixture-fullstack",prepareMissingTanstackHealthRoute:h.restoreHealth}));
 vi.mock("@zoeskoul/db/zoe-generation-ownership",()=>({acquireZoeGenerationOwnership:h.acquire}));
@@ -20,6 +20,7 @@ vi.mock("./cloudflareR2MediaServer",()=>({createZoeBuildPrivateR2PublishBundleSt
 vi.mock("./tanstackPublishArtifact",()=>({stageTanstackPublishArtifact:h.stage}));
 vi.mock("./hostedHostname",()=>({reserveHostedHostname:h.hostname}));
 vi.mock("./hostedFencedRelease",()=>({publishFencedRelease:h.publish,recoverFailedFencedRelease:h.recover}));
+vi.mock("./hostedRetainedDependencyStream",()=>({retainedHostedDependencySource:h.retainedDependency}));
 vi.mock("./hostedManagementCommand",()=>({advanceHostedManagement:async()=>false,hostedManagementBusy:async()=>false}));
 vi.mock("./hostedPublicationSupersession",()=>({readSupersessionPredecessor:h.predecessor}));
 import {enqueueHostedPublication,advanceHostedPublication,readHostedPublicationCommand,startHostedPublicationSupervisor,readActiveHostedPublicationBuild} from "./hostedPublicationCommand";
@@ -52,7 +53,7 @@ beforeEach(()=>{
  Object.assign(process.env,env);row=null;committed=null;prior=null;archived=[];owned=true;version=1;generation=0n;mutationBusy=false;unresolved=false;
  for(const m of Object.values(h))m.mockReset();
  h.saved.mockImplementation(async()=>({sourceVersion:version,stackId:"tanstack-start-v1",status:"draft",workspace:{},specification:{requirements:{database:false}}}));
- h.build.mockReturnValue(request);h.feature.mockResolvedValue(null);h.media.mockReturnValue(false);h.compile.mockResolvedValue(execution);h.databaseCompile.mockResolvedValue(execution);h.databaseRecovery.mockResolvedValue(false);h.quiescent.mockResolvedValue(true);h.stage.mockResolvedValue(ref);h.read.mockResolvedValue(bytes);h.hostname.mockResolvedValue("fixture.sites.zoebuild.test");h.stream.mockResolvedValue({});h.recover.mockResolvedValue(false);h.predecessor.mockResolvedValue(null);
+ h.build.mockReturnValue(request);h.feature.mockResolvedValue(null);h.media.mockReturnValue(false);h.compile.mockResolvedValue(execution);h.databaseCompile.mockResolvedValue(execution);h.databaseRecovery.mockResolvedValue(false);h.quiescent.mockResolvedValue(true);h.stage.mockResolvedValue(ref);h.read.mockResolvedValue(bytes);h.hostname.mockResolvedValue("fixture.sites.zoebuild.test");h.stream.mockResolvedValue({});h.recover.mockResolvedValue(false);h.predecessor.mockResolvedValue(null);h.retainedDependency.mockResolvedValue(vi.fn(async()=>({})));
  h.publish.mockImplementation(async(_client,_scope,_generation,_ref,_bytes,dependencies,operationId)=>{await dependencies(new AbortController().signal);committed={id:operationId};prior=null;return {state:"completed",operation:{operationId},generation:_generation+1n};});
 });
 afterEach(()=>{for(const k of Object.keys(env))if(original[k]===undefined)delete process.env[k];else process.env[k]=original[k];});
@@ -171,6 +172,24 @@ test("fresh recovery attestation reads but never overwrites the original bundle"
  const expected={...ref,artifactSha256:"a".repeat(64)};h.stage.mockImplementation(async({store}:any)=>{await store.putIfAbsent({key:ref.objectKey,bytes,sha256:ref.objectSha256});return expected;});
  h.recover.mockImplementation(async(_client,_scope,_expected,_store,renew)=>{const dependencies=await renew(expected);await dependencies(new AbortController().signal);return true;});
  await advanceHostedPublication(client);assert.equal(row!.status,"succeeded");assert.equal(h.compile.mock.calls.length,2);assert.equal(h.compile.mock.calls[1][0].requestId,row!.meta.operationId);assert.equal(h.publish.mock.calls.length,1);
+});
+test("failed database recovery renews only the retained dependency stream without rebuilding",async()=>{
+ h.saved.mockImplementation(async()=>({sourceVersion:version,stackId:"tanstack-start-v1",status:"draft",workspace:{},specification:{requirements:{database:true}}}));
+ await enqueueHostedPublication(client,s);
+ h.publish.mockImplementation(async()=>{prior={id:row!.meta.operationId,requestedByOwnerId:s.ownerId,action:"publish",expectedGeneration:0n,targetSourceVersion:1};throw Error("unknown outcome");});
+ await advanceHostedPublication(client);row={...row,updatedAt:new Date(Date.now()-60_000)};
+ const expected={...ref,kind:"node-server-bundle-v1" as const,ownerId:s.ownerId,buildProjectId:s.projectId,sourceVersion:1,artifactSha256:"a".repeat(64)},retainedBundle=Buffer.from("retained bundle");
+ let received:unknown;
+ h.recover.mockImplementation(async(_client,_scope,_expected,_store,renew)=>{
+  const dependencies=await renew(expected,retainedBundle);received=dependencies;await dependencies(new AbortController().signal);return true;
+ });
+ await advanceHostedPublication(client);
+ assert.equal(row!.status,"succeeded");assert.equal(h.compile.mock.calls.length,0);
+ assert.equal(h.databaseCompile.mock.calls.length,1);assert.equal(h.retainedDependency.mock.calls.length,1);
+ assert.equal(h.retainedDependency.mock.calls[0]?.[0].bundle,retainedBundle);
+ assert.equal(h.retainedDependency.mock.calls[0]?.[0].expected,expected);
+ assert.equal(h.retainedDependency.mock.calls[0]?.[0].request,request);
+ assert.equal(received instanceof Function,true);
 });
 test("fresh recovery refuses a different candidate without dependency dispatch",async()=>{
  await enqueueHostedPublication(client,s);

@@ -1,7 +1,7 @@
 import { REGISTERED_FULLSTACK_MANIFEST } from "@zoeskoul/build-preparation";
 import { describe, expect, it } from "vitest";
 import type { WorkspaceStateV2 } from "@zoeskoul/learner-workspace/ide/types";
-import { prepareTanstackReviewedEdit, resolveTanstackIntentPagePath, resolveTanstackRequestedPage, zoeTanstackEditRuntimeGate } from "./zoeTanstackEditProposal";
+import { prepareTanstackReviewedEdit, resolveTanstackIntentPagePath, resolveTanstackRequestedPage, tanstackExistingPageScope, zoeTanstackEditRuntimeGate } from "./zoeTanstackEditProposal";
 
 function fixture(files: Record<string,string>): WorkspaceStateV2 {
   const nodes: Record<string,unknown>[] = [];
@@ -56,6 +56,45 @@ describe("P3B7E4B1 trusted TanStack edit review assembly",()=>{
     expect(prepareTanstackReviewedEdit({...candidate,requestedPage:scope==="none"?null:scope}).edits[0]?.path).toBe(css);
     expect(()=>prepareTanstackReviewedEdit({...candidate,requestedPage:url})).toThrow();
     expect(()=>resolveTanstackIntentPagePath(workspace,"/api/orders",false)).toThrow();
+  });
+  it("accepts existing-page changes through imported components, stylesheets and shared layout",()=>{
+    const workspace=fixture({
+      "src/router.tsx":"export const router = {}",
+      "src/routes/__root.tsx":"import {SiteLayout} from '../layouts/SiteLayout'; import styles from '../styles.css?url'; export const Route = {};",
+      "src/routes/index.tsx":"import {createFileRoute} from '@tanstack/react-router'; import {Header} from '../components/Header'; import {HomeCard} from '../components/HomeCard'; export const Route = createFileRoute('/')({component:()=> <main><Header/><HomeCard/></main>});",
+      "src/routes/blog/index.tsx":page("/blog","Blog"),
+      "src/layouts/SiteLayout.tsx":"import {SiteHeader} from '../components/SiteHeader'; export function SiteLayout(){return <SiteHeader/>}",
+      "src/components/Header.tsx":"export function Header(){return <header/>}",
+      "src/components/HomeCard.tsx":"import './home-card.css'; export function HomeCard(){return <section/>}",
+      "src/components/home-card.css":".home{padding:1rem}",
+      "src/components/SiteHeader.tsx":"import {site} from '../data/site'; export function SiteHeader(){return <header>{site.name}</header>}",
+      "src/data/site.ts":"export const site={name:'Home'}",
+      "src/styles.css":"body{margin:0}",
+      "src/components/Unrelated.tsx":"export const Unrelated=()=> <div/>",
+    });
+    // The route file imports the component, a component imports a stylesheet,
+    // and __root.tsx imports the shared layout and global stylesheet.
+    const allowed=["src/components/Header.tsx","src/components/HomeCard.tsx","src/components/home-card.css",
+      "src/components/SiteHeader.tsx","src/data/site.ts","src/styles.css","src/layouts/SiteLayout.tsx"];
+    for(const path of allowed){
+      expect(tanstackExistingPageScope(workspace,"src/routes/index.tsx").has(path)).toBe(true);
+      const content=path.endsWith(".css")?`.reviewed { padding: 2rem }`:`export const reviewedValue = 1;`;
+      const draft={path,content,create:false};
+      expect(prepareTanstackReviewedEdit({workspace,baseVersion:4,summary:"Update page",requestedPage:"/",
+        fullyInspectedPaths:[path],drafts:[draft]}).edits[0]?.path).toBe(path);
+    }
+    // A file that is not imported by the requested page (or its shared root)
+    // remains an invalid target for that page.
+    expect(()=>prepareTanstackReviewedEdit({workspace,baseVersion:4,summary:"Update blog",requestedPage:"/",
+      fullyInspectedPaths:["src/components/Unrelated.tsx"],drafts:[editable("src/components/Unrelated.tsx","export const Unrelated=()=> <span/>")]})).toThrow(expect.objectContaining({code:"BUILD_EDIT_PAGE_NOT_CREATED"}));
+    expect(()=>prepareTanstackReviewedEdit({workspace,baseVersion:4,summary:"Update blog",requestedPage:"/blog",
+      fullyInspectedPaths:["src/components/Header.tsx"],drafts:[editable("src/components/Header.tsx","export function Header(){return <nav/>}")]})).toThrow(expect.objectContaining({code:"BUILD_EDIT_PAGE_NOT_CREATED"}));
+    // Genuine new-page creation still requires creating the exact route file.
+    expect(()=>prepareTanstackReviewedEdit({workspace,baseVersion:4,summary:"Add contact",requestedPage:"/contact",
+      fullyInspectedPaths:["src/components/Header.tsx"],drafts:[editable("src/components/Header.tsx","export function Header(){return <nav/>}")]})).toThrow(expect.objectContaining({code:"BUILD_EDIT_PAGE_NOT_CREATED"}));
+    expect(prepareTanstackReviewedEdit({workspace,baseVersion:4,summary:"Add contact",requestedPage:"/contact",
+      fullyInspectedPaths:["src/components/Header.tsx"],drafts:[{path:"src/routes/contact.tsx",content:page("/contact","Contact"),create:true}],
+    }).edits[0]?.create).toBe(true);
   });
   it("prepares a reviewed existing page with server-owned hashes, leaving source unchanged",()=>{
     const original=ws();const before=original.nodes.find(n=>n.kind==="file" && n.name==="index.tsx")!;

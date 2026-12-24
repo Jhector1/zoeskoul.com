@@ -131,8 +131,43 @@ test("static failed resume retries only its exact pre-dispatch claim, with bound
   assert.equal(await recoverFailedFencedRelease(db,s,f.expected,()=>({read:f.read}),renew),false,mode);assert.equal(renew.mock.calls.length,0);Object.assign(prior,original);
  }
  update.mockResolvedValueOnce({count:0});assert.equal(await recoverFailedFencedRelease(db,s,f.expected,()=>({read:f.read}),renew),false);assert.equal(renew.mock.calls.length,0);
- recovery.database.mockResolvedValue({kind:"database",snapshotSha256:ref.snapshotSha256});
+ recovery.database.mockResolvedValue({kind:"unknown",snapshotSha256:ref.snapshotSha256});
  assert.equal(await recoverFailedFencedRelease(db,s,f.expected,()=>({read:f.read}),renew),false);assert.equal(renew.mock.calls.length,0);
+}));
+
+test("database failed resume reopens only the exact terminal failed runtime claim under the bounded resume claim",async()=>optedIn(async()=>{
+ vi.stubEnv("ZOEBUILD_GENERATION_WORKER_PROCESS","1");vi.stubEnv("ZOEBUILD_RUNTIME_DEPENDENCY_EXPORT","1");
+ const f=recoveryFixture();
+ const binding={resourceId:"resource-one",allocationId:"1".repeat(32),database:"fixture-db",clusterSystemId:"123"};
+ recovery.evidence.mockResolvedValue(null);
+ recovery.database.mockResolvedValue({kind:"database",snapshotSha256:ref.snapshotSha256,binding,history:[{name:"init",checksum:"c".repeat(64)}]});
+ const runtimeMeta={kind:"zoebuild-hosted-private-runtime-v1",ownerId:s.ownerId,operationId:f.intent.operationId,deploymentId:f.intent.target!.deploymentId,snapshotSha256:ref.snapshotSha256,artifactHash:ref.artifactSha256,objectSha256:ref.objectSha256,databaseRequired:true,binding};
+ const runtime={id:`hosted-runtime:${f.intent.operationId}`,buildProjectId:s.projectId,operation:"deploy",provider:"zoebuild-hosted-private-runtime-v1",sourceVersion:7,status:"failed",errorCode:"HOSTED_DATABASE_RUNTIME_RECONCILIATION_REQUIRED",completedAt:new Date(Date.now()-60_000),meta:runtimeMeta};
+ const claims=new Set<string>();const created:any[]=[];
+ const db={...f.client,buildRun:{
+  findUnique:async({where}:any)=>{
+   if(where.id===runtime.id)return {...runtime};
+   return claims.has(where.id)?{id:where.id}:null;
+  },
+  create:async({data}:any)=>{created.push(data);if(claims.has(data.id))throw Object.assign(Error("unique"),{code:"P2002"});claims.add(data.id);return data;},
+  updateMany:async()=>({count:1}),
+ }} as unknown as PrismaClient;
+ recovery.admit.mockReset().mockResolvedValue(undefined);recovery.dbDispatch.mockReset().mockResolvedValue(undefined);recovery.dispatch.mockReset();
+ const dependencies=vi.fn(async()=>({}) as Response),renew=vi.fn(async(_ref:unknown,_retained?:unknown)=>dependencies);
+ assert.equal(await recoverFailedFencedRelease(db,s,f.expected,()=>({read:f.read}),renew),true);
+ assert.equal(renew.mock.calls.length,1);
+ assert.equal((renew.mock.calls[0] as unknown[])?.[1],bytes);
+ assert.equal(recovery.dbDispatch.mock.calls.length,1);
+ assert.equal(recovery.dbDispatch.mock.calls[0]?.[5],true);
+ assert.equal(recovery.dispatch.mock.calls.length,0);
+ assert.equal(created.length,1);assert.equal(created[0]?.id,`hosted-resume:${f.intent.operationId}`);
+ // A mismatched binding or a non-terminal/running claim cannot be resumed.
+ recovery.database.mockResolvedValue({kind:"database",snapshotSha256:ref.snapshotSha256,binding:{...binding,resourceId:"other"},history:[]});
+ assert.equal(await recoverFailedFencedRelease(db,s,f.expected,()=>({read:f.read}),renew),false);
+ assert.equal(renew.mock.calls.length,1);
+ const sameClaimDb={...f.client,buildRun:{...db.buildRun,findUnique:async({where}:any)=>where.id===runtime.id?{...runtime,status:"running"}:null}} as unknown as PrismaClient;
+ assert.equal(await recoverFailedFencedRelease(sameClaimDb,s,f.expected,()=>({read:f.read}),renew),false);
+ assert.equal(renew.mock.calls.length,1);
 }));
 
 

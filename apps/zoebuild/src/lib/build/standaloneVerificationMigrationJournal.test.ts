@@ -1,9 +1,9 @@
 import {describe,expect,it,vi} from "vitest";
 import { createHash } from "node:crypto";
 vi.mock("server-only",()=>({}));
-const h=vi.hoisted(()=>({reconcile:vi.fn()}));
-vi.mock("@zoeskoul/db",()=>({reconcileIndependentRuntimePrivileges:h.reconcile,deriveAppDatabaseNames:()=>({database:"zb_"+"a".repeat(40),migrationRole:"zb_"+"a".repeat(40)+"_m",runtimeRole:"zb_"+"a".repeat(40)+"_r"})}));
-import {admitVerificationMigration,claimVerificationMigration,completeVerificationMigration,matchesMigrationHistory,observeStandaloneMigrationHistory,parseExpectedMigrationHistory,readVerificationMigrationRun,verificationMigrationBindingFingerprint,type MigrationRunScope} from "./standaloneVerificationMigrationJournal";
+const h=vi.hoisted(()=>({reconcile:vi.fn(),observe:vi.fn(),reopen:vi.fn(),verifyOpen:vi.fn()}));
+vi.mock("@zoeskoul/db",()=>({reconcileIndependentRuntimePrivileges:h.reconcile,deriveAppDatabaseNames:()=>({database:"zb_"+"a".repeat(40),migrationRole:"zb_"+"a".repeat(40)+"_m",runtimeRole:"zb_"+"a".repeat(40)+"_r"}),observeProductionRuntimeFence:h.observe,reopenProductionRuntime:h.reopen,verifyOpenProductionRuntime:h.verifyOpen}));
+import {admitVerificationMigration,claimVerificationMigration,completeVerificationMigration,matchesMigrationHistory,observeStandaloneMigrationHistory,parseExpectedMigrationHistory,readVerificationMigrationRun,reopenProductionMigrationRuntime,verificationMigrationBindingFingerprint,type MigrationRunScope} from "./standaloneVerificationMigrationJournal";
 import type {StandaloneDatabaseAdminConfiguration} from "@zoeskoul/platform-server/projects/standaloneDatabaseCoordinator";
 const scope:MigrationRunScope={ownerId:"owner",projectId:"project-1",sourceVersion:2,attemptId:"12345678-1234-4234-8234-123456789abc",snapshotSha256:"b".repeat(64),resourceId:"resource-1",bindingFingerprint:"c".repeat(64)};
 const history=[{name:"init",checksum:createHash("sha256").update("SELECT 1;").digest("hex")}],rows=history.map(x=>({...x,finished:true,rolledBack:false}));
@@ -34,5 +34,27 @@ describe("Durable verification migration journal",()=>{
  it("retains running journal on history mismatch, privilege reconciliation failure or revoked source",async()=>{for(const reason of ["history","privileges","revoked"]){const f=fixture();await admitVerificationMigration(f.client,scope,history);await claimVerificationMigration(f.client,scope);if(reason==="history")f.query.mockResolvedValue({rows:[]});if(reason==="privileges")h.reconcile.mockRejectedValueOnce(Error("APP_DATABASE_RUNTIME_PRIVILEGES_MISSING"));if(reason==="revoked")f.authorize.mockResolvedValueOnce(true).mockResolvedValueOnce(false);await expect(completeVerificationMigration(f.client,scope,f.admin,database,allocation,f.authorize)).rejects.toThrow();expect(await readVerificationMigrationRun(f.client,scope,"running")).toEqual({history});}});
  it("reuses the exact independent history observer for development without modifying a journal",async()=>{const f=fixture();await observeStandaloneMigrationHistory({scope,environment:"development",admin:f.admin,database,allocationId:allocation,history});expect(f.query.mock.calls.map(c=>c[0])).toContain("BEGIN READ ONLY");expect(f.query.mock.calls.at(-1)?.[0]).toBe("ROLLBACK");expect(f.create).not.toHaveBeenCalled();expect(f.updateMany).not.toHaveBeenCalled();});
  it("rejects a wrong database before connecting and rejects mismatched history",async()=>{const f=fixture();await expect(observeStandaloneMigrationHistory({scope,environment:"development",admin:f.admin,database:"other",allocationId:allocation,history})).rejects.toThrow();expect(f.query).not.toHaveBeenCalled();await expect(observeStandaloneMigrationHistory({scope,environment:"development",admin:f.admin,database,allocationId:allocation,history:[{name:"init",checksum:"f".repeat(64)}]})).rejects.toThrow();expect(f.query.mock.calls.at(-1)?.[0]).toBe("ROLLBACK");expect(f.updateMany).not.toHaveBeenCalled();});
+ it("production runtime reopen observes the exact fence and verifies an already-open runtime without mutating it",async()=>{
+  const f=fixture(),binding="e".repeat(64),fenceBinding="f".repeat(64);
+  const input={scope,admin:f.admin,database,allocationId:allocation,history,fenceBinding,authorize:f.authorize};
+  h.observe.mockReset();h.reopen.mockReset();h.verifyOpen.mockReset();
+  // Already open: verify history/ACLs read-only, never call reopen again.
+  h.observe.mockResolvedValue({state:"open",binding:null});h.verifyOpen.mockImplementation(async(_connect,_fence,_scope,authorize,verify)=>{expect(await authorize()).toBe(true);await verify({query:f.query});});
+  await reopenProductionMigrationRuntime(input);
+  expect(h.verifyOpen).toHaveBeenCalledOnce();expect(h.reopen).not.toHaveBeenCalled();
+  // Suspended exact binding: reopen normally.
+  h.observe.mockResolvedValue({state:"suspended",binding:fenceBinding});h.reopen.mockResolvedValue(undefined);h.verifyOpen.mockReset();
+  await reopenProductionMigrationRuntime(input);
+  expect(h.reopen).toHaveBeenCalledOnce();expect(h.verifyOpen).not.toHaveBeenCalled();
+  // Unknown or wrong binding is denied before any mutation.
+  for(const observed of [{state:"suspended",binding:"0".repeat(64)},{state:"open",binding:fenceBinding}]){
+   h.observe.mockResolvedValue(observed);h.reopen.mockClear();
+   await expect(reopenProductionMigrationRuntime(input)).rejects.toThrow();
+   expect(h.reopen).not.toHaveBeenCalled();
+  }
+  f.authorize.mockResolvedValueOnce(false);
+  await expect(reopenProductionMigrationRuntime(input)).rejects.toThrow();
+  expect(h.reopen).not.toHaveBeenCalled();
+ });
 
 });

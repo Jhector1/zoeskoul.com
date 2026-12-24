@@ -1,9 +1,11 @@
 import { canonicalRegisteredFullStackManifest } from "@zoeskoul/build-preparation";
 import type { WorkspaceStateV2 } from "@zoeskoul/learner-workspace/ide/types";
 import { pathOf } from "@zoeskoul/learner-workspace/ide/fsTree";
+import { posix } from "node:path";
 import { applyZoeEditsToWorkspace, listZoeEditableFiles, previewZoeEdits, sha256,
   validateZoeEdits, ZoeEditInputError, type ZoeSourceEditProposal } from "./zoeTargetedSourceEdit";
 import { isTanstackSourceWorkspace, isTanstackCreatableSource, tanstackPageUrl, tanstackLiteralPageSourcePath, type TanstackSourceScope } from "./zoeTanstackSourcePolicy";
+import { sourceImports } from "./zoeProjectFileTools";
 
 /** Only literal public routes are selected by the model; the server resolves real files. */
 
@@ -38,6 +40,58 @@ export function resolveTanstackIntentPagePath(workspace: WorkspaceStateV2, url: 
   if (url === "none") return url;
   const target = resolveTanstackRequestedPage(workspace, url);
   return target.exists || createPage ? url : "none";
+}
+
+const LOCAL_MODULE_EXTENSIONS = [".tsx", ".ts", ".jsx", ".js", ".css", ".json"] as const;
+const LOCAL_MODULE_INDEX = ["index.tsx", "index.ts", "index.jsx", "index.js"] as const;
+
+/** Resolve a project-local import specifier against the frozen workspace only.
+ * External packages, unsupported paths and query-only virtual modules are not
+ * part of the editable source dependency graph. */
+function resolveTanstackLocalImport(from: string, specifier: string, available: ReadonlySet<string>): string | null {
+  if (!specifier.startsWith("./") && !specifier.startsWith("../") && !specifier.startsWith("@/")) return null;
+  const pathOnly = specifier.split(/[?#]/, 1)[0] ?? "";
+  if (!pathOnly) return null;
+  const base = specifier.startsWith("@/")
+    ? posix.normalize("src/" + pathOnly.slice(2))
+    : posix.normalize(posix.join(posix.dirname(from), pathOnly));
+  if (!base.startsWith("src/") || base.includes("/node_modules/")) return null;
+  if (available.has(base)) return base;
+  for (const extension of LOCAL_MODULE_EXTENSIONS) {
+    if (available.has(base + extension)) return base + extension;
+  }
+  for (const index of LOCAL_MODULE_INDEX) {
+    if (available.has(base + "/" + index)) return base + "/" + index;
+  }
+  return null;
+}
+
+/** The reviewed dependency closure of an existing page: its own imported
+ * components/stylesheets plus the shared root layout (`src/routes/__root.tsx`)
+ * and its transitive imports. Existing-page edits may change any of these
+ * without also rewriting the route file itself. New-page creation does not use
+ * this closure and still requires the exact route file. */
+export function tanstackExistingPageScope(workspace: WorkspaceStateV2, routePath: string): ReadonlySet<string> {
+  const sources = new Map<string, string>();
+  for (const node of workspace.nodes) {
+    if (node.kind !== "file" || node.binary || typeof node.content !== "string") continue;
+    const path = pathOf(workspace.nodes, node.id);
+    if (path) sources.set(path, node.content);
+  }
+  const available = new Set(sources.keys());
+  const closure = new Set<string>();
+  const pending: string[] = [];
+  for (const root of [routePath, "src/routes/__root.tsx"]) {
+    if (available.has(root) && !closure.has(root)) { closure.add(root); pending.push(root); }
+  }
+  while (pending.length) {
+    const current = pending.pop()!;
+    for (const specifier of sourceImports(sources.get(current) ?? "")) {
+      const target = resolveTanstackLocalImport(current, specifier, available);
+      if (target && !closure.has(target)) { closure.add(target); pending.push(target); }
+    }
+  }
+  return closure;
 }
 
 export type TanstackDraftEdit = Readonly<{path: string; content: string; create: boolean}>;
@@ -104,8 +158,17 @@ export function prepareTanstackReviewedEdit(input: Readonly<{
     const canonical=canonicalRegisteredFullStackManifest(edit.content);
     return canonical!==null&&canonical!==existing.get(edit.path)?{...edit,content:canonical}:edit;
   });
-  if (target && !checked.some(e => e.path === target.path && Boolean(e.create) === !target.exists)) {
-    throw new ZoeEditInputError("BUILD_EDIT_PAGE_NOT_CREATED", "The requested page must be included in the reviewed changes.");
+  if (target) {
+    // A NEW page must still be created exactly. An EXISTING page may be changed
+    // directly or through its imported components, stylesheets and the shared
+    // root layout, without rewriting the route file itself.
+    const satisfied = target.exists
+      ? (() => { const scope = tanstackExistingPageScope(workspace, target.path);
+                 return checked.some(e => !e.create && scope.has(e.path)); })()
+      : checked.some(e => e.path === target.path && e.create === true);
+    if (!satisfied) {
+      throw new ZoeEditInputError("BUILD_EDIT_PAGE_NOT_CREATED", "The requested page must be included in the reviewed changes.");
+    }
   }
   // Full workspace policy is checked in memory. No persistence, build, or preview is performed.
   applyZoeEditsToWorkspace(workspace, checked, input.sourceScope);
