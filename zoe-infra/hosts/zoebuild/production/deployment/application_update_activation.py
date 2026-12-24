@@ -1294,7 +1294,8 @@ def routine_infra_proof(d,m,cfg,pins,role,s,doc,v):
         if status=='fenced' and doc['component_selected'] and not deferred:need(co.stopped(row),'ROUTINE_INFRA_NOT_FENCED')
         else:
             need(routine_healthy(row),'ROUTINE_INFRA_UNHEALTHY');routine_live_config(c,co,new,doc,co.RUNNER,mode,v);admission.probe(c,dict(svc,candidate_image_id=row['Image']),row['Id'],opened)
-        if mode=='candidate' and a.preview_runner_environment(cfg.get('runtime_policy')):a.verify_preview_runner_live(row,cfg['runtime_policy'])
+        if mode=='candidate' and a.preview_runner_environment(cfg.get('runtime_policy')):
+            a.verify_preview_runner_live(row,cfg['runtime_policy']);a.verify_renderer_available(c,cfg['runtime_policy'])
         if binding and cfg.get('runtime_policy',{}).get('retain_published_runtimes') and status in ('ready','opened'):
             need(not v.get('static_runtime_selected') and handoff,'RETAIN_PUBLISHED_RUNTIMES_MUTATION_DENIED')
             routine_retained_hosting(c,co,new,doc,handoff)
@@ -1346,7 +1347,10 @@ def routine_infra_run(d,m,cfg,pins,role,s,doc,v,phase,record):
     if phase=='fence':
         need(routine_live(m,cfg,role,doc)['maintenance_ready'],'ROUTINE_INFRA_BUSY')
         row=lambda:routine_row(c,co,doc,co.RUNNER)
-        original=row();initial=routine_preview_inventory(c,co,admission,a,app,new,doc,original,True)
+        original=row()
+        if selected and a.renderer_settings(cfg.get('runtime_policy')):
+            a.verify_renderer_available(c,cfg['runtime_policy']);a.verify_retained_renderer(c,cfg['runtime_policy'],original)
+        initial=routine_preview_inventory(c,co,admission,a,app,new,doc,original,True)
         need(initial is not None,'ROUTINE_PREVIEW_DRAIN_NOT_READY')
         def preview_guard(current,opened):
             routine_plan_files(c,co,doc);routine_retained(c,doc,(co.RUNNER,))
@@ -1372,6 +1376,9 @@ def routine_infra_run(d,m,cfg,pins,role,s,doc,v,phase,record):
     elif phase=='replace':
         closed()
         if selected:
+            if a.renderer_settings(cfg.get('runtime_policy')):
+                a.verify_renderer_available(c,cfg['runtime_policy'])
+                a.verify_retained_renderer(c,cfg['runtime_policy'],routine_row(c,co,doc,co.RUNNER))
             if defer_renewal_runner_stop(cfg,doc):
                 handoff=v.get('renewal_handoff') or {};need(handoff.get('phase')=='independent-proved' and handoff.get('retained_existing') is True and handoff.get('owner')=={'owner':'independent'},'ROUTINE_COMBINED_RENEWAL_PROOF_REQUIRED')
                 def stop_guard():
@@ -1418,7 +1425,7 @@ def routine_infra_run(d,m,cfg,pins,role,s,doc,v,phase,record):
             closed()
             if selected and a.preview_runner_environment(cfg.get('runtime_policy')):
                 current=routine_row(c,co,doc,co.RUNNER,'candidate',v)
-                a.verify_preview_runner_live(current,cfg['runtime_policy'])
+                a.verify_preview_runner_live(current,cfg['runtime_policy']);a.verify_renderer_available(c,cfg['runtime_policy'])
                 a.check_preview_budget_headroom(cfg['runtime_policy'])
         admission.change_gate(c,dict(svc,candidate_image_id=row['Image']),row['Id'],True,ready_to_open,record)
         if selected:routine_policy(co,c,row,doc['baseline'][co.RUNNER]['restart_policy'],record)
@@ -1961,6 +1968,7 @@ def routine_infra_restore(d,m,cfg,pins,role,s,doc,v,phase,record):
             else:hosting.controller_proof(c,m,details,bundle,settings,False,True)
     else:
         closed();row=routine_row(c,co,doc,co.RUNNER,v['restored_mode'],v);need(routine_healthy(row),'ROUTINE_RESTORE_RUNNER_HEALTH')
+        a.verify_retained_renderer(c,cfg.get('runtime_policy'),row)
         admission.change_gate(c,dict(svc,candidate_image_id=row['Image']),row['Id'],True,closed,record)
         routine_policy(co,c,row,doc['baseline'][co.RUNNER]['restart_policy'],record)
     routine_save(d,v,status=target,finished=engine.now());routine_infra_proof(d,m,cfg,pins,role,s,doc,v)

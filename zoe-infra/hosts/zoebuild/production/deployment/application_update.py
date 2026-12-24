@@ -510,6 +510,7 @@ def stage_arguments(revision,app,runner,migrations=None,policy=None,hosting=None
         need(app is not None,'UPDATE_RUNTIME_POLICY_APPLICATION_ONLY');result['runtime_policy']=activation.runtime_policy(policy)
         need('preview_budget' not in policy or runner is not None,'UPDATE_PREVIEW_BUDGET_REQUIRES_RUNNER_REPLACEMENT')
         need('cloudflare_pages_runner' not in policy or runner is not None,'UPDATE_PAGES_DOMAIN_REQUIRES_RUNNER_REPLACEMENT')
+        need('renderer_image' not in policy or runner is not None,'UPDATE_RENDERER_REQUIRES_RUNNER_REPLACEMENT')
     if hosting is not None:
         need(app is not None and runner is None,'UPDATE_HOSTING_APPLICATION_ONLY');result['hosting_plan']=reviewed_hosting_plan(hosting)
     if policy and policy.get('coordinated_release'):

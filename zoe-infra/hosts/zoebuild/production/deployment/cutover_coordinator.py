@@ -312,7 +312,7 @@ def infra_preflight(d,m,plan):
     # resolver before beginning the maintenance window or platform migration.
     svc=service(plan,RUNNER);base=a.compose_json(c,cmd)
     with tempfile.TemporaryDirectory(prefix='zb-admission-overlay-',dir=d) as tmp:
-        p=P(tmp)/'runner.json';p.write_bytes(canonical(admission.overlay(svc))+b'\n');admission.check_resolved(base,a.compose_json(c,cmd+['-f',str(p)]),svc)
+        p=P(tmp)/'runner.json';policy=ops.planned_policy(plan);p.write_bytes(canonical(admission.overlay(svc,policy=policy))+b'\n');admission.check_resolved(base,a.compose_json(c,cmd+['-f',str(p)]),svc,policy=policy)
 
 def original(m,name):return m['SERVICES'][name]
 def old_row(m,name):

@@ -317,7 +317,7 @@ V154_CONTROLLER_PINS={**STATIC_REUSE_NEXT_PINS,
     'controller/publication_runtime.py':'af5a570acb666b1b9eea9ed819dd6873ef126cef7430f68acbf72e3c6b42981e',
     'controller/publication_state.py':'022409c0b9fcc69e2e2466aab7fc1f016593f1256f817cbe4aa2dc7e557d889e'}
 
-RUNTIME_POLICY_KEYS={'fly_max_gateways','multipart_customer_upload','managed_replacement','runtime_dependency_export','project_thumbnails','ingress_signer_image','retained_ingress_signer_image','ingress_maintenance_progress','retained_storage_admission','custom_domains','shared_web','hosted_renewal','preview_budget','cloudflare_preview_signer','cloudflare_pages_worker','live_web_search','cloudflare_pages_preview','cloudflare_pages_runner','redirect_transition','coordinated_release','private_authority_hosting','rpc_transport_transition','database_rollout','retain_published_runtimes'}
+RUNTIME_POLICY_KEYS={'fly_max_gateways','multipart_customer_upload','managed_replacement','runtime_dependency_export','project_thumbnails','ingress_signer_image','retained_ingress_signer_image','ingress_maintenance_progress','retained_storage_admission','custom_domains','shared_web','hosted_renewal','preview_budget','cloudflare_preview_signer','cloudflare_pages_worker','live_web_search','cloudflare_pages_preview','cloudflare_pages_runner','redirect_transition','coordinated_release','private_authority_hosting','rpc_transport_transition','database_rollout','retain_published_runtimes','renderer_image'}
 
 PRIVATE_AUTHORITY_HOSTING_ENV={
     'ZOEBUILD_HOSTED_FENCED_PRODUCTION':'1',
@@ -375,6 +375,7 @@ def runtime_policy(value):
         elif k=='database_rollout':database_rollout_policy(v)
         elif k=='retain_published_runtimes':need(v is True,'RETAIN_PUBLISHED_RUNTIMES_SCOPE')
         elif k=='preview_budget':preview_budget_policy(v)
+        elif k=='renderer_image':renderer_image_policy(v)
         elif k=='redirect_transition':
             need(isinstance(v,dict) and set(v)=={'controller_pins','bundle_sha256','before_sha256','after_sha256'} and all(isinstance(v[x],str) and re.fullmatch('[a-f0-9]{64}',v[x]) for x in ('bundle_sha256','before_sha256','after_sha256')) and v['before_sha256']!=v['after_sha256'] and isinstance(v['controller_pins'],dict) and len(v['controller_pins'])==14 and all(re.fullmatch(r'controller/[A-Za-z_][A-Za-z0-9_.-]*',k) and isinstance(h,str) and re.fullmatch('[a-f0-9]{64}',h) for k,h in v['controller_pins'].items()),'UPDATE_REDIRECT_TRANSITION_PINS')
         elif k=='cloudflare_pages_preview':
@@ -539,8 +540,53 @@ def check_preview_budget_inputs(env,policy):
     # ceiling still independently counts other code sessions.
     need(positive('RUNNER_BUILD_MEMORY_LIMIT_MB','384')==PREVIEW_SCALE_MEMORY_PER_SLOT_MIB and positive('RUNNER_PREVIEW_INSTALL_MEMORY_LIMIT_MB','384')==PREVIEW_SCALE_MEMORY_PER_SLOT_MIB and positive('RUNNER_BUILD_CPU_QUOTA','100000')==100000 and positive('RUNNER_MAX_CONCURRENT_GLOBAL')==resources['global_limit'] and positive('RUNNER_MAX_CONCURRENT_PER_ACTOR')==resources['owner_limit'],'UPDATE_PREVIEW_BUDGET_INPUT_DRIFT')
 
+RENDERER_ENV='ZOEBUILD_THUMBNAIL_RENDERER_IMAGE_ID'
+
+
+def renderer_image_policy(value):
+    # Registry manifests and local image configuration IDs are different
+    # objects. The reviewed pair is immutable; neither a tag nor a manifest
+    # digest alone can become the Runner's local image ID.
+    need(isinstance(value,dict) and set(value)=={'image','image_id'} and
+         isinstance(value['image'],str) and re.fullmatch(r'ghcr\.io/jhector1/zoeskoul-zoebuild-thumbnail-renderer@sha256:[a-f0-9]{64}',value['image']) and
+         isinstance(value['image_id'],str) and re.fullmatch(r'sha256:[a-f0-9]{64}',value['image_id']) and
+         value['image'].split('@')[1]!=value['image_id'],'UPDATE_RENDERER_IMAGE_PIN')
+    return value
+
+
+def renderer_settings(policy):
+    return renderer_image_policy(policy['renderer_image']) if policy and 'renderer_image' in policy else None
+
+
+def verify_renderer_available(c,policy):
+    settings=renderer_settings(policy)
+    if settings is None:return
+    user,executor=rootless(c,'zoebuild-exec')
+    need(user.pw_uid==1001,'UPDATE_RENDERER_EXECUTOR_UID')
+    image=c.inspect(executor,'image',settings['image'])
+    need(image.get('Id')==settings['image_id'] and settings['image'] in (image.get('RepoDigests') or []) and
+         image.get('Os')=='linux' and image.get('Architecture')=='amd64','UPDATE_RENDERER_LOCAL_IMAGE_IDENTITY')
+    # Look up the very ID the Runner will execute, not only the manifest.
+    exact=c.inspect(executor,'image',settings['image_id'])
+    need(exact.get('Id')==image['Id'] and exact.get('Os')=='linux' and exact.get('Architecture')=='amd64' and
+         settings['image'] in (exact.get('RepoDigests') or []),'UPDATE_RENDERER_LOCAL_IMAGE_IDENTITY')
+
+
+def verify_retained_renderer(c,policy,row):
+    if renderer_settings(policy) is None:return
+    env=row.get('Config',{}).get('Env',[])
+    values=[x.split('=',1)[1] for x in env if x.startswith(RENDERER_ENV+'=')]
+    need([x for x in env if x.startswith('RUNNER_EXECUTION_POOL=')]==['RUNNER_EXECUTION_POOL=zoebuild'] and
+         len(values)==1 and re.fullmatch(r'sha256:[a-f0-9]{64}',values[0]),'UPDATE_RENDERER_ROLLBACK_PIN')
+    user,executor=rootless(c,'zoebuild-exec');need(user.pw_uid==1001,'UPDATE_RENDERER_EXECUTOR_UID')
+    old=c.inspect(executor,'image',values[0])
+    need(old.get('Id')==values[0] and old.get('Os')=='linux' and old.get('Architecture')=='amd64','UPDATE_RENDERER_ROLLBACK_IMAGE_IDENTITY')
+
+
 def preview_runner_environment(policy):
     env=preview_budget_environment(policy)
+    renderer=renderer_settings(policy)
+    if renderer:env[RENDERER_ENV]=renderer['image_id']
     if (policy or {}).get('cloudflare_pages_runner') is True:
         env['ZOEBUILD_APPLICATION_PREVIEW_DOMAIN']='pages.dev'
     return env
@@ -549,6 +595,7 @@ def verify_preview_runner_live(row,policy):
     verify_preview_budget_live(row,policy)
     expected=preview_runner_environment(policy)
     actual=row.get('Config',{}).get('Env',[])
+    if renderer_settings(policy):need([v for v in actual if v.startswith('RUNNER_EXECUTION_POOL=')]==['RUNNER_EXECUTION_POOL=zoebuild'],'UPDATE_RENDERER_RUNNER_POOL')
     need(all([v for v in actual if v.startswith(k+'=')]==[k+'='+value] for k,value in expected.items()),'UPDATE_RUNNER_PREVIEW_ENVIRONMENT_DRIFT')
 
 def preview_runner_overlay(ref,policy):
@@ -560,6 +607,7 @@ def check_preview_runner_overlay(base,actual,ref,policy):
     wanted=copy.deepcopy(base);s=wanted['services']['runner'];env=preview_runner_environment(policy)
     s.update(image=ref,pull_policy='never',environment={**s.get('environment',{}),**env})
     check_preview_budget_inputs(s['environment'],policy)
+    if renderer_settings(policy):need(s['environment'].get('RUNNER_EXECUTION_POOL')=='zoebuild','UPDATE_RENDERER_RUNNER_POOL')
     need(wanted==actual,'UPDATE_PREVIEW_BUDGET_UNRELATED_CONFIGURATION')
 
 def verify_preview_budget_live(row,policy):
@@ -597,7 +645,7 @@ def runtime_environment(policy,service):
     # Only editor Web serves thumbnails or admits a capture request.
     result={names[k]:('true' if v else 'false') if k=='project_thumbnails' else str(int(v))
             for k,v in policy.items()
-            if k not in ('ingress_signer_image','retained_ingress_signer_image','shared_web','hosted_renewal','preview_budget','ingress_maintenance_progress','cloudflare_preview_signer','cloudflare_pages_worker','cloudflare_pages_preview','cloudflare_pages_runner','redirect_transition','coordinated_release','private_authority_hosting','rpc_transport_transition','database_rollout','retain_published_runtimes') and (k!='runtime_dependency_export' or service=='zoebuild-generation-worker')
+            if k not in ('ingress_signer_image','retained_ingress_signer_image','shared_web','hosted_renewal','preview_budget','ingress_maintenance_progress','cloudflare_preview_signer','cloudflare_pages_worker','cloudflare_pages_preview','cloudflare_pages_runner','redirect_transition','coordinated_release','private_authority_hosting','rpc_transport_transition','database_rollout','retain_published_runtimes','renderer_image') and (k!='runtime_dependency_export' or service=='zoebuild-generation-worker')
             and (k!='project_thumbnails' or service=='zoebuild') and (k!='live_web_search' or service=='zoebuild-generation-worker')}
     result.update(preview_env)
     if policy.get('redirect_transition') or policy.get('hosted_renewal',{}).get('retained_redirect_controller_pins'):result['ZOEBUILD_HOSTED_DOMAIN_REDIRECTS_ENABLED']='1'
@@ -1073,6 +1121,10 @@ def service_plan(c,m,name,work,media=False,policy=None):
     refs=[v for v in old.get('RepoDigests',[]) if v.startswith(repo+'@sha256:') and re.fullmatch(r'[a-f0-9]{64}',v.split(':')[-1])]
     need(len(refs)==1 and c.inspect(c.D,'image',refs[0])['Id']==row['Image'],'ROLLBACK_IMAGE_AMBIGUOUS:'+name)
     before=compose_json(c,cmd);need(before['services'][target]==service,'COMPOSE_CHANGED_DURING_PLAN')
+    if target=='runner' and renderer_settings(policy):
+        verify_renderer_available(c,policy);verify_retained_renderer(c,policy,row)
+        old=[x.split('=',1)[1] for x in row['Config']['Env'] if x.startswith(RENDERER_ENV+'=')]
+        need(before['services'][target].get('environment',{}).get(RENDERER_ENV)==old[0],'UPDATE_RENDERER_ROLLBACK_COMPOSE_DRIFT')
     authority_peers=[]
     if target=='zoebuild-private-authority':
         for peer in ('zoebuild-web-zoebuild-1','zoebuild-web-zoebuild-generation-worker-1'):

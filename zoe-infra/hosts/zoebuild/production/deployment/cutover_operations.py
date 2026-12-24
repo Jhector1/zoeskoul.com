@@ -32,6 +32,7 @@ def exact_service(c, plan, svc, mode):
     if shared_web_selected(svc,mode,plan):expected_overlay=activation.shared_web_overlay(activation.shared_web_settings(planned_policy(plan)))
     if mode=='candidate' and activation.runtime_environment(planned_policy(plan),svc['service']):
         if svc['name']==admission.NAME:
+            activation.verify_renderer_available(c,planned_policy(plan))
             expected_overlay=activation.preview_runner_overlay(ref,planned_policy(plan))
         else:need(has_media(svc,mode,plan),'CUTOVER_RUNTIME_POLICY_OVERLAY_REQUIRED')
     if has_media(svc,mode,plan):activation.media_host_ready();expected_overlay=activation.media_overlay(svc['service'],ref,planned_policy(plan))
@@ -106,14 +107,14 @@ def recreate_stopped(c,plan,svc,overlay_dir,mode,assert_fenced,record):
     gated_runner=mode=='candidate' and svc['name']==admission.NAME
     if gated_runner:
         assert_fenced();admission.prepare_closed(admission.HOST,record)
-    doc=admission.overlay(svc) if gated_runner else svc['overlays'][mode]
+    doc=admission.overlay(svc,policy=planned_policy(plan)) if gated_runner else svc['overlays'][mode]
     path=put_overlay(overlay_dir/(svc['name']+'-'+mode+'.json'),doc)
     cmd=compose_command(c,svc)
     before=activation.compose_json(c,cmd);resolved=activation.compose_json(c,cmd+['-f',str(path)])
     if shared_web_selected(svc,mode,plan):
         need(activation.sha(activation.canonical(before))==svc['base_config_sha256'],'SHARED_WEB_BASE_CONFIGURATION_DRIFT')
         activation.check_shared_web_overlay(before,resolved,activation.shared_web_settings(planned_policy(plan)))
-    elif gated_runner:admission.check_resolved(before,resolved,svc)
+    elif gated_runner:admission.check_resolved(before,resolved,svc,policy=planned_policy(plan))
     elif gated_ingress(svc,mode,plan):activation.check_ingress_overlay(before,resolved,ref,planned_policy(plan))
     elif has_media(svc,mode,plan):activation.check_media_overlay(before,resolved,svc['service'],ref,planned_policy(plan))
     else:activation.check_overlay(before,resolved,svc['service'],ref)
@@ -168,6 +169,7 @@ def start_prepared(c,plan,svc,cid,mode,assert_fenced,record,timeout=300):
         need(health in ('starting','unhealthy') and time.monotonic()<deadline,'CUTOVER_SERVICE_HEALTH_TIMEOUT')
         time.sleep(2)
     if gated_runner:admission.probe(c,svc,cid,False)
+    if mode=='rollback' and svc['name']==admission.NAME:activation.verify_retained_renderer(c,planned_policy(plan),row)
     if gated_ingress(svc,mode,plan):need(activation.ingress_probe(c,activation.ingress_identity(row))['drained'],'INGRESS_CANDIDATE_START_PROBE')
     verify_runtime_env(row,svc,mode,plan)
     if has_media(svc,mode,plan):activation.media_live_probe(c,row,planned_policy(plan))

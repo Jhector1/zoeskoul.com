@@ -103,7 +103,7 @@ def coordinated_policy(prior,images,shared,credit_funding_revision=None,*,databa
         need("credit_funding" not in shared or shared["credit_funding"]==requested,"AUTO_CREDIT_FUNDING_HEAD_DRIFT")
         shared={**shared,"credit_funding":requested}
     p=preparation.application_policy(prior)
-    for k in ('preview_budget','cloudflare_pages_runner','ingress_maintenance_progress'):
+    for k in ('preview_budget','cloudflare_pages_runner','ingress_maintenance_progress','renderer_image'):
         if k in prior:p[k]=copy.deepcopy(prior[k])
     p.pop('retained_ingress_signer_image')
     # Availability is a reader-compatibility rollout, not a new commercial

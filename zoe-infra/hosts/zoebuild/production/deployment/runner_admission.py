@@ -65,10 +65,16 @@ def overlay_preview_budget(doc):
             budget['max_concurrent_per_actor']=int(raw)
     return {'preview_budget':activation.preview_budget_policy(budget)}
 
-def overlay(svc,path=HOST):
+def overlay(svc,path=HOST,*,policy=None):
     need(svc['name']==NAME and svc['project']=='zoebuild-runner' and svc['service']=='runner','RUNNER_ADMISSION_SERVICE_SCOPE')
     doc=copy.deepcopy(svc['overlays']['candidate'])
     base=activation.overlay('runner',svc['candidate_image'])
+    if activation.renderer_settings(policy):
+        # The exact image pair is bound by the caller's release policy; never
+        # reconstruct renderer authority from a local image ID in an overlay.
+        need(doc==activation.preview_runner_overlay(svc['candidate_image'],policy),'RUNNER_ADMISSION_RENDERER_OVERLAY')
+        doc['services']['runner']['volumes']=[mount(path)]
+        return doc
     # Validate the domain independently of budget; no arbitrary environment
     # override or legacy suffix is permitted in a candidate domain overlay.
     reviewed_doc=copy.deepcopy(doc)
@@ -105,7 +111,7 @@ def verify_existing_mount(service,row):
         need(m.get('Type')=='bind' and m.get('Source')==old['source'] and m.get('RW') is (not old.get('read_only',False)),'RUNNER_ADMISSION_BASE_LIVE_MOUNT_DRIFT')
     print('RUNNER_ADMISSION_BASE_MOUNT='+('existing-bind' if old else 'absent'),flush=True)
 
-def check_resolved(base,actual,svc,path=HOST):
+def check_resolved(base,actual,svc,path=HOST,*,policy=None):
     wanted=copy.deepcopy(base)
     s=wanted['services']['runner'];a=actual['services']['runner']
     need(s.get('environment',{}).get('RUNNER_EXECUTION_POOL')=='zoebuild','RUNNER_ADMISSION_POOL')
@@ -118,7 +124,7 @@ def check_resolved(base,actual,svc,path=HOST):
     need(got==mount(path),'RUNNER_ADMISSION_MOUNT_SCOPE')
     need([v for v in after if v['target']!=TARGET]==[v for v in before if v['target']!=TARGET],'RUNNER_ADMISSION_UNRELATED_MOUNTS')
     s.update(image=svc['candidate_image'],pull_policy='never',volumes=after)
-    env=overlay(svc,path)['services']['runner'].get('environment')
+    env=overlay(svc,path,policy=policy)['services']['runner'].get('environment')
     if env:
         s['environment']={**s.get('environment',{}),**env}
         if any(k.startswith('RUNNER_') for k in env):

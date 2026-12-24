@@ -68,7 +68,7 @@ def application_policy(prior):
     signer=p.pop('ingress_signer_image',None) or p.get('retained_ingress_signer_image')
     need(signer is not None,'RELEASE_PREPARE_RETAINED_SIGNER_REQUIRED')
     p['retained_ingress_signer_image']=signer
-    for key in ('shared_web','preview_budget','cloudflare_pages_runner','ingress_maintenance_progress'):
+    for key in ('shared_web','preview_budget','cloudflare_pages_runner','ingress_maintenance_progress','renderer_image'):
         p.pop(key,None)
     p['hosted_renewal'].pop('billing_acl_upgrade',None)
     # Preserve existing independent renewal service rather than replay an
@@ -402,6 +402,7 @@ def prepare_after_schema(c,state,engine,m,observed,*,discover=discover_policy,di
     need(policy==old['runtime_policy'] and build.sha(bundle)==policy['hosted_renewal']['bundle_sha256'],'RELEASE_POST_SCHEMA_POLICY_DRIFT')
     if prior['policy'].get('cloudflare_pages_runner'):policy['cloudflare_pages_runner']=True
     if prior['policy'].get('preview_budget'):policy['preview_budget']=prior['policy']['preview_budget']
+    if prior['policy'].get('renderer_image'):policy['renderer_image']=copy.deepcopy(prior['policy']['renderer_image'])
     if redirect_coordination:
         previous_raw=preflight.private_read(state/(revision+'.post-schema-preparation.json'))
         prior_receipt=json.loads(previous_raw)
