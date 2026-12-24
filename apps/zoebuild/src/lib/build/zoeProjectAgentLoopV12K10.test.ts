@@ -1247,3 +1247,51 @@ it("keeps the original no-progress guard when the model ignores the repair strat
  }})).rejects.toMatchObject({code:"AGENT_INSPECTION_INCOMPLETE",progress:{madeProgress:false}});
  expect(calls).toEqual([0,1,2]);expect(durable.nextStep).toBe(3);expect(durable.stagedEdits).toEqual([draft]);
 });
+
+describe("V15AQ durable repeated proposal rejection budget",()=>{
+  const home="src/routes/terms.tsx",original='export const terms = "original";';
+  const draft=(n:number)=>({path:home,create:false,content:`export const terms = "draft-${n}";`});
+  const options={workspace:workspace({[home]:original}),project:{title:"Terms",stackId:"tanstack-start-v1" as const,sourceVersion:6,activePath:home},
+    userRequest:"Improve Terms page spacing",conversation:[],system:"Implement"};
+  const proposal=(n:number)=>call("propose",{summary:`Refine terms ${n}`,edits:[draft(n)]});
+  const stage=(n:number)=>call("stage",{edits:[draft(n)]});
+  const read=call("read",{path:home,limit:24000});
+  const attempts=(state:ZoeAgentCheckpointState|undefined)=>state?.observations.filter(o=>o.action==="candidate-repair-attempt")??[];
+  const rejected={code:"AGENT_INSPECTION_INCOMPLETE",progress:{madeProgress:false,equivalentRejectionBudgetExhausted:true}};
+  it("stops equivalent preflight rejections across slices, edits and observation compaction",async()=>{
+    let saved:ZoeAgentCheckpointState|undefined;const paid:number[]=[];
+    const checkpoint=async(state:ZoeAgentCheckpointState)=>{saved=structuredClone(state);};
+    const common={...options,checkpoint,validateCandidate:()=>"BUILD_TANSTACK_SOURCE_UNSAFE",validateIntermediateCandidate:()=>"BUILD_TANSTACK_SOURCE_UNSAFE"};
+    await expect(runZoeProjectAgent({...common,maxSteps:4,generate:async(_,step)=>{paid.push(step);return{text:[read,proposal(1),stage(2),proposal(3)][step]!};}})).rejects.toMatchObject({code:"AGENT_INSPECTION_INCOMPLETE",progress:{madeProgress:true}});
+    expect(attempts(saved)).toHaveLength(2);
+    // Compaction of ordinary read observations cannot reset paid attempts.
+    const restored={...saved!,observations:[...saved!.observations,...Array.from({length:30},()=>({action:"list",arguments:{prefix:"src/"},response:{entries:[]}}))]};
+    await expect(runZoeProjectAgent({...common,maxSteps:10,restoreCheckpoint:restored,resumeCheckpoint:true,generate:async(_,step)=>{paid.push(step);return{text:step===4?stage(4):proposal(5)};}})).rejects.toMatchObject(rejected);
+    expect(paid).toEqual([0,1,2,3,4,5]);expect(saved?.nextStep).toBe(6);expect(saved?.phase).toBe("working");expect(saved?.stagedEdits).toEqual([draft(5)]);
+    expect(attempts(saved)).toHaveLength(3);
+    await expect(runZoeProjectAgent({...common,maxSteps:10,restoreCheckpoint:saved,resumeCheckpoint:true,generate:async()=>{throw Error("unexpected paid request");}})).rejects.toMatchObject(rejected);
+  });
+  it("stops repeated compiler evidence despite changed source and diagnostic line numbers",async()=>{
+    let saved:ZoeAgentCheckpointState|undefined,builds=0;const paid:number[]=[];
+    await expect(runZoeProjectAgent({...options,maxSteps:10,checkpoint:async state=>{saved=structuredClone(state);},validateCandidate:()=>null,
+      generate:async(_,step)=>{paid.push(step);return{text:[read,proposal(1),stage(2),proposal(3),stage(4),proposal(5)][step]!};},
+      verifyCandidate:async()=>({state:"repair",diagnostics:[{path:home,code:"TS2322",line:++builds,column:1}]})})).rejects.toMatchObject(rejected);
+    expect(builds).toBe(3);expect(paid).toEqual([0,1,2,3,4,5]);expect(saved?.stagedEdits).toEqual([draft(5)]);
+    expect(saved?.phase).toBe("working");expect(saved?.nextStep).toBe(6);expect(attempts(saved)).toHaveLength(3);
+  });
+  it("allows changed diagnostic evidence and a successful verified repair",async()=>{
+    let saved:ZoeAgentCheckpointState|undefined,builds=0;
+    const result=await runZoeProjectAgent({...options,maxSteps:8,checkpoint:async state=>{saved=structuredClone(state);},validateCandidate:()=>null,
+      generate:async(_,step)=>({text:step===0?read:proposal(step)}),verifyCandidate:async()=>{
+        builds++;return builds===4?{state:"passed"}:{state:"repair",diagnostics:[{path:home,code:builds===3?"TS2304":"TS2322",line:1,column:1}]};}});
+    expect(builds).toBe(4);expect(result.steps).toBe(5);expect(saved?.phase).toBe("proposal-ready");expect(JSON.parse(result.text).edits).toEqual([draft(4)]);
+  });
+  it("does not turn an infrastructure pause into paid source repair or consume the rejection budget",async()=>{
+    let saved:ZoeAgentCheckpointState|undefined;let paid=0;
+    const common={...options,maxSteps:8,checkpoint:async(state:ZoeAgentCheckpointState)=>{saved=structuredClone(state);},validateCandidate:()=>null};
+    await expect(runZoeProjectAgent({...common,generate:async(_,step)=>{paid++;return{text:step===0?read:proposal(1)};},verifyCandidate:async()=>({state:"paused"})})).rejects.toMatchObject({code:"AGENT_BUILD_PAUSED"});
+    expect(saved?.phase).toBe("verification-pending");expect(attempts(saved)).toHaveLength(0);
+    const result=await runZoeProjectAgent({...common,restoreCheckpoint:saved,verifyCandidate:async()=>({state:"passed"}),generate:async()=>{throw Error("unexpected paid request");}});
+    expect(paid).toBe(2);expect(JSON.parse(result.text).edits).toEqual([draft(1)]);expect(saved?.phase).toBe("proposal-ready");
+  });
+});

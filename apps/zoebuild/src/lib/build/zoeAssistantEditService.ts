@@ -334,6 +334,8 @@ export async function executeZoeEdit(req: Request, ctx: { params: Promise<{build
        !error.progress || error.progress.modelSteps!==durableNextStep)return null;
     const madeProgress=error.progress.madeProgress===true;
     const retainedImages=error.progress.retainedMediaCount??0;
+    if(error.progress.equivalentRejectionBudgetExhausted)return {nextStep:durableNextStep,stagedFiles:checkpointFiles,madeProgress:false,
+      message:`Repeated proposals encountered equivalent rejection evidence. Further automatic AI requests stopped. ${checkpointFiles} draft file(s)${retainedImages?` and ${retainedImages} completed image(s)`:""} are preserved; the verified revision is unchanged. Review the retained failure before requesting more work.`};
     if(retainedImages>0)return {nextStep:durableNextStep,stagedFiles:checkpointFiles,madeProgress,
       message:madeProgress?`Generation retained ${retainedImages} completed image(s) and ${checkpointFiles} staged file(s). Authorized continuation can reuse them; verified source is unchanged.`:
       `Generation paused without new progress. ${retainedImages} completed image(s) and ${checkpointFiles} staged file(s) remain in the saved task. Resume integration without requesting replacement images.`};

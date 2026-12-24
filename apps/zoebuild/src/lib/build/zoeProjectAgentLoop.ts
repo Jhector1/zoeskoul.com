@@ -40,6 +40,10 @@ import {publicZoeActivityText} from "./zoePublicActivityText";
 export const ZOE_PROJECT_AGENT_MAX_STEPS = ZOE_AGENT_STEPS_PER_SLICE;
 // Corrections share the existing 12-call budget. Never mint another task.
 const ZOE_PROJECT_AGENT_MAX_RESPONSE_CORRECTIONS = 2;
+// This is a per-operation repeated-rejection safety budget, not a source-size
+// limit or a cap on successful proposals / distinct supported repairs.
+const ZOE_PROJECT_AGENT_MAX_EQUIVALENT_REJECTIONS = 3;
+const PROPOSAL_REJECTION_ATTEMPT = "candidate-repair-attempt";
 // This bounds a single *model observation*, not the total project or total edit size.
 // Additional source can always be requested through another authorized batch.
 const ZOE_PROJECT_AGENT_BATCH_READ_CHARS = 40_000;
@@ -73,6 +77,7 @@ export type ZoeAgentFailureProgress = Readonly<{
   actionCounts: Readonly<Record<string, number>>;
   madeProgress?: boolean;
   retainedMediaCount?: number;
+  equivalentRejectionBudgetExhausted?: true;
 }>;
 
 export class ZoeProjectAgentError extends Error {
@@ -813,6 +818,49 @@ export async function runZoeProjectAgent(input: Readonly<{
     remainingPrefetchCharacters -= content.length;
     if (remainingPrefetchCharacters === 0) break;
   }
+  // Track server-observed final proposal rejections, not model summaries or
+  // changing draft hashes. Ignore shifted source coordinates and wording;
+  // preserve diagnostic subjects and affected paths. The evidence is a
+  // repetition heuristic, not proof that two failures have the same cause.
+  // Standalone authoring has a separate retained verification lifecycle;
+  // functional-plan correction is deliberately left on its existing path.
+  const guardEquivalentRejections=input.project.stackId==="tanstack-start-v1" && !!input.checkpoint && !input.sourceScope && !input.functionalVerification;
+  function recordProposalRejection(nextStep:number,observation:typeof observations[number]|undefined) {
+    if(!guardEquivalentRejections || !observation || observations.some(o=>o.action===PROPOSAL_REJECTION_ATTEMPT && o.arguments.nextStep===nextStep))return;
+    if(!["propose-rejected","candidate-syntax-rejected","candidate-build-rejected","candidate-build-investigation","candidate-source-investigation","candidate-runtime-rejected","candidate-browser-rejected"].includes(observation.action))return;
+    const r=observation.response as {reason?:unknown;code?:unknown;path?:unknown;paths?:unknown;diagnostics?:unknown;rejected?:unknown;syntaxDiagnostics?:unknown;inspectionRequiredPaths?:unknown;sourcePolicyIssues?:{code?:unknown;paths?:unknown};evidence?:{tool?:unknown;issues?:unknown};globalCompilerCodes?:unknown;diagnostic?:{code?:unknown;route?:unknown;status?:unknown}}|null;
+    if(!r)return;
+    const strings=(values:unknown)=>Array.isArray(values)?[...new Set(values.filter((v):v is string=>typeof v==="string"))].sort():[];
+    const issues=(values:unknown)=>Array.isArray(values)?values.flatMap(value=>{
+      if(!value || typeof value!=="object")return [];
+      const d=value as {path?:unknown;code?:unknown;subject?:unknown};
+      return [JSON.stringify([d.path??null,d.code??null,d.subject??null])];
+    }).sort():[];
+    const signature=createHash("sha256").update(JSON.stringify([observation.action,r.reason??null,r.code??null,r.path??null,
+      strings(r.paths),issues(r.diagnostics),issues(r.rejected),issues(r.syntaxDiagnostics),strings(r.inspectionRequiredPaths),
+      r.sourcePolicyIssues?.code??null,strings(r.sourcePolicyIssues?.paths),r.evidence?.tool??null,issues(r.evidence?.issues),
+      strings(r.globalCompilerCodes),r.diagnostic?.code??null,r.diagnostic?.route??null,r.diagnostic?.status??null])).digest("hex");
+    // One compact record per consumed ordinal. Do not use draftSha256 here:
+    // that field identifies actual candidate verification evidence elsewhere.
+    // Keep the genuine rejection last for the existing repair strategy.
+    observations.splice(Math.max(0,observations.length-1),0,{action:PROPOSAL_REJECTION_ATTEMPT,arguments:{nextStep,signature},response:{}});
+    // Keep the same bounded history of rejection attempts as the ordinary
+    // observation window, independently of intervening read/edit actions.
+    const attempts=observations.filter(o=>o.action===PROPOSAL_REJECTION_ATTEMPT);
+    for(const expired of attempts.slice(0,Math.max(0,attempts.length-24)))observations.splice(observations.indexOf(expired),1);
+  }
+  function equivalentRejectionBudgetExhausted():boolean {
+    if(!guardEquivalentRejections)return false;
+    const counts=new Map<string,Set<number>>();
+    for(const o of observations){
+      const {signature,nextStep}=o.arguments;
+      if(o.action!==PROPOSAL_REJECTION_ATTEMPT || typeof signature!=="string" || !/^[a-f0-9]{64}$/.test(signature) || typeof nextStep!=="number" || !Number.isSafeInteger(nextStep) || nextStep<1)continue;
+      const ordinals=counts.get(signature)??new Set<number>();
+      ordinals.add(nextStep);counts.set(signature,ordinals);
+      if(ordinals.size>=ZOE_PROJECT_AGENT_MAX_EQUIVALENT_REJECTIONS)return true;
+    }
+    return false;
+  }
   function checkpointState(nextStep:number,proposalSummary?:string,
       phase:ZoeAgentCheckpointState["phase"]=proposalSummary===undefined?"working":"proposal-ready",
       verificationPurpose?:"intermediate",pendingImage?:ZoeAgentImageIntent):ZoeAgentCheckpointState {
@@ -865,7 +913,7 @@ export async function runZoeProjectAgent(input: Readonly<{
       const recovery=needsAgentImageIntegrationRecovery(observations,[...stagedEdits.values()]);
       const recoveryRejections=recovery?observations.slice(observations.map(item=>item.action).lastIndexOf("media_generate")+1).filter(item=>item.action==="model-step-rejected").slice(-2):[];
       const old=observations.splice(0,observations.length-24);
-      observations.unshift(...old.filter(item=>item.action==="media_generate"||item.action==="media-generation-declined"||item.action==="media-integration-recovery"||recoveryRejections.includes(item)));
+      observations.unshift(...old.filter(item=>item.action==="media_generate"||item.action==="media-generation-declined"||item.action==="media-integration-recovery"||item.action===PROPOSAL_REJECTION_ATTEMPT||recoveryRejections.includes(item)));
       const evidence=[...old].reverse().find(item=>typeof item.arguments.draftSha256==="string");
       if(evidence && !observations.some(item=>typeof item.arguments.draftSha256==="string"))observations.unshift(evidence);
       const functional=[...old].reverse().find(item=>item.action==="candidate-functional-rejected" && item.arguments.draftSha256===draftDigest());
@@ -906,6 +954,7 @@ export async function runZoeProjectAgent(input: Readonly<{
     const syntax = input.project.stackId === "tanstack-start-v1" ? stagedSyntaxDiagnostics() : [];
     if (syntax.length) {
       recordSyntaxRejection(syntax);
+      if(!intermediate && !replayingBuild)recordProposalRejection(state.nextStep,observations.at(-1));
       await preserveCheckpoint(state.nextStep, undefined, "working", state);
       return null;
     }
@@ -983,6 +1032,7 @@ export async function runZoeProjectAgent(input: Readonly<{
       const observation = observations.at(-1)!;
       observation.response = {...observation.response as object, sourceExcerpts};
     }
+    if(!intermediate && !replayingBuild)recordProposalRejection(state.nextStep,observations.at(-1));
     await preserveCheckpoint(state.nextStep,undefined,"working",state);
     return null;
   }
@@ -1130,7 +1180,7 @@ export async function runZoeProjectAgent(input: Readonly<{
   }
   // Explicit resume of a previously saved slice first verifies its exact draft.
   // A previously in-flight ordinal remains fenced by the existing metering journal.
-  if(input.resumeCheckpoint && input.restoreCheckpoint?.phase==="working" && !input.restoreCheckpoint.pendingImage && startStep>0 &&
+  if(!equivalentRejectionBudgetExhausted() && input.resumeCheckpoint && input.restoreCheckpoint?.phase==="working" && !input.restoreCheckpoint.pendingImage && startStep>0 &&
       (startStep % ZOE_AGENT_STEPS_PER_SLICE===0 || hasUnverifiedCompilerRepair()) && startStep<maxSteps && input.validateIntermediateCandidate &&
       !(input.mediaOptimization && input.restoreCheckpoint.observations.at(-1)?.action==="existing-media-capability-upgraded")){
     const candidate=intermediateCandidate();
@@ -1164,7 +1214,7 @@ export async function runZoeProjectAgent(input: Readonly<{
   let stoppedAt:number|undefined;
   let lastWorkingCheckpoint:ZoeAgentCheckpointState|undefined;
   for (let step = startStep; step < maxSteps; step++) {
-    if(consecutiveIneffectiveActions>=3||repeatedStandaloneRepairReads>=3){stoppedAt=step;break;}
+    if(equivalentRejectionBudgetExhausted()||consecutiveIneffectiveActions>=3||repeatedStandaloneRepairReads>=3){stoppedAt=step;break;}
     lastWorkingCheckpoint=undefined;
     let actionProcessed = true;
     let proposalSummary: string | undefined;
@@ -1282,6 +1332,7 @@ export async function runZoeProjectAgent(input: Readonly<{
         nextOffset:input.contextPayloadBytes!==undefined?null:initialInventory.nextOffset,
       } : undefined,
       observations:input.contextPayloadBytes!==undefined?observations.filter(item=>{
+        if(item.action===PROPOSAL_REJECTION_ATTEMPT)return false;
         if(item===latestInspection)return true;
         // Historical empty inspections contain no source and must not crowd
         // the current task. The durable checkpoint still retains them.
@@ -1297,7 +1348,7 @@ export async function runZoeProjectAgent(input: Readonly<{
         if(item.action==="read_staged")return !currentStagedSources.some(file=>file.path===path&&file.nextOffset===null);
         if(item.action==="read")return !boundedPrefetchedSources.some(file=>file.path===path);
         return true;
-      }):observations,
+      }):observations.filter(item=>item.action!==PROPOSAL_REJECTION_ATTEMPT),
       // Prioritize current working source within the existing prefetch budget.
       prefetchedSources: boundedPrefetchedSources,
       ...(supplyCurrentDraft?{currentStagedSources}:{}),
@@ -1563,6 +1614,7 @@ export async function runZoeProjectAgent(input: Readonly<{
           // already present. Still count the unchanged rejected proposal as
           // ineffective: deduplication must not bypass paid-loop protection.
           repeatedSyntaxProposal = !recordSyntaxRejection(syntax) && draftBeforeStep === draftDigest();
+          recordProposalRejection(step+1,[...observations].reverse().find(o=>o.action==="candidate-syntax-rejected" && o.arguments.draftSha256===draftDigest()));
           continue;
         }
         // This action has already consumed its model ordinal. Save its exact
@@ -1773,6 +1825,8 @@ export async function runZoeProjectAgent(input: Readonly<{
         // correction allowance. Ineffective valid actions are bounded by the
         // separate unchanged/read-loop protections below.
         if(lastResponseCorrectionStep!==step)responseCorrections=0;
+        if(actionKind==="propose" && observations.length>observationCountBeforeStep && observations.at(-1)?.action==="propose-rejected")
+          recordProposalRejection(step+1,observations.at(-1));
         if (guardRepeatedActions) {
           const last=observations.at(-1);
           const repeatedAction=last && actionKind && lastResponseCorrectionStep!==step &&
@@ -1793,7 +1847,7 @@ export async function runZoeProjectAgent(input: Readonly<{
         // then let the model act on fresh evidence. The existing guard remains
         // in force for an unchanged failure or already verified candidate.
         const repairBoundary=(consecutiveIneffectiveActions>=3||repeatedStandaloneRepairReads>=3) && hasUnverifiedCompilerRepair();
-        const candidate=proposalSummary===undefined && (step+1===maxSteps || repairBoundary) ? intermediateCandidate() : null;
+        const candidate=!equivalentRejectionBudgetExhausted() && proposalSummary===undefined && (step+1===maxSteps || repairBoundary) ? intermediateCandidate() : null;
         if(candidate){
           const pending=await preserveCheckpoint(step+1,candidate.summary,"verification-pending",undefined,"intermediate");
           if(!pending)throw new ZoeProjectAgentError("AGENT_INVALID_RESPONSE");
@@ -1810,7 +1864,7 @@ export async function runZoeProjectAgent(input: Readonly<{
   // no-progress pause. A new final rejection is actionable evidence; let
   // the existing authorized continuation process it at the next ordinal.
   let finalVerificationAdvanced=false;
-  if(lastWorkingCheckpoint && (consecutiveIneffectiveActions>=3 || repeatedStandaloneRepairReads>=3 || progressDigest()===initialProgress)){
+  if(!equivalentRejectionBudgetExhausted() && lastWorkingCheckpoint && (consecutiveIneffectiveActions>=3 || repeatedStandaloneRepairReads>=3 || progressDigest()===initialProgress)){
     const finalization=await finalizeStalledDraft(lastWorkingCheckpoint);
     if(finalization.result)return finalization.result;
     finalVerificationAdvanced=finalization.attempted;
@@ -1829,10 +1883,11 @@ export async function runZoeProjectAgent(input: Readonly<{
     actionCounts,
     ...(retainedAgentImageEvidence(observations).length?{retainedMediaCount:retainedAgentImageEvidence(observations).length}:{}),
     // A redundant inspection streak stops this execution slice, not the task.
+    ...(equivalentRejectionBudgetExhausted()?{equivalentRejectionBudgetExhausted:true as const}:{}),
     // Do not erase actual newly staged standalone implementation progress from
     // the reply: an already authorized continuation can use the next ordinal.
     // An unchanged subsequent slice still pauses under the existing guard.
-    madeProgress:finalVerificationAdvanced || (input.sourceScope==="standalone-draft" && draftDigest()!==initialDraftDigest) || (stoppedAt===undefined && consecutiveIneffectiveActions<3 && repeatedStandaloneRepairReads<3 && (progressDigest()!==initialProgress ||
-      (lastResponseCorrectionStep===maxSteps-1 && responseCorrections>0))),
+    madeProgress:!equivalentRejectionBudgetExhausted() && (finalVerificationAdvanced || (input.sourceScope==="standalone-draft" && draftDigest()!==initialDraftDigest) || (stoppedAt===undefined && consecutiveIneffectiveActions<3 && repeatedStandaloneRepairReads<3 && (progressDigest()!==initialProgress ||
+      (lastResponseCorrectionStep===maxSteps-1 && responseCorrections>0)))),
   });
 }
