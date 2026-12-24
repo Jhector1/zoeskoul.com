@@ -230,8 +230,11 @@ def static_reuse_scope(expected,pins,database_rollout):
     No generic hash delta or inferred database membership is accepted.
     """
     prior=expected['controllerPins']
-    need(prior in (a.RPC_TRANSPORT_PRIOR_PINS,a.RPC_TRANSPORT_NEXT_PINS) and
-         pins==STATIC_REUSE_NEXT_PINS and database_rollout is not None,'STATIC_REUSE_CONTROLLER_SCOPE')
+    # Keep historical scope unchanged; V15.4 permits the exact observed
+    # production predecessor (not arbitrary controller hashes).
+    reviewed=(prior in (a.RPC_TRANSPORT_PRIOR_PINS,a.RPC_TRANSPORT_NEXT_PINS) and pins==STATIC_REUSE_NEXT_PINS) or (
+        prior==a.RPC_TRANSPORT_PRIOR_PINS and pins==a.V154_CONTROLLER_PINS)
+    need(reviewed and database_rollout is not None,'STATIC_REUSE_CONTROLLER_SCOPE')
     proof=a.database_rollout_policy(database_rollout);coverage=proof['databaseCoverage']
     need(len(expected['active'])==proof['routes'] and
          owner.route_coverage(expected['active'],database_projects=coverage['projects'])==proof['routeCoverage'],

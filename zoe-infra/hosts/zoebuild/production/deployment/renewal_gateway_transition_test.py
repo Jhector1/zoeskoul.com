@@ -216,6 +216,22 @@ class RedirectProtocol(unittest.TestCase):
                 with self.assertRaises(RuntimeError):g.static_reuse_successor(expected,{**actual,'controller/production_runtime.py':'0'*64},proof)
                 with self.assertRaises(RuntimeError):g.static_reuse_successor({**expected,'controller':str(NEW)},actual,proof)
 
+    def test_v154_exact_observed_predecessor_and_candidate(self):
+        manifest=P(__file__).resolve().parent.parent/'CONTROLLER.sha256'
+        pins={n:h for h,n in (line.split() for line in manifest.read_text().splitlines())}
+        self.assertEqual(pins,g.a.V154_CONTROLLER_PINS)
+        prior=g.a.RPC_TRANSPORT_PRIOR_PINS
+        self.assertEqual({k for k in prior if prior[k]!=pins[k]}, {'controller/dependency_transfer.py','controller/hosted_application_http.py','controller/production_runtime.py','controller/publication_runtime.py','controller/publication_state.py'})
+        expected={'controller':'/opt/zoebuild-hosting-28409c079363235a','controllerPins':prior}
+        proof=database_fixture(expected)
+        with patch.object(g.h,'old_controller_pins',return_value=prior):
+            self.assertEqual(str(g.static_reuse_successor(expected,pins,proof)),'/opt/zoebuild-hosting-cf8405dd941289ae')
+            for bad in (None,{**proof,'activationAuthorized':True},{**proof,'routeCoverage':'0'*64}):
+                with self.assertRaises(RuntimeError):g.static_reuse_successor(expected,pins,bad)
+            for key in pins:
+                with self.assertRaises(RuntimeError):g.static_reuse_successor(expected,{**pins,key:'0'*64},proof)
+            with self.assertRaises(RuntimeError):g.static_reuse_successor({**expected,'controllerPins':g.a.RPC_TRANSPORT_NEXT_PINS},pins,proof)
+
     def test_database_listener_before_keys_and_fresh_after_revocation(self):self.run_transition(database=True)
     def test_database_unknown_coverage_never_commits(self):self.run_transition(True,database=True)
     def test_rpc_listener_before_keys_and_fresh_after_revocation(self):self.run_transition(rpc=True)
@@ -265,6 +281,19 @@ class RpcTransportPolicy(unittest.TestCase):
         wrong=copy.deepcopy(current)
         wrong['hosted_renewal']['retained_redirect_controller_pins']['controller/publication_http.py']='f'*64
         with self.assertRaisesRegex(RuntimeError,'RPC_TRANSPORT_RELEASE_SCOPE'):g.a.runtime_policy(wrong)
+
+    def test_v154_retained_policy_exact_pin(self):
+        import copy,release_automation_test as fixtures
+        prior=fixtures.prior_policy();del prior['redirect_transition']
+        renewal=prior['hosted_renewal']
+        candidate={**g.a.RPC_TRANSPORT_PRIOR_PINS,**{k:'a'*64 for k in g.REDIRECT_CLOSURE_DELTA}}
+        predecessor={**candidate,**{k:'b'*64 for k in (*g.REDIRECT_CLOSURE_DELTA,'controller/production_hosted_control.py')}}
+        renewal['compatibility'].update(candidate=candidate,predecessor=predecessor)
+        renewal['retained_redirect_controller_pins']=g.a.V154_CONTROLLER_PINS.copy()
+        g.a.runtime_policy(prior)
+        for name in g.a.V154_CONTROLLER_PINS:
+            wrong=copy.deepcopy(prior);wrong['hosted_renewal']['retained_redirect_controller_pins'][name]='0'*64
+            with self.assertRaisesRegex(RuntimeError,'RENEWAL_RETAINED_REDIRECT_CLOSURE'):g.a.runtime_policy(wrong)
 
     def test_static_reuse_retained_policy_requires_exact_reviewed_closure(self):
         import copy,release_prepare as p,release_automation as auto,release_automation_test as fixtures

@@ -356,6 +356,18 @@ class Coordinator(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError,'RPC_TRANSPORT_PRIOR_CONTROL_REVOKED'):r.verify_retired_rpc_controls(r.a.STATIC_REUSE_NEXT_PINS)
             with self.assertRaisesRegex(RuntimeError,'RPC_TRANSPORT_PRIOR_CONTROL_REVOKED'):r.verify_retired_rpc_controls(r.a.RPC_TRANSPORT_NEXT_PINS)
 
+    def test_v154_retired_controls(self):
+        from types import SimpleNamespace as NS
+        closures=(r.a.RPC_TRANSPORT_PRIOR_PINS,r.a.RPC_TRANSPORT_NEXT_PINS,r.a.STATIC_REUSE_NEXT_PINS)
+        pins={r.controller_path(c):c for c in closures}
+        modes={path/r.control.CONTROL:0o600 for path in pins}
+        with patch.object(r.hosting,'old_controller_pins',side_effect=lambda p:pins[p]),patch.object(r.hosting,'safe_file',side_effect=lambda p,*args:NS(st_mode=modes[p])),patch.object(r.os.path,'lexists',return_value=True):
+            r.verify_retired_rpc_controls(r.a.V154_CONTROLLER_PINS)
+            for path in modes:
+                modes[path]=0o644
+                with self.assertRaises(RuntimeError):r.verify_retired_rpc_controls(r.a.V154_CONTROLLER_PINS)
+                modes[path]=0o600
+
     def test_retained_infra_is_exact_and_read_only(self):
         from types import SimpleNamespace as NS
         from renewal_control_transition_test import ORIGINAL,OLD,key
