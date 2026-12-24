@@ -191,8 +191,8 @@ def remote_head(c, branch):
     return parts[0]
 
 
-def run_list(c, revision, branch):
-    rows = json.loads(c.gh('run', 'list', '--workflow', WORKFLOW, '--commit', revision,
+def run_list(c, revision, branch, *, workflow=WORKFLOW):
+    rows = json.loads(c.gh('run', 'list', '--workflow', workflow, '--commit', revision,
                           '--branch', branch, '--event', 'workflow_dispatch', '--limit', '100',
                           '--json', RUN_FIELDS, capture=True))
     need(isinstance(rows, list), 'RELEASE_RUN_LIST')
