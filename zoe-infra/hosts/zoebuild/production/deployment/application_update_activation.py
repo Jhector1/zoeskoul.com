@@ -810,6 +810,8 @@ def routine_peer_entry(mode,extra=''):
         raw=sys.stdin.buffer.readline(8193);need(len(raw)<=8192,'ROUTINE_PEER_REQUEST_SIZE');q=json.loads(raw)
         if isinstance(q,dict) and q.get('operation') in ('renewal-handoff','renewal-preflight'):
             return routine_renewal_endpoint(d,m,cfg,pins,role,s,doc,q,preflight=q['operation']=='renewal-preflight')
+        if isinstance(q,dict) and q.get('operation')=='routine-database-runtime':
+            return routine_database_runtime_endpoint(d,m,cfg,pins,role,s,doc,q)
         need(not sys.stdin.buffer.read(1),'ROUTINE_PEER_TRAILING_FRAME')
         if isinstance(q,dict) and q.get('operation')=='routine-status':
             import contextlib
@@ -1245,13 +1247,44 @@ def routine_static_selected(c,m,cfg,pins,doc,v,binding):
     return receipt
 
 
-def routine_static_switch(d,m,cfg,pins,doc,v,binding,c,co,admission,a,new,svc,record):
+
+def routine_database_runtime_authority(c,m,cfg,doc,v,plan,probe_web):
+    import renewal_coordinator as renewal
+    need(callable(probe_web),'ROUTINE_DATABASE_RUNTIME_PEER_REQUIRED')
+    original=doc['evidence']['retained_hosting'];handoff=v.get('renewal_handoff') or {}
+    redirect=handoff.get('redirect_gateway');policy=cfg.get('runtime_policy') or {}
+    need(plan['version']==2 and renewal.v154_transition(cfg) and isinstance(redirect,dict) and
+         {k:x for k,x in handoff.items() if k!='redirect_gateway'}=={'phase':'independent-proved','retained_existing':True,'owner':{'owner':'independent'},'snapshot_sha256':sha(canonical(original))},'ROUTINE_DATABASE_RUNTIME_HANDOFF_SCOPE')
+    request=renewal.database_runtime_scope(cfg,original['active']);db=policy['database_rollout']
+    need(plan.get('databaseCoverage')==db['databaseCoverage'] and request['database_coverage']==db['databaseCoverage']['sha256'],'ROUTINE_DATABASE_RUNTIME_PLAN_SCOPE')
+    expected=redirect['after']
+    need(expected['active']==original['active'] and expected['controllerPins']==policy['v154_controller_transition']['controller_pins'],'ROUTINE_DATABASE_RUNTIME_CONTROLLER_SCOPE')
+    def verify(chosen):
+        need(chosen==plan,'ROUTINE_DATABASE_RUNTIME_PLAN_SCOPE')
+        renewal.redirect_control_selected(c,m,cfg,original,redirect)
+        return renewal.database_rollout_renewal_proof(c,m,plan,expected,db['serviceIdentity'],probe_web)
+    return verify
+
+
+def routine_database_resume_attempts(plan,digest,v):
+    import hosting_upgrade as hosting
+    need(plan.get('version')==2 and v.get('status') in ('running','blocked','interrupted-or-inactive') and
+         v.get('phase')=='replace' and v.get('prior')=='fenced' and v.get('static_runtime_selected') is None and
+         sum(e['event']=='hosted-runtime-switch-intent' and e['details']=={'planSha256':digest} for e in v['events'])==1,'ROUTINE_DATABASE_RUNTIME_RESUME_HISTORY')
+    return hosting.database_rollout_attempts(plan,digest,v['events'])
+
+def routine_static_switch(d,m,cfg,pins,doc,v,binding,c,co,admission,a,new,svc,record,*,probe_web=None,resume=False):
     import hosting_upgrade as hosting,renewal_coordinator as renewal
     need(not cfg.get('runtime_policy',{}).get('retain_published_runtimes'),'RETAIN_PUBLISHED_RUNTIMES_MUTATION_DENIED')
     handoff=v.get('renewal_handoff') or {};original=doc['evidence']['retained_hosting'];redirect=handoff.get('redirect_gateway')
     need({k:x for k,x in handoff.items() if k!='redirect_gateway'}=={'phase':'independent-proved','retained_existing':True,'owner':{'owner':'independent'},'snapshot_sha256':sha(canonical(original))} and v.get('static_runtime_selected') is None,'ROUTINE_HOSTED_RENEWAL_FENCE')
-    renewal.retained_proof(c,new,doc,handoff)
-    plan=routine_hosted_plan(c,m,cfg,pins,doc,binding,live=not redirect);digest=binding['result']['plan_sha256']
+    need(type(resume) is bool,'ROUTINE_DATABASE_RUNTIME_RESUME_SCOPE')
+    if not resume:renewal.retained_proof(c,new,doc,handoff)
+    plan=routine_hosted_plan(c,m,cfg,pins,doc,binding,live=not redirect and not resume);digest=binding['result']['plan_sha256']
+    db_authority=routine_database_runtime_authority(c,new,cfg,doc,v,plan,probe_web) if plan['version']==2 else None
+    need((db_authority is not None or not resume) and (probe_web is None or db_authority is not None),'ROUTINE_DATABASE_RUNTIME_RESUME_SCOPE')
+    attempted=()
+    if resume:attempted=routine_database_resume_attempts(plan,digest,v)
     expected=redirect['after'] if redirect else original
     code=P(expected['controller']);authority=code if redirect or renewal.settings(cfg).get('retained_redirect_controller_pins') else renewal.candidate_control(renewal.settings(cfg))
     authority_pins=expected['controllerPins'] if authority==code else renewal.settings(cfg)['compatibility']['candidate']
@@ -1279,14 +1312,20 @@ def routine_static_switch(d,m,cfg,pins,doc,v,binding,c,co,admission,a,new,svc,re
             except (RuntimeError,OSError,subprocess.SubprocessError):
                 need(time.monotonic()<deadline,'ROUTINE_HOSTED_RENEWAL_UNCONFIRMED');time.sleep(1)
         return hosting.verify_static_routes(c,m,plan,expected,fence)
-    fence();record('hosted-runtime-switch-intent',{'planSha256':digest})
-    hosting.static_rollout_switch(c,m,plan,digest,d,fence,record,routes)
+    fence()
+    if db_authority:hosting.database_rollout_authority(plan,db_authority)
+    record('hosted-runtime-switch-resume-intent' if resume else 'hosted-runtime-switch-intent',{'planSha256':digest})
+    if db_authority:
+        hosting.static_rollout_switch(c,m,plan,digest,d,fence,record,routes,resume=resume,attempted=attempted,verify_database_renewal=db_authority)
+        hosting.database_rollout_authority(plan,db_authority)
+    else:hosting.static_rollout_switch(c,m,plan,digest,d,fence,record,routes)
     if redirect:
         fence();selected=renewal.redirect_static_selected(c,new,cfg,original,redirect,plan,policy_pin)
         proof=hosting.static_rollout_worker(c,new,{'mode':'proof','plan':plan,'sha256':digest,'restored':False},fence,lambda *_:need(False,'ROUTINE_REDIRECT_STATIC_PROOF_MUTATION'))
         need(proof=={'planSha256':digest,'restored':False,'image':plan['newConfig']['image'],'revision':plan['newConfig']['revision'],'activeProjects':len(plan['projects'])},'ROUTINE_REDIRECT_STATIC_RUNTIME_PROOF')
         need(renewal.redirect_static_selected(c,new,cfg,original,redirect,plan,policy_pin)==selected,'ROUTINE_REDIRECT_STATIC_RUNTIME_DRIFT')
     else:selected=hosting.prove_static_selected(c,new,cfg,plan,digest,expected,policy_pin,fence)
+    if db_authority:hosting.database_rollout_authority(plan,db_authority)
     routine_save(d,v,static_runtime_selected={'plan_sha256':digest,'snapshot':selected,'policy_sha256':policy_pin})
     record('hosted-runtime-selected',{'planSha256':digest,'snapshotSha256':sha(canonical(selected))})
 
@@ -1347,10 +1386,19 @@ def routine_gateway_fence(c,co,admission,a,doc,svc,mode,v):
     return row
 
 
-def routine_infra_run(d,m,cfg,pins,role,s,doc,v,phase,record):
+
+def routine_database_runtime_required(cfg):
+    policy=cfg.get('runtime_policy') or {}
+    return bool(policy.get('database_rollout') and not policy.get('retain_published_runtimes') and not cfg.get('migration_plan'))
+
+def routine_infra_run(d,m,cfg,pins,role,s,doc,v,phase,record,*,probe_web=None):
     engine,c,co,admission,a,app=routine_modules();new=routine_current(d,m,cfg,pins,role,s,doc);svc=co.service(doc,co.RUNNER)
     binding=routine_hosted_binding(cfg,pins)
     selected=doc['component_selected'];prior=v['prior'];need(phase in ROUTINE_PHASES and prior==ROUTINE_PHASES[phase][0],'ROUTINE_INFRA_PHASE_ORDER')
+    database_phase=routine_database_runtime_required(cfg) and phase in ('replace','open')
+    need(callable(probe_web)==database_phase and (not database_phase or binding),'ROUTINE_DATABASE_RUNTIME_PEER_REQUIRED')
+    database_plan=routine_hosted_plan(c,m,cfg,pins,doc,binding) if database_phase else None
+    db_authority=routine_database_runtime_authority(c,new,cfg,doc,v,database_plan,probe_web) if database_phase else None
     def unchanged():
         routine_plan_files(c,co,doc);routine_retained(c,doc,(co.RUNNER,))
         if binding and v.get('static_runtime_selected'):
@@ -1358,7 +1406,11 @@ def routine_infra_run(d,m,cfg,pins,role,s,doc,v,phase,record):
             routine_static_selected(c,new,cfg,pins,doc,v,binding)
         elif v.get('renewal_handoff'):routine_executor(c,co,a,new,doc,v['renewal_handoff'])
         else:routine_executor(c,co,a,new,doc)
-    def closed():unchanged();need(not admission.check_dir(admission.HOST),'ROUTINE_GATE_NOT_CLOSED')
+    def closed():
+        unchanged();need(not admission.check_dir(admission.HOST),'ROUTINE_GATE_NOT_CLOSED')
+        if db_authority:
+            import hosting_upgrade as hosting
+            hosting.database_rollout_authority(database_plan,db_authority)
     if phase=='fence':
         need(routine_live(m,cfg,role,doc)['maintenance_ready'],'ROUTINE_INFRA_BUSY')
         row=lambda:routine_row(c,co,doc,co.RUNNER)
@@ -1424,7 +1476,10 @@ def routine_infra_run(d,m,cfg,pins,role,s,doc,v,phase,record):
             closed();record('published-runtime-replacement-deferred',{'planSha256':binding['result']['plan_sha256']})
         elif binding:
             need((not selected or v.get('renewal_handoff',{}).get('redirect_gateway') or cfg.get('runtime_policy',{}).get('coordinated_release') is True) and not cfg.get('hosting_plan'),'ROUTINE_HOSTED_SWITCH_SCOPE')
-            closed();routine_static_switch(d,m,cfg,pins,doc,v,binding,c,co,admission,a,new,svc,record);closed()
+            closed()
+            if database_phase:routine_static_switch(d,m,cfg,pins,doc,v,binding,c,co,admission,a,new,svc,record,probe_web=probe_web)
+            else:routine_static_switch(d,m,cfg,pins,doc,v,binding,c,co,admission,a,new,svc,record)
+            closed()
     elif phase=='open':
         closed()
         if binding:
@@ -1516,6 +1571,42 @@ def routine_renewal_endpoint(d,m,cfg,pins,role,s,doc,q,preflight=False):
                 raise
     finally:os.close(fd)
 
+
+
+def routine_database_runtime_endpoint(d,m,cfg,pins,role,s,doc,q):
+    import contextlib,renewal_coordinator as renewal
+    engine,c,co,admission,a,app=routine_modules()
+    renewal.validate_database_runtime_request(q,s)
+    need(role=='infra' and routine_database_runtime_required(cfg),'ROUTINE_DATABASE_RUNTIME_PEER_SCOPE')
+    routine_require_approval(d,s,cfg)
+    phase=q['phase'];prior,target=ROUTINE_PHASES[phase]
+    fd=engine.lock(engine.BASE/'deployment.lock')
+    try:
+        v=routine_state(d,s,role);routine_assert_no_other(engine,d)
+        need(v['status']==prior and not co.unit_active(routine_unit(s,role,phase)),'ROUTINE_DATABASE_RUNTIME_PHASE_ORDER')
+        with contextlib.redirect_stdout(sys.stderr):
+            status,active,ready=routine_infra_proof(d,m,cfg,pins,role,s,doc,v)
+            need((status,active,ready)==(prior,False,True),'ROUTINE_DATABASE_RUNTIME_PHASE_ORDER')
+        ch=renewal.Channel(sys.stdin.fileno(),sys.stdout.fileno(),time.monotonic()+3580)
+        server=renewal.Server(ch,q['nonce'],renewal.diagnostics(d,'runtime-'+phase))
+        probe=renewal.database_runtime_server_probe(server,cfg,doc['evidence']['retained_hosting']['active'])
+        with contextlib.redirect_stdout(sys.stderr):
+            routine_save(d,v,status='running',prior=prior,phase=phase);record=routine_record(d,v)
+            completed=False
+            try:
+                record('database-runtime-peer-phase-intent',{'phase':phase})
+                routine_infra_run(d,m,cfg,pins,role,s,doc,v,phase,record,probe_web=probe)
+                need(v['status']==target,'ROUTINE_DATABASE_RUNTIME_PHASE_RESULT')
+                completed=True
+                server.finish({'phase':phase,'status':target})
+            except BaseException as exc:
+                error=str(exc) if isinstance(exc,RuntimeError) and re.fullmatch('[A-Z0-9_:.-]+',str(exc)) else type(exc).__name__
+                # Preserve a proved terminal result if only the reply was lost.
+                # Otherwise retain the exact journal; do not guess or reopen
+                # public admission after an uncertain mutation.
+                if not completed:routine_save(d,v,status='blocked',error=error,finished=engine.now())
+                raise RuntimeError(error) from None
+    finally:os.close(fd)
 
 def routine_request(s,nonce,operation,phase=None):
     return {'operation':operation,'scope':s,'nonce':nonce,'phase':phase}
@@ -1613,13 +1704,15 @@ def routine_web_finish(d,m,cfg,pins,role,s,doc,v,record,new,selected,signer_sele
     schema_binding=routine_schema_binding(cfg,pins)
     if schema_binding:need(not selected and not signer_selected,'ROUTINE_SCHEMA_REPLACEMENT_FORBIDDEN')
     engine,c,co,admission,a,app=routine_modules();retained_routes=doc.get('evidence',{}).get('retained_publications')
-    def fence(expected='ready'):
+    def local_fence():
         renewal_guard()
         routine_plan_files(c,co,doc);routine_retained(c,doc,stopped_names)
         r=c.inspect(c.D,'container',co.WEB);need(not r['State']['Running'] and not r['State'].get('Restarting'),'ROUTINE_PUBLIC_NOT_FENCED')
         if enrolled or signer_selected:
             need(a.ingress_dir(),'ROUTINE_INGRESS_FENCE_LOST')
             if gate_identity is not None:need(a.ingress_probe(c,gate_identity)['drained'],'ROUTINE_INGRESS_DRAIN_LOST')
+    def fence(expected='ready'):
+        local_fence()
         remote=routine_rpc(d,m,s);need(remote['status']==expected and not remote['active'],'ROUTINE_LIVE_INFRA_FENCE_LOST')
     def ready():fence('ready')
     for name in targets:
@@ -1637,7 +1730,11 @@ def routine_web_finish(d,m,cfg,pins,role,s,doc,v,record,new,selected,signer_sele
     need(routine_workload_idle(co,doc) and routine_checkpoint(co,doc)==retained,'ROUTINE_CHECKPOINT_OR_WORKLOAD_CHANGED');record('checkpoint-preserved',retained);routine_ledger(c,co,a,new,doc,bool(cfg.get('migration_plan')))
     need(routine_healthy(routine_row(c,co,doc,co.AUTH,'candidate' if selected else 'old',v)),'ROUTINE_DEPENDENCY_HEALTH')
     renewal_guard()
-    routine_remote_phase(d,m,s,'open',record)
+    if routine_database_runtime_required(cfg):
+        import renewal_coordinator as renewal
+        renewal.database_runtime_web_phase(d,m,cfg,s,doc,retained_active(retained_routes),v['renewal_handoff'],'open',local_fence,record)
+        remote=routine_rpc(d,m,s);need(remote['status']=='opened' and not remote['active'],'ROUTINE_DATABASE_RUNTIME_PHASE_RESULT')
+    else:routine_remote_phase(d,m,s,'open',record)
     def opened():fence('opened')
     opened()
     if 'retained_publications' in doc.get('evidence',{}):need(routine_workload_idle(co,doc),'ROUTINE_RETAINED_BEFORE_REOPEN_DRIFT')
@@ -1745,19 +1842,25 @@ def routine_web_run(d,m,cfg,pins,role,s,doc,v,record):
     need(all(co.stopped(routine_row(c,co,doc,n)) for n in stopped_names) and routine_workload_idle(co,doc),'ROUTINE_WEB_NOT_FENCED')
     retained=routine_checkpoint(co,doc);routine_save(d,v,checkpoint=retained);record('checkpoint-before',retained);routine_ledger(c,co,a,new,doc)
     if not retained_routes:routine_remote_phase(d,m,s,'fence',record)
-    def fence(expected='fenced'):
+    def local_fence():
         renewal_guard()
         routine_plan_files(c,co,doc);routine_retained(c,doc,stopped_names)
         r=c.inspect(c.D,'container',co.WEB);need(not r['State']['Running'] and not r['State'].get('Restarting'),'ROUTINE_PUBLIC_NOT_FENCED')
         if enrolled or signer_selected:
             need(a.ingress_dir(),'ROUTINE_INGRESS_FENCE_LOST')
             if gate_identity is not None:need(a.ingress_probe(c,gate_identity)['drained'],'ROUTINE_INGRESS_DRAIN_LOST')
+    def fence(expected='fenced'):
+        local_fence()
         remote=routine_rpc(d,m,s);need(remote['status']==expected and not remote['active'],'ROUTINE_LIVE_INFRA_FENCE_LOST')
     fence();record('fresh-backup-intent');backup=engine.verify_backup('web',c.backup('web'));record('fresh-backup-verified',{'backup':backup})
     if cfg.get('migration_plan'):
         routine_apply_migrations(c,co,a,new,doc,cfg,v,backup,fence,record)
     renewal_guard()
-    routine_remote_phase(d,m,s,'replace',record)
+    if routine_database_runtime_required(cfg):
+        import renewal_coordinator as renewal
+        renewal.database_runtime_web_phase(d,m,cfg,s,doc,retained_active(retained_routes),v['renewal_handoff'],'replace',local_fence,record)
+        remote=routine_rpc(d,m,s);need(remote['status']=='ready' and not remote['active'],'ROUTINE_DATABASE_RUNTIME_PHASE_RESULT')
+    else:routine_remote_phase(d,m,s,'replace',record)
     routine_web_finish(d,m,cfg,pins,role,s,doc,v,record,new,selected,signer_selected,enrolled,targets,stopped_names,retained,gate_identity,renewal_guard)
 
 
@@ -1874,7 +1977,7 @@ def routine_transaction_entry(mode,extra=''):
     if mode=='transaction-status':
         v=routine_state(d,s,role);v['systemd_active']=bool(v.get('phase') and co.unit_active(routine_unit(s,role,v['phase'])))
         if v['status'] in ROUTINE_ACTIVE and not v['systemd_active']:v['status']='interrupted-or-inactive'
-        for phase in ('preflight','handoff'):
+        for phase in ('preflight','handoff','runtime-replace','runtime-open'):
             path=d/('renewal-'+phase+'-diagnostics.json')
             if path.is_file():safe(path);v.setdefault('renewal_diagnostics',{})[phase]=engine.read(path)
         print(json.dumps(v,sort_keys=True),flush=True);return
@@ -1934,6 +2037,7 @@ def routine_transaction_endpoint(d,m,cfg,pins,role,s,doc,q):
     v=routine_state(d,s,role)
     if q['operation']=='routine-submit':
         routine_assert_no_other(engine,d);phase=q['phase'];need(not routine_hosted_binding(cfg,pins) or phase in ROUTINE_PHASES,'ROUTINE_HOSTED_ROLLBACK_REVIEW_REQUIRED');allowed,_=routine_transition(phase);need(v['status'] in allowed,'ROUTINE_RPC_PHASE_ORDER')
+        need(not routine_database_runtime_required(cfg) or phase=='fence','ROUTINE_DATABASE_RUNTIME_PEER_REQUIRED')
         status,active,ready=routine_infra_proof(d,m,cfg,pins,role,s,doc,v);need(status==v['status'] and not active and (ready or phase=='restore' and status=='opened'),'ROUTINE_RPC_PHASE_NOT_READY')
         routine_submit(d,s,role,phase,v)
         return {'scope':s,'nonce':q['nonce'],'status':'submitted','active':True,'phase_ready':False}
