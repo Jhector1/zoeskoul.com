@@ -317,7 +317,7 @@ V154_CONTROLLER_PINS={**STATIC_REUSE_NEXT_PINS,
     'controller/publication_runtime.py':'af5a570acb666b1b9eea9ed819dd6873ef126cef7430f68acbf72e3c6b42981e',
     'controller/publication_state.py':'022409c0b9fcc69e2e2466aab7fc1f016593f1256f817cbe4aa2dc7e557d889e'}
 
-RUNTIME_POLICY_KEYS={'fly_max_gateways','multipart_customer_upload','managed_replacement','runtime_dependency_export','project_thumbnails','ingress_signer_image','retained_ingress_signer_image','ingress_maintenance_progress','retained_storage_admission','custom_domains','shared_web','hosted_renewal','preview_budget','cloudflare_preview_signer','cloudflare_pages_worker','live_web_search','cloudflare_pages_preview','cloudflare_pages_runner','redirect_transition','coordinated_release','private_authority_hosting','rpc_transport_transition','database_rollout','retain_published_runtimes','renderer_image','retain_shared_web'}
+RUNTIME_POLICY_KEYS={'fly_max_gateways','multipart_customer_upload','managed_replacement','runtime_dependency_export','project_thumbnails','ingress_signer_image','retained_ingress_signer_image','ingress_maintenance_progress','retained_storage_admission','custom_domains','shared_web','hosted_renewal','preview_budget','cloudflare_preview_signer','cloudflare_pages_worker','live_web_search','cloudflare_pages_preview','cloudflare_pages_runner','redirect_transition','coordinated_release','private_authority_hosting','rpc_transport_transition','database_rollout','retain_published_runtimes','renderer_image','retain_shared_web','v154_controller_transition'}
 
 PRIVATE_AUTHORITY_HOSTING_ENV={
     'ZOEBUILD_HOSTED_FENCED_PRODUCTION':'1',
@@ -366,6 +366,15 @@ def database_rollout_policy(proof):
     return proof
 
 
+def v154_controller_policy(value):
+    # Distinct from the intermediate RPC-only successor. The package digest
+    # is subsequently verified against every reviewed controller source pin.
+    need(isinstance(value,dict) and set(value)=={'controller_pins','bundle_sha256'} and
+         value['controller_pins']==V154_CONTROLLER_PINS and isinstance(value['bundle_sha256'],str) and
+         re.fullmatch('[a-f0-9]{64}',value['bundle_sha256']),'V154_CONTROLLER_POLICY')
+    return value
+
+
 def runtime_policy(value):
     need(isinstance(value,dict) and bool(value) and set(value)<=RUNTIME_POLICY_KEYS,'UPDATE_RUNTIME_POLICY_SCOPE')
     for k,v in value.items():
@@ -376,6 +385,7 @@ def runtime_policy(value):
         elif k=='retain_published_runtimes':need(v is True,'RETAIN_PUBLISHED_RUNTIMES_SCOPE')
         elif k=='preview_budget':preview_budget_policy(v)
         elif k=='renderer_image':renderer_image_policy(v)
+        elif k=='v154_controller_transition':v154_controller_policy(v)
         elif k=='redirect_transition':
             need(isinstance(v,dict) and set(v)=={'controller_pins','bundle_sha256','before_sha256','after_sha256'} and all(isinstance(v[x],str) and re.fullmatch('[a-f0-9]{64}',v[x]) for x in ('bundle_sha256','before_sha256','after_sha256')) and v['before_sha256']!=v['after_sha256'] and isinstance(v['controller_pins'],dict) and len(v['controller_pins'])==14 and all(re.fullmatch(r'controller/[A-Za-z_][A-Za-z0-9_.-]*',k) and isinstance(h,str) and re.fullmatch('[a-f0-9]{64}',h) for k,h in v['controller_pins'].items()),'UPDATE_REDIRECT_TRANSITION_PINS')
         elif k=='cloudflare_pages_preview':
@@ -411,6 +421,11 @@ def runtime_policy(value):
         need(not value.get('redirect_transition'),'DATABASE_ROLLOUT_COORDINATED_SCOPE')
     if 'retain_published_runtimes' in value:
         need(value['retain_published_runtimes'] is True and 'database_rollout' in value and 'rpc_transport_transition' not in value,'RETAIN_PUBLISHED_RUNTIMES_SCOPE')
+    if 'v154_controller_transition' in value:
+        need(value.get('retain_shared_web') is True and value.get('database_rollout') is not None and
+             not any(k in value for k in ('rpc_transport_transition','redirect_transition','retain_published_runtimes')) and
+             value.get('hosted_renewal',{}).get('retained_redirect_controller_pins')==RPC_TRANSPORT_PRIOR_PINS,
+             'V154_CONTROLLER_TRANSITION_SCOPE')
     if 'rpc_transport_transition' in value:
         need(value['rpc_transport_transition'] is True and value.get('coordinated_release') is True and value.get('hosted_renewal',{}).get('retained_redirect_controller_pins')==RPC_TRANSPORT_PRIOR_PINS,'RPC_TRANSPORT_RELEASE_SCOPE')
     if value.get('hosted_renewal',{}).get('retained_redirect_controller_pins'):
@@ -647,7 +662,7 @@ def runtime_environment(policy,service):
     # Only editor Web serves thumbnails or admits a capture request.
     result={names[k]:('true' if v else 'false') if k=='project_thumbnails' else str(int(v))
             for k,v in policy.items()
-            if k not in ('ingress_signer_image','retained_ingress_signer_image','shared_web','hosted_renewal','preview_budget','ingress_maintenance_progress','cloudflare_preview_signer','cloudflare_pages_worker','cloudflare_pages_preview','cloudflare_pages_runner','redirect_transition','coordinated_release','private_authority_hosting','rpc_transport_transition','database_rollout','retain_published_runtimes','renderer_image','retain_shared_web') and (k!='runtime_dependency_export' or service=='zoebuild-generation-worker')
+            if k not in ('ingress_signer_image','retained_ingress_signer_image','shared_web','hosted_renewal','preview_budget','ingress_maintenance_progress','cloudflare_preview_signer','cloudflare_pages_worker','cloudflare_pages_preview','cloudflare_pages_runner','redirect_transition','coordinated_release','private_authority_hosting','rpc_transport_transition','database_rollout','retain_published_runtimes','renderer_image','retain_shared_web','v154_controller_transition') and (k!='runtime_dependency_export' or service=='zoebuild-generation-worker')
             and (k!='project_thumbnails' or service=='zoebuild') and (k!='live_web_search' or service=='zoebuild-generation-worker')}
     result.update(preview_env)
     if policy.get('redirect_transition') or policy.get('hosted_renewal',{}).get('retained_redirect_controller_pins'):result['ZOEBUILD_HOSTED_DOMAIN_REDIRECTS_ENABLED']='1'

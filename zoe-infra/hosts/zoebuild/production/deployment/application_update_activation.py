@@ -558,6 +558,13 @@ def routine_prepared(m,cfg,pins,role):
             need(e.get('renewal_redirect_acl_preflight')=={'before_sha256':redirect['before_sha256'],'after_sha256':redirect['after_sha256'],'production_mutated':False},'ROUTINE_REDIRECT_ACL_PREPARATION_SCOPE')
         else:
             g=e['redirect_gateway_preflight'];need(g['schema']==1 and g['kernel_selector']=='verified' and g['production_listener_mutated'] is False and g['process']['controller']==e['retained_hosting']['controller'],'ROUTINE_REDIRECT_GATEWAY_PREPARATION_PROOF')
+    v154=cfg.get('runtime_policy',{}).get('v154_controller_transition')
+    if v154 and role=='infra':
+        proof=e['v154_gateway_preflight'];g=proof['gateway']
+        manifest=''.join(f'{v}  {k}\n' for k,v in sorted(v154['controller_pins'].items())).encode()
+        need(proof['controller']=='/opt/zoebuild-hosting-'+sha(manifest)[:16] and proof['bundle_sha256']==v154['bundle_sha256'] and
+             g['schema']==1 and g['kernel_selector']=='verified' and g['production_listener_mutated'] is False and
+             g['process']['controller']==e['retained_hosting']['controller'],'ROUTINE_V154_GATEWAY_PREPARATION_PROOF')
     if cfg.get('runtime_policy',{}).get('rpc_transport_transition') and role=='infra':
         g=e['rpc_gateway_preflight'];need(g['schema']==1 and g['kernel_selector']=='verified' and g['production_listener_mutated'] is False and g['process']['controller']==e['retained_hosting']['controller'],'RPC_TRANSPORT_GATEWAY_PREPARATION_PROOF')
     return doc
@@ -627,7 +634,7 @@ def routine_live(m,cfg,role,doc):
                 if a.renewal_handoff_settings(cfg.get('runtime_policy')):
                     import renewal_coordinator as rc
                     evidence=rc.infra_preparation(c,new,cfg)
-                    need(all(evidence.get(k)==doc['evidence'].get(k) for k in ('retained_hosting','renewal_retained_infra','gateway_transition_preflight','redirect_gateway_preflight','rpc_gateway_preflight')),'ROUTINE_GATEWAY_PREPARATION_DRIFT')
+                    need(all(evidence.get(k)==doc['evidence'].get(k) for k in ('retained_hosting','renewal_retained_infra','gateway_transition_preflight','redirect_gateway_preflight','rpc_gateway_preflight','v154_gateway_preflight')),'ROUTINE_GATEWAY_PREPARATION_DRIFT')
                     result['renewal_mode']='retained' if doc['evidence'].get('renewal_retained_infra') else 'initial'
         need(baseline()==doc['baseline'] and all(c.file_digest(P(p))==h for p,h in hashes.items()),'ROUTINE_BASELINE_CHANGED_DURING_REVIEW')
     return result
@@ -719,6 +726,8 @@ def routine_bind_host(role,m,cfg,tool,pins,raw):
                     names=set(app.PREPARE_MODULES)|({'hosting.tar.gz'} if cfg.get('hosting_plan') or renewal else set())|({'renewal-compose.yml'} if renewal else set())
                     if cfg.get('runtime_policy',{}).get('redirect_transition'):
                         names.add('redirect-hosting.tar.gz');need(sha(z.read('redirect-hosting.tar.gz'))==cfg['runtime_policy']['redirect_transition']['bundle_sha256'],'ROUTINE_REDIRECT_BUNDLE_DRIFT')
+                    if cfg.get('runtime_policy',{}).get('v154_controller_transition'):
+                        names.add('v154-hosting.tar.gz');need(sha(z.read('v154-hosting.tar.gz'))==cfg['runtime_policy']['v154_controller_transition']['bundle_sha256'],'ROUTINE_V154_BUNDLE_DRIFT')
                     if binding:names.add('hosted-stage-binding.json');need(z.read('hosted-stage-binding.json')==canonical(binding),'ROUTINE_HOSTED_BINDING_DRIFT')
                     if schema_binding:names.add('schema-preparation-binding.json');need(z.read('schema-preparation-binding.json')==canonical(schema_binding),'ROUTINE_SCHEMA_BINDING_DRIFT')
                     need(len(z.namelist())==len(names) and set(z.namelist())==names,'ROUTINE_PACKAGE_INVENTORY')
@@ -742,6 +751,7 @@ def routine_verify_package(code,tool):
     with zipfile.ZipFile(io.BytesIO(raw)) as z:
         if 'hosting.tar.gz' in z.namelist():names.add('hosting.tar.gz')
         if 'redirect-hosting.tar.gz' in z.namelist():names.add('redirect-hosting.tar.gz')
+        if 'v154-hosting.tar.gz' in z.namelist():names.add('v154-hosting.tar.gz')
         if 'renewal-compose.yml' in z.namelist():names.add('renewal-compose.yml')
         if 'hosted-stage-binding.json' in z.namelist():names.add('hosted-stage-binding.json')
         if 'schema-preparation-binding.json' in z.namelist():names.add('schema-preparation-binding.json')
@@ -763,6 +773,8 @@ def routine_context(read_prepared=True):
     if cfg.get('hosting_plan') or renewal:need(sha(bundle.read_bytes())==(cfg.get('hosting_plan') or renewal)['bundle_sha256'],'ROUTINE_HOSTING_BUNDLE_DRIFT')
     redirect=cfg.get('runtime_policy',{}).get('redirect_transition');redirect_bundle=code/'redirect-hosting.tar.gz';need(redirect_bundle.exists()==bool(redirect),'ROUTINE_REDIRECT_BUNDLE_SCOPE')
     if redirect:need(sha(redirect_bundle.read_bytes())==redirect['bundle_sha256'],'ROUTINE_REDIRECT_BUNDLE_DRIFT')
+    v154=cfg.get('runtime_policy',{}).get('v154_controller_transition');v154_bundle=code/'v154-hosting.tar.gz';need(v154_bundle.exists()==bool(v154),'ROUTINE_V154_BUNDLE_SCOPE')
+    if v154:need(sha(v154_bundle.read_bytes())==v154['bundle_sha256'],'ROUTINE_V154_BUNDLE_DRIFT')
     profile=code/'renewal-compose.yml';need(profile.exists()==bool(renewal),'ROUTINE_RENEWAL_PROFILE_SCOPE')
     if renewal:need(sha(profile.read_bytes())==renewal['compose_sha256'],'ROUTINE_RENEWAL_PROFILE_DRIFT')
     need(s==value['scope'] and d.name==s['run_id'] and role in ('web','infra') and socket.gethostname()==m['HOSTS'][role][1],'ROUTINE_CONTEXT_IDENTITY')

@@ -387,6 +387,16 @@ def initial_key_preflight(c,m,expected,policy):
     print('RENEWAL_INITIAL_SSH_SCOPE_PREFLIGHT=PASS NO_KEY_WRITES=YES',flush=True)
 
 
+def v154_preparation(c,m,cfg,expected):
+    policy=cfg['runtime_policy'];target=a.v154_controller_policy(policy['v154_controller_transition'])
+    selected=gateway.static_reuse_successor(expected,target['controller_pins'],policy['database_rollout'])
+    bundle=HERE/'v154-hosting.tar.gz'
+    hosting.bundle_files(bundle,{'BUNDLE_SHA':target['bundle_sha256']},
+                         {'controller_pins':target['controller_pins'],'new_controller':str(selected)})
+    return {'controller':str(selected),'bundle_sha256':target['bundle_sha256'],
+            'gateway':gateway.preflight(c,m,expected)}
+
+
 def infra_preparation(c,m,cfg):
     policy=settings(cfg)
     if (cfg.get('runtime_policy') or {}).get('database_rollout'):need(owner.marker()==b'independent\n','RENEWAL_DATABASE_RETAINED_OWNER_REQUIRED')
@@ -400,6 +410,8 @@ def infra_preparation(c,m,cfg):
     if redirect_transition(cfg):
         redirect_bundle(cfg,expected)
         result['redirect_gateway_preflight']=gateway.preflight(c,m,expected)
+    if (cfg.get('runtime_policy') or {}).get('v154_controller_transition'):
+        result['v154_gateway_preflight']=v154_preparation(c,m,cfg,expected)
     if rpc_transition(cfg):
         gateway.rpc_successor_files(expected)
         result['rpc_gateway_preflight']=gateway.preflight(c,m,expected)

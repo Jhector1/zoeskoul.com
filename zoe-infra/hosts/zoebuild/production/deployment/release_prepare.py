@@ -57,6 +57,7 @@ def application_policy(prior):
     p=copy.deepcopy(prior)
     p.pop('coordinated_release',None)
     p.pop('retain_shared_web',None)
+    p.pop('v154_controller_transition',None)
     p.pop('database_rollout',None)
     p.pop('retain_published_runtimes',None)
     if p.pop('rpc_transport_transition',False):

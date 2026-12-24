@@ -173,6 +173,7 @@ cfg=json.loads(release_json);renewal=cfg.get('runtime_policy',{}).get('hosted_re
 if (operation in ('prepare','bind') or operation=='stage-hosted-runtime' and (cfg.get('runtime_policy') or {}).get('redirect_transition')) and (cfg.get('hosting_plan') or renewal):names.add('hosting.tar.gz')
 if (operation in ('prepare','bind') or operation=='stage-hosted-runtime' and (cfg.get('runtime_policy') or {}).get('redirect_transition')) and renewal:names.add('renewal-compose.yml')
 if operation in ('prepare','bind','stage-hosted-runtime') and (cfg.get('runtime_policy') or {}).get('redirect_transition'):names.add('redirect-hosting.tar.gz')
+if operation in ('prepare','bind','stage-hosted-runtime') and (cfg.get('runtime_policy') or {}).get('v154_controller_transition'):names.add('v154-hosting.tar.gz')
 if operation in ('prepare','bind','retire-ingress','stage-hosted-runtime'):names.update(('cutover_coordinator.py','coordinator_peer.py','cutover_operations.py','hosting_upgrade.py','hosting_static_rollout.py','migration_authority.py','rehearsal.py','pre_migration_recovery.py','application_update_activation.py','renewal_enrollment.py','renewal_control_transition.py','renewal_owner_transition.py','renewal_web_proof.py','renewal_coordinator.py','renewal_gateway_transition.py'))
 with tempfile.TemporaryDirectory(prefix='zb-update-stage-') as temp:
  d=pathlib.Path(temp)
@@ -714,6 +715,8 @@ def stage_local(engine,m,revision,app,runner,stage_pins=None,prepare_pins=None,m
                 data=renewal_coordinator.source_profile();need(sha(data)==renewal['compose_sha256'],'UPDATE_RENEWAL_COMPOSE_PIN');info=zipfile.ZipInfo('renewal-compose.yml',date_time=(1980,1,1,0,0,0));info.compress_type=zipfile.ZIP_DEFLATED;z.writestr(info,data)
             if (preparing or binding or staging_hosted) and (policy or {}).get('redirect_transition'):
                 data=reviewed_redirect_bundle(HERE.parent,policy['redirect_transition']);info=zipfile.ZipInfo('redirect-hosting.tar.gz',date_time=(1980,1,1,0,0,0));info.compress_type=zipfile.ZIP_DEFLATED;z.writestr(info,data)
+            if (preparing or binding or staging_hosted) and (policy or {}).get('v154_controller_transition'):
+                data=reviewed_redirect_bundle(HERE.parent,policy['v154_controller_transition']);info=zipfile.ZipInfo('v154-hosting.tar.gz',date_time=(1980,1,1,0,0,0));info.compress_type=zipfile.ZIP_DEFLATED;z.writestr(info,data)
             if hosted_binding is not None:
                 info=zipfile.ZipInfo('hosted-stage-binding.json',date_time=(1980,1,1,0,0,0));info.compress_type=zipfile.ZIP_DEFLATED;z.writestr(info,canonical(hosted_binding))
             if schema_binding is not None:

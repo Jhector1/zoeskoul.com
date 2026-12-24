@@ -609,4 +609,82 @@ class Tests(unittest.TestCase):
             self.assertEqual(auto.prepare_release(None,None,None,None,fixture()),{'phase':'bound'})
             bind.assert_called_once();activate.assert_not_called()
 
+
+class MultiRunBindingTests(unittest.TestCase):
+    def setUp(self):
+        import release_preflight_test as pre
+        import release_candidate_review as review
+        import renewal_gateway_transition_test as gw
+        self.f=pre.MultiRunPreflightTests();self.f.setUp();self.addCleanup(self.f.doCleanups)
+        self.state=self.f.state;self.c=self.f.c
+        controller={'pins':a.V154_CONTROLLER_PINS,'bundle_sha256':'a'*64,'manifest_sha256':'b'*64}
+        self.f.value['controller']=controller;self.f.current['controller']=controller
+        self.f.write()
+        expected={};proof=gw.database_fixture(expected);project=proof['databaseCoverage']['projects'][0]
+        old=copy.deepcopy(stage.OBS['hosting_rollout']);old['blockers']=['DATABASE_LEASE_MAINTENANCE_REQUIRED'];old['projects'][0]['projectId']=project
+        old['projects'][0]['databaseRequired']=True
+        for r in old['projects'][0]['retainedReleases']:r['database']=True
+        self.f.probe.return_value=(pre.WEB,{'databaseRenewalCompatibility':proof},old)
+        self.observed=self.f.observe();self.path=self.state/(pre.REV+'.'+self.f.head+'.multi-run-preflight.json')
+        self.images=self.observed['images'];self.renderer={'image':self.images['renderer_image'],'image_id':'sha256:'+'f'*64}
+        p=copy.deepcopy(prep.POLICY);r=p['hosted_renewal'];r.pop('refresh_service');r.pop('billing_acl_upgrade')
+        candidate={**a.RPC_TRANSPORT_PRIOR_PINS,**{k:'a'*64 for k in gateway.REDIRECT_CLOSURE_DELTA}}
+        predecessor={**candidate,**{k:'b'*64 for k in ('controller/production_gateway.py','controller/production_hosted_control.py','controller/production_route_grants.py','controller/publication_http.py')}}
+        r['compatibility'].update(candidate=candidate,predecessor=predecessor)
+        r['retained_redirect_controller_pins']=a.RPC_TRANSPORT_PRIOR_PINS.copy();self.prior=p
+        self.engine=Mock()
+        self.dispatch=Mock(side_effect=self.dispatched)
+        self.kw={'source':self.f.source,'migrations':self.f.migrations,'renderer':Mock(return_value=self.renderer),
+                 'discover':lambda *x:({'policy':self.prior,'scope':{'run_id':'1'*64}},prep.BUNDLE),
+                 'shared':Mock(side_effect=AssertionError('shared Web discovery prohibited')),'dispatch':self.dispatch}
+    def dispatched(self,*args,**kw):
+        p=kw['policy'];self.assertTrue(p['retain_shared_web']);self.assertNotIn('shared_web',p);self.assertNotIn('rpc_transport_transition',p)
+        self.assertEqual(p['renderer_image'],self.renderer);self.assertEqual(p['v154_controller_transition']['controller_pins'],a.V154_CONTROLLER_PINS)
+        self.assertEqual(args[3:5],(self.images['app_image'],self.images['runner_image']))
+        self.assertNotIn('retirement',kw)
+        if 'static_runtime' in kw:
+            self.assertEqual(kw['static_runtime']['build_receipt_sha256'],self.observed['candidate_receipt_sha256'])
+            return stage.RESULT
+        return {'pins':stage.PINS,'tool_sha256':'e'*64}
+    def run_prepare(self):
+        with patch.object(renewal,'source_profile',return_value=b'profile'),patch.object(act,'routine_peer_local') as peer:
+            result=auto.prepare_multi_run(self.c,self.state,self.engine,stage.M,self.path,**self.kw)
+        return result,peer
+    def test_actual_four_phase_coordinator_binding_and_replay(self):
+        v,peer=self.run_prepare();self.assertEqual(v['phase'],'bound');self.assertFalse(v['activation_authorized']);self.assertEqual(self.dispatch.call_count,4)
+        self.engine.retention_local.assert_not_called();self.kw['shared'].assert_not_called();peer.assert_not_called()
+        self.assertFalse((self.state/(prep.REV+'.json')).exists())
+        cfg,pins,tool=auto.binding.binding_scope(stage.M,v)
+        with self.assertRaisesRegex(RuntimeError,'ROUTINE_DATABASE_ACTIVATION_RECOVERY_REQUIRED'):act.routine_approval({},cfg)
+        again,peer=self.run_prepare();self.assertEqual(again,v);self.assertEqual(self.dispatch.call_count,4);peer.assert_called_once()
+    def test_receipt_drift_is_rejected_before_dispatch(self):
+        for field,val in (('candidate_receipt_sha256','0'*64),('activation_authorized',True),('images',{**self.images,'web_image':'wrong'}),('source_migration_delta',{'added':['bad'],'removed':[],'modified':[]})):
+            build.atomic_receipt(self.path,{**self.observed,field:val})
+            with self.subTest(field=field),self.assertRaises(RuntimeError):self.run_prepare()
+            self.dispatch.assert_not_called()
+        build.atomic_receipt(self.path,self.observed)
+        self.f.current['controller']={**self.observed['controller'],'bundle_sha256':'0'*64}
+        with self.assertRaises(RuntimeError):self.run_prepare()
+        self.dispatch.assert_not_called()
+    def test_renderer_manifest_is_content_addressed(self):
+        manifest={'schemaVersion':2,'mediaType':'application/vnd.oci.image.manifest.v1+json','layers':[{'digest':'sha256:'+'c'*64}],
+                  'config':{'mediaType':'application/vnd.oci.image.config.v1+json','digest':'sha256:'+'f'*64}}
+        raw=json.dumps(manifest).encode();ref=self.images['renderer_image'].split('@')[0]+'@sha256:'+build.sha(raw)
+        c=Mock();c.run.return_value=raw+b'\n'
+        self.assertEqual(auto.renderer_manifest(c,ref),{'image':ref,'image_id':'sha256:'+'f'*64})
+        c.run.return_value=raw+b'X'
+        with self.assertRaisesRegex(RuntimeError,'MANIFEST_DIGEST'):auto.renderer_manifest(c,ref)
+        raw=json.dumps({**manifest,'mediaType':'application/vnd.oci.image.index.v1+json'}).encode();c.run.return_value=raw
+        with self.assertRaisesRegex(RuntimeError,'SINGLE_IMAGE_MANIFEST'):auto.renderer_manifest(c,ref.split('@')[0]+'@sha256:'+build.sha(raw))
+    def test_v154_preparation_exact_bundle_and_gateway(self):
+        cfg={'runtime_policy':{'v154_controller_transition':{'controller_pins':a.V154_CONTROLLER_PINS,'bundle_sha256':'a'*64},'database_rollout':{'fixture':True}}}
+        expected={'controller':'prior'};path=Path('/opt/zoebuild-hosting-'+'f'*16);proof={'schema':1,'production_listener_mutated':False}
+        with patch.object(gateway,'static_reuse_successor',return_value=path) as selected,patch.object(renewal.hosting,'bundle_files') as bundle,patch.object(gateway,'preflight',return_value=proof) as verify:
+            self.assertEqual(renewal.v154_preparation(self.c,stage.M,cfg,expected),{'controller':str(path),'bundle_sha256':'a'*64,'gateway':proof})
+            selected.assert_called_once_with(expected,a.V154_CONTROLLER_PINS,{'fixture':True});verify.assert_called_once_with(self.c,stage.M,expected)
+            self.assertEqual(bundle.call_args.args[0].name,'v154-hosting.tar.gz')
+            cfg['runtime_policy']['v154_controller_transition']['controller_pins']=a.RPC_TRANSPORT_NEXT_PINS
+            with self.assertRaisesRegex(RuntimeError,'V154_CONTROLLER_POLICY'):renewal.v154_preparation(self.c,stage.M,cfg,expected)
+            self.assertEqual(bundle.call_count,1);self.assertEqual(verify.call_count,1)
+
 if __name__=='__main__':unittest.main()

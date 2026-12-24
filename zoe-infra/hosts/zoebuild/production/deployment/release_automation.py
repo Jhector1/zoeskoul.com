@@ -6,6 +6,7 @@ import copy
 import fcntl
 import json
 import os
+import re
 import shlex
 from pathlib import Path
 import subprocess
@@ -34,7 +35,7 @@ def read(path):
     return json.loads(preflight.private_read(path))
 
 
-def database_rollout_review(observed):
+def database_rollout_review(observed,*,multi_run=False):
     """Require observed independent coverage before any DB-bearing preparation.
 
     The database-backed customer runtime retention is orthogonal to a platform
@@ -46,9 +47,14 @@ def database_rollout_review(observed):
     review=observed['hosting_rollout']
     if 'DATABASE_LEASE_MAINTENANCE_REQUIRED' not in review['blockers']:return None
     base=ROUTINE_BLOCKERS|{'DATABASE_LEASE_MAINTENANCE_REQUIRED'}
+    if multi_run:
+        import release_candidate_review as review_module
+        base|={'MULTI_RUN_ACTIVATION_INTEGRATION_REQUIRED','RENDERER_ACTIVATION_INTEGRATION_REQUIRED','ROUTINE_DATABASE_ACTIVATION_RECOVERY_REQUIRED'}
+        allowed_images=set(review_module.COMPONENTS)
+    else:allowed_images=ALL
     need(review['blockers']==['DATABASE_LEASE_MAINTENANCE_REQUIRED'] and
          set(observed['activation_blockers']) in (base, base|{'PLATFORM_MIGRATION_REVIEW_REQUIRED'}) and
-         set(observed['images'])==ALL and
+         set(observed['images'])==allowed_images and
          review['activationAuthorized'] is False and review['emptyExecutorScope'] is False and
          review['currentImage']!=observed['images']['hosted_runtime_image'] and
          observed['web_baseline']['revision']!=observed['revision'],'AUTO_DATABASE_ROLLOUT_SCOPE')
@@ -95,7 +101,7 @@ def manifest_plan(observed,credit_funding_revision=None,*,retain_published_runti
             'activation_authorized':False}
 
 
-def coordinated_policy(prior,images,shared,credit_funding_revision=None,*,database_rollout=None,retain_published_runtimes=False,retain_shared_web=False,renderer=None):
+def coordinated_policy(prior,images,shared,credit_funding_revision=None,*,database_rollout=None,retain_published_runtimes=False,retain_shared_web=False,renderer=None,controller=None):
     import activation as a
     need(type(retain_shared_web) is bool,'AUTO_RETAIN_SHARED_WEB_SCOPE')
     if retain_shared_web:
@@ -103,7 +109,7 @@ def coordinated_policy(prior,images,shared,credit_funding_revision=None,*,databa
         need(set(images)==set(review.COMPONENTS) and shared is None and credit_funding_revision is None and renderer is not None,'AUTO_RETAIN_SHARED_WEB_SCOPE')
         need(a.renderer_image_policy(renderer)['image']==images['renderer_image'],'AUTO_RENDERER_IMAGE_DRIFT')
     else:
-        need(renderer is None and isinstance(shared,dict) and shared.get('image')==images.get('web_image'),'AUTO_SHARED_WEB_IMAGE_DRIFT')
+        need(controller is None and renderer is None and isinstance(shared,dict) and shared.get('image')==images.get('web_image'),'AUTO_SHARED_WEB_IMAGE_DRIFT')
     if credit_funding_revision is not None:
         requested={"mode":"live","topup_revision_id":credit_funding_revision}
         need("credit_funding" not in shared or shared["credit_funding"]==requested,"AUTO_CREDIT_FUNDING_HEAD_DRIFT")
@@ -120,7 +126,10 @@ def coordinated_policy(prior,images,shared,credit_funding_revision=None,*,databa
         p.update(retain_shared_web=True,renderer_image=copy.deepcopy(renderer))
     else:
         p['shared_web']={**shared,'capability_availability':True}
-    if not retain_published_runtimes and p['hosted_renewal'].get('retained_redirect_controller_pins')==a.RPC_TRANSPORT_PRIOR_PINS:
+    if controller is not None:
+        need(retain_shared_web and database_rollout is not None and not retain_published_runtimes,'AUTO_V154_CONTROLLER_SCOPE')
+        p['v154_controller_transition']=a.v154_controller_policy(controller)
+    elif not retain_published_runtimes and p['hosted_renewal'].get('retained_redirect_controller_pins')==a.RPC_TRANSPORT_PRIOR_PINS:
         p['rpc_transport_transition']=True
     if database_rollout is not None:
         # Both immutable reviews can be prepared together. The RPC successor
@@ -357,7 +366,7 @@ def recover_coordinated_ingress(engine,m,observed,cfg,stage,dispatch,stable):
     print('AUTO_INGRESS_STEP=OPEN_VERIFIED_RESTAGE',flush=True)
 
 
-def _bind_coordinated_once(c,state,engine,m,observed,*,discover=preparation.discover_policy,shared=binding.discover_shared_web,dispatch=None,credit_funding_revision=None,recover_ingress=False,allow_tool_refresh=True,retain_published_runtimes=False,post_schema=None):
+def _bind_coordinated_once(c,state,engine,m,observed,*,discover=preparation.discover_policy,shared=binding.discover_shared_web,dispatch=None,credit_funding_revision=None,recover_ingress=False,allow_tool_refresh=True,retain_published_runtimes=False,post_schema=None,multi_run=None):
     """Five-image no-schema routine. Keep current renewal and control keys.
     Only receipt-pinned candidate images may change, under existing fencing.
 
@@ -370,24 +379,36 @@ def _bind_coordinated_once(c,state,engine,m,observed,*,discover=preparation.disc
     import application_update_activation as act
     import hosting_upgrade as hosting
     import renewal_coordinator as renewal
-    need(post_schema is not None or route(observed)=='coordinated','AUTO_COORDINATED_ROUTE')
+    if multi_run is None:
+        need(post_schema is not None or route(observed)=='coordinated','AUTO_COORDINATED_ROUTE')
+    else:
+        need(observed['phase']=='multi-run-observed' and credit_funding_revision is None and post_schema is None and not retain_published_runtimes and not recover_ingress and not allow_tool_refresh,'AUTO_MULTI_RUN_PREPARATION_SCOPE')
+        multi_run['stable']()
     def real_dispatch(engine,*args,**kwargs):
         if kwargs.get('prepare_pins') is not None:return recovery.classified_bind(app.stage_local,engine,*args,**kwargs)
         return app.stage_local(engine,*args,**kwargs)
     dispatch=dispatch or real_dispatch
     revision=observed['revision'];images=observed['images']
     prior,bundle=discover(engine,m,observed['web_baseline'])
-    policy=coordinated_policy(prior['policy'],images,shared(engine,m,images['web_image']),credit_funding_revision,database_rollout=database_rollout_review(observed),retain_published_runtimes=retain_published_runtimes)
+    if multi_run is None:
+        policy=coordinated_policy(prior['policy'],images,shared(engine,m,images['web_image']),credit_funding_revision,database_rollout=database_rollout_review(observed),retain_published_runtimes=retain_published_runtimes)
+        plan=manifest_plan(observed,credit_funding_revision,retain_published_runtimes=retain_published_runtimes)
+    else:
+        plan=multi_run['plan']
+        policy=coordinated_policy(prior['policy'],images,None,database_rollout=database_rollout_review(observed,multi_run=True),retain_shared_web=True,renderer=plan['renderer'],controller=plan['controller'])
     need(build.sha(bundle)==policy['hosted_renewal']['bundle_sha256'] and build.sha(renewal.source_profile())==policy['hosted_renewal']['compose_sha256'],'AUTO_COORDINATED_RENEWAL_DRIFT')
     cfg=app.stage_arguments(revision,images['app_image'],images['runner_image'],policy=policy,post_schema=post_schema)
     idem={'release':cfg,'manifest_sha256':act.sha(act.canonical(m)),'source_sha256':binding.source_pin(),
-          'plan_sha256':act.sha(act.canonical(manifest_plan(observed,credit_funding_revision,retain_published_runtimes=retain_published_runtimes))),'prior_scope':prior['scope']}
+          'plan_sha256':act.sha(act.canonical(plan)),'prior_scope':prior['scope']}
     prepared_path=state/(revision+'.coordinated-preparation.json')
     stage_path=state/(revision+'.coordinated-hosted-stage.json')
     target=state/(revision+'.hosted-bind.json')
     def stable():
-        need(build.remote_head(c,'main')==revision and binding.source_pin()==idem['source_sha256'],'AUTO_COORDINATED_SOURCE_DRIFT')
-        need(build.sha(preflight.private_read(state/(revision+'.json')))==observed['build_receipt_sha256'],'AUTO_COORDINATED_BUILD_DRIFT')
+        need(binding.source_pin()==idem['source_sha256'],'AUTO_COORDINATED_SOURCE_DRIFT')
+        if multi_run is None:
+            need(build.remote_head(c,'main')==revision,'AUTO_COORDINATED_SOURCE_DRIFT')
+            need(build.sha(preflight.private_read(state/(revision+'.json')))==observed['build_receipt_sha256'],'AUTO_COORDINATED_BUILD_DRIFT')
+        else:multi_run['stable']()
     def stored(path,identity,phases):
         if not path.exists():return None
         v=read(path)
@@ -397,8 +418,11 @@ def _bind_coordinated_once(c,state,engine,m,observed,*,discover=preparation.disc
         value={'schema':1,'identity':identity,'phase':phase,'activation_authorized':False,**extra}
         build.atomic_receipt(path,value);return value
     stable()
-    recovery.finish(state,engine,m,revision,idem)
-    recover_coordinated_tool_drift(state,prepared_path,stage_path,target,idem,observed,allowed=allow_tool_refresh)
+    if multi_run is None:
+        recovery.finish(state,engine,m,revision,idem)
+        recover_coordinated_tool_drift(state,prepared_path,stage_path,target,idem,observed,allowed=allow_tool_refresh)
+    else:
+        need(not recovery.pending_path(state,revision).exists(),'AUTO_MULTI_RUN_PENDING_RECOVERY')
     with tempfile.TemporaryDirectory(prefix='zb-coordinated-') as tmp:
         archive=Path(tmp)/'hosting.tar.gz';archive.write_bytes(bundle);archive.chmod(0o600)
         previous=os.environ.get(app.RETAINED_BUNDLE_ENV)
@@ -426,7 +450,7 @@ def _bind_coordinated_once(c,state,engine,m,observed,*,discover=preparation.disc
                     # A fresh stage below rebinds all service identities. Never
                     # replay the previous stage after successful retirement.
             if p is None:
-                if not retain_published_runtimes:cleanup_before_stage(engine,m,cfg,images)
+                if multi_run is None and not retain_published_runtimes:cleanup_before_stage(engine,m,cfg,images)
                 engine.verify_pages_cutover_local('update-stage',policy)
                 staged=preparation.valid_result(dispatch(*args,**opts),cfg,False)
                 stable();p=save(prepared_path,idem,'staged',stage=staged)
@@ -437,12 +461,15 @@ def _bind_coordinated_once(c,state,engine,m,observed,*,discover=preparation.disc
                 stable();p=save(prepared_path,idem,'prepared',stage=stage,prepared=got)
             pins=preparation.valid_result(p['prepared'],cfg,True)['pins']
             request={'image':images['hosted_runtime_image'],'review':observed['hosting_rollout'],'prepared':pins,
-                     'preparation_sha256':build.sha(preflight.private_read(prepared_path)),'build_receipt_sha256':observed['build_receipt_sha256']}
+                     'preparation_sha256':build.sha(preflight.private_read(prepared_path)),
+                     # This canonical wire field pins the immutable provenance
+                     # receipt, not necessarily a single CI run.
+                     'build_receipt_sha256':observed['build_receipt_sha256'] if multi_run is None else plan['candidate_receipt_sha256']}
             hosting.validate_static_stage_request(cfg,request)
             stage_id={'release':cfg,'request':request}
             old=stored(stage_path,stage_id,('staged',))
             if old is None:
-                if not retain_published_runtimes:cleanup_before_stage(engine,m,cfg,images)
+                if multi_run is None and not retain_published_runtimes:cleanup_before_stage(engine,m,cfg,images)
                 result=dispatch(*args,static_runtime=request,**opts)
                 act.routine_hosted_binding_value(cfg,pins,{'schema':1,'request':request,'result':result})
                 stable();save(stage_path,stage_id,'staged',result=result)
@@ -609,10 +636,86 @@ def keep_build_auth(engine,m,enabled):
         print('BUILD_OPERATOR_AUTH=RENEWAL_STOPPED',flush=True)
 
 
+def renderer_manifest(c,image):
+    """The manifest digest identifies the exact image config, not a mutable tag."""
+    import activation as a
+    raw=c.run(['docker','buildx','imagetools','inspect','--raw',image],capture=True)
+    need(isinstance(raw,bytes) and 0<len(raw)<=1048576,'AUTO_RENDERER_MANIFEST_SIZE')
+    # buildx may add one trailing newline to the raw registry bytes.
+    digest=image.split('@')[1]
+    if 'sha256:'+build.sha(raw)!=digest and raw.endswith(b'\n'):raw=raw[:-1]
+    need('sha256:'+build.sha(raw)==digest,'AUTO_RENDERER_MANIFEST_DIGEST')
+    value=json.loads(raw)
+    need(value.get('schemaVersion')==2 and value.get('mediaType') in (
+        'application/vnd.oci.image.manifest.v1+json','application/vnd.docker.distribution.manifest.v2+json') and
+        isinstance(value.get('layers'),list) and bool(value['layers']) and isinstance(value.get('config'),dict) and
+        value['config'].get('mediaType') in ('application/vnd.oci.image.config.v1+json','application/vnd.docker.container.image.v1+json'),
+        'AUTO_RENDERER_SINGLE_IMAGE_MANIFEST')
+    return a.renderer_image_policy({'image':image,'image_id':value['config'].get('digest')})
+
+
+def multi_run_preparation_input(c,state,path,*,source=None,migrations=preflight.migration_delta):
+    """Revalidate the already observed receipt against the immutable candidate.
+
+    Historical host observations remain observations. The canonical host stage,
+    prepare, and bind repeat live identity and authority checks before binding.
+    No legacy single-run receipt is manufactured or rewritten.
+    """
+    path=Path(path);need(path.parent.resolve()==state.resolve(),'AUTO_MULTI_RUN_PREFLIGHT_DIRECTORY')
+    raw=preflight.private_read(path);o=json.loads(raw)
+    fields={'schema','phase','revision','branch','review_tooling_revision','tooling_revision',
+        'candidate_receipt_sha256','components','controller','retain_shared_web','images',
+        'web_baseline','hosting_resources','hosting_rollout','source_migration_delta','activation_blockers','activation_authorized'}
+    need(isinstance(o,dict) and set(o)==fields and o['schema']==1 and o['phase']=='multi-run-observed' and
+         o['branch']=='main' and o['retain_shared_web'] is True and o['activation_authorized'] is False,
+         'AUTO_MULTI_RUN_PREFLIGHT_SCOPE')
+    rev,reviewed,observed_tool=(o[k] for k in ('revision','review_tooling_revision','tooling_revision'))
+    need(all(isinstance(x,str) and build.SHA.fullmatch(x) for x in (rev,reviewed,observed_tool)) and
+         path.name==rev+'.'+observed_tool+'.multi-run-preflight.json','AUTO_MULTI_RUN_PREFLIGHT_IDENTITY')
+    candidate=state/(rev+'.'+reviewed+'.multi-run-candidate.json')
+    candidate_raw,value,current=preflight.multi_run_input(c,state,candidate,source=source)
+    c.run(['git','merge-base','--is-ancestor',reviewed,observed_tool]);c.run(['git','merge-base','--is-ancestor',observed_tool,current['tooling_revision']])
+    need(o['candidate_receipt_sha256']==build.sha(candidate_raw) and o['components']==value['components'] and
+         o['controller']==value['controller']==current['controller'] and o['images']=={k:r['image'] for k,r in value['components'].items()},
+         'AUTO_MULTI_RUN_PREFLIGHT_CANDIDATE_DRIFT')
+    delta=migrations(c.root,o['web_baseline']['revision'],rev)
+    need(delta==o['source_migration_delta']=={'added':[],'removed':[],'modified':[]},'AUTO_MULTI_RUN_MIGRATION_SCOPE')
+    expected=ROUTINE_BLOCKERS|{'DATABASE_LEASE_MAINTENANCE_REQUIRED','MULTI_RUN_ACTIVATION_INTEGRATION_REQUIRED',
+                             'RENDERER_ACTIVATION_INTEGRATION_REQUIRED','ROUTINE_DATABASE_ACTIVATION_RECOVERY_REQUIRED'}
+    need(set(o['activation_blockers'])==expected and len(o['activation_blockers'])==len(expected) and
+         database_rollout_review(o,multi_run=True) is not None,'AUTO_MULTI_RUN_BLOCKER_SCOPE')
+    return raw,o,current
+
+
+def prepare_multi_run(c,state,engine,m,path,*,source=None,migrations=preflight.migration_delta,renderer=renderer_manifest,**kwargs):
+    first=multi_run_preparation_input(c,state,path,source=source,migrations=migrations)
+    raw,o,current=first
+    renderer_policy=renderer(c,o['images']['renderer_image'])
+    import activation as a
+    need(a.renderer_image_policy(renderer_policy)['image']==o['images']['renderer_image'],'AUTO_RENDERER_IMAGE_DRIFT')
+    target=a.v154_controller_policy({'controller_pins':o['controller']['pins'],'bundle_sha256':o['controller']['bundle_sha256']})
+    plan={'schema':1,'phase':'multi-run-preparation','activation_authorized':False,
+          'revision':o['revision'],'tooling_revision':current['tooling_revision'],
+          'candidate_receipt_sha256':o['candidate_receipt_sha256'],'preflight_receipt_sha256':build.sha(raw),
+          'images':o['images'],'retain_shared_web':True,'renderer':renderer_policy,'controller':target,
+          'database_rollout':database_rollout_review(o,multi_run=True)}
+    def stable():
+        need(multi_run_preparation_input(c,state,path,source=source,migrations=migrations)==first,'AUTO_MULTI_RUN_PREPARATION_DRIFT')
+    stable()
+    # Reuse the existing local/remote coordinator journals. No image pruning,
+    # signer retirement, approval, submit, or build dispatch is reachable.
+    value=_bind_coordinated_once(c,state,engine,m,o,multi_run={'plan':plan,'stable':stable},allow_tool_refresh=False,**kwargs)
+    stable();need(value['phase']=='bound' and value['activation_authorized'] is False,'AUTO_MULTI_RUN_BOUND_SCOPE')
+    print('MULTI_RUN_COORDINATOR_BOUND=PASS\nBUILD_DISPATCHED=NO\nACTIVATION_AUTHORIZED=NO',flush=True)
+    print('RELEASE_HOSTED_BIND_RECEIPT='+str(state/(o['revision']+'.hosted-bind.json')),flush=True)
+    return value
+
+
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     mode=p.add_mutually_exclusive_group()
     mode.add_argument('--status',action='store_true')
+    mode.add_argument('--prepare-multi-run',type=Path,metavar='PREFLIGHT_RECEIPT',help='prepare and bind the reviewed ZoeBuild-only release; never authorize activation')
     mode.add_argument('--activate',action='store_true')
     mode.add_argument('--resume',action='store_true',help='reattach to existing activation or resume preparation without authorizing writes')
     mode.add_argument('--new',action='store_true',help='build reviewed main source even when current HEAD already has an immutable receipt')
@@ -640,6 +743,11 @@ def main():
     m=engine.manifest(HERE/'release-v1.json')
     with (state/'automation.lock').open('a') as outer:
         fcntl.flock(outer,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        if n.prepare_multi_run is not None:
+            need(not any((n.accept_no_auto_rollback,n.retain_published_runtimes,n.recover_ingress,n.keep_auth_during_build,n.credit_funding_revision,n.confirm_live_credit_funding)),'AUTO_MULTI_RUN_ARGUMENTS')
+            with (state/'lock').open('a') as inner:
+                fcntl.flock(inner,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                return prepare_multi_run(c,state,engine,m,n.prepare_multi_run)
         revision=c.git('rev-parse','HEAD');need(build.SHA.fullmatch(revision),'AUTO_RELEASE_REVISION')
         if n.status:return report_status(state,revision)
         target=state/(revision+'.hosted-bind.json');plan_path=state/(revision+'.automation-plan.json')
