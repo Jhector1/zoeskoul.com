@@ -21,6 +21,8 @@ export const ZOE_CONVERSATION_MODES = ["discuss", "act"] as const;
 export type ZoeSemanticIntent = Readonly<{
   action: ZoeIntentAction;
   pagePath: ZoeIntentPagePath;
+  /** Explicit new public page intent, not merely a named content section. */
+  createPage?: true;
   provider: string;
   reply: string;
   clarificationChoices?:readonly string[];
@@ -83,6 +85,10 @@ export function parseZoeSemanticIntent(input: unknown, mediaEnabled = false, ref
   if (!ZOE_CONVERSATION_MODES.includes(value.conversationMode as typeof ZOE_CONVERSATION_MODES[number]))
     throw new ZoeIntentContractError("conversation_mode");
   if (value.action !== "edit" && value.pagePath !== "none") throw new ZoeIntentContractError("action_page_scope");
+  if (value.createPage !== undefined && (typeof value.createPage !== "boolean" || !tanstackPages ||
+      (value.createPage && (value.action !== "edit" || value.pagePath === "none"))))
+    throw new ZoeIntentContractError("action_page_scope");
+  const creation = value.createPage === true ? {createPage:true as const} : {};
   if (value.action !== "provider_settings" && value.provider !== "") throw new ZoeIntentContractError("action_provider_scope");
   // Query fields must never survive a mixed or unsupported action, even if
   // the ordinary semantic action would otherwise be coerced to an answer.
@@ -122,7 +128,7 @@ export function parseZoeSemanticIntent(input: unknown, mediaEnabled = false, ref
   }
   if(requirements.length){
     if(value.agentImageGenerationRequired===true&&(!agentImageGenerationAvailable||!creditMedia||!imageEnabled||!mediaEnabled))throw new ZoeIntentContractError("agent_image_requirement");
-    return {action:"edit",pagePath:value.pagePath as ZoeIntentPagePath,provider:"",reply:"",connectorRequirements:requirements,...(value.agentImageGenerationRequired===true?{agentImageGenerationRequired:true as const}:{})};
+    return {action:"edit",pagePath:value.pagePath as ZoeIntentPagePath,...creation,provider:"",reply:"",connectorRequirements:requirements,...(value.agentImageGenerationRequired===true?{agentImageGenerationRequired:true as const}:{})};
   }
   if(value.action==="standalone_draft"){
     if(value.agentImageGenerationRequired===true)return {action:"clarify",pagePath:"none",provider:"",reply:"The private database draft cannot combine new image generation in the same operation. Would you like to prepare the application first?"};
@@ -132,7 +138,7 @@ export function parseZoeSemanticIntent(input: unknown, mediaEnabled = false, ref
     if (value.action !== "edit") throw new ZoeIntentContractError("agent_image_requirement");
     if (!agentImageGenerationAvailable || !creditMedia || !imageEnabled || !mediaEnabled)
       return {action:"clarify",pagePath:"none",provider:"",reply:"New image generation within the website is not currently available. No image or website change was made."};
-    return {action:"edit",pagePath:value.pagePath as ZoeIntentPagePath,provider:"",reply:"",agentImageGenerationRequired:true};
+    return {action:"edit",pagePath:value.pagePath as ZoeIntentPagePath,...creation,provider:"",reply:"",agentImageGenerationRequired:true};
   }
   if(value.action==="place_video"){
     const id=value.videoPlacementAssetId;
@@ -176,14 +182,14 @@ export function parseZoeSemanticIntent(input: unknown, mediaEnabled = false, ref
       background:value.imageBackground as ZoeImageIntent["background"],
       ...(value.action==="edit_image"?{referenceAssetId:reference as string}:{})}};
   }
-  return { action: value.action as ZoeIntentAction, pagePath: value.pagePath as ZoeIntentPagePath,
+  return { action: value.action as ZoeIntentAction, pagePath: value.pagePath as ZoeIntentPagePath,...creation,
     provider: value.provider, reply: value.action === "clarify" ? value.reply : "", ...(choices.length?{clarificationChoices:choices}:{}), ...(value.action==="answer"&&value.publicResearch===true?{publicResearch:true as const}:{}) };
 }
 
 export function zoeSemanticIntentSchema(mediaEnabled = false, videoEnabled = false, videoPlacementEnabled = false, imageReferencePlacementEnabled = false, imageEnabled = mediaEnabled, creditMedia = false, agentImageGenerationAvailable = false, standaloneDraftAvailable = false, projectFilesAvailable = false, databaseProposalAvailable = false, tanstackPages = false) {
   return {
     type: "object", additionalProperties: false,
-    required: ["action", "pagePath", "provider", "reply", "runtimeSupport", "conversationMode", "clarificationChoices", "connectorRequirements", "publicResearch", ...(databaseProposalAvailable?["databaseRecordCommand","databaseRecordQuery"]:[]), ...(agentImageGenerationAvailable ? ["agentImageGenerationRequired"] : []), ...(mediaEnabled ? ["imagePrompt","imageAspectRatio","imageBackground","imageReferenceAssetId","imagePlacement"] : []), ...(videoEnabled ? ["videoPrompt","videoAspectRatio","videoDurationSeconds","videoReferenceAssetId",...(creditMedia?["videoResolution"]:[])] : []),...((videoEnabled||videoPlacementEnabled)?["videoPlacement"]:[]),...(videoPlacementEnabled?["videoPlacementAssetId","videoPlacementUsage"]:[]),...(mediaEnabled&&imageReferencePlacementEnabled?["imagePlacementUsage"]:[])],
+    required: ["action", "pagePath", "provider", "reply", "runtimeSupport", "conversationMode", "clarificationChoices", "connectorRequirements", "publicResearch", ...(tanstackPages?["createPage"]:[]), ...(databaseProposalAvailable?["databaseRecordCommand","databaseRecordQuery"]:[]), ...(agentImageGenerationAvailable ? ["agentImageGenerationRequired"] : []), ...(mediaEnabled ? ["imagePrompt","imageAspectRatio","imageBackground","imageReferenceAssetId","imagePlacement"] : []), ...(videoEnabled ? ["videoPrompt","videoAspectRatio","videoDurationSeconds","videoReferenceAssetId",...(creditMedia?["videoResolution"]:[])] : []),...((videoEnabled||videoPlacementEnabled)?["videoPlacement"]:[]),...(videoPlacementEnabled?["videoPlacementAssetId","videoPlacementUsage"]:[]),...(mediaEnabled&&imageReferencePlacementEnabled?["imagePlacementUsage"]:[])],
     properties: {
       publicResearch:{type:"boolean"},
       ...(databaseProposalAvailable?{databaseRecordCommand:{type:"string",maxLength:2400},databaseRecordQuery:{type:"string",maxLength:2000}}:{}),
@@ -191,6 +197,7 @@ export function zoeSemanticIntentSchema(mediaEnabled = false, videoEnabled = fal
       connectorRequirements:{type:"array",maxItems:8,items:{type:"object",additionalProperties:false,required:["connectorId","capabilities","resourceHint"],properties:{connectorId:{type:"string"},capabilities:{type:"array",items:{type:"string"},maxItems:32},resourceHint:{type:["string","null"]}}}},
       action: { type: "string", enum: allowedIntentActions(imageEnabled && mediaEnabled,videoEnabled,videoPlacementEnabled,creditMedia,standaloneDraftAvailable,imageReferencePlacementEnabled,projectFilesAvailable) },
       pagePath: { type: "string", maxLength: tanstackPages ? MAX_TANSTACK_PUBLIC_PAGE_URL_LENGTH : 49 },
+      ...(tanstackPages?{createPage:{type:"boolean"}}:{}),
       provider: { type: "string" },
       reply: { type: "string" },
       clarificationChoices:{type:"array",items:{type:"string",maxLength:160},maxItems:4},

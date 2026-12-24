@@ -29,6 +29,17 @@ export function resolveTanstackRequestedPage(workspace: WorkspaceStateV2, url: s
   return {path: candidate, url, exists: false};
 }
 
+/** A semantic URL is only a hard route-creation target when creation was
+ * explicitly requested. Ordinary edits may refer to sections rendered by an
+ * existing route or component. Keep the original request for source inspection;
+ * never invent a required file from a guessed URL. Explicit creation still
+ * passes the unchanged reviewed-proposal route guard. */
+export function resolveTanstackIntentPagePath(workspace: WorkspaceStateV2, url: string, createPage: boolean): string {
+  if (url === "none") return url;
+  const target = resolveTanstackRequestedPage(workspace, url);
+  return target.exists || createPage ? url : "none";
+}
+
 export type TanstackDraftEdit = Readonly<{path: string; content: string; create: boolean}>;
 
 /**

@@ -1,7 +1,7 @@
 import { REGISTERED_FULLSTACK_MANIFEST } from "@zoeskoul/build-preparation";
 import { describe, expect, it } from "vitest";
 import type { WorkspaceStateV2 } from "@zoeskoul/learner-workspace/ide/types";
-import { prepareTanstackReviewedEdit, resolveTanstackRequestedPage, zoeTanstackEditRuntimeGate } from "./zoeTanstackEditProposal";
+import { prepareTanstackReviewedEdit, resolveTanstackIntentPagePath, resolveTanstackRequestedPage, zoeTanstackEditRuntimeGate } from "./zoeTanstackEditProposal";
 
 function fixture(files: Record<string,string>): WorkspaceStateV2 {
   const nodes: Record<string,unknown>[] = [];
@@ -43,6 +43,19 @@ describe("P3B7E4B1 trusted TanStack edit review assembly",()=>{
     expect(resolveTanstackRequestedPage(nested,"/policies/terms-of-service")).toEqual({path:"src/routes/policies.terms-of-service.tsx",url:"/policies/terms-of-service",exists:true});
     for (const route of ["/api/orders","/server","/auth","/$id","/BLOG","/blog?x=1","/blog//foo","/blog/../admin", "//evil"])
       expect(()=>resolveTanstackRequestedPage(ws(),route)).toThrow();
+  });
+  it("does not turn a missing semantic route into mandatory creation for an ordinary edit",()=>{
+    const url="/policies/terms-of-service";
+    const css="src/components/layout-polish.css";
+    const workspace=fixture({...files(),[css]:".terms { margin: 1rem; }"});
+    const scope=resolveTanstackIntentPagePath(workspace,url,false);
+    expect(scope).toBe("none");
+    expect(resolveTanstackIntentPagePath(workspace,url,true)).toBe(url);
+    expect(resolveTanstackIntentPagePath(workspace,"/blog",false)).toBe("/blog");
+    const candidate={workspace,baseVersion:7,summary:"Improve Terms spacing",fullyInspectedPaths:[css],drafts:[editable(css,".terms { margin: 2rem; }")]};
+    expect(prepareTanstackReviewedEdit({...candidate,requestedPage:scope==="none"?null:scope}).edits[0]?.path).toBe(css);
+    expect(()=>prepareTanstackReviewedEdit({...candidate,requestedPage:url})).toThrow();
+    expect(()=>resolveTanstackIntentPagePath(workspace,"/api/orders",false)).toThrow();
   });
   it("prepares a reviewed existing page with server-owned hashes, leaving source unchanged",()=>{
     const original=ws();const before=original.nodes.find(n=>n.kind==="file" && n.name==="index.tsx")!;

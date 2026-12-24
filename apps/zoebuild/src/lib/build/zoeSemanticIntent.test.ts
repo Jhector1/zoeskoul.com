@@ -161,6 +161,16 @@ describe("registered TanStack semantic page selection",()=>{
   expect(()=>parseZoeSemanticIntent({...edit,pagePath:"/policies/terms-of-service"})).toThrow("BUILD_INTENT_INVALID");
   expect(zoeSemanticIntentSchema(false,false,false,false,false,false,false,false,false,false,true).properties.pagePath.maxLength).toBeGreaterThan(49);
  });
+ it("distinguishes explicit new-page intent from ordinary page references",()=>{
+  const input={...edit,pagePath:"/policies/terms-of-service",createPage:true};
+  const parseIntent=(value:unknown)=>parseZoeSemanticIntent(value,false,[],false,false,[],false,false,false,false,false,false,false,true);
+  expect(parseIntent(input).createPage).toBe(true);
+  expect(parseIntent({...input,createPage:false}).createPage).toBeUndefined();
+  expect(()=>parseIntent({...input,pagePath:"none"})).toThrow("BUILD_INTENT_INVALID");
+  expect(()=>parseIntent({...input,action:"answer",pagePath:"none"})).toThrow("BUILD_INTENT_INVALID");
+  expect(()=>parseIntent({...input,createPage:"true"})).toThrow("BUILD_INTENT_INVALID");
+  expect(zoeSemanticIntentSchema(false,false,false,false,false,false,false,false,false,false,true).required).toContain("createPage");
+ });
  it("rejects unsafe targets and scopes on non-edit actions",()=>{
   for(const route of ["//evil","/api/orders","/policies/../auth","/policies/$id","/policies/terms?x=1","/policies/terms#x","/policies//terms","src/routes/index.tsx","terms.html","/policies/%2e%2e","/policies/terms/", "/"+Array(12).fill("long-valid-segment-name").join("/")])expect(()=>parse(route)).toThrow("BUILD_INTENT_INVALID");
   expect(()=>parse("/policies/terms-of-service","answer")).toThrow("BUILD_INTENT_INVALID");
