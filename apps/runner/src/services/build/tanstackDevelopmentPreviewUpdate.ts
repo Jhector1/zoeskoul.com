@@ -114,7 +114,7 @@ export async function coordinateTanstackDevelopmentPreviewUpdate(input: Readonly
       if(input.resolvePrevious && input.next.sourceVersion===lease.sourceVersion) {
         const same=(request:ProductionBuildJobRequestV1)=>{
           if(request.buildProjectId!==lease.buildProjectId || request.sourceVersion!==lease.sourceVersion)return false;
-          const candidate=createTanstackPreviewIdentity(request,lease.identity.runtimeImageId);
+          const candidate=createTanstackPreviewIdentity(request,lease.identity.runtimeImageId, lease.identity.toolchain);
           return candidate.fingerprint===lease.identity.fingerprint && candidate.sourceFingerprint===lease.identity.sourceFingerprint && candidate.dependencyFingerprint===lease.identity.dependencyFingerprint;
         };
         if(!same(previous)||!same(input.next))throw Error("Preview source is stale.");
@@ -169,7 +169,7 @@ export async function coordinateTanstackDevelopmentPreviewUpdate(input: Readonly
         input.registry.assertDevelopmentUpdateOpen(
           input.previewId, admission.expectedSourceVersion, lease.identity.fingerprint);
         const identity = createTanstackPreviewIdentity(
-          input.next, lease.identity.runtimeImageId);
+          input.next, lease.identity.runtimeImageId, lease.identity.toolchain);
         const committed = input.registry.commitDevelopmentUpdate(input.previewId, {
           expectedVersion: admission.expectedSourceVersion,
           expectedFingerprint: lease.identity.fingerprint,

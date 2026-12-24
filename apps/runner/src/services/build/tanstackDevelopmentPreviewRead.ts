@@ -101,7 +101,7 @@ export async function readOwnedTanstackDevelopmentPreview(input: Readonly<{
     path: before.basePath + relativePath, method: input.method,
     headers: {accept:input.accept}, applicationRpc:input.applicationRpc, applicationSessionScope:input.applicationSessionScope,
   });
-  const internalPath = tanstackInternalPreviewPath(before.basePath,safe);
+  const internalPath = tanstackInternalPreviewPath(before.basePath,safe,before.identity.toolchain);
   const response = await deps.transport(before.containerId, {...safe,path:internalPath});
   // A request started before an edit must not expose a response if the edit
   // completed, is still pending, or a close began while Docker was reading.

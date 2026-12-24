@@ -1,3 +1,4 @@
+import { resolveToolchain, toolchainVersion } from "./zoeToolchain.js";
 import {isStandaloneRenderSmokeChecks,standaloneRenderSmokeEvidence} from "@zoeskoul/build-executor-contracts";
 import {requestCandidateCommerceAuthority} from "./tanstackSavedSourceAuthorityClient.js";
 import {StandaloneRuntimeBrowserRejection,StandaloneRuntimeRelayFailure} from "./standaloneRuntimeBrowserRejection.js";
@@ -69,6 +70,8 @@ async function executeTanstackWorkerBuildCore<S extends StandaloneMigrationExecu
   if(verificationRuntime?.apiChecks!==undefined)throw Error("APP_DATABASE_API_PLAN_DENIED");
   verificationRuntime=verificationRuntime?Object.freeze({...verificationRuntime,scope:Object.freeze({...verificationRuntime.scope})}):undefined;
   assertTanstackWorkerBuildRequest(request);
+  const compiler = resolveToolchain("build", request.buildProjectId);
+  const version = toolchainVersion(compiler.name, request.files);
   const snapshotSha256 = createHash("sha256").update(JSON.stringify({files: request.files, binaryFiles: request.binaryFiles ?? []}), "utf8").digest("hex");
   const general = generalAuthorized && generalWorkerVerificationEnabled();
   if (generalAuthorized !== general) throw new Error("General Worker verification admission refused.");
@@ -80,7 +83,7 @@ async function executeTanstackWorkerBuildCore<S extends StandaloneMigrationExecu
   if (general && request.files.some(file=>file.path===PROJECT_DEPENDENCY_APPROVAL_PATH)) {
     if (!ownerKey || !/^u:[a-f0-9]{64}$/.test(ownerKey)) throw new Error("Worker dependency owner required.");
     authorizeTanstackBuildDependencies(request);
-    const identity = await resolveTanstackPreviewIdentity(request);
+    const identity = await resolveTanstackPreviewIdentity(request, "build");
     dependencyContext = {key:tanstackPreviewDependencyKey(ownerKey,request,identity,"standard"),
       immutableImageId:identity.runtimeImageId};
   }
@@ -112,6 +115,7 @@ async function executeTanstackWorkerBuildCore<S extends StandaloneMigrationExecu
   const journal = general ? createTanstackRecoveryJournal(env.workspaceRoot) : null;
   const runId = journal?.runId ?? randomUUID();
   observeExecutionId?.(runId);
+  if(!verificationMigration)console.info("[ZOE-WORKER-COMPILER]",{runId,toolchain:compiler.name,version});
   const timed = async <T>(stage:string, work:()=>Promise<T>):Promise<T>=>{
     if(stage!=="runtime-smoke"&&stage!=="compiled-candidate-collect"&&stage!=="compiled-candidate-restore"&&stage!=="registered-dependency-lookup")reportProgress?.(stage);
     const start=performance.now(); let outcome="failed";
@@ -186,7 +190,7 @@ async function executeTanstackWorkerBuildCore<S extends StandaloneMigrationExecu
     const compiledKey=(compilerScope||renderSmoke)&&dependencyContext&&ownerKey&&layerIdentity ? standaloneCompiledCandidateKey({
       ownerKey,projectId:request.buildProjectId,sourceVersion:request.sourceVersion,snapshotSha256,
       layerKey:dependencyContext.key,layerIdentity,imageId:dependencyContext.immutableImageId,
-      compilerPolicy:createHash("sha256").update(JSON.stringify([process.arch,resolveSandboxProfile("build"),trustedPnpmWorkspaceEnvironment(),workspaceRuntimeEnvironment(),STANDALONE_PRISMA_CLIENT_GENERATE_COMMAND,["pnpm","exec","vite","build"],["pnpm","exec","tsc","--noEmit"]])).digest("hex"),
+      compilerPolicy:createHash("sha256").update(JSON.stringify([process.arch,resolveSandboxProfile("build"),trustedPnpmWorkspaceEnvironment(),workspaceRuntimeEnvironment(),STANDALONE_PRISMA_CLIENT_GENERATE_COMMAND,compiler.name,version,compiler.build,["pnpm","exec","tsc","--noEmit"]])).digest("hex"),
     }):null;
     const retained=renderSmoke&&compiledKey?takeStandaloneCompiledCandidate(compiledKey):null;
     if(renderSmoke)console.info("[ZOE-WORKER-COMPILED-CANDIDATE]",{runId,mode:retained?"hit":"miss"});
@@ -203,7 +207,7 @@ async function executeTanstackWorkerBuildCore<S extends StandaloneMigrationExecu
       }
     }
     await timed("vite-build",()=>executeBuildStep({ workspaceDir,
-      command: ["pnpm", "exec", "vite", "build"],
+      command: compiler.build,
       step: "build", strictCleanup: true, tanstackRunId: runId, ...lifecycle, ...image, ...dependencyMount }));
     await timed("typescript",()=>executeBuildStep({ workspaceDir,
       command: ["pnpm", "exec", "tsc", "--noEmit"],

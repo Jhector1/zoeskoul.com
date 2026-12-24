@@ -1,0 +1,18 @@
+# syntax=docker/dockerfile:1.7
+# Optional ZoeBuild-only derivative. Supply a verified production base by digest.
+ARG ZOEBUILD_RUNTIME
+FROM ${ZOEBUILD_RUNTIME} AS verify
+ARG ZOEBUILD_RUNTIME
+ARG TARGETARCH
+USER 0:0
+WORKDIR /tmp/oj-install
+ADD --checksum=sha256:e8a62066e34e740741882eb9c0fa2255d58b3c7fd04b69634391b9c1fddcfe07 https://github.com/lovablelabs/oj/releases/download/v0.5.20/oj-x86_64-unknown-linux-gnu.tar.gz oj.tar.gz
+RUN set -eu; test "$TARGETARCH" = amd64; \
+    echo "$ZOEBUILD_RUNTIME" | grep -Eq '@sha256:[a-f0-9]{64}$'; \
+    tar -xzf oj.tar.gz oj; \
+    echo '39bd9c65e7651aac6dbc96c9c6f08687a178da8bb2f0fb526337ae7d0f973a07  oj' | sha256sum -c -; \
+    chmod 0555 oj; ldd ./oj; test "$(./oj --version)" = "oj 0.5.20"
+
+FROM ${ZOEBUILD_RUNTIME}
+COPY --from=verify --chown=0:0 --chmod=0555 /tmp/oj-install/oj /opt/zoebuild/oj
+LABEL com.zoeskoul.runner.oj-sha256="39bd9c65e7651aac6dbc96c9c6f08687a178da8bb2f0fb526337ae7d0f973a07"

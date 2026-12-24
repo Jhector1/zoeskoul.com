@@ -16,7 +16,7 @@ describe("TanStack preview HMR worker Vite WebSocket authorization", () => {
 
   it("keeps the Vite token inside the sandbox WebSocket request", () => {
     expect(TANSTACK_PREVIEW_HMR_WORKER).toContain(
-      "request_path=path+'?token='+urllib.parse.quote(token,safe='')",
+      "request_path=path if oj else path+'?token='+urllib.parse.quote(token,safe='')",
     );
     expect(TANSTACK_PREVIEW_HMR_WORKER).toContain(
       "request=('GET '+request_path+' HTTP/1.1\\r\\nHost: 127.0.0.1:5173\\r\\n'",

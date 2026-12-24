@@ -1,3 +1,4 @@
+import {resolveToolchain, type ViteToolchainAdapter} from "./zoeToolchain.js";
 import type {
   DependencyLockBootstrapJobRequestV1,
   ProductionBuildJobRequestV1,
@@ -42,13 +43,7 @@ export type ProductionBuildOperationPlan =
         "--frozen-lockfile",
         "--ignore-scripts",
       ];
-    buildCommand:
-      readonly [
-        "pnpm",
-        "exec",
-        "vite",
-        "build",
-      ];
+    buildCommand: typeof ViteToolchainAdapter.build;
     typecheckCommand:
       readonly ["pnpm", "exec", "tsc", "--noEmit"];
     outputPaths:
@@ -127,7 +122,7 @@ export function resolveTrustedBuildOperation(
     operation: "production-build",
     executorProfileId: "build-production-tanstack-worker-v1",
     installCommand: ["pnpm", "install", "--frozen-lockfile", "--ignore-scripts"],
-    buildCommand: ["pnpm", "exec", "vite", "build"],
+    buildCommand: resolveToolchain("build", request.buildProjectId).build,
     typecheckCommand: ["pnpm", "exec", "tsc", "--noEmit"],
     outputPaths: ["dist/server", "dist/client"],
     allowInteractive: false,

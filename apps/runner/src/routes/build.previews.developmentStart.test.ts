@@ -179,7 +179,7 @@ describe("Canonical V1 private development lease startup gate",()=>{
       const h=setup();
       expect((await h.call(id)).status).toBe(200);
       expect(info).toHaveBeenCalledWith("RUNNER development preview timing",{
-        requestCorrelation:id,outcome:"ok",stages:expect.objectContaining({
+        requestCorrelation:id,outcome:"ok",toolchain:{name:"vite",version:"lockfile"},stages:expect.objectContaining({
           operation_total:expect.objectContaining({outcome:"ok",durationMs:expect.any(Number)}),
         }),
       });

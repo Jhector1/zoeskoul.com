@@ -1,3 +1,4 @@
+import { resolveToolchain } from "./zoeToolchain.js";
 import type { ProductionBuildJobRequestV1 } from "@zoeskoul/build-executor-contracts";
 import { classifyTanstackPreviewTransition } from "@zoeskoul/build-executor-contracts";
 import type { FullStackPreviewLease } from "./sharedPreviewRegistry.js";
@@ -51,7 +52,7 @@ export function assessTanstackDevelopmentPreviewUpdate(input: Readonly<{
   // Prevent a caller from substituting a fabricated previous snapshot, even
   // with a valid owner actor key and valid next dependency approval.
   const currentIdentity = createTanstackPreviewIdentity(
-    previous, lease.identity.runtimeImageId);
+    previous, lease.identity.runtimeImageId, lease.identity.toolchain);
   if (currentIdentity.fingerprint !== lease.identity.fingerprint ||
       currentIdentity.sourceFingerprint !== lease.identity.sourceFingerprint ||
       currentIdentity.dependencyFingerprint !== lease.identity.dependencyFingerprint)
@@ -78,7 +79,7 @@ export function assessTanstackDevelopmentPreviewUpdate(input: Readonly<{
     throw new Error("Invalid development preview transition.");
 
   const nextIdentity = createTanstackPreviewIdentity(
-    next, lease.identity.runtimeImageId);
+    next, lease.identity.runtimeImageId, lease.identity.toolchain);
   if (transition.action === "live_candidate" &&
       nextIdentity.dependencyFingerprint !== lease.identity.dependencyFingerprint)
     throw new Error("Dependency identity changed during live-source admission.");
@@ -88,9 +89,10 @@ export function assessTanstackDevelopmentPreviewUpdate(input: Readonly<{
   // capability can proceed. Protected schema/dependency files already restart.
   const protectedDatabaseChange=transition.changedPaths.some(path=>/^prisma(?:\/|\.config\.)/i.test(path)||/\.prisma$/i.test(path));
   const databaseRevisionRestart=transition.action==="live_candidate"&&(previousDatabase||nextDatabase)&&!(previousDatabase&&nextDatabase&&!protectedDatabaseChange&&input.databaseHandoverAvailable===true);
+  const changedToolchain = resolveToolchain("preview", next.buildProjectId).name !== (lease.identity.toolchain ?? "vite");
   return {
-    action: databaseRevisionRestart?"restart":transition.action,
-    reason: databaseRevisionRestart?"database_revision_changed":transition.reason,
+    action: changedToolchain || databaseRevisionRestart?"restart":transition.action,
+    reason: changedToolchain?"toolchain_changed":databaseRevisionRestart?"database_revision_changed":transition.reason,
     changedPaths: transition.changedPaths,
     expectedSourceVersion: lease.sourceVersion,
     nextSourceVersion: next.sourceVersion,

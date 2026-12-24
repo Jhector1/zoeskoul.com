@@ -1,3 +1,4 @@
+import {assertPreviewToolchainPath} from "./zoeToolchain.js";
 import {sharedFullStackPreviews,type SharedFullStackPreviewRegistry} from "./sharedPreviewRegistry.js";
 import {fetchNativeApplicationHttpInsideSandbox} from "./tanstackPreviewDockerTransport.js";
 import {parseNativeApplicationHttpRequest} from "./tanstackNativeApplicationHttp.js";
@@ -14,6 +15,7 @@ export async function fetchOwnedNativeDevelopmentApplication(input:Readonly<{
   const before=deps.registry.assertDevelopmentReadOpen(identity);
   const request=parseNativeApplicationHttpRequest(input.request);
   if(request.host!==tanstackNativePreviewAllowedHost(input.buildProjectId,process.env.ZOEBUILD_APPLICATION_PREVIEW_DOMAIN))throw new Error("NATIVE_APPLICATION_REQUEST_DENIED");
+  assertPreviewToolchainPath(request.path,before.identity.toolchain);
   const databaseState=standaloneDatabasePreviewAvailability(before.containerId);
   if(databaseState==="retired"||databaseState==="suspended"&&(request.serverFn||request.path.startsWith("/_serverFn/")||(request.method==="HEAD"&&request.path==="/"&&request.cookie==="")))
     throw new StandaloneDatabasePreviewUnavailable();

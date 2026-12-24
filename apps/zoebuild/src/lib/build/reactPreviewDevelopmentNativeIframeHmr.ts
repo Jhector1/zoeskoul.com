@@ -3,7 +3,7 @@ import {NATIVE_PREVIEW_COMMERCE_PATH} from "../commerce/nativePreviewCommerceCon
 /**
  * Vite HMR's native client runs in a sandboxed, dedicated application origin.
  * The ticketed browser WebSocket stays in the trusted editor. This
- * bootstrap implements only Vite WebSocket delivery and navigation-state
+ * bootstrap implements preview WebSocket delivery and navigation-state
  * reporting over a transferred MessagePort. Application HTTP is ordinary
  * browser traffic to this document's native origin.
  *
@@ -178,10 +178,11 @@ export const ZOEBUILD_IFRAME_HMR_SCRIPT = String.raw`(function () {
     }catch{navPending=null;reportNavigation(true,true);}
   }
   class VirtualViteSocket extends EventTarget {
-    constructor(url) {
+    constructor(url, oj=false) {
       super();
       this.url = String(url);
-      this.protocol = "vite-hmr";
+      this.oj = oj;
+      this.protocol = oj ? "" : "vite-hmr";
       this.binaryType = "blob";
       this.bufferedAmount = 0;
       this.extensions = "";
@@ -220,8 +221,13 @@ export const ZOEBUILD_IFRAME_HMR_SCRIPT = String.raw`(function () {
       if (this.readyState !== 1 || typeof data !== "string" || data.length > MAX) return;
       // Socket rotation or another virtual client can replay the actual
       // handshake. Deliver it only once to each open virtual socket.
-      let type;
-      try {type=JSON.parse(data).type;} catch {return;}
+      let frame;
+      try {frame=JSON.parse(data);} catch {return;}
+      const type=frame?.type;
+      if (this.oj) {
+        if (type!=="custom" || frame.event!=="zoebuild:oj" || typeof frame.data!=="string") return;
+        data=frame.data;
+      }
       if (type === "connected") {
         if (this.connectedSeen) return;
         this.connectedSeen = true;
@@ -240,6 +246,11 @@ export const ZOEBUILD_IFRAME_HMR_SCRIPT = String.raw`(function () {
   window.WebSocket = new Proxy(Native, {
     construct(target,args) {
       const protocols = args[1];
+      // Only intercept the native Start client on this exact preview host.
+      // No query or socket target is relayed from the document to Runner.
+      const ojUrl=(window.location.protocol==="https:"?"wss":"ws")+"://"+window.location.host+"/@oj-start/hmr";
+      if (protocols===undefined && String(args[0]).split("?")[0]===ojUrl)
+        return new VirtualViteSocket(args[0],true);
       if (protocols === "vite-hmr" || (Array.isArray(protocols) && protocols.length===1 && protocols[0]==="vite-hmr"))
         return new VirtualViteSocket(args[0]);
       return Reflect.construct(target,args);

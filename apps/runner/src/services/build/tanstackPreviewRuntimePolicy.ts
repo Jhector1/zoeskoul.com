@@ -1,17 +1,11 @@
+import {adapters, assertPreviewToolchainPath, type ToolchainName} from "./zoeToolchain.js";
 import { ZOEBUILD_PREVIEW_TRANSPORT_LIMITS } from "@zoeskoul/build-executor-contracts";
 import {createHash} from "node:crypto";
 import type { TanstackPreviewTransportRequest } from "./tanstackPreviewHttpBoundary.js";
 import type { ProductionBuildJobRequestV1, TanstackWorkerSsrDiagnosticV1 } from "@zoeskoul/build-executor-contracts";
 
 /** Canonical runtime argv. No user-supplied commands, ports or environment. */
-export const TANSTACK_PREVIEW_DEV_COMMAND = [
-  // Resolve Vite from the authorized workspace dependency tree directly.
-  // Avoid the pnpm exec launcher on the preview-only startup path.
-  "node", "/workspace/node_modules/vite/bin/vite.js", "dev", "--host", "127.0.0.1", "--port", "5173", "--strictPort",
-  // Vite's info banner includes its public base, which is a bearer capability.
-  // Readiness is measured over the private HTTP worker, never by parsing logs.
-  "--logLevel", "warn",
-] as const;
+export const TANSTACK_PREVIEW_DEV_COMMAND = adapters.vite.preview.slice(0,-2);
 export const TANSTACK_PREVIEW_INSTALL_COMMAND = [
   "pnpm", "install", "--frozen-lockfile", "--ignore-scripts",
 ] as const;
@@ -56,8 +50,8 @@ export function assertTanstackPreviewHmrSourceCompatible(
 }
 /** Generated applications always run at their native root. The private lease
  * capability remains Runner metadata and never becomes an application URL. */
-export function tanstackPreviewDevCommand(): readonly string[] {
-  return [...TANSTACK_PREVIEW_DEV_COMMAND,"--base","/"];
+export function tanstackPreviewDevCommand(toolchain:ToolchainName="vite"): readonly string[] {
+  return [...adapters[toolchain].preview];
 }
 
 
@@ -86,7 +80,7 @@ export const TANSTACK_PREVIEW_READY_TIMEOUT_MS = 60_000;
 export const TANSTACK_PREVIEW_PROBE_INTERVAL_MS = 800;
 
 /** External capability and app-local route are different trust domains. */
-export function tanstackInternalPreviewPath(basePath: string, request: TanstackPreviewTransportRequest): string {
+export function tanstackInternalPreviewPath(basePath: string, request: TanstackPreviewTransportRequest, toolchain?:ToolchainName): string {
   if (!/^\/api\/build\/projects\/[A-Za-z0-9_-]+\/preview\/[A-Za-z0-9_-]+\/content\/[A-Za-z0-9_-]{32}\/$/.test(basePath)) {
     throw new Error("Invalid preview base path.");
   }
@@ -95,6 +89,7 @@ export function tanstackInternalPreviewPath(basePath: string, request: TanstackP
   if (relative.startsWith("/") || relative.includes("#") || /[\\\u0000-\u001f\u007f]/.test(relative)) {
     throw new Error("Unsafe internal preview path.");
   }
+  assertPreviewToolchainPath("/"+relative,toolchain);
   return "/"+relative;
 }
 
@@ -136,7 +131,7 @@ export function assertTanstackSandboxOptions(options: Readonly<{
     PortBindings?: unknown;
     SecurityOpt?: readonly string[];
   };
-}>, hmrEnabled = false): void {
+}>, hmrEnabled = false, toolchain:ToolchainName="vite"): void {
   const config = options.HostConfig;
   const dependencyBind = config?.Binds?.[1] ?? "";
   const cachedDependencies = dependencyBind !== "";
@@ -147,7 +142,7 @@ export function assertTanstackSandboxOptions(options: Readonly<{
     config?.Tmpfs?.["/workspace/node_modules/.vite-temp"] ===
       `rw,noexec,nosuid,nodev,size=16m,uid=${sandboxUid},gid=${sandboxGid},mode=0700`;
   const hmrEnv = options.Env?.filter(value => value.startsWith("ZOEBUILD_PREVIEW_HMR_ENABLED=")) ?? [];
-  const baseIsValid=JSON.stringify(options.Cmd)===JSON.stringify(tanstackPreviewDevCommand());
+  const baseIsValid=JSON.stringify(options.Cmd)===JSON.stringify(tanstackPreviewDevCommand(toolchain));
   const nativeHosts=options.Env?.filter(value=>value.startsWith("__VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS="))??[];
   const nativeHostValid=nativeHosts.length<=1&&nativeHosts.every(value=>
     /^__VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS=p-[a-z2-7]{2,50}-[a-f0-9]{10}\.[a-z0-9.-]+$/.test(value));

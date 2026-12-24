@@ -41,7 +41,7 @@ function sourceMatchesLease(source: ProductionBuildJobRequestV1, lease: FullStac
       !Number.isSafeInteger(source.sourceVersion) || source.sourceVersion < 1)
     return false;
   try {
-    const identity = createTanstackPreviewIdentity(source, lease.identity.runtimeImageId);
+    const identity = createTanstackPreviewIdentity(source, lease.identity.runtimeImageId, lease.identity.toolchain);
     return identity.fingerprint === lease.identity.fingerprint &&
       identity.sourceFingerprint === lease.identity.sourceFingerprint &&
       identity.dependencyFingerprint === lease.identity.dependencyFingerprint &&

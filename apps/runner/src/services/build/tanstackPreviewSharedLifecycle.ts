@@ -470,7 +470,7 @@ async function checkLeaseHealth(lease: FullStackPreviewLease) {
     basePath:lease.basePath,path:lease.basePath,method:"HEAD",headers:{accept:"text/html"},
   });
   const response = await fetchTanstackHttpInsideSandbox(lease.containerId,{
-    ...safe,path:tanstackInternalPreviewPath(lease.basePath,safe),
+    ...safe,path:tanstackInternalPreviewPath(lease.basePath,safe,lease.identity.toolchain),
   });
   return response.status === 200 &&
     /^text\/html(?:\s*;|\s*$)/i.test(response.headers["content-type"] ?? "");
@@ -500,7 +500,7 @@ export async function fetchAdmittedTanstackPreview(input: Readonly<{
   if (input.method === "POST") throw new Error("Mutation preview requests require owner-bound authentication, not a bearer preview URL.");
   const safe = normalizeTanstackPreviewHttpRequest({basePath:lease.basePath,
     path:input.path,method:input.method,headers:input.headers,bodyBase64:input.bodyBase64});
-  const internalPath=tanstackInternalPreviewPath(lease.basePath,safe);
+  const internalPath=tanstackInternalPreviewPath(lease.basePath,safe,lease.identity.toolchain);
   const response = await fetchTanstackHttpInsideSandbox(lease.containerId,{...safe,path:internalPath});
   sharedFullStackPreviews.touch(input.previewId,Date.now());
   return {sourceVersion:lease.sourceVersion,response};
@@ -548,7 +548,7 @@ export async function fetchOwnedTanstackPreview(input: Readonly<{
     basePath: lease.basePath, path: input.path, method: input.method,
     headers: input.headers, bodyBase64: input.bodyBase64,
   });
-  const internalPath = tanstackInternalPreviewPath(lease.basePath, safe);
+  const internalPath = tanstackInternalPreviewPath(lease.basePath,safe,lease.identity.toolchain);
   const response = await fetchTanstackHttpInsideSandbox(lease.containerId, {...safe, path: internalPath});
   sharedFullStackPreviews.touch(input.previewId, Date.now());
   return response;

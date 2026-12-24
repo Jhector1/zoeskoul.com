@@ -1,5 +1,5 @@
 /** Python stdlib-only, isolated WebSocket worker. The sandbox has no network
- * interface and the worker can connect only to its own Vite loopback port.
+ * interface and the worker can connect only to its own preview loopback port.
  * Docker streams newline-delimited, bounded, base64-encoded application
  * messages. This is not an HTTP proxy and does not accept arbitrary URLs. */
 export const TANSTACK_PREVIEW_HMR_WORKER = String.raw`
@@ -7,7 +7,7 @@ import base64, hashlib, http.client, json, os, re, socket, struct, sys, threadin
 
 LIMIT=65536
 CLIENT_LIMIT=524288
-PATH=re.compile(r'^/$')
+PATH=re.compile(r'^/(?:@oj-start/hmr)?$')
 TOKEN=re.compile(r'(?m)^const wsToken = "([A-Za-z0-9_-]{12})";$')
 WRITE_LOCK=threading.Lock()
 STOP=threading.Event()
@@ -79,15 +79,16 @@ def main():
     if not isinstance(item,dict) or set(item)!=set(('path',)) or not isinstance(item['path'],str) or not PATH.fullmatch(item['path']):
         raise ValueError()
     path=item['path']
-    token=vite_ws_token(path)
+    oj=path=='/@oj-start/hmr'
+    token=None if oj else vite_ws_token(path)
     sock=socket.create_connection(('127.0.0.1',5173),timeout=5)
     try:
         key=base64.b64encode(os.urandom(16)).decode('ascii')
-        request_path=path+'?token='+urllib.parse.quote(token,safe='')
+        request_path=path if oj else path+'?token='+urllib.parse.quote(token,safe='')
         request=('GET '+request_path+' HTTP/1.1\r\nHost: 127.0.0.1:5173\r\n'
                  'Connection: Upgrade\r\nUpgrade: websocket\r\n'
                  'Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: '+key+'\r\n'
-                 'Sec-WebSocket-Protocol: vite-hmr\r\nOrigin: http://127.0.0.1:5173\r\n\r\n')
+                 +('' if oj else 'Sec-WebSocket-Protocol: vite-hmr\r\n')+'Origin: http://127.0.0.1:5173\r\n\r\n')
         sock.sendall(request.encode('ascii'))
         header=b''
         while b'\r\n\r\n' not in header:

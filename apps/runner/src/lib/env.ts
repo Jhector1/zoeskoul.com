@@ -1,3 +1,4 @@
+import { configuredToolchains } from "../services/build/zoeToolchain.js";
 // apps/runner/src/lib/env.ts
 import { z } from "zod";
 import { resolvePreviewDependencyCachePolicy } from "./previewDependencyCachePolicy.js";
@@ -121,6 +122,7 @@ if (parsed.RUNNER_WORKSPACE_FS_POLICY === "shared-group-v1" &&
 
 
 export const env = {
+  toolchains: configuredToolchains,
   port: parsed.PORT,
   runnerImage: parsed.RUNNER_IMAGE,
   runnerLearningImage: parsed.RUNNER_LEARNING_IMAGE,

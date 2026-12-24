@@ -78,11 +78,11 @@ function setup(versioned=false,navigation=false,canonicalRoot=false,admissionMod
       listeners.set("popstate",[...(listeners.get("popstate")??[]),()=>routerNotifications++]);
       websiteNavigate=route=>history.pushState({__TSR_index:cursor+1},"",canonicalRoot&&route==="/"?doc.slice(0,-1):doc+route.slice(1));
     }
-    return ()=>{
-      const socket=Reflect.construct(win.WebSocket,["ws://example.test/","vite-hmr"]) as EventTarget & {readyState:number;close():void};
+    return (oj=false)=>{
+      const socket=Reflect.construct(win.WebSocket,oj?["wss://"+location.host+"/@oj-start/hmr?g=123&h=0"]:["ws://example.test/","vite-hmr"]) as EventTarget & {readyState:number;close():void};
       const events:string[]=[];
       socket.addEventListener("open",()=>events.push("open"));
-      socket.addEventListener("message",event=>events.push(JSON.parse((event as MessageEvent).data).type));
+      socket.addEventListener("message",event=>events.push(oj?(event as MessageEvent).data:JSON.parse((event as MessageEvent).data).type));
       socket.addEventListener("close",()=>events.push("close"));
       return {socket,events};
     };
@@ -91,6 +91,13 @@ function setup(versioned=false,navigation=false,canonicalRoot=false,admissionMod
 }
 
 describe("Phase 4F5H10F virtual Vite socket handshake",()=>{
+  it("delivers only encapsulated OJ frames after the authenticated handshake",()=>harness(f=>{
+    f.bridge.setConnected(true);f.bridge.push(connected);
+    const client=f.newDocument()(true);f.flush();
+    f.bridge.push(update);
+    f.bridge.push(JSON.stringify({type:"custom",event:"zoebuild:oj",data:"reload"}));f.flush();
+    assert.deepEqual(client.events,["open","reload"]);
+  }));
   it("observes HTTP health independently of a live HMR socket without reloading or replaying mutations",()=>harness(async f=>{
     f.bridge.setConnected(true);f.bridge.push(connected);f.newDocument()();f.flush();f.load();f.flush();
     assert.equal(f.connectionStates.at(-1),"live");

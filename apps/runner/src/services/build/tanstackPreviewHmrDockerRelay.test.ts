@@ -7,7 +7,7 @@ import {
 const BASE="/api/build/projects/project_test/preview/preview_abcd0123/content/0123456789abcdef0123456789abcdef/";
 const identity={ownerKey:"actor",previewId:"preview_abcd0123",buildProjectId:"project_test",sourceVersion:7};
 
-function fixture() {
+function fixture(toolchain="vite") {
   let version=7;
   let closing=false;
   let pending=false;
@@ -17,12 +17,12 @@ function fixture() {
   const close=vi.fn();
   let upstream: (text:string)=>void=()=>{};
   let end: ()=>void=()=>{};
-  const registry={get:vi.fn((id:string)=>id===identity.previewId?{mode:"development",ownerKey:identity.ownerKey,previewId:id,buildProjectId:identity.buildProjectId,containerId:"a".repeat(64),basePath:BASE,identity:{fingerprint:"fp"},sourceVersion:version}:null),
+  const registry={get:vi.fn((id:string)=>id===identity.previewId?{mode:"development",ownerKey:identity.ownerKey,previewId:id,buildProjectId:identity.buildProjectId,containerId:"a".repeat(64),basePath:BASE,identity:{fingerprint:"fp",toolchain},sourceVersion:version}:null),
     developmentUpdatePending:vi.fn(()=>pending),
     assertDevelopmentReadOpen:vi.fn((expected:typeof identity)=>{
     if (closing || pending || expected.ownerKey!==identity.ownerKey || expected.buildProjectId!==identity.buildProjectId || expected.sourceVersion!==version || expected.previewId!==identity.previewId)
       throw Error("Preview not found.");
-    return {containerId:"a".repeat(64),basePath:BASE,identity:{fingerprint:"fp"},sourceVersion:version};
+    return {containerId:"a".repeat(64),basePath:BASE,identity:{fingerprint:"fp",toolchain},sourceVersion:version};
   })};
   const openWorker=vi.fn(async (_:string,__:string,handleText:(text:string)=>void,handleClose:()=>void)=>{
     upstream=handleText;end=handleClose;
@@ -35,7 +35,7 @@ describe("Phase 4E3C2 private Docker HMR relay fence (no public route)",()=>{
   it("admits only a matching development lease and forwards bounded messages",async()=>{
     const f=fixture();
     const relay=await openOwnedTanstackDevelopmentHmrRelay({identity,onText:f.onText,onClose:f.onClose},f as never);
-    expect(f.openWorker).toHaveBeenCalledWith("a".repeat(64),BASE,expect.any(Function),expect.any(Function));
+    expect(f.openWorker).toHaveBeenCalledWith("a".repeat(64),BASE,expect.any(Function),expect.any(Function),"/");
     relay.sendText('{"type":"ping"}');
     expect(f.sendText).toHaveBeenCalledWith('{"type":"ping"}');
     f.upstream('{"type":"connected"}');
@@ -44,6 +44,12 @@ describe("Phase 4E3C2 private Docker HMR relay fence (no public route)",()=>{
     expect(f.close).toHaveBeenCalledTimes(1);
     expect(f.onClose).toHaveBeenCalledTimes(1);
     expect(()=>relay.sendText("again")).toThrow(PrivateHmrRelayError);
+  });
+  it("pins the private handshake to the OJ lease",async()=>{
+    const f=fixture("oj");
+    const relay=await openOwnedTanstackDevelopmentHmrRelay({identity,onText:f.onText,onClose:f.onClose},f as never);
+    expect(f.openWorker).toHaveBeenCalledWith("a".repeat(64),BASE,expect.any(Function),expect.any(Function),"/@oj-start/hmr");
+    relay.close();
   });
   it("keeps the same socket across one committed source revision",async()=>{
     const f=fixture();
@@ -57,6 +63,12 @@ describe("Phase 4E3C2 private Docker HMR relay fence (no public route)",()=>{
     expect(f.close).not.toHaveBeenCalled();
     relay.sendText('{"type":"ping"}');
     expect(f.sendText).toHaveBeenCalledOnce();
+    relay.close();
+  });
+  it("pins the private handshake to the OJ lease",async()=>{
+    const f=fixture("oj");
+    const relay=await openOwnedTanstackDevelopmentHmrRelay({identity,onText:f.onText,onClose:f.onClose},f as never);
+    expect(f.openWorker).toHaveBeenCalledWith("a".repeat(64),BASE,expect.any(Function),expect.any(Function),"/@oj-start/hmr");
     relay.close();
   });
   it("keeps the same socket across a committed revision gap and fences regression",async()=>{

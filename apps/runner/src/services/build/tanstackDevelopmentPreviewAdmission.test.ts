@@ -185,3 +185,11 @@ it("admits only unchanged-schema database source edits with a trusted handover",
  expect(assess({...input,next:{...updated,files:[...next.files,{...prisma,content:"different"}]}})).toMatchObject({action:"restart"});
  expect(assess({...input,next})).toMatchObject({action:"restart"});
 });
+
+it("requires a fenced restart when rolling a running OJ lease back to Vite",()=>{
+  const identity=createTanstackPreviewIdentity(previous,runtimeImageId,"oj");
+  expect(identity.fingerprint).not.toBe(lease.identity.fingerprint);
+  expect(identity.sourceFingerprint).toBe(lease.identity.sourceFingerprint);
+  expect(identity.dependencyFingerprint).toBe(lease.identity.dependencyFingerprint);
+  expect(assess({lease:{...lease,identity}})).toMatchObject({action:"restart",reason:"toolchain_changed"});
+});

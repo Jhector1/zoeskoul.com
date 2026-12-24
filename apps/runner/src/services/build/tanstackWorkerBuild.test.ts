@@ -34,7 +34,7 @@ describe("isolated Worker compiler ownership", () => {
     expect(source.match(/strictCleanup:\s*true/g)?.length).toBeGreaterThanOrEqual(3);
     expect(source.match(/tanstackRunId:\s*runId/g)?.length).toBeGreaterThanOrEqual(3);
     expect(source).toContain('const options = {workspaceDir, step:"install" as const, strictCleanup:true, tanstackRunId:runId');
-    expect(source).toContain('command: ["pnpm", "exec", "vite", "build"]');
+    expect(source).toContain('command: compiler.build');
     expect(source).toContain('command: ["pnpm", "exec", "tsc", "--noEmit"]');
     expect(source).toMatch(/command:\s*\["pnpm",\s*"install",\s*"--frozen-lockfile",\s*"--ignore-scripts"\]/);
     expect(source).not.toContain("child_process");

@@ -204,7 +204,7 @@ export function makeTanstackPreviewDockerDriver(
   });
   assertTanstackPreviewHmrSourceCompatible(request, hmrEnabled);
   // Validate before preparing a workspace or invoking Docker.
-  const command = tanstackPreviewDevCommand();
+  const command = tanstackPreviewDevCommand(identity.toolchain);
   const nativeHost=hmrOptions.mode==="development"
     ?tanstackNativePreviewAllowedHost(request.buildProjectId,process.env.ZOEBUILD_APPLICATION_PREVIEW_DOMAIN)
     :null;
@@ -441,6 +441,8 @@ export function makeTanstackPreviewDockerDriver(
           ],
           Labels: { ...base.Labels, "com.zoeskoul.runner.purpose": "tanstack-start-preview",
             "com.zoeskoul.runner.tanstack-run": journal.runId,
+            "com.zoeskoul.runner.toolchain": identity.toolchain ?? "vite",
+            "com.zoeskoul.runner.toolchain-version": identity.toolchainVersion ?? "lockfile",
             ...(diagnosticCorrelation ? {
               "com.zoeskoul.runner.operation-correlation": diagnosticCorrelation.operation,
               "com.zoeskoul.runner.preview-correlation": diagnosticCorrelation.preview,
@@ -453,7 +455,7 @@ export function makeTanstackPreviewDockerDriver(
               tmpfs:base.HostConfig.Tmpfs, lease:dependencyLease}),
           },
         };
-        assertTanstackSandboxOptions(options,hmrEnabled);
+        assertTanstackSandboxOptions(options,hmrEnabled,identity.toolchain);
         if(databaseBindingFactory)databaseBinding=await databaseBindingFactory();
         const boundOptions=databaseBinding?await attachStandaloneDatabaseSandbox(options,databaseBinding,"runtime",{ownerKey,projectId:request.buildProjectId,sourceVersion:request.sourceVersion,environment:"development"}):options;
         const container = await docker.createContainer(boundOptions);

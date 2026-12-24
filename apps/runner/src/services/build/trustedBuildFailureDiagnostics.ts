@@ -1,3 +1,4 @@
+import {ViteToolchainAdapter} from "./zoeToolchain.js";
 /**
  * Bounded, sanitized diagnosis for trusted one-shot Docker build containers.
  * Logs and Docker error strings are UNTRUSTED. Inspect only fixed tokens;
@@ -162,7 +163,7 @@ export type BundlerIssue = Readonly<{
   subject?: string;
 }>;
 export function trustedBuildFeedbackTool(command: readonly string[]): BuildFeedbackTool | undefined {
-  if (JSON.stringify(command) === JSON.stringify(["pnpm", "exec", "vite", "build"])) return "vite";
+  if (JSON.stringify(command) === JSON.stringify(ViteToolchainAdapter.build)) return "vite";
   if (JSON.stringify(command) === JSON.stringify(["pnpm", "exec", "tsc", "--noEmit"])) return "tsc";
   return undefined;
 }

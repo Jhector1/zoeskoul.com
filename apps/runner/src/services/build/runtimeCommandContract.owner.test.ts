@@ -31,8 +31,8 @@ describe("trusted build runtime image command contract", () => {
     const policy = source("./tanstackPreviewRuntimePolicy.ts");
     expect(preview).toContain("buildProductionBuildContainerOptions({");
     expect(preview).toContain('NetworkMode: "none"');
-    expect(preview).toContain("assertTanstackSandboxOptions(options,hmrEnabled)");
-    expect(preview).toContain("tanstackPreviewDevCommand()");
+    expect(preview).toContain("assertTanstackSandboxOptions(options,hmrEnabled,identity.toolchain)");
+    expect(preview).toContain("tanstackPreviewDevCommand(identity.toolchain)");
     expect(preview).toContain("path: basePath");
     expect(preview).not.toContain("RUN_CMD_JSON=");
     expect(policy).toContain("TANSTACK_PREVIEW_DEV_COMMAND");

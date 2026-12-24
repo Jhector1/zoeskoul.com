@@ -30,6 +30,7 @@ type FailureStage = "dependency_authorization" | "saved_source_authority" |
   "readiness" | "saved_source_recheck";
 
 function failureCategory(stage: FailureStage, error: unknown) {
+  if (stage==="runtime_identity" && error instanceof Error && error.message==="ZOEBUILD_OJ_RUNTIME_UNAVAILABLE") return "oj_runtime_unavailable";
   if (error instanceof TanstackPreviewHmrSourceCompatibilityError)
     return "source_hmr_incompatible";
   if (stage === "saved_source_authority" || stage === "saved_source_recheck")
@@ -114,6 +115,7 @@ export function makeTanstackDevelopmentStartRoute(
     const telemetry = previewObservability.beginNativeStartup();
     const progress=requestId?nativePreviewStartupProgress.begin(actorKey,{requestId,buildProjectId:submitted.buildProjectId,sourceVersion:submitted.sourceVersion},()=>telemetry.snapshot()):null;
     let outcome: "ok" | "error" = "error";
+    let toolchain: {name:string;version:string}|undefined;
     let stage: FailureStage = "dependency_authorization";
     try {
       // Never allocate a Docker sandbox without current DB authority.
@@ -140,6 +142,7 @@ export function makeTanstackDevelopmentStartRoute(
       progress?.sourceVerified();
       stage = "runtime_identity";
       const identity = await previewObservability.measureStartupDetail("native_runtime_identity", () => deps.resolveIdentity(request));
+      toolchain={name:identity.toolchain??"vite",version:identity.toolchainVersion??"lockfile"};
       // The lifecycle rechecks the DB before launch AND after readiness.
       stage = "lease_admission";
       assertZoebuildPreviewAdmissionOpen();
@@ -193,7 +196,7 @@ export function makeTanstackDevelopmentStartRoute(
       // One redacted timing record for the exact Web request. Do not include
       // source, owner/project/preview IDs, capabilities, or runtime logs.
       if (requestId) console.info("RUNNER development preview timing", {
-        requestCorrelation: requestId, outcome, stages: telemetry.snapshot().stages,
+        requestCorrelation: requestId, outcome, toolchain, stages: telemetry.snapshot().stages,
       });
     }
   };

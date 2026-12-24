@@ -1,3 +1,4 @@
+import {adapters, type ToolchainName} from "./zoeToolchain.js";
 import { PassThrough } from "node:stream";
 import { docker } from "../docker/dockerClient.js";
 import { sharedFullStackPreviews } from "./sharedPreviewRegistry.js";
@@ -22,6 +23,7 @@ type OpenWorker = (
   basePath: string,
   onText: (text: string) => void,
   onClose: () => void,
+  path: typeof adapters[ToolchainName]["hmrPath"],
 ) => Promise<Worker>;
 
 export class PrivateHmrRelayError extends Error {
@@ -49,6 +51,7 @@ export async function openTanstackHmrWorkerInDocker(
   basePath: string,
   onText: (text: string) => void,
   onClose: () => void,
+  path: typeof adapters[ToolchainName]["hmrPath"],
 ): Promise<Worker> {
   if (!/^[a-f0-9]{64}$/.test(containerId))
     throw new PrivateHmrRelayError();
@@ -121,12 +124,14 @@ export async function openTanstackHmrWorkerInDocker(
         if (event==="ready" && !ready && data===undefined) {
           ready=true;
           clearTimeout(timeout);
+          if (path===adapters.oj.hmrPath) onText('{"type":"connected"}');
           accept(worker);
           continue;
         }
         if (event==="text" && ready) {
           const text = new TextDecoder("utf-8", {fatal:true}).decode(strictBase64(data));
-          onText(text);
+          onText(path===adapters.oj.hmrPath
+            ? JSON.stringify({type:"custom",event:"zoebuild:oj",data:text}) : text);
           continue;
         }
         if (event==="closed" && data===undefined) {shutdown();return;}
@@ -137,7 +142,7 @@ export async function openTanstackHmrWorkerInDocker(
   stdout.on("error", shutdown);
   wire.on("error", shutdown);
   wire.on("close", shutdown);
-  try {wire.write(JSON.stringify({path:"/"})+"\n");}
+  try {wire.write(JSON.stringify({path})+"\n");}
   catch {shutdown();}
   return result;
 }
@@ -227,7 +232,7 @@ export async function openOwnedTanstackDevelopmentHmrRelay(input: Readonly<{
           input.onText(safeText);
         }
       } catch {stop();}
-    },stop);
+    },stop,adapters[before.identity.toolchain??"vite"].hmrPath);
     if (stopped) {worker.close();throw new PrivateHmrRelayError();}
     if (status()!=="open") throw new PrivateHmrRelayError();
     monitor=setInterval(() => {try {drain();} catch {stop();}},500);

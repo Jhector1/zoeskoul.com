@@ -59,6 +59,11 @@ describe("TanStack isolated SSR preview policy", () => {
       HostConfig:{ NetworkMode:"none",Privileged:false,ReadonlyRootfs:true,CpuPeriod:100000,CpuQuota:80000,CapDrop:["ALL"],Memory:1024*1024*1024,MemorySwap:1024*1024*1024,
         PidsLimit:128,Binds:["/isolated/workspace:/workspace:rw"],SecurityOpt:["no-new-privileges:true"] }};
     expect(() => assertTanstackSandboxOptions(options)).not.toThrow();
+    const oj={...options,Cmd:tanstackPreviewDevCommand("oj")};
+    expect(oj.Cmd).toEqual(["/opt/zoebuild/oj","dev","--host=127.0.0.1","--port","5173"]);
+    expect(()=>assertTanstackSandboxOptions(oj,false,"oj")).not.toThrow();
+    expect(()=>assertTanstackSandboxOptions(oj)).toThrow();
+    expect(()=>assertTanstackSandboxOptions({...oj,Cmd:[...oj.Cmd,"--config","unsafe"]},false,"oj")).toThrow();
     // Only the canonical Runner-owned argv is accepted; no alternate script,
     // launcher, injected Node flag, or extra argument may cross the boundary.
     for (const Cmd of [
