@@ -1571,6 +1571,16 @@ export async function runZoeProjectAgent(input: Readonly<{
         actionProcessed=false;
         const pending=await preserveCheckpoint(step+1,action.summary,"verification-pending");
         if(!pending)throw new ZoeProjectAgentError("AGENT_INVALID_RESPONSE");
+        // A new model summary is not a source repair. Do not compile the same
+        // final compiler-rejected draft merely because the model proposed it
+        // again. A subsequent explicit verification retry still uses the
+        // existing pending checkpoint path. Keep functional-plan and media
+        // tasks on their established evidence-aware verification path.
+        const latest=[...pending.observations].reverse().find(o=>typeof o.arguments.draftSha256==="string");
+        if(!input.functionalVerification&&!input.mediaTool&&!input.mediaGenerate&&!input.shopifyDiscovery&&!input.databaseSchema&&latest&&
+           latest.arguments.verificationPurpose==="final"&&latest.arguments.draftSha256===draftDigest()&&
+           ["candidate-build-rejected","candidate-build-investigation"].includes(latest.action))
+          throw new ZoeProjectAgentError("AGENT_BUILD_PAUSED");
         const resolved=await resolvePendingBuild(pending);
         if(resolved)return resolved;
         continue;

@@ -381,8 +381,7 @@ def automatic_regression(c):
 
 # Reviewed for candidate construction only: changing artifact uniqueness is
 # not an additive production migration and has no automatic activation plan.
-HOSTED_BUNDLE_IDENTITY_MIGRATION='20261223233000_zoebuild_hosted_bundle_identity'
-HOSTED_BUNDLE_IDENTITY_MIGRATION_SHA='194d2a3cba5a0a8cdcb955228d19b0f639bdd6be10730c59bb96304a7ac3e350'
+from application_update import HOSTED_BUNDLE_IDENTITY_MIGRATION, HOSTED_BUNDLE_IDENTITY_MIGRATION_SHA
 
 
 def automatic_review_migration(c,remote,changed):

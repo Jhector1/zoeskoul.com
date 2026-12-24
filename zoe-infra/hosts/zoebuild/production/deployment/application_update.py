@@ -229,6 +229,8 @@ def migration_plan(value,revision):
             else:
                 patch=row['patch'];need(isinstance(patch,list) and 0<len(patch)<=32 and all(isinstance(v,dict) and set(v)=={'path','value'} and isinstance(v['path'],list) and 0<len(v['path'])<=8 and all(isinstance(k,str) and re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]{0,62}',k) for k in v['path']) and type(v['value']) is bool for v in patch),'UPDATE_MIGRATION_POLICY_PATCH')
             products.add(row['product'])
+    if HOSTED_BUNDLE_IDENTITY_MIGRATION in names:
+        need(hosted_bundle_identity_plan_matches(value),'HOSTED_BUNDLE_IDENTITY_MIGRATION_PLAN_SCOPE')
     if MANAGED_BINARY_SIZE_MIGRATION in names:
         need(managed_binary_size_plan_matches(value),'MANAGED_BINARY_SIZE_MIGRATION_PLAN_SCOPE')
     return value
@@ -363,8 +365,61 @@ def git_managed_binary_size_migration_plan(root,before,candidate):
     return managed_binary_size_migration_plan(before,candidate,git_migration_inventory(root,before),git_migration_inventory(root,candidate))
 
 
+# Index replacement is reviewed separately from additive schema-only updates.
+# A source review does not authorize migration dispatch or a host transition.
+HOSTED_BUNDLE_IDENTITY_MIGRATION='20261223233000_zoebuild_hosted_bundle_identity'
+HOSTED_BUNDLE_IDENTITY_MIGRATION_SHA='194d2a3cba5a0a8cdcb955228d19b0f639bdd6be10730c59bb96304a7ac3e350'
+HOSTED_BUNDLE_IDENTITY_OLD_INDEX='BuildArtifact_buildProjectId_sourceVersion_artifactHash_key'
+HOSTED_BUNDLE_IDENTITY_NEW_INDEX='BuildArtifact_bundle_identity_key'
+
+
+def hosted_bundle_identity_plan_fields():
+    return {'schema':3,'pending':[{'name':HOSTED_BUNDLE_IDENTITY_MIGRATION,'sha256':HOSTED_BUNDLE_IDENTITY_MIGRATION_SHA}],
+            'added_columns':{},'created_tables':[],
+            'reference_tables':['BuildDeployment','BuildHostedActivation','BuildHostedPublicationOperation'],
+            'widened_columns':{},'created_triggers':{},'policy_transitions':[],
+            'preserve_tables':[],'defaulted_boolean_columns':{},'altered_tables':['BuildArtifact']}
+
+
+def hosted_bundle_identity_plan_matches(plan):
+    return all(plan.get(k)==v for k,v in hosted_bundle_identity_plan_fields().items())
+
+
+def hosted_bundle_identity_migration_plan(baseline_revision,revision,old,new):
+    need(isinstance(old,dict) and isinstance(new,dict) and HOSTED_BUNDLE_IDENTITY_MIGRATION not in old and
+         new=={**old,HOSTED_BUNDLE_IDENTITY_MIGRATION:HOSTED_BUNDLE_IDENTITY_MIGRATION_SHA},
+         'HOSTED_BUNDLE_IDENTITY_MIGRATION_INVENTORY_SCOPE')
+    plan=migration_plan({**hosted_bundle_identity_plan_fields(),'baseline_revision':baseline_revision,'release':revision,
+        'baseline_inventory_sha256':sha(canonical(old)),'candidate_inventory_sha256':sha(canonical(new))},revision)
+    validate_migration_inventories(plan,old,new)
+    return plan
+
+
+def git_hosted_bundle_identity_migration_plan(root,before,candidate):
+    subprocess.run(['git','merge-base','--is-ancestor',before,candidate],cwd=root,check=True)
+    return hosted_bundle_identity_migration_plan(before,candidate,git_migration_inventory(root,before),git_migration_inventory(root,candidate))
+
+
+def hosted_bundle_identity_index_sql(*,applied):
+    # Require the exact valid, ready, nonpartial, ordinary unique btree index.
+    name=HOSTED_BUNDLE_IDENTITY_NEW_INDEX if applied else HOSTED_BUNDLE_IDENTITY_OLD_INDEX
+    columns='"buildProjectId", "sourceVersion", "artifactHash"'+(', "outputPath"' if applied else '')
+    definition='CREATE UNIQUE INDEX "'+name+'" ON public."BuildArtifact" USING btree ('+columns+')'
+    return ("SELECT count(*) FROM pg_catalog.pg_index i JOIN pg_catalog.pg_class c ON c.oid=i.indexrelid "
+            "WHERE i.indrelid=to_regclass('public.\"BuildArtifact\"') AND c.relname='"+name+"' "
+            "AND i.indisunique AND i.indisvalid AND i.indisready AND i.indislive "
+            "AND i.indpred IS NULL AND i.indexprs IS NULL AND pg_get_indexdef(i.indexrelid)='"+definition+"'")
+
+
+def hosted_bundle_identity_absent_sql(*,applied):
+    name=HOSTED_BUNDLE_IDENTITY_OLD_INDEX if applied else HOSTED_BUNDLE_IDENTITY_NEW_INDEX
+    return "SELECT count(*) FROM pg_catalog.pg_class WHERE oid=to_regclass('public.\""+name+"\"')"
+
+
 def reviewed_routine_schema_plan(value,revision):
     plan=migration_plan(value,revision)
+    if hosted_bundle_identity_plan_matches(plan):
+        need(False,'HOSTED_BUNDLE_IDENTITY_COORDINATED_TRANSITION_REQUIRED')
     if managed_binary_size_plan_matches(plan):return plan
     known={DOMAIN_REDIRECT_MIGRATION:DOMAIN_REDIRECT_MIGRATION_SHA,
            SUPPORT_SESSIONS_MIGRATION:SUPPORT_SESSIONS_MIGRATION_SHA}
@@ -441,6 +496,10 @@ def stage_arguments(revision,app,runner,migrations=None,policy=None,hosting=None
     need(app is None or isinstance(app,str) and APP_REF.fullmatch(app),'UPDATE_APP_IMAGE_PIN')
     need(runner is None or isinstance(runner,str) and RUNNER_REF.fullmatch(runner),'UPDATE_RUNNER_IMAGE_PIN')
     result={'release':revision,'app':app,'runner':runner}
+    # No legacy schema-only or ordinary post-schema dispatch may use this plan.
+    for plan in (migrations,post_schema):
+        if isinstance(plan,dict) and any(isinstance(row,dict) and row.get('name')==HOSTED_BUNDLE_IDENTITY_MIGRATION for row in plan.get('pending',[])):
+            need(False,'HOSTED_BUNDLE_IDENTITY_COORDINATED_TRANSITION_REQUIRED')
     if migrations is not None:
         need(app is not None and runner is None,'UPDATE_MIGRATION_APPLICATION_ONLY');result['migration_plan']=migration_plan(migrations,revision)
     if post_schema is not None:

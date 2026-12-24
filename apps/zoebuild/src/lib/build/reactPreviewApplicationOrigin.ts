@@ -10,7 +10,7 @@ export type NativePreviewOriginConfig=Readonly<{
   editorOrigin:string;
   previewOrigin:string;
   previewDomain:string;
-  provider:"managed-domain"|"fly"|"cloudflare-pages";
+  provider:"managed-domain"|"cloudflare-pages";
 }>;
 export type NativePreviewEditorConfig=Readonly<{editorOrigin:string}>;
 
@@ -50,8 +50,8 @@ export function resolveNativePreviewOriginConfig(env:Readonly<Record<string,stri
   const local=env.ZOEBUILD_APPLICATION_PREVIEW_ORIGIN==="https://localhost";
   const preview=cleanHttpsOrigin(env.ZOEBUILD_APPLICATION_PREVIEW_ORIGIN,local);
   const provider=env.ZOEBUILD_PREVIEW_ORIGIN_PROVIDER??"managed-domain";
-  if(provider!=="managed-domain"&&provider!=="fly"&&provider!=="cloudflare-pages")throw new Error(CONFIG_ERROR);
-  if((provider==="fly")!==(preview.hostname==="fly.dev")||(provider==="cloudflare-pages")!==(preview.hostname==="pages.dev"))throw new Error(CONFIG_ERROR);
+  if(provider!=="managed-domain"&&provider!=="cloudflare-pages")throw new Error(CONFIG_ERROR);
+  if(preview.hostname==="fly.dev"||preview.hostname.endsWith(".fly.dev")||(provider==="cloudflare-pages")!==(preview.hostname==="pages.dev"))throw new Error(CONFIG_ERROR);
   if(local){
     if(env.NODE_ENV!=="development"&&env.NODE_ENV!=="test"||editor.origin!=="https://zoebuild-editor.localhost")throw new Error(CONFIG_ERROR);
     return Object.freeze({editorOrigin:editor.origin,previewOrigin:preview.origin,previewDomain:preview.hostname,provider});

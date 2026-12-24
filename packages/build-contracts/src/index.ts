@@ -1176,6 +1176,6 @@ export * from "./websiteBinaryAssets";
 export * from "./mediaOptimization";
 
 /** Canonical ZoeBuild workspace, import, media, and transport limits. */
-export { ZOEBUILD_PROJECT_LIMITS, ZOEBUILD_HOSTING_LIMITS, ZOEBUILD_PREVIEW_TRANSPORT_LIMITS, ZOEBUILD_MEDIA_LIMITS, isZoeBuildMediaByteLengthAllowed } from "./zoebuildResourcePolicy";
+export { ZOEBUILD_PROJECT_LIMITS, ZOEBUILD_HOSTING_LIMITS, ZOEBUILD_PREVIEW_TRANSPORT_LIMITS, ZOEBUILD_RENDERER_LIMITS, ZOEBUILD_WORKER_RESULT_LIMITS, ZOEBUILD_MEDIA_LIMITS, isZoeBuildMediaByteLengthAllowed } from "./zoebuildResourcePolicy";
 
 export {firstInvalidImportedJson} from "./importedJsonValidation";

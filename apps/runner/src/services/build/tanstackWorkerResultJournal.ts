@@ -1,16 +1,15 @@
 import {createHash,randomUUID} from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
-import {classifyTanstackRuntimeHostRecovery,type ProductionBuildJobRequestV1} from "@zoeskoul/build-executor-contracts";
+import {ZOEBUILD_WORKER_RESULT_LIMITS as limits,classifyTanstackRuntimeHostRecovery,type ProductionBuildJobRequestV1} from "@zoeskoul/build-executor-contracts";
 
 const DIRECTORY=".zoebuild-worker-results-v1";
 const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const SHA256=/^[a-f0-9]{64}$/;
-// The existing artifact contract permits 32 MiB of binary output; base64
-// expansion plus metadata must fit without failing a successful build.
-const MAX_RESULT_BYTES=64*1024*1024;
-const MAX_RETAINED_RESULTS=32;
-const MAX_JOURNAL_BYTES=512*1024*1024;
+// A decoded artifact limit cannot also be its encoded JSON journal limit.
+const MAX_RESULT_BYTES=limits.recordBytes;
+const MAX_RETAINED_RESULTS=limits.retainedRecords;
+const MAX_JOURNAL_BYTES=limits.journalBytes;
 export class TanstackWorkerResultConflict extends Error {constructor(){super("Worker result journal identity mismatch or conflict.");this.name="TanstackWorkerResultConflict";}}
 /** Export tickets live for fifteen minutes. Never replay a possibly expired
  * publishing capability; ten minutes is sufficient to reconcile a lost HTTP
@@ -75,12 +74,17 @@ export async function readTanstackWorkerResult(workspaceRoot:string,identity:Tan
 }
 export async function writeTanstackWorkerResult(workspaceRoot:string,identity:TanstackWorkerResultIdentity,result:unknown,now=Date.now()):Promise<void>{
   validateIdentity(identity);
-  const resultJson=JSON.stringify(result);if(resultJson===undefined||Buffer.byteLength(resultJson,"utf8")>MAX_RESULT_BYTES-1024)throw Error("Worker result exceeds journal limit.");
-  const record:RecordV1={format:1,...identity,resultSha256:digest(resultJson),createdAt:now,result};
-  const serialized=JSON.stringify(record);const directory=await root(workspaceRoot,true);if(!directory)throw Error("Worker result journal unavailable.");
+  const resultJson=JSON.stringify(result);if(resultJson===undefined||Buffer.byteLength(resultJson,"utf8")>limits.payloadBytes)throw Error("Worker result exceeds journal limit.");
+  const header=JSON.stringify({format:1,...identity,resultSha256:digest(resultJson),createdAt:now});
+  const directory=await root(workspaceRoot,true);if(!directory)throw Error("Worker result journal unavailable.");
   const target=path.join(directory,`${identity.requestId}.json`),temporary=path.join(directory,`.tmp-${identity.requestId}-${randomUUID()}`);
   try{
-    const handle=await fs.open(temporary,"wx",0o600);try{await handle.writeFile(serialized);await handle.sync();}finally{await handle.close();}
+    const handle=await fs.open(temporary,"wx",0o600);try{
+      // Write the exact already-hashed JSON once, without constructing another
+      // complete encoded artifact string in the Runner heap.
+      await handle.writeFile(header.slice(0,-1)+',"result":');
+      await handle.writeFile(resultJson);await handle.writeFile("}");await handle.sync();
+    }finally{await handle.close();}
     try{await fs.link(temporary,target);await syncDirectory(directory);}
     catch(error){
       if((error as NodeJS.ErrnoException).code!=="EEXIST")throw error;

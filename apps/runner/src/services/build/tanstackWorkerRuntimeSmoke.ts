@@ -11,8 +11,10 @@ import { BROWSER_DEBUG_WINDOW_MS, browserVerificationWindowMs, VERIFICATION_SLOT
 import { docker } from "../docker/dockerClient.js";
 import { buildProductionBuildContainerOptions } from "./executeProductionBuild.js";
 import type { DependencyLayerLease } from "./previewDependencyLayerStore.js";
-import { fetchStandaloneBrowserInsideSandbox, fetchTanstackHttpInsideSandbox, probeStandaloneDatabaseInsideSandbox, probeTanstackListenerInsideSandbox, retireTanstackHttpWorker } from "./tanstackPreviewDockerTransport.js";
+import { verifyCompiledAssetHttpInsideSandbox, fetchStandaloneBrowserInsideSandbox, fetchTanstackHttpInsideSandbox, probeStandaloneDatabaseInsideSandbox, probeTanstackListenerInsideSandbox, retireTanstackHttpWorker } from "./tanstackPreviewDockerTransport.js";
 import { diagnoseTanstackSsrResponse, TANSTACK_PREVIEW_OFFLINE_ENV } from "./tanstackPreviewRuntimePolicy.js";
+import {ZOEBUILD_RENDERER_LIMITS} from "@zoeskoul/build-executor-contracts";
+import {decodedAssetBytes} from "./compiledAssetRelay.js";
 import { workerSmokeCommand, selectWorkerSmokeAssets } from "./tanstackWorkerRuntimePolicy.js";
 import { readTanstackWorkerArtifact } from "./tanstackWorkerArtifact.js";
 import {attachStandaloneDatabaseSandbox,type StandaloneDatabaseSandbox,type StandaloneVerificationExecutionScope} from "./standaloneDatabaseSandbox.js";
@@ -138,9 +140,11 @@ export async function runTanstackWorkerRuntimeSmoke(input: Readonly<{
       await new Promise(resolve=>setTimeout(resolve,200));
     }
     if(!listening || performance.now()>=until) throw new Error("Worker listener unavailable.");
+    const largeClientAssets=new Map(input.artifact.files.filter(asset=>asset.path.startsWith("client/")&&decodedAssetBytes(asset.data)>ZOEBUILD_RENDERER_LIMITS.responseBodyBytes).map(asset=>["/"+asset.path.slice(7),asset.data] as const));
     const get=(path:string,accept:string)=>{
       if(performance.now()>=hardDeadline) throw new Error("Worker smoke deadline.");
-      return bounded(fetchTanstackHttpInsideSandbox(container.id,{method:"GET",path,headers:{accept},bodyBase64:""}),hardDeadline);
+      const large=(accept==="*/*"||accept==="text/css")?largeClientAssets.get(path):undefined;
+      return bounded(large!==undefined?verifyCompiledAssetHttpInsideSandbox(container.id,path,accept,large):fetchTanstackHttpInsideSandbox(container.id,{method:"GET",path,headers:{accept},bodyBase64:""}),hardDeadline);
     };
     advance("ssr");
     const home=await Promise.resolve().then(()=>get("/","text/html")).catch(error=>{

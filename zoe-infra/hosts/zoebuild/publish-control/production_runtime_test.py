@@ -212,8 +212,66 @@ class ProductionRuntime(unittest.TestCase):
     def test_real_materialization_and_private_candidate(self):
         runtime.parse_config(self.cfg);result=self.run_prepare();self.assertEqual(result,{'state':'private-runtime-ready','projectId':self.project,'operationId':self.op['operationId'],'objectSha256':self.digest,'publicRouting':False,'databaseAdmitted':False})
         receipt=control.read_private(self.root/self.digest/'receipt.json');pilot.verify_retained_release(self.root/self.digest,self.identity,self.files,receipt);self.assertEqual(receipt['hostedOrigin'],'https://fixture.example.com');self.no_activation()
-        with self.assertRaisesRegex(Exception,'Candidate already exists'):self.run_prepare()
+        lifecycle=(self.root/self.digest/runtime.LIFECYCLE_FILE).read_bytes()
+        self.cfg['maxCandidates']=1
+        self.assertEqual(self.run_prepare(),result)
+        self.assertEqual((self.root/self.digest/runtime.LIFECYCLE_FILE).read_bytes(),lifecycle)
         self.assertEqual(sum(x[1]=='run' for x in self.commands),1);self.no_activation()
+
+    def test_exact_prepare_retry_at_full_compute_budget(self):
+        self.cfg['resourceBudget']=self.resource_budget()
+        self.cfg['resourceBudget'].update(runtime.APP_RESOURCES)
+        with patch.object(runtime,'host_resources',return_value=self.resource_host()):
+            first=self.run_prepare()
+            self.assertEqual(self.run_prepare(),first)
+        self.assertEqual(sum(x[1]=='run' for x in self.commands),1);self.no_activation()
+
+    def test_exact_prepare_retry_fails_closed_on_lifecycle_or_wire_drift(self):
+        self.run_prepare();self.cfg['maxCandidates']=1
+        with self.assertRaisesRegex(Exception,'DEPENDENCY_TRAILING_BYTES'):
+            self.run_prepare(self.stream(tail=b'x'))
+        with self.assertRaisesRegex(Exception,'Container identity mismatch'):
+            self.container['Image']='sha256:'+'f'*64
+            self.run_prepare()
+        self.container['Image']=self.image_id
+        path=self.root/self.digest/runtime.LIFECYCLE_FILE
+        original=path.read_bytes()
+        for change in ({'operationId':'other-operation'},{'fence':'1'},{'state':'reclaimed'}):
+            path.write_text(json.dumps(dict(json.loads(original),**change)))
+            with self.assertRaisesRegex(Exception,'HOSTING_PREPARED_CANDIDATE_IDENTITY'):
+                self.run_prepare()
+        path.unlink()
+        with self.assertRaisesRegex(Exception,'HOSTING_PREPARED_CANDIDATE_IDENTITY'):
+            self.run_prepare()
+        path.write_bytes(original);path.chmod(0o600)
+        self.assertEqual(sum(x[1]=='run' for x in self.commands),1)
+        self.assertFalse(any(x[1:3]==['rm','-f'] for x in self.commands));self.no_activation()
+
+    def test_exact_database_prepare_retry_requires_matching_handoff_and_runtime(self):
+        from unittest.mock import Mock
+        self.run_prepare();self.cfg['projects'][self.project]['databaseRequired']=True
+        entry=self.cfg['projects'][self.project]
+        handoff={'resourceId':'fixture','password':'not-a-real-secret'}
+        db=Mock();db.handoff=dict(handoff)
+        observed=control.read_runtime(self.root,self.project)
+        def replay(value):
+            wire=io.BytesIO();transfer.emit_tree(self.src,self.identity['runtimeDependencies'],wire);wire.seek(0)
+            return runtime.prepare_staged(self.cfg,self.cfg,entry,self.project,self.parent,self.root,self.d,wire,self.op,self.identity,self.files,value)
+        with patch.object(runtime,'read_config',return_value=self.cfg),patch.object(runtime,'check_capacity') as capacity,patch.object(runtime,'verify_retained_runtime',return_value=(self.container,db)) as verify,patch.object(pilot,'smoke') as smoke,patch.object(pilot,'_prepare_verified_release') as allocate:
+            result=replay(handoff)
+            self.assertTrue(result['databaseAdmitted']);self.assertFalse(result['publicRouting'])
+            capacity.assert_called_once_with(self.cfg,self.parent,self.d,admission_only=True,reuse_existing=True)
+            verify.assert_called_once_with(self.cfg,self.project,self.root,self.d,self.identity,self.files,wait_retained=True)
+            self.assertEqual(db.verify.call_count,2);smoke.assert_called_once()
+            with self.assertRaisesRegex(Exception,'HOSTING_PREPARED_CANDIDATE_HANDOFF'):
+                replay(dict(handoff,password='different'))
+            with self.assertRaisesRegex(Exception,'HOSTING_PREPARED_CANDIDATE_DATABASE'):
+                replay(None)
+            db.verify.side_effect=RuntimeError('relay unavailable')
+            with self.assertRaisesRegex(Exception,'relay unavailable'):replay(handoff)
+            allocate.assert_not_called();self.assertEqual(smoke.call_count,1)
+        self.assertEqual(control.read_runtime(self.root,self.project),observed)
+        self.no_activation()
     def test_commit_retained_candidate_exactly_once(self):
         self.run_prepare()
         def frame(raw=None):return io.BytesIO(json.dumps(self.op).encode()+b'\n'+(self.raw if raw is None else raw))

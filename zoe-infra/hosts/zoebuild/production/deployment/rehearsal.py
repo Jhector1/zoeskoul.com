@@ -182,6 +182,10 @@ def routine_preservation_sql(plan):
 
 def routine_schema_preconditions(query_fn,plan):
     import application_update as app
+    if app.hosted_bundle_identity_plan_matches(plan):
+        need(query_fn(app.hosted_bundle_identity_index_sql(applied=False))=='1' and
+             query_fn(app.hosted_bundle_identity_absent_sql(applied=False))=='0',
+             'ROUTINE_HOSTED_BUNDLE_IDENTITY_BASELINE')
     if app.managed_binary_size_plan_matches(plan):
         need(query_fn(app.managed_binary_constraint_sql(applied=False))=='1','ROUTINE_MANAGED_BINARY_CONSTRAINT_BASELINE')
     for table,cols in plan.get('widened_columns',{}).items():
@@ -208,6 +212,10 @@ def trigger_sql(table,name,fn=None):
 
 def routine_postconditions(query_fn,plan,require_empty):
     import application_update as app
+    if app.hosted_bundle_identity_plan_matches(plan):
+        need(query_fn(app.hosted_bundle_identity_index_sql(applied=True))=='1' and
+             query_fn(app.hosted_bundle_identity_absent_sql(applied=True))=='0',
+             'ROUTINE_HOSTED_BUNDLE_IDENTITY_SCHEMA')
     if app.managed_binary_size_plan_matches(plan):
         need(query_fn(app.managed_binary_constraint_sql(applied=True))=='1','ROUTINE_MANAGED_BINARY_CONSTRAINT_SCHEMA')
     if app.DOMAIN_REDIRECT_MIGRATION in {x['name'] for x in plan['pending']}:

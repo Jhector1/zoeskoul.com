@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ZOEBUILD_HOSTING_LIMITS, ZOEBUILD_PREVIEW_TRANSPORT_LIMITS as limits } from "@zoeskoul/build-executor-contracts";
+import { ZOEBUILD_HOSTING_LIMITS, ZOEBUILD_RENDERER_LIMITS, ZOEBUILD_PREVIEW_TRANSPORT_LIMITS as limits } from "@zoeskoul/build-executor-contracts";
 import { TANSTACK_PREVIEW_MAX_REQUEST_BYTES, TANSTACK_PREVIEW_MAX_RESPONSE_BYTES } from "./tanstackPreviewHttpBoundary";
 import { TANSTACK_PREVIEW_HTTP_WORKER } from "./tanstackPreviewHttpWorker";
 import { parseNativeApplicationHttpRequest } from "./tanstackNativeApplicationHttp";
@@ -12,6 +12,7 @@ describe("canonical private preview transport", () => {
     expect(TANSTACK_PREVIEW_HTTP_WORKER).toContain(`MAX_REQUEST = ${limits.requestBytes}\n`);
     expect(TANSTACK_PREVIEW_HTTP_WORKER).toContain(`MAX_RESPONSE = ${limits.responseBytes}\n`);
     expect(TANSTACK_PREVIEW_HTTP_WORKER).toContain(`MAX_LINE = ${limits.requestFrameBytes}\n`);
+    expect(TANSTACK_PREVIEW_HTTP_WORKER).toContain(`MAX_STATEFUL_BODY = ${ZOEBUILD_RENDERER_LIMITS.statefulRequestBodyBytes}\n`);
   });
   it("keeps room for encoded bodies in both worker frame budgets", () => {
     expect(limits.requestFrameBytes).toBeGreaterThan(Math.ceil(limits.requestBytes / 3) * 4);

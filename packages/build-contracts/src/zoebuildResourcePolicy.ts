@@ -97,9 +97,9 @@ export const ZOEBUILD_HOSTING_LIMITS = Object.freeze({
   // Compiled server/client artifacts and their encoded publication object.
   // The private publication smoke probe also uses the per-file byte cap.
   publicationArtifactFiles: 1_000,
-  publicationArtifactFileBytes: 32 * 1024 * 1024,
-  publicationArtifactTotalBytes: 64 * 1024 * 1024,
-  publicationObjectBytes: 96 * 1024 * 1024,
+  publicationArtifactFileBytes: ZOEBUILD_PROJECT_LIMITS.maxBinaryFileBytes,
+  publicationArtifactTotalBytes: ZOEBUILD_PROJECT_LIMITS.maxWorkspaceBytes,
+  publicationObjectBytes: ZOEBUILD_PROJECT_LIMITS.maxTransportBodyBytes,
 } as const);
 /** Private preview HTTP worker transport. The request budget is shared with
  * edge ingress; response and framing budgets remain independent of published
@@ -109,4 +109,35 @@ export const ZOEBUILD_PREVIEW_TRANSPORT_LIMITS = Object.freeze({
   responseBytes: 6 * 1024 * 1024,
   requestFrameBytes: 400 * 1024,
   responseFrameBytes: 9 * 1024 * 1024,
+} as const);
+
+
+/** Browser relay is a bounded sequential transfer, not a single allocation.
+ * A complete admitted workspace/artifact plus one bounded SSR document must
+ * not fail solely because its cumulative decoded bytes exceed a second quota.
+ * Keep the single-frame ceiling separate: large-file streaming is a distinct
+ * protocol capability and must not be simulated by growing buffered frames. */
+export const ZOEBUILD_RENDERER_LIMITS = Object.freeze({
+  projectThumbnailJpegBytes: 512 * 1024,
+  requestFrameBytes: 720 * 1024,
+  responseFrameBytes: ZOEBUILD_PREVIEW_TRANSPORT_LIMITS.responseFrameBytes,
+  responseBodyBytes: ZOEBUILD_PREVIEW_TRANSPORT_LIMITS.responseBytes,
+  // Only an exact, verified compiled client file may use the chunk relay.
+  compiledAssetBytes: ZOEBUILD_HOSTING_LIMITS.publicationArtifactFileBytes,
+  // Align chunks to Base64 groups so the host can slice existing artifact data.
+  compiledAssetChunkBytes: Math.floor(ZOEBUILD_HOSTING_LIMITS.streamChunkBytes / 3) * 3,
+  // Stateful isolated browser RPC retains its separate mutation bound.
+  statefulRequestBodyBytes: 64 * 1024,
+  thumbnailRelayBytes: ZOEBUILD_PROJECT_LIMITS.maxWorkspaceBytes + ZOEBUILD_PREVIEW_TRANSPORT_LIMITS.responseBytes,
+  verificationRelayBytes: ZOEBUILD_HOSTING_LIMITS.publicationArtifactTotalBytes + ZOEBUILD_PREVIEW_TRANSPORT_LIMITS.responseBytes,
+  maxRequests: 192,
+} as const);
+
+/** Result receipts include encoded artifact bytes. The decoded artifact limit
+ * is not a valid JSON/journal limit. Keep the disk quota independently bounded. */
+export const ZOEBUILD_WORKER_RESULT_LIMITS = Object.freeze({
+  payloadBytes: ZOEBUILD_HOSTING_LIMITS.publicationObjectBytes,
+  recordBytes: ZOEBUILD_HOSTING_LIMITS.publicationObjectBytes + 1024,
+  journalBytes: 512 * 1024 * 1024,
+  retainedRecords: 32,
 } as const);

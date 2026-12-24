@@ -1,9 +1,11 @@
-import { ZOEBUILD_PREVIEW_TRANSPORT_LIMITS } from "@zoeskoul/build-executor-contracts";
+import { ZOEBUILD_PREVIEW_TRANSPORT_LIMITS, ZOEBUILD_RENDERER_LIMITS } from "@zoeskoul/build-executor-contracts";
 import {DATABASE_PROBE_WORKER_MS,PUBLICATION_DATABASE_PROBE_WORKER_MS} from "./publicationRuntimeAuthorityBudget.js";
 import {parseStandalonePrivateApiChecks,standalonePrivateApiPlanSha256,type StandalonePrivateApiCheck,type StandalonePrivateApiEvidence} from "./standalonePrivateApiChecks.js";
 import {parseStandaloneBrowserRequest,parseStandaloneBrowserReply,type StandaloneBrowserRequest} from "./standaloneBrowserTransport.js";
 import {parseNativeApplicationHttpReply,parseNativeApplicationHttpRequest,type NativeApplicationHttpRequest} from "./tanstackNativeApplicationHttp.js";
 import { PassThrough } from "node:stream";
+import {createHash} from "node:crypto";
+import {compiledAssetBase64Chunks, decodedAssetBytes} from "./compiledAssetRelay.js";
 import { performance } from "node:perf_hooks";
 import { docker } from "../docker/dockerClient.js";
 import { TANSTACK_PREVIEW_HTTP_WORKER } from "./tanstackPreviewHttpWorker.js";
@@ -67,7 +69,8 @@ type WorkerRequest =
   | Readonly<{operation:"probe-application-database"|"probe-publication-database";deadlineMs:number}>
   | PrivateApiRequest
   | StatefulBrowserWorkerRequest
-  | NativeApplicationWorkerRequest;
+  | NativeApplicationWorkerRequest
+  | Readonly<{operation:"verify-compiled-asset";path:string;accept:string;byteLength:number;sha256:string;deadlineMs:number}>;
 type QueuedRequest = {
   request: WorkerRequest;
   resolve: (reply: object) => void;
@@ -407,6 +410,23 @@ export async function fetchTanstackHttpInsideSandbox(containerId: string,
     endRequest(safe.stage);
     throw safe;
   }
+}
+
+/** Exact HTTP identity evidence for large compiled client assets. The existing
+ * isolated worker reads bounded chunks; the already admitted artifact is reused
+ * only after the actual HTTP representation has been verified. No public API. */
+export async function verifyCompiledAssetHttpInsideSandbox(containerId:string,path:string,accept:string,bodyBase64:string){
+  const limits=ZOEBUILD_RENDERER_LIMITS,byteLength=decodedAssetBytes(bodyBase64);
+  if(!/^[a-f0-9]{64}$/.test(containerId)||path.length>4096||!/^\/(?:[A-Za-z0-9_.-]+\/)*[A-Za-z0-9_.-]+$/.test(path)||path.split("/").some(p=>p==="."||p==="..")||
+    /^(?:\/api|\/_serverfn|\/\.well-known)(?:\/|$)/i.test(path)||(accept!=="*/*"&&accept!=="text/css")||
+    byteLength<=limits.responseBodyBytes||byteLength>limits.compiledAssetBytes)throw new TanstackPreviewTransportError("worker_protocol");
+  const hash=createHash("sha256");
+  for(const chunk of compiledAssetBase64Chunks(bodyBase64))hash.update(Buffer.from(chunk,"base64"));
+  const sha256=hash.digest("hex"),worker=await acquireWorker(containerId);
+  const reply=await requestWorker(worker,{operation:"verify-compiled-asset",path,accept,byteLength,sha256,deadlineMs:Date.now()+20_000},22_000) as Record<string,unknown>;
+  if(Object.keys(reply).sort().join(",")!=="byteLength,contentType,id,sha256,status"||reply.status!==200||reply.byteLength!==byteLength||reply.sha256!==sha256||
+    typeof reply.contentType!=="string"||!reply.contentType||reply.contentType.length>180||/[^\x20-\x7e]/.test(reply.contentType))throw new TanstackPreviewTransportError("worker_protocol");
+  return {status:200,headers:{"content-type":reply.contentType},bodyBase64};
 }
 
 /** Private browser relay, only callable from the fenced disposable runtime. */

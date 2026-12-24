@@ -5,16 +5,19 @@
  * does not follow redirects, accept browser cookies, or contact arbitrary
  * destinations. Not connected to any route in Phase 3B1.
  */
-import { ZOEBUILD_PREVIEW_TRANSPORT_LIMITS } from "@zoeskoul/build-executor-contracts";
+import { ZOEBUILD_PREVIEW_TRANSPORT_LIMITS, ZOEBUILD_RENDERER_LIMITS } from "@zoeskoul/build-executor-contracts";
 import {DATABASE_PROBE_WORKER_MS,PUBLICATION_DATABASE_PROBE_WORKER_MS} from "./publicationRuntimeAuthorityBudget.js";
 import {STANDALONE_DATABASE_PROBE} from "./standaloneDatabaseRuntimeProbe.js";
 
 export const TANSTACK_PREVIEW_HTTP_WORKER = String.raw`
-import base64, binascii, concurrent.futures, http.client, http.cookiejar, json, os, re, socket, subprocess, sys, threading, time, urllib.request
+import base64, binascii, concurrent.futures, hashlib, http.client, http.cookiejar, json, os, re, socket, subprocess, sys, threading, time, urllib.request
 
 MAX_REQUEST = ${ZOEBUILD_PREVIEW_TRANSPORT_LIMITS.requestBytes}
 MAX_RESPONSE = ${ZOEBUILD_PREVIEW_TRANSPORT_LIMITS.responseBytes}
 MAX_LINE = ${ZOEBUILD_PREVIEW_TRANSPORT_LIMITS.requestFrameBytes}
+MAX_STATEFUL_BODY = ${ZOEBUILD_RENDERER_LIMITS.statefulRequestBodyBytes}
+MAX_COMPILED_ASSET = ${ZOEBUILD_RENDERER_LIMITS.compiledAssetBytes}
+COMPILED_ASSET_CHUNK = ${ZOEBUILD_RENDERER_LIMITS.compiledAssetChunkBytes}
 LOCK = threading.Lock()
 POOL = concurrent.futures.ThreadPoolExecutor(max_workers=6)
 
@@ -186,13 +189,13 @@ def verify_browser_request(item):
     if not rpc and (not re.fullmatch(r"(?:[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*/?)?", path) or re.match(r"(?:api|_serverfn|__zoe_verification_host__)(?:/|$)", path, re.I)):
         raise ValueError("browser path")
     raw = r["bodyBase64"]
-    if not isinstance(raw, str) or len(raw) > 87384:
+    if not isinstance(raw, str) or len(raw) > 4*((MAX_STATEFUL_BODY+2)//3):
         raise ValueError("browser body")
     body = base64.b64decode(raw, validate=True)
     if base64.b64encode(body).decode("ascii") != raw:
         raise ValueError("browser body")
     if method == "POST":
-        if not rpc or "?" in path or not re.fullmatch(r"application/json(?:;\s*charset=utf-8)?", r["contentType"], re.I) or not 0 < len(body) <= 65536 or not isinstance(json.loads(body.decode("utf-8")), dict):
+        if not rpc or "?" in path or not re.fullmatch(r"application/json(?:;\s*charset=utf-8)?", r["contentType"], re.I) or not 0 < len(body) <= MAX_STATEFUL_BODY or not isinstance(json.loads(body.decode("utf-8")), dict):
             raise ValueError("browser mutation")
     elif method != "GET" or body or (r["contentType"] and (not rpc or not re.fullmatch(r"application/json(?:;\s*charset=utf-8)?", r["contentType"], re.I))):
         raise ValueError("browser method")
@@ -297,6 +300,56 @@ def native_application_http(item):
         connection.close()
 
 
+def verify_compiled_asset(item):
+    # Trusted, internal-only GET of an already admitted immutable client asset.
+    # Return identity evidence, never the large body or upstream error content.
+    if set(item) != {"id", "operation", "path", "accept", "byteLength", "sha256", "deadlineMs"}:
+        raise ValueError("compiled asset request")
+    path, accept, size, expected, deadline = (item[k] for k in ("path", "accept", "byteLength", "sha256", "deadlineMs"))
+    if (not isinstance(path, str) or len(path) > 4096 or not re.fullmatch(r"/(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+", path)
+        or any(part in (".", "..") for part in path.split("/"))
+        or path.split("/")[1].lower() in ("api", "_serverfn", ".well-known")
+        or accept not in ("*/*", "text/css") or type(size) is not int or not MAX_RESPONSE < size <= MAX_COMPILED_ASSET
+        or not isinstance(expected, str) or not re.fullmatch(r"[a-f0-9]{64}", expected) or type(deadline) is not int):
+        raise ValueError("compiled asset request")
+    def remaining():
+        seconds = (deadline - time.time_ns() // 1000000) / 1000
+        if not 0 < seconds <= 20:
+            raise WorkerFailure("deadline")
+        return seconds
+    connection = http.client.HTTPConnection("127.0.0.1", 5173, timeout=remaining())
+    try:
+        try:
+            connection.connect()
+        except OSError:
+            raise WorkerFailure("loopback_connection")
+        try:
+            connection.request("GET", path, headers={"Accept": accept, "Accept-Encoding": "identity"})
+            reply = connection.getresponse()
+            mime = reply.headers.get_all("Content-Type", [])
+            if (reply.status != 200 or len(mime) != 1 or not 0 < len(mime[0]) <= 180
+                or any(ord(ch) < 32 or ord(ch) > 126 for ch in mime[0])):
+                raise WorkerFailure("vite_response")
+            digest, count = hashlib.sha256(), 0
+            while True:
+                remaining()
+                chunk = reply.read1(min(COMPILED_ASSET_CHUNK, size - count + 1))
+                if not chunk:
+                    break
+                count += len(chunk)
+                if count > size:
+                    raise WorkerFailure("vite_response")
+                digest.update(chunk)
+            remaining()
+            if count != size or digest.hexdigest() != expected:
+                raise WorkerFailure("vite_response")
+            return {"id": item["id"], "status": 200, "contentType": mime[0], "byteLength": count, "sha256": digest.hexdigest()}
+        except (OSError, http.client.HTTPException):
+            raise WorkerFailure("vite_request")
+    finally:
+        connection.close()
+
+
 def perform(item):
     ident = item.get("id")
     connection = None
@@ -305,6 +358,12 @@ def perform(item):
         method, path = item.get("method"), item.get("path")
         if not isinstance(ident, int) or isinstance(ident, bool) or ident < 0:
             raise ValueError("invalid id")
+        if item.get("operation") == "verify-compiled-asset":
+            result = verify_compiled_asset(item)
+            with LOCK:
+                sys.stdout.write(json.dumps(result, separators=(",", ":")) + "\n")
+                sys.stdout.flush()
+            return
         if item.get("operation") == "verify-stateful-browser":
             result = verify_browser_request(item)
             with LOCK:

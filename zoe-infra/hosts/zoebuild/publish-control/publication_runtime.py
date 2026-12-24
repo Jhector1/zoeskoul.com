@@ -4,7 +4,6 @@ import base64
 from collections.abc import Mapping
 from contextlib import contextmanager
 import hashlib
-import io
 import json
 import os
 from pathlib import Path
@@ -22,8 +21,9 @@ ID = re.compile(r"[A-Za-z0-9_-]{4,128}\Z")
 PART = re.compile(r"[A-Za-z0-9_.@+()\[\] -]{1,255}\Z")
 IMAGE = re.compile(r"ghcr\.io/jhector1/zoeskoul-publish-pilot@sha256:[a-f0-9]{64}\Z")
 MAX_OBJECT = 96 * 1024 * 1024
-MAX_FILE = 32 * 1024 * 1024
+MAX_FILE = 67108864
 MAX_TOTAL = 64 * 1024 * 1024
+MAX_PROBE_BODY = 12 * 1024 * 1024
 LABEL = "com.zoeskoul.publish-pilot"
 ROOT = None  # Bound only after exact project admission.
 
@@ -363,22 +363,56 @@ def verify_container(info, dist, digest, image_id, restart, dependencies=None, h
 
 # This trusted program executes inside the sandbox. User code never receives a Docker socket,
 # host credentials, cookies or raw request headers. It cannot make host network requests.
-HTTP_PROGRAM=r'''const http=require('node:http');const [method,path,accept,origin]=process.argv.slice(1);const max=32*1024*1024;const req=http.request({hostname:'127.0.0.1',port:5173,method,path,headers:{accept,'accept-encoding':'identity',...(origin?{'x-zoebuild-application-origin':origin}:{})}},res=>{let size=0;const chunks=[];res.on('data',c=>{size+=c.length;if(size>max){res.destroy();process.exit(2)}chunks.push(c)});res.on('end',()=>process.stdout.write(JSON.stringify({status:res.statusCode,contentType:res.headers['content-type']||'application/octet-stream',location:res.headers.location||'',body:Buffer.concat(chunks).toString('base64')})));res.on('error',()=>process.exit(2));});req.setTimeout(10000,()=>req.destroy());req.on('error',()=>process.exit(2));req.end();'''
+HTTP_PROGRAM=r'''const http=require('node:http'),crypto=require('node:crypto');
+const [method,path,accept,origin,mode,limit]=process.argv.slice(1);
+const bufferedMax=12*1024*1024;
+const digestOnly=mode==='digest';
+const max=digestOnly?Number(limit):bufferedMax;
+if(!Number.isSafeInteger(max)||max<0||(mode!==undefined&&!digestOnly))process.exit(2);
+const fail=()=>process.exit(2);
+const req=http.request({hostname:'127.0.0.1',port:5173,method,path,headers:{accept,'accept-encoding':'identity',...(origin?{'x-zoebuild-application-origin':origin}:{})}},res=>{
+  let size=0;const chunks=[],hash=crypto.createHash('sha256');
+  res.on('data',c=>{size+=c.length;if(size>max){res.destroy();fail();}if(digestOnly)hash.update(c);else chunks.push(c);});
+  res.on('aborted',fail);res.on('error',fail);
+  res.on('end',()=>{const meta={status:res.statusCode,contentType:res.headers['content-type']||'application/octet-stream',location:res.headers.location||''};
+    if(digestOnly){if(size!==max)fail();process.stdout.write(JSON.stringify({...meta,byteLength:size,sha256:hash.digest('hex')}));}
+    else process.stdout.write(JSON.stringify({...meta,body:Buffer.concat(chunks).toString('base64')}));});
+});req.setTimeout(10000,()=>req.destroy());req.on('error',fail);req.end();'''
 
 
 def safe_path(p):
     return isinstance(p,str) and 0<len(p)<=2048 and p.startswith("/") and not p.startswith("//") and not re.search(r"[\\#\x00-\x20\x7f-\uffff]",p)
 
 
-def fetch(d,name,path,method="GET",accept="*/*",hosted_origin=None):
+def _probe(d,name,path,method,accept,hosted_origin,extra=()):
     require(method in ("GET","HEAD") and safe_path(path), "Invalid request")
-    r=unique_json(command(d+["exec",name,"node","-e",HTTP_PROGRAM,method,path,accept]+([hosted_origin] if hosted_origin is not None else []),timeout=15).stdout)
+    args=[hosted_origin or "",*extra] if extra else ([hosted_origin] if hosted_origin is not None else [])
+    r=unique_json(command(d+["exec",name,"node","-e",HTTP_PROGRAM,method,path,accept]+args,timeout=15).stdout)
     require(type(r["status"]) is int and 200<=r["status"]<=599, "Response status invalid")
     require(isinstance(r["contentType"],str) and len(r["contentType"])<=200 and not re.search(r"[^\x20-\x7e]",r["contentType"]), "Response content type invalid")
     require(isinstance(r["location"],str) and (not r["location"] or safe_path(r["location"])), "External redirect unsupported in private pilot")
+    return r
+
+
+def fetch(d,name,path,method="GET",accept="*/*",hosted_origin=None):
+    r=_probe(d,name,path,method,accept,hosted_origin)
+    require(set(r)=={"status","contentType","location","body"},"Buffered response shape")
     data=base64.b64decode(r["body"],validate=True)
-    require(len(data)<=MAX_FILE, "Response limit")
+    require(len(data)<=MAX_PROBE_BODY, "Response limit")
     return r["status"],r["contentType"],r["location"],data
+
+
+def probe_asset(d,name,files,p,hosted_origin=None):
+    """Hash the actual HTTP body in the admitted runtime, not another large
+    base64 response in the controller. Compare with the exact staged file."""
+    size=file_size(files,p)
+    require(0<=size<=MAX_FILE,"Artifact file limit")
+    digest=hashlib.sha256()
+    for block in file_chunks(files,p):digest.update(block)
+    r=_probe(d,name,"/"+p[7:],"GET","*/*",hosted_origin,("digest",str(size)))
+    require(set(r)=={"status","contentType","location","byteLength","sha256"},"Asset receipt shape")
+    require(r["status"]==200 and not r["location"] and type(r["byteLength"]) is int and r["byteLength"]==size and r["sha256"]==digest.hexdigest(),"Client asset integrity mismatch")
+    return r["contentType"]
 
 
 def smoke(d,name,files,fixture_diagnostics=False,hosted_origin=None):
@@ -410,16 +444,15 @@ def smoke(d,name,files,fixture_diagnostics=False,hosted_origin=None):
         candidates=[p for p in files if p.startswith("client/") and p.endswith(suffix) and (b'"/'+p[7:].encode()+b'"' in home or b"'/"+p[7:].encode()+b"'" in home)]
         require(candidates,"Missing referenced client asset: "+suffix)
         p=candidates[0]
-        status,mime,_,data=probe("/"+p[7:])
-        require(status==200 and file_matches(files,p,io.BytesIO(data)),"Client asset integrity mismatch")
+        mime=probe_asset(d,name,files,p,hosted_origin=hosted_origin)
         require((suffix==".css" and mime.lower().startswith("text/css")) or (suffix==".js" and re.match(r"^(text|application)/(javascript|ecmascript)(;|$)",mime,re.I)),"Client asset MIME mismatch")
         checked.append(p)
     # Validate a directly referenced image if the site has one. No requirement that
     # unused source assets survive tree shaking.
     images=[p for p in files if p.startswith("client/") and re.search(r"\.(png|jpe?g|webp|gif|svg|avif)$",p,re.I) and (b'"/'+p[7:].encode()+b'"' in home or b"'/"+p[7:].encode()+b"'" in home)]
     if images:
-        p=images[0];status,mime,_,data=probe("/"+p[7:])
-        require(status==200 and mime.startswith("image/") and file_matches(files,p,io.BytesIO(data)),"Published image integrity mismatch")
+        p=images[0];mime=probe_asset(d,name,files,p,hosted_origin=hosted_origin)
+        require(mime.startswith("image/"),"Published image MIME mismatch")
     print("SSR_HTTP=200; CLIENT_JS_CSS=VERIFIED; REFERENCED_IMAGE="+("VERIFIED" if images else "NOT_PRESENT"),flush=True)
 
 

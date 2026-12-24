@@ -8,7 +8,8 @@ const rendererDocker=vi.hoisted(()=>({version:vi.fn(),getImage:vi.fn(),createCon
 vi.mock("../docker/dockerClient.js",()=>({docker:rendererDocker}));
 vi.mock("./sharedPreviewRegistry.js",()=>({sharedFullStackPreviews:previewAuthority}));
 vi.mock("./tanstackPreviewDockerTransport.js",()=>({fetchTanstackHttpInsideSandbox:vi.fn()}));
-import {parseCandidateBrowserMessage,parseThumbnailMessage,thumbnailContainerOptions,createThumbnailProtocol,verifyThumbnailRemoval,createCandidateBrowserProtocol,createCandidateBrowserReader,verifyTanstackWorkerBrowser,captureTanstackPreviewThumbnail} from "./tanstackPreviewThumbnail.js";
+import {ZOEBUILD_RENDERER_LIMITS as limits} from "@zoeskoul/build-executor-contracts";
+import {decodedRelayBytes,parseCandidateBrowserMessage,parseThumbnailMessage,thumbnailContainerOptions,createThumbnailProtocol,verifyThumbnailRemoval,createCandidateBrowserProtocol,createCandidateBrowserReader,verifyTanstackWorkerBrowser,captureTanstackPreviewThumbnail} from "./tanstackPreviewThumbnail.js";
 
 describe("private thumbnail worker boundary",()=>{
   it("requires an exact local image and a credential-free isolated worker",()=>{
@@ -54,7 +55,7 @@ describe("private thumbnail worker boundary",()=>{
   it("keeps the original request budget after the handshake",()=>{
     const protocol=createThumbnailProtocol();
     protocol('{"kind":"ready"}');
-    for(let i=0;i<192;i++)protocol('{"kind":"get","accept":"*/*","path":""}');
+    for(let i=0;i<limits.maxRequests;i++)protocol('{"kind":"get","accept":"*/*","path":""}');
     expect(()=>protocol('{"kind":"get","accept":"*/*","path":""}')).toThrow();
   });
   it("accepts automatic cleanup only after exact absence is verified",async()=>{
@@ -313,7 +314,7 @@ describe("candidate renderer policy failure propagation",()=>{
       expect(container.inspect).toHaveBeenCalledOnce();
       expect(removed).toHaveBeenCalledOnce();
       expect(created).toHaveBeenCalledWith("synthetic-renderer");
-      expect(log).toHaveBeenCalledWith("[ZOE-RENDERER-HOST]",{mode:"verification",stage:"renderer-protocol",code:"BROWSER_POLICY_ENDPOINT",dockerStatus:null});
+      expect(log).toHaveBeenCalledWith("[ZOE-RENDERER-HOST]",expect.objectContaining({mode:"verification",stage:"renderer-protocol",code:"BROWSER_POLICY_ENDPOINT",dockerStatus:null,protocolFailure:"message-validation",completedReads:2}));
       expect(JSON.stringify(log.mock.calls)).not.toContain(path);
     }finally{
       log.mockRestore();vi.unstubAllEnvs();Object.defineProperty(process,"arch",arch);
@@ -367,10 +368,88 @@ describe("thumbnail-only host failure diagnostics",()=>{
       rendererDocker.createContainer.mockResolvedValue(container);
       rendererDocker.modem.demuxStream.mockImplementation((_channel:unknown,out:NodeJS.WritableStream,err:NodeJS.WritableStream)=>{stdout=out;stderr=err;});
       await expect(captureTanstackPreviewThumbnail(identity)).rejects.toThrow();
-      expect(log).toHaveBeenCalledWith("[ZOE-RENDERER-HOST]",{mode:"thumbnail",stage:"renderer-protocol",code:"BROWSER_RENDERER_UNAVAILABLE",dockerStatus:null,lastPhase:"navigation_start",protocolFailure,completedReads:0});
+      expect(log).toHaveBeenCalledWith("[ZOE-RENDERER-HOST]",expect.objectContaining({mode:"thumbnail",stage:"renderer-protocol",code:"BROWSER_RENDERER_UNAVAILABLE",dockerStatus:null,lastPhase:"navigation_start",protocolFailure,completedReads:0}));
       expect(JSON.stringify(log.mock.calls)).not.toContain("private fixture payload");
       expect(JSON.stringify(log.mock.calls)).not.toContain("private fixture read denied");
       expect(container.inspect).toHaveBeenCalledOnce();
     }finally{log.mockRestore();vi.unstubAllEnvs();Object.defineProperty(process,"arch",arch);}
   });
 });
+
+
+describe("canonical renderer transfer budget",()=>{
+  it("counts decoded bytes including padded boundary frames without a second buffer",()=>{
+    for(const n of [0,1,2,3,limits.responseBodyBytes-1,limits.responseBodyBytes]){
+      expect(decodedRelayBytes(Buffer.alloc(n).toString("base64"))).toBe(n);
+    }
+    expect(()=>decodedRelayBytes("abc")).toThrow();
+  });
+  it.each([false,true])("uses the canonical cumulative budget (overflow=%s) while retaining bounded frames",async(overflow)=>{
+    const image="sha256:"+"a".repeat(64);
+    const arch=Object.getOwnPropertyDescriptor(process,"arch")!;
+    Object.defineProperty(process,"arch",{...arch,value:"x64"});
+    vi.stubEnv("RUNNER_EXECUTION_POOL","zoebuild");
+    vi.stubEnv("ZOEBUILD_PROJECT_THUMBNAILS_ENABLED","true");
+    vi.stubEnv("ZOEBUILD_THUMBNAIL_RENDERER_IMAGE_ID",image);
+    const log=vi.spyOn(console,"info").mockImplementation(()=>{});
+    try{
+      const js=Buffer.from("export {};").toString("base64"),html=Buffer.from("<html/>").toString("base64");
+      const bytes=Math.floor(limits.responseBodyBytes*5/6),data=Buffer.alloc(bytes,1).toString("base64");
+      const count=overflow?Math.floor(limits.verificationRelayBytes/bytes)+1:Math.floor(limits.verificationRelayBytes/bytes)-1;
+      // Repeated reads deliberately exhaust the relay budget without making the
+      // underlying artifact exceed its own admission quota.
+      const artifact={type:"node-server-bundle",serverOutputPath:"dist/server",assetsOutputPath:"dist/client",entrypoint:"server.js",sha256:"a".repeat(64),totalBytes:bytes+10,files:[{path:"client/app.js",encoding:"base64",data:js},{path:"client/image.png",encoding:"base64",data}]} as const;
+      const get=async(route:string)=>({status:200,headers:{"content-type":route==="/"?"text/html":route==="/app.js"?"text/javascript":"image/png"},bodyBase64:route==="/"?html:route==="/app.js"?js:data});
+      const frames=[{kind:"ready"},{kind:"get",path:"",accept:"*/*"},{kind:"get",path:"app.js",accept:"*/*"},...Array.from({length:count},()=>({kind:"get",path:"image.png",accept:"*/*"})),{kind:"verified"}];
+      let stdout:NodeJS.WritableStream;
+      const emitNext=()=>{const frame=frames.shift();if(frame)stdout.write(Buffer.from(JSON.stringify(frame)+"\n"));};
+      let maxFrame=0;
+      const channel=Object.assign(new EventEmitter(),{write:(value:string,callback?:(error?:Error|null)=>void)=>{maxFrame=Math.max(maxFrame,Buffer.byteLength(value));callback?.(null);setImmediate(emitNext);return true;},destroy:vi.fn()});
+      const container={id:"synthetic-budget",attach:vi.fn(async()=>channel),start:vi.fn(async()=>{setImmediate(emitNext);}),inspect:vi.fn(async()=>{throw {statusCode:404};}),remove:vi.fn()};
+      rendererDocker.version.mockResolvedValue({Version:"29.5.3",Arch:"amd64"});
+      rendererDocker.getImage.mockReturnValue({inspect:async()=>({Id:image,Config:{Labels:{"com.zoeskoul.thumbnail-renderer.version":"18"}}})});
+      rendererDocker.createContainer.mockResolvedValue(container);
+      rendererDocker.modem.demuxStream.mockImplementation((_channel:unknown,out:NodeJS.WritableStream)=>{stdout=out;});
+      const result=await verifyTanstackWorkerBrowser({artifact,get,windowMs:browserVerificationWindowMs(0),onContainerCreated:async()=>{},onContainerRemoved:async()=>{}});
+      expect(maxFrame).toBeLessThanOrEqual(limits.responseFrameBytes);
+      if(overflow){
+        expect(result).toEqual({kind:"verification-rejected",code:"BROWSER_RENDERER_UNAVAILABLE"});
+        expect(log).toHaveBeenCalledWith("[ZOE-RENDERER-HOST]",expect.objectContaining({mode:"verification",protocolFailure:"relay-total-budget",maxRelayBytes:limits.verificationRelayBytes}));
+      }else expect(result).toEqual({kind:"verified"});
+      expect(container.inspect).toHaveBeenCalledOnce();
+    }finally{log.mockRestore();vi.unstubAllEnvs();Object.defineProperty(process,"arch",arch);}
+  },30_000);
+});
+
+// The legacy renderer is still valid for ordinary reads. A large verified
+// asset requires its pinned successor to advertise the chunk capability.
+it.each([false,true])("relays an exact oversized asset only to a chunk-capable renderer (%s)",async(capable)=>{
+ const image="sha256:"+"a".repeat(64),arch=Object.getOwnPropertyDescriptor(process,"arch")!;
+ Object.defineProperty(process,"arch",{...arch,value:"x64"});
+ vi.stubEnv("RUNNER_EXECUTION_POOL","zoebuild");vi.stubEnv("ZOEBUILD_PROJECT_THUMBNAILS_ENABLED","true");vi.stubEnv("ZOEBUILD_THUMBNAIL_RENDERER_IMAGE_ID",image);
+ const log=vi.spyOn(console,"info").mockImplementation(()=>{});
+ try{
+  const data=Buffer.alloc(limits.responseBodyBytes+1,42).toString("base64"),js=Buffer.from("export {};").toString("base64"),html=Buffer.from("<html/>").toString("base64");
+  const artifact={type:"node-server-bundle",serverOutputPath:"dist/server",assetsOutputPath:"dist/client",entrypoint:"server.js",sha256:"a".repeat(64),totalBytes:limits.responseBodyBytes+20,files:[{path:"client/app.js",encoding:"base64",data:js},{path:"client/image.png",encoding:"base64",data}]} as const;
+  const get=async(route:string)=>({status:200,headers:{"content-type":route==="/"?"text/html":route==="/app.js"?"text/javascript":"image/png"},bodyBase64:route==="/"?html:route==="/app.js"?js:data});
+  const messages=[{kind:"ready"},{kind:"get",path:"",accept:"*/*"},{kind:"get",path:"app.js",accept:"*/*"},{kind:"get",path:"image.png",accept:"*/*"},{kind:"verified"}];
+  let stdout:NodeJS.WritableStream,stderr:NodeJS.WritableStream,remaining=0,maxFrame=0;
+  const chunks:string[]=[];
+  const next=()=>{const msg=messages.shift();if(msg)stdout.write(Buffer.from(JSON.stringify(msg)+"\n"));};
+  const channel=Object.assign(new EventEmitter(),{write:(value:string,cb?:(error?:Error|null)=>void)=>{
+   maxFrame=Math.max(maxFrame,Buffer.byteLength(value));const frame=JSON.parse(value);cb?.(null);
+   if(frame.compiledAssetBytes!==undefined){remaining=frame.compiledAssetBytes;return true;}
+   if(remaining>0){chunks.push(frame.bodyBase64);remaining-=decodedRelayBytes(frame.bodyBase64);if(remaining>0)return true;}
+   setImmediate(next);return true;
+  },destroy:vi.fn()});
+  const container={id:"fixture-large-asset",attach:vi.fn(async()=>channel),start:vi.fn(async()=>{setImmediate(()=>{if(capable)stderr.write(Buffer.from("ZOE_FIXTURE_STAGE=compiled_asset_chunks_v1\n"));next();});}),inspect:vi.fn(async()=>{throw {statusCode:404};}),remove:vi.fn()};
+  rendererDocker.version.mockResolvedValue({Version:"29.5.3",Arch:"amd64"});
+  rendererDocker.getImage.mockReturnValue({inspect:async()=>({Id:image,Config:{Labels:{"com.zoeskoul.thumbnail-renderer.version":"18"}}})});
+  rendererDocker.createContainer.mockResolvedValue(container);rendererDocker.modem.demuxStream.mockImplementation((_channel:unknown,out:NodeJS.WritableStream,err:NodeJS.WritableStream)=>{stdout=out;stderr=err;});
+  const result=await verifyTanstackWorkerBrowser({artifact,get,windowMs:browserVerificationWindowMs(0),onContainerCreated:async()=>{},onContainerRemoved:async()=>{}});
+  expect(maxFrame).toBeLessThanOrEqual(limits.responseFrameBytes);
+  if(capable){expect(chunks.join("")).toBe(data);expect(result).toEqual({kind:"verified"});}
+  else{expect(chunks).toHaveLength(0);expect(result).toEqual({kind:"verification-rejected",code:"BROWSER_RENDERER_UNAVAILABLE"});expect(log).toHaveBeenCalledWith("[ZOE-RENDERER-HOST]",expect.objectContaining({protocolFailure:"relay-compiled-asset-capability"}));}
+  expect(container.inspect).toHaveBeenCalledOnce();
+ }finally{log.mockRestore();vi.unstubAllEnvs();Object.defineProperty(process,"arch",arch);}
+},30_000);

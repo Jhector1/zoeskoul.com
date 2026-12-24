@@ -1,7 +1,7 @@
 /// <reference types="node" />
 import { readdirSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { ZOEBUILD_PROJECT_LIMITS, ZOEBUILD_HOSTING_LIMITS } from "./zoebuildResourcePolicy";
+import { ZOEBUILD_PROJECT_LIMITS, ZOEBUILD_HOSTING_LIMITS, ZOEBUILD_RENDERER_LIMITS, ZOEBUILD_PREVIEW_TRANSPORT_LIMITS, ZOEBUILD_WORKER_RESULT_LIMITS } from "./zoebuildResourcePolicy";
 
 describe("canonical ZoeBuild resource policy", () => {
   it("requires a matching versioned managed binary database constraint", () => {
@@ -19,6 +19,9 @@ describe("canonical ZoeBuild resource policy", () => {
 
   it("keeps publication artifact admission within the encoded object budget", () => {
     const limits = ZOEBUILD_HOSTING_LIMITS;
+    expect(limits.publicationArtifactFileBytes).toBe(ZOEBUILD_PROJECT_LIMITS.maxBinaryFileBytes);
+    expect(limits.publicationArtifactTotalBytes).toBe(ZOEBUILD_PROJECT_LIMITS.maxWorkspaceBytes);
+    expect(limits.publicationObjectBytes).toBe(ZOEBUILD_PROJECT_LIMITS.maxTransportBodyBytes);
     expect(limits.publicationArtifactFileBytes).toBeLessThanOrEqual(limits.publicationArtifactTotalBytes);
     expect(limits.publicationObjectBytes).toBeGreaterThan(Math.ceil(limits.publicationArtifactTotalBytes / 3) * 4);
   });
@@ -31,4 +34,26 @@ describe("canonical ZoeBuild resource policy", () => {
     expect(limits.maxFiles).toBeLessThanOrEqual(limits.maxNodes);
     expect(limits.maxTransportBodyBytes).toBeGreaterThan(Math.ceil(limits.maxWorkspaceBytes / 3) * 4);
   });
+});
+
+
+it("derives the browser relay from admitted decoded content, without enlarging individual frames",()=>{
+  const r=ZOEBUILD_RENDERER_LIMITS,p=ZOEBUILD_PREVIEW_TRANSPORT_LIMITS;
+  expect(r.verificationRelayBytes).toBe(ZOEBUILD_HOSTING_LIMITS.publicationArtifactTotalBytes+p.responseBytes);
+  expect(r.thumbnailRelayBytes).toBe(ZOEBUILD_PROJECT_LIMITS.maxWorkspaceBytes+p.responseBytes);
+  expect(r.responseBodyBytes).toBe(p.responseBytes);
+  expect(r.compiledAssetBytes).toBe(ZOEBUILD_HOSTING_LIMITS.publicationArtifactFileBytes);
+  expect(r.compiledAssetChunkBytes).toBe(Math.floor(ZOEBUILD_HOSTING_LIMITS.streamChunkBytes/3)*3);
+  expect(r.compiledAssetChunkBytes%3).toBe(0);
+  expect(Math.ceil(r.compiledAssetChunkBytes/3)*4+128).toBeLessThan(r.responseFrameBytes);
+  expect(r.responseFrameBytes).toBe(p.responseFrameBytes);
+  expect(r.responseFrameBytes).toBeGreaterThan(Math.ceil(r.responseBodyBytes/3)*4);
+  expect(r.requestFrameBytes).toBeGreaterThan(Math.ceil(r.projectThumbnailJpegBytes/3)*4);
+});
+it("reserves encoded result and journal overhead rather than a decoded artifact ceiling",()=>{
+  const r=ZOEBUILD_WORKER_RESULT_LIMITS;
+  expect(r.payloadBytes).toBe(ZOEBUILD_HOSTING_LIMITS.publicationObjectBytes);
+  expect(r.payloadBytes).toBeGreaterThan(Math.ceil(ZOEBUILD_HOSTING_LIMITS.publicationArtifactTotalBytes/3)*4);
+  expect(r.recordBytes).toBeGreaterThan(r.payloadBytes);
+  expect(r.journalBytes).toBeGreaterThan(r.recordBytes);
 });

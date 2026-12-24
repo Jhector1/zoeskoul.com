@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import {afterEach,beforeEach,describe,expect,it} from "vitest";
-import type {ProductionBuildJobRequestV1} from "@zoeskoul/build-executor-contracts";
+import {ZOEBUILD_WORKER_RESULT_LIMITS,type ProductionBuildJobRequestV1} from "@zoeskoul/build-executor-contracts";
 import {pruneTanstackWorkerResults,readTanstackWorkerResult,tanstackWorkerResultIdentity,WORKER_RESULT_MAX_AGE_MS,writeTanstackWorkerResult} from "./tanstackWorkerResultJournal.js";
 
 let root:string;
@@ -78,4 +78,14 @@ it("keeps exact identity while allowing recovery of a transient health receipt",
   const failure={artifact:{sha256:artifactSha256},runtimeSmoke:{state:"failed",stage:"health",artifactSha256,healthDiagnostic:"HEALTH_ENDPOINT_NOT_FOUND"}};
   await writeTanstackWorkerResult(root,identity,failure,10_002);
   expect(await readTanstackWorkerResult(root,identity,10_003)).toEqual(failure);
+});
+
+
+it("writes the same JSON identity envelope and hashes Unicode and escaped content exactly",async()=>{
+  const identity=tanstackWorkerResultIdentity(actor,requestId,request),result={value:"café — \"\n",nested:["",null,42]};
+  await writeTanstackWorkerResult(root,identity,result,1000);
+  const raw=await fs.readFile(path.join(root,".zoebuild-worker-results-v1",`${requestId}.json`),"utf8");
+  expect(JSON.parse(raw).result).toEqual(result);
+  expect(Buffer.byteLength(raw)).toBeLessThan(ZOEBUILD_WORKER_RESULT_LIMITS.recordBytes);
+  await expect(readTanstackWorkerResult(root,identity,1001)).resolves.toEqual(result);
 });

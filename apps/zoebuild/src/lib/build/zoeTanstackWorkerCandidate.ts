@@ -188,6 +188,18 @@ export async function verifyTanstackWorkerEditCandidate(input: Readonly<{
   let preparationRecovery:ZoeVerificationRecoveryState|undefined;
   const preparationFailure=(code:string):TanstackCandidateBuildVerification=>({...response("not-run","preparation-unavailable"),preparationCode:code,...(preparationRecovery?{recovery:preparationRecovery}:{})});
   const now=input.dependencies?.now??Date.now,sleep=input.dependencies?.sleep??((ms:number)=>new Promise<void>(resolve=>setTimeout(resolve,ms))),random=input.dependencies?.random??Math.random;
+  const prior=input.retainedRecovery?.recoveryStage==="preparation"?undefined:input.retainedRecovery;
+  const retainedDispatch=prior?.verificationId===verificationId&&prior.attempt!==undefined&&prior.deadlineAt!==undefined&&prior.maxAttempts===ZOE_VERIFICATION_RECOVERY_MAX_ATTEMPTS&&prior.nextEligibleAt!==undefined?prior:undefined;
+  const pending=retainedDispatch?.nextEligibleAt!=null?retainedDispatch:undefined;
+  // A restarted worker must carry the exhausted budget back to the checkpoint.
+  // Otherwise the next recovery can interpret the missing evidence as a new
+  // retry window. Do not consume another rate-limit slot for expired work.
+  if(retainedDispatch&&((input.automaticRecovery&&retainedDispatch.nextEligibleAt===null)||
+      (pending&&(pending.attempt!>=ZOE_VERIFICATION_RECOVERY_MAX_ATTEMPTS||Math.max(now(),pending.nextEligibleAt!)>=pending.deadlineAt!)))){
+    const recovery:ZoeVerificationRecoveryState={verificationId,attempt:retainedDispatch.attempt!,maxAttempts:ZOE_VERIFICATION_RECOVERY_MAX_ATTEMPTS,nextEligibleAt:null,deadlineAt:retainedDispatch.deadlineAt!,classification:retainedDispatch.reason==="capacity"?"temporary-capacity":"recoverable-infrastructure"};
+    if(retainedDispatch.nextEligibleAt!==null){await input.beforeDispatch?.();await input.onRecovery?.(recovery);}
+    return {...response("not-run",retainedDispatch.reason),recovery};
+  }
   const priorPreparation=input.retainedRecovery?.verificationId===verificationId&&input.retainedRecovery.recoveryStage==="preparation"?input.retainedRecovery:undefined;
   let browserChecks:BrowserFunctionalChecks|undefined;
   if(input.browserChecks!==undefined){
@@ -281,24 +293,19 @@ export async function verifyTanstackWorkerEditCandidate(input: Readonly<{
       if(current){if(process.env.NODE_ENV==="development")console.info("[ZOE-VERIFIED-CANDIDATE]",{outcome:"reused",verificationId,originVerificationId:reused.commitBinding.originVerificationId,commerce:commerceCandidate});return reused;}
     }
   }
-  const prior=input.retainedRecovery?.recoveryStage==="preparation"?undefined:input.retainedRecovery;
-  const retainedDispatch=prior?.verificationId===verificationId&&prior.attempt!==undefined&&prior.deadlineAt!==undefined&&prior.maxAttempts===ZOE_VERIFICATION_RECOVERY_MAX_ATTEMPTS&&prior.nextEligibleAt!==undefined?prior:undefined;
-  const pending=retainedDispatch?.nextEligibleAt!=null?retainedDispatch:undefined;
-  // A restarted worker must carry the exhausted budget back to the checkpoint.
-  // Otherwise the next recovery can interpret the missing evidence as a new
-  // retry window. Do not consume another rate-limit slot for expired work.
-  if(retainedDispatch&&((input.automaticRecovery&&retainedDispatch.nextEligibleAt===null)||
-      (pending&&(pending.attempt!>=ZOE_VERIFICATION_RECOVERY_MAX_ATTEMPTS||Math.max(now(),pending.nextEligibleAt!)>=pending.deadlineAt!)))){
-    recovery={verificationId,attempt:retainedDispatch.attempt!,maxAttempts:ZOE_VERIFICATION_RECOVERY_MAX_ATTEMPTS,nextEligibleAt:null,deadlineAt:retainedDispatch.deadlineAt!,classification:retainedDispatch.reason==="capacity"?"temporary-capacity":"recoverable-infrastructure"};
-    if(retainedDispatch.nextEligibleAt!==null){await input.beforeDispatch?.();await input.onRecovery?.(recovery);}
-    return {...response("not-run",retainedDispatch.reason,snapshotSha256),recovery};
-  }
   const limited = await deps.limit(
     `zoebuild-tanstack-edit-build:${input.userId}:${input.buildProjectId}`,
     {bucket:"zoebuild-tanstack-edit-build",limit:8,window:"1 h"},
   ).catch(() => null);
-  if (!limited) return response("not-run", "unavailable", snapshotSha256);
-  if (!limited.ok) return response("not-run", "capacity", snapshotSha256, null, "local-hourly-limit");
+  if (!limited || !limited.ok) {
+    const denied=limited?response("not-run", "capacity", snapshotSha256, null, "local-hourly-limit"):response("not-run", "unavailable", snapshotSha256);
+    if(!pending)return denied;
+    // Local admission did not dispatch another build. Do not discard the
+    // existing attempt fence, or let the next reconstruction start a new window.
+    const recovery:ZoeVerificationRecoveryState={verificationId,attempt:pending.attempt!,maxAttempts:ZOE_VERIFICATION_RECOVERY_MAX_ATTEMPTS,nextEligibleAt:null,deadlineAt:pending.deadlineAt!,classification:"temporary-capacity"};
+    await input.beforeDispatch?.();await input.onRecovery?.(recovery);
+    return {...denied,recovery};
+  }
   try {
     const actorKey = await deps.actorKey(input.userId);
     // The same verified UUID now correlates the control-plane transport.

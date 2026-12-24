@@ -1,6 +1,10 @@
 """Artifact integrity regression tests, preserved from original runtime."""
 import json
 import io
+import http.server
+import subprocess
+import threading
+import shutil
 import tracemalloc
 from unittest.mock import patch
 import publication_runtime as runtime
@@ -110,6 +114,16 @@ class StagedBundleTests(unittest.TestCase):
         with patch.object(runtime,'MAX_OBJECT',len(raw)-1),self.assertRaises(ValueError):self.read(raw)
         b['artifact']['files']=[{'path':f'client/{i}','encoding':'base64','data':''} for i in range(1001)]
         with self.assertRaisesRegex(ValueError,'Artifact file limit'):self.read(json.dumps(b).encode())
+    def test_accepts_large_compiled_file_within_total_budget(self):
+        _,files=fixture()
+        size=min(runtime.MAX_FILE,runtime.MAX_TOTAL-sum(map(len,files.values())))
+        self.assertGreater(size,0)
+        files["client/large.bin"]=b"a"*size
+        raw=encode_fixture(files)
+        with runtime.staged_bundle(self.root,BoundedStream(raw),sha(raw)) as (_,staged):
+            self.assertEqual(runtime.file_size(staged,"client/large.bin"),size)
+            self.assertEqual(sum(runtime.file_size(staged,p) for p in staged),sum(map(len,files.values())))
+        self.assertFalse(list(self.root.iterdir()))
     def test_large_artifact_memory_materialization_and_cleanup(self):
         _,files=fixture();files['client/a.bin']=b'a'*(10*1024**2);files['client/b.bin']=b'b'*(10*1024**2)
         raw=encode_fixture(files);digest=sha(raw);stream=BoundedStream(raw)
@@ -126,6 +140,72 @@ class StagedBundleTests(unittest.TestCase):
             tracemalloc.stop();cleanup_dist(self.root/'dist')
         self.assertTrue(staged.spool.closed)
         self.assertFalse(list(self.root.iterdir()))
+
+
+@unittest.skipUnless(shutil.which("node"),"Node required for real HTTP probe")
+class ServedAssetProbeTests(unittest.TestCase):
+    def setUp(self):
+        self.block=b"a"*runtime.BUNDLE_BLOCK
+        self.size=runtime.MAX_FILE
+        self.response_size=self.size
+        self.corrupt=False
+        self.status=200
+        self.location=None
+        self.last_origin=None
+        case=self
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self,*_):pass
+            def do_GET(self):
+                case.last_origin=self.headers.get("x-zoebuild-application-origin")
+                self.send_response(case.status)
+                self.send_header("Content-Type","image/png")
+                self.send_header("Content-Length",str(case.response_size))
+                if case.location:self.send_header("Location",case.location)
+                self.end_headers()
+                try:
+                    remaining=case.response_size
+                    while remaining:
+                        block=case.block[:min(remaining,len(case.block))]
+                        if case.corrupt:block=b"b"+block[1:]
+                        self.wfile.write(block)
+                        remaining-=len(block)
+                except (BrokenPipeError,ConnectionResetError):pass
+        self.server=http.server.ThreadingHTTPServer(("127.0.0.1",0),Handler)
+        thread=threading.Thread(target=self.server.serve_forever,daemon=True);thread.start()
+        self.addCleanup(thread.join);self.addCleanup(self.server.server_close);self.addCleanup(self.server.shutdown)
+        self.stdout_size=0
+        def local_command(args,timeout=15):
+            self.assertEqual(args[:3],["fixture-docker","exec","fixture"])
+            node=args[3:];self.assertEqual(node[:2],["node","-e"])
+            node[2]=node[2].replace("port:5173,",f"port:{self.server.server_port},")
+            p=subprocess.run(node,capture_output=True,timeout=timeout)
+            self.stdout_size=len(p.stdout)
+            if p.returncode:raise RuntimeError("HTTP probe rejected")
+            return p
+        self.local=patch.object(runtime,"command",local_command);self.local.start();self.addCleanup(self.local.stop)
+    def test_exact_canonical_file_boundary_with_small_receipt(self):
+        self.assertLessEqual(runtime.MAX_FILE,runtime.MAX_TOTAL)
+        with tempfile.TemporaryFile() as spool:
+            remaining=self.size
+            while remaining:
+                n=min(remaining,len(self.block));spool.write(self.block[:n]);remaining-=n
+            files=runtime.StagedFiles(spool);files.entries["client/image.png"]=(0,self.size)
+            self.assertEqual(runtime.probe_asset(["fixture-docker"],"fixture",files,"client/image.png","https://fixture.zoebuild.site"),"image/png")
+            self.assertLess(self.stdout_size,1024)
+            self.assertEqual(self.last_origin,"https://fixture.zoebuild.site")
+    def test_rejects_wrong_bytes_size_status_and_redirect(self):
+        files={"client/image.png":b"a"*4096};self.response_size=4096
+        for size,corrupt,status,location in [(4096,True,200,None),(4095,False,200,None),(4097,False,200,None),(4096,False,500,None),(4096,False,302,"/other"),(4096,False,200,"/other")]:
+            self.response_size=size;self.corrupt=corrupt;self.status=status;self.location=location
+            with self.subTest(size=size,corrupt=corrupt,status=status,location=location),self.assertRaises((ValueError,RuntimeError)):
+                runtime.probe_asset(["fixture-docker"],"fixture",files,"client/image.png")
+        with patch.object(runtime,"MAX_FILE",4095),self.assertRaises(ValueError):
+            runtime.probe_asset(["fixture-docker"],"fixture",files,"client/image.png")
+    def test_buffered_lane_remains_bounded(self):
+        self.response_size=32
+        self.assertEqual(runtime.fetch(["fixture-docker"],"fixture","/image.png"),(200,"image/png","",b"a"*32))
+        self.response_size=runtime.MAX_PROBE_BODY+1
+        with self.assertRaises(RuntimeError):runtime.fetch(["fixture-docker"],"fixture","/image.png")
 
 if __name__ == "__main__":
     unittest.main()

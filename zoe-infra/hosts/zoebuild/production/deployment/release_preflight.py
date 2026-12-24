@@ -129,7 +129,12 @@ def migration_delta(root, before, candidate):
 def reviewed_domain_redirect_plan(root,before,candidate,delta):
     from application_update import (DOMAIN_REDIRECT_MIGRATION,git_domain_redirect_migration_plan,
                                     SUPPORT_SESSIONS_MIGRATION,git_support_sessions_migration_plan,
-                                    MANAGED_BINARY_SIZE_MIGRATION,git_managed_binary_size_migration_plan)
+                                    MANAGED_BINARY_SIZE_MIGRATION,git_managed_binary_size_migration_plan,
+                                    HOSTED_BUNDLE_IDENTITY_MIGRATION,git_hosted_bundle_identity_migration_plan)
+    if HOSTED_BUNDLE_IDENTITY_MIGRATION in delta['added']:
+        need(delta=={'added':[HOSTED_BUNDLE_IDENTITY_MIGRATION],'removed':[],'modified':[]},
+             'PREFLIGHT_HOSTED_BUNDLE_IDENTITY_MIGRATION_SCOPE')
+        return git_hosted_bundle_identity_migration_plan(root,before,candidate)
     if DOMAIN_REDIRECT_MIGRATION in delta['added']:
         need(delta=={'added':[DOMAIN_REDIRECT_MIGRATION],'removed':[],'modified':[]},
              'PREFLIGHT_DOMAIN_REDIRECT_MIGRATION_SCOPE')
@@ -200,6 +205,9 @@ def review_release(c, state, *, host_probe=collect_hosts, migrations=migration_d
         # Only a column-adding migration (the domain redirect) requires the
         # separate redirect-coordination transition; a pure additive migration
         # (created tables only) has no reader-compatibility or redirect concern.
+        from application_update import hosted_bundle_identity_plan_matches
+        if hosted_bundle_identity_plan_matches(reviewed_plan):
+            result['activation_blockers'].append('HOSTED_BUNDLE_IDENTITY_COORDINATED_TRANSITION_REQUIRED')
         if reviewed_plan.get('added_columns'):
             result['activation_blockers'].append('DOMAIN_REDIRECT_COORDINATOR_TRANSITION_REQUIRED')
         result['activation_blockers'].sort()

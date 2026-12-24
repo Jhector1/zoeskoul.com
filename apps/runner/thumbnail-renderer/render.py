@@ -12,6 +12,8 @@ ORIGIN = "http://preview.invalid"
 STATEFUL_ORIGIN = "https://preview.invalid"
 BASE = "/__zoebuild_dev_preview_public_base__/"
 MAX_REPLY = 9 * 1024 * 1024
+MAX_COMPILED_ASSET = 67108864
+COMPILED_ASSET_CHUNK = 65535
 MAX_JPEG = 512 * 1024
 MAX_CHECK_STEPS = 16
 CHECK_TIMEOUT_MS = 2500
@@ -174,13 +176,41 @@ def parse_direct_verification(envelope):
     return stateful, commerce, parse_checks(envelope["checks"]) if "checks" in envelope else None
 
 
-async def read_relay_reply(reader, frame):
-    # Caller owns the existing single-flight lock. No independent relay or retry.
-    send(frame)
+async def relay_frame(reader):
     raw = await reader.readline()
     if not raw or len(raw) > MAX_REPLY or not raw.endswith(b"\n"):
         raise ValueError("relay")
     return json.loads(raw)
+
+
+async def read_relay_reply(reader, frame):
+    # Caller owns the existing single-flight lock. No independent relay or retry.
+    send(frame)
+    reply = await relay_frame(reader)
+    if isinstance(reply, dict) and "compiledAssetBytes" in reply:
+        size = reply["compiledAssetBytes"]
+        if (frame.get("kind") != "get" or set(reply) != {"status", "contentType", "compiledAssetBytes"}
+            or reply["status"] != 200 or type(size) is not int or not 0 < size <= MAX_COMPILED_ASSET
+            or not isinstance(reply["contentType"], str) or not 0 < len(reply["contentType"]) <= 180
+            or any(ord(ch) < 32 or ord(ch) > 126 for ch in reply["contentType"])):
+            raise ValueError("compiled asset header")
+        # The renderer owns the one bounded asset body required by Playwright;
+        # no full-size Base64 frame or additional whole-file decode in Runner.
+        body = bytearray(size)
+        offset = 0
+        while offset < size:
+            part = await relay_frame(reader)
+            expected = min(COMPILED_ASSET_CHUNK, size - offset)
+            if (not isinstance(part, dict) or set(part) != {"bodyBase64"} or not isinstance(part["bodyBase64"], str)
+                or len(part["bodyBase64"]) != ((expected + 2) // 3) * 4):
+                raise ValueError("compiled asset chunk")
+            chunk = base64.b64decode(part["bodyBase64"], validate=True)
+            if len(chunk) != expected or base64.b64encode(chunk).decode("ascii") != part["bodyBase64"]:
+                raise ValueError("compiled asset chunk")
+            body[offset:offset + expected] = chunk
+            offset += expected
+        return {"status": 200, "contentType": reply["contentType"], "compiledBody": bytes(body)}
+    return reply
 
 
 def check_route(path):
@@ -456,6 +486,7 @@ async def render():
     reader = asyncio.StreamReader(limit=MAX_REPLY)
     transport, _ = await loop.connect_read_pipe(lambda: asyncio.StreamReaderProtocol(reader), sys.stdin.buffer)
     try:
+        mark("compiled_asset_chunks_v1")
         send({"kind": "ready"})
         ack = await asyncio.wait_for(reader.readline(), 5)
         stateful = False
@@ -622,13 +653,14 @@ async def render():
                                 fail_browser("BROWSER_RESOURCE_CONTENT_TYPE")
                                 mark("stylesheet_mime_rejected")
                                 await route.abort(); return
-                            body = base64.b64decode(response["bodyBase64"], validate=True)
-                        headers=relay_headers(response["contentType"], verification)
-                        if commerce and response["contentType"].split(";",1)[0].strip().lower()=="text/html":
-                            # Direct isolated page, like stateful verification. No
-                            # browser network, frames, forms or arbitrary connect.
-                            headers["Content-Security-Policy"]=direct_document_csp(commerce=True)
-                        await route.fulfill(status=200, headers=headers, body=body)
+                            body = response.pop("compiledBody") if "compiledBody" in response else base64.b64decode(response["bodyBase64"], validate=True)
+                            headers=relay_headers(response["contentType"], verification)
+                            if commerce and response["contentType"].split(";",1)[0].strip().lower()=="text/html":
+                                # Direct isolated page, like stateful verification. No
+                                # browser network, frames, forms or arbitrary connect.
+                                headers["Content-Security-Policy"]=direct_document_csp(commerce=True)
+                            await route.fulfill(status=200, headers=headers, body=body)
+                            del body
                     except Exception:
                         fail_browser("BROWSER_RELAY_FAILURE")
                         try:

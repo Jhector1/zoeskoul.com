@@ -490,17 +490,28 @@ def prepare_staged(committed,cfg,entry,project,parent,root,d,stream,op,identity,
         observed=state._read(directory)
         require(observed['fence']==op['expectedGeneration'],'HOSTING_PUBLICATION_FENCE_CHANGED')
         previous=committed['projects'][project]
-        if reuses_committed_static(previous,entry,observed):
-            # No new container or dependency materialization. Keep all
-            # inventory checks, and verify both the wire and retained tree.
+        retained=root/identity['objectSha256']
+        reuse_static=reuses_committed_static(previous,entry,observed)
+        if reuse_static or os.path.lexists(retained):
+            # A lost prepare acknowledgement must not request another compute
+            # allocation. Reuse only the exact, durably prepared candidate at
+            # the unchanged fence, or the existing committed static reuse path.
+            if not reuse_static:
+                lifecycle=read_lifecycle(private_dir(retained))
+                require(lifecycle is not None and lifecycle['state']=='running' and lifecycle['reason']=='prepared' and lifecycle['operationId']==op['operationId'] and lifecycle['fence']==op['expectedGeneration'],'HOSTING_PREPARED_CANDIDATE_IDENTITY')
             check_capacity(committed,parent,d,admission_only=True,reuse_existing=True)
             require_current_admission(committed,cfg,project,root)
             verify_stream(deps,stream)
-            info,db=verify_retained_runtime(cfg,project,root,d,identity,files)
-            require(db is None,'HOSTING_COMMIT_DB_UNEXPECTED')
+            info,db=verify_retained_runtime(cfg,project,root,d,identity,files,wait_retained=entry['databaseRequired'])
+            require((db is not None)==entry['databaseRequired'] and (handoff is not None)==entry['databaseRequired'],'HOSTING_PREPARED_CANDIDATE_DATABASE')
+            if db is not None:
+                # Compare the exact handoff in memory; never persist or log it.
+                require(db.handoff==handoff,'HOSTING_PREPARED_CANDIDATE_HANDOFF')
+                db.verify()
             with contextlib.redirect_stdout(sys.stderr):runtime_core.smoke(d,info['Name'][1:],files,hosted_origin=origin)
+            if db is not None:db.verify()
             require_current_admission(committed,cfg,project,root)
-            return {'state':'private-runtime-ready','projectId':project,'operationId':op['operationId'],'objectSha256':identity['objectSha256'],'publicRouting':False,'databaseAdmitted':False}
+            return {'state':'private-runtime-ready','projectId':project,'operationId':op['operationId'],'objectSha256':identity['objectSha256'],'publicRouting':False,'databaseAdmitted':entry['databaseRequired']}
         # Verified artifact paths may create additional directories; count
         # path components conservatively rather than just regular files.
         entries=deps['treeEntries']+sum(len(path.split('/')) for path in files)+64

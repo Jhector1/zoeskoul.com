@@ -631,7 +631,7 @@ describe("durable bundler investigation",()=>{
     await expect(runZoeProjectAgent({...fixture(),checkpoint:async s=>{saved.push(s);},verifyCandidate:async()=>{builds++;return feedback;},
       generate:async(request,step)=>{steps.push(step);expect(request.user).toContain("candidate-build-investigation");return {text:call("propose",{summary:"Same"})};}
     })).rejects.toMatchObject({code:"AGENT_BUILD_PAUSED"});
-    expect(steps).toEqual([84]);expect(builds).toBe(2);expect(saved.at(-1)).toMatchObject({nextStep:85,phase:"verification-pending",stagedEdits:[draft]});
+    expect(steps).toEqual([84]);expect(builds).toBe(1);expect(saved.at(-1)).toMatchObject({nextStep:85,phase:"verification-pending",stagedEdits:[draft]});
     await expect(runZoeProjectAgent({...fixture(),restoreCheckpoint:saved.at(-1),checkpoint:async s=>{saved.push(s);},verifyCandidate:async()=>feedback,
       generate:async()=>{throw Error("unexpected paid step");}})).rejects.toMatchObject({code:"AGENT_BUILD_PAUSED"});
   });

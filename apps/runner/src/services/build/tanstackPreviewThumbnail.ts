@@ -1,4 +1,4 @@
-import {isStandaloneRenderSmokeChecks} from "@zoeskoul/build-executor-contracts";
+import {isStandaloneRenderSmokeChecks,ZOEBUILD_RENDERER_LIMITS as limits} from "@zoeskoul/build-executor-contracts";
 import {parseCandidateCommerceFrame,parseCandidateCommerceReply,type CandidateCommerceFrame,type CandidateCommerceReply} from "@zoeskoul/build-executor-contracts";
 import { PROJECT_THUMBNAIL_MAX_BYTES, assertProjectThumbnailJpeg, type TanstackWorkerArtifactV1, isTanstackWorkerBrowserDiagnostic, type TanstackWorkerBrowserDiagnosticV1, type BrowserFunctionalChecks, BROWSER_CHECK_MAX_STEPS, parseBrowserFunctionalChecks, parseBrowserFailureObservation, type BrowserFailureObservation, type BrowserProgressStep,parseBrowserDebugCommand,parseBrowserDebugMessage,type BrowserDebugCommand,type BrowserDebugObservation,type BrowserDebugClosed } from "@zoeskoul/build-executor-contracts";
 import {parseStandaloneBrowserRequest,isStandaloneBrowserRpc,type StandaloneBrowserRequest,type StandaloneBrowserReply} from "./standaloneBrowserTransport.js";
@@ -6,6 +6,8 @@ import { PassThrough } from "node:stream";
 import { performance } from "node:perf_hooks";
 import { BROWSER_DEBUG_WINDOW_MS, browserVerificationWindowMs, createRendererAdmission, RendererHostError, type RendererHostFailure, THUMBNAIL_WINDOW_MS } from "./tanstackBrowserVerificationPolicy.js";
 import { createHash } from "node:crypto";
+import {compiledAssetBase64Chunks,decodedAssetBytes as decodedRelayBytes} from "./compiledAssetRelay.js";
+export {decodedAssetBytes as decodedRelayBytes} from "./compiledAssetRelay.js";
 import { THUMBNAIL_SECCOMP_PROFILE } from "./thumbnailSeccompProfile.js";
 import { docker } from "../docker/dockerClient.js";
 import { sharedFullStackPreviews } from "./sharedPreviewRegistry.js";
@@ -15,10 +17,9 @@ type Identity = Readonly<{ownerKey:string;buildProjectId:string;previewId:string
 const MAX_JPEG=PROJECT_THUMBNAIL_MAX_BYTES;
 const VERIFIED_SECCOMP_SHA256="2d5a038bdb9482390782c912233e30e80ebf3b7dd7bb37f25e1d3e1b283ba487";
 const VERIFIED_DOCKER_VERSION="29.5.3";
-const MAX_LINE=720*1024;
-const MAX_TOTAL=32*1024*1024;
-const MAX_REPLY=9*1024*1024;
-const MAX_REQUESTS=192;
+const MAX_LINE=limits.requestFrameBytes;
+const MAX_REPLY=limits.responseFrameBytes;
+const MAX_REQUESTS=limits.maxRequests;
 const SUPPORTED_RENDERER_VERSIONS=new Set(["17","18"]);
 const acquireRenderer=createRendererAdmission();
 let cleanupUnverified=false;
@@ -210,7 +211,7 @@ export async function verifyThumbnailRemoval(container:Pick<Awaited<ReturnType<t
   throw new Error("Thumbnail removal not verified.");
 }
 
-type RendererReply=Readonly<{status:number;headers:Readonly<Record<string,string>>;bodyBase64:string}>;
+type RendererReply=Readonly<{status:number;headers:Readonly<Record<string,string>>;bodyBase64:string;compiledAsset?:true}>;
 type RendererTerminal=Extract<ThumbnailMessage,{kind:"jpeg"}>|BrowserTerminal;
 type RendererResult=RendererTerminal|BrowserDebugClosed;
 /** Accept only a trusted renderer marker bound to the actual validated plan. */
@@ -260,10 +261,11 @@ async function runIsolatedRenderer(input:RendererInput):Promise<RendererResult> 
   let timer:ReturnType<typeof setTimeout>|undefined;
   const deadline=performance.now()+windowMs;
   let hostStage="engine-inspect";
-  let lastThumbnailPhase:string|null=null;
+  let lastPhase:string|null=null;
   // Bounded, host-selected classification; never log frame data, URLs or errors.
   let protocolFailure:string|null=null;
-  let thumbnailReads=0;
+  let completedReads=0,relayBytes=0,responseBytes=0,replyFrameBytes=0;
+  const maxRelayBytes=input.mode==="thumbnail"?limits.thumbnailRelayBytes:limits.verificationRelayBytes;
   try {
     // This policy was validated only for this dedicated daemon release and architecture.
     const engine=await docker.version();
@@ -280,7 +282,7 @@ async function runIsolatedRenderer(input:RendererInput):Promise<RendererResult> 
     const channel=stream;
     const stdout=new PassThrough(), stderr=new PassThrough();
     // Only fixed renderer-owned phase markers; never log arbitrary stderr.
-    let stderrLine="",discardLine=false;
+    let stderrLine="",discardLine=false,assetChunksSupported=false,rendererReady=false;
     const phases=new Set(["python_started","ready_acknowledged","chromium_launch","context_create","route_registration","page_create","navigation_start","navigation_return","stylesheet_mime_rejected","websocket_callback_entered","websocket_closed","functional_checks_start","functional_checks_complete","relay_drain_start","relay_drain_complete","screenshot_start","terminal_ready","renderer_failed"]);
     const seenPhases=new Set<string>();
     stderr.on("data",(chunk:Buffer)=>{
@@ -291,19 +293,21 @@ async function runIsolatedRenderer(input:RendererInput):Promise<RendererResult> 
             if(step){try{input.onBrowserProgress(step);}catch{/* activity cannot change verification */}}
           }
           const phase=stderrLine.startsWith("ZOE_FIXTURE_STAGE=")?stderrLine.slice("ZOE_FIXTURE_STAGE=".length):"";
+          // Capability is emitted by trusted renderer code before readiness.
+          // Legacy pinned renderers ignore/omit it and keep bounded one-frame replies.
+          if(!discardLine&&!rendererReady&&phase==="compiled_asset_chunks_v1")assetChunksSupported=true;
           if(!discardLine&&phases.has(phase)&&!seenPhases.has(phase)){
             seenPhases.add(phase);
-            if(input.mode==="thumbnail"){
-              // Keep the last actionable phase, not the generic terminal marker.
-              if(phase!=="terminal_ready"&&phase!=="renderer_failed")lastThumbnailPhase=phase;
-            }else console.info("[ZOE-WORKER-BROWSER-PHASE]",{containerId:container?.id,phase,elapsedMs:Math.round(windowMs-(deadline-performance.now()))});
+            // Keep the last actionable phase for both modes, not terminal markers.
+            if(phase!=="terminal_ready"&&phase!=="renderer_failed")lastPhase=phase;
+            if(input.mode==="verification")console.info("[ZOE-WORKER-BROWSER-PHASE]",{containerId:container?.id,phase,elapsedMs:Math.round(windowMs-(deadline-performance.now()))});
           }
           stderrLine="";discardLine=false;
         }else if(!discardLine){if(stderrLine.length<128)stderrLine+=character;else discardLine=true;}
       }
     });
     const result=new Promise<RendererResult>((resolve,reject)=>{
-      let buffer=Buffer.alloc(0),total=0,busy=false,finished=false;
+      let buffer=Buffer.alloc(0),busy=false,finished=false;
       const debugProtocol=input.debug?createDebugCandidateBrowserProtocol():undefined;
       const accept=debugProtocol?.accept??(input.mode==="verification"?createCandidateBrowserProtocol({stateful:!!input.statefulRead,commerce:!!input.commerceRead}):createThumbnailProtocol());
       const fail=(failure:RendererHostFailure|RendererReadPolicyError="BROWSER_RENDERER_UNAVAILABLE", reason="channel")=>{
@@ -325,15 +329,16 @@ async function runIsolatedRenderer(input:RendererInput):Promise<RendererResult> 
             const msg=accept(line);
             if(msg.kind==="failed"){operation="renderer-rejected";throw new Error("Renderer failed.");}
             if(msg.kind==="ready"){
-              busy=false;
+              rendererReady=true;busy=false;
               channel.write(input.mode==="verification"?JSON.stringify({...(input.debug?{kind:"debug-stateful"}:input.statefulRead||input.commerceRead?{kind:"verify-direct",stateful:!!input.statefulRead,commerce:!!input.commerceRead}:{kind:"verify"}),...(input.browserChecks?{checks:input.browserChecks}:{})})+"\n":'{"kind":"start"}\n',(error?:Error|null)=>{if(error)fail();});
               return;
             }
             if(msg.kind==="debug-observation"){
               if(!input.debug||!debugProtocol||!input.browserChecks)throw Error("Unexpected debug observation.");
               if(msg.state.route!==null&&msg.state.route!=="/"&&!input.browserChecks.some(s=>(s.op==="navigate"||s.op==="assert-route")&&s.path===msg.state.route))throw Error("Unbound debug observation.");
-              total+=Buffer.byteLength(msg.text,"utf8")+Buffer.byteLength(msg.accessibility,"utf8")+Math.ceil((msg.jpeg?.length??0)*3/4);
-              if(total>MAX_TOTAL)throw Error("Debug observation budget.");
+              operation="relay-total-budget";
+              relayBytes+=Buffer.byteLength(msg.text,"utf8")+Buffer.byteLength(msg.accessibility,"utf8")+Math.ceil((msg.jpeg?.length??0)*3/4);
+              if(relayBytes>maxRelayBytes)throw Error("Debug observation budget.");
               const command=parseBrowserDebugCommand(await input.debug(msg),input.browserChecks);
               if(finished)return;
               if(performance.now()>=deadline){fail("BROWSER_VERIFICATION_DEADLINE");return;}
@@ -348,9 +353,14 @@ async function runIsolatedRenderer(input:RendererInput):Promise<RendererResult> 
               const response=await input.commerceRead(msg);
               if(finished)return;
               if(performance.now()>=deadline){fail("BROWSER_VERIFICATION_DEADLINE");return;}
-              total+=Math.ceil(response.bodyBase64.length*3/4);
-              const frame=JSON.stringify(response)+"\n";
-              if(total>MAX_TOTAL||Buffer.byteLength(frame)>MAX_REPLY)throw Error("Commerce relay budget.");
+              operation="relay-response-budget";
+              responseBytes=decodedRelayBytes(response.bodyBase64);
+              if(responseBytes>limits.responseBodyBytes)throw Error("Renderer response budget.");
+              operation="relay-total-budget";relayBytes+=responseBytes;
+              if(relayBytes>maxRelayBytes)throw Error("Commerce relay budget.");
+              operation="relay-frame-budget";
+              const frame=JSON.stringify(response)+"\n";replyFrameBytes=Buffer.byteLength(frame);
+              if(replyFrameBytes>MAX_REPLY)throw Error("Commerce reply budget.");
               busy=false;channel.write(frame,(error?:Error|null)=>{if(error)fail();});return;
             }
             if(msg.kind==="browser-request"){
@@ -358,10 +368,14 @@ async function runIsolatedRenderer(input:RendererInput):Promise<RendererResult> 
               const response=await input.statefulRead(msg);
               if(finished)return;
               if(performance.now()>=deadline){fail("BROWSER_VERIFICATION_DEADLINE");return;}
-              total+=Math.ceil(response.bodyBase64.length*3/4);
-              if(total>MAX_TOTAL)throw new Error("Browser relay budget.");
-              const frame=JSON.stringify(response)+"\n";
-              if(Buffer.byteLength(frame)>MAX_REPLY)throw new Error("Browser reply budget.");
+              operation="relay-response-budget";
+              responseBytes=decodedRelayBytes(response.bodyBase64);
+              if(responseBytes>limits.responseBodyBytes)throw Error("Renderer response budget.");
+              operation="relay-total-budget";relayBytes+=responseBytes;
+              if(relayBytes>maxRelayBytes)throw new Error("Browser relay budget.");
+              operation="relay-frame-budget";
+              const frame=JSON.stringify(response)+"\n";replyFrameBytes=Buffer.byteLength(frame);
+              if(replyFrameBytes>MAX_REPLY)throw new Error("Browser reply budget.");
               busy=false;channel.write(frame,(error?:Error|null)=>{if(error)fail();});return;
             }
             if(msg.kind!=="get"){
@@ -373,15 +387,40 @@ async function runIsolatedRenderer(input:RendererInput):Promise<RendererResult> 
             operation="preview-read";
             const response=await input.read(msg.path,msg.accept);
             if(finished)return;
-            if(input.mode==="thumbnail")thumbnailReads++;
-            operation="relay-response-budget";
+            completedReads++;
             if(performance.now()>=deadline){fail("BROWSER_VERIFICATION_DEADLINE");return;}
-            total+=Math.ceil(response.bodyBase64.length*3/4);
-            if(total>MAX_TOTAL)throw new Error();
+            operation="relay-response-budget";
+            responseBytes=decodedRelayBytes(response.bodyBase64);
+            const large=responseBytes>limits.responseBodyBytes;
+            if(large&&(input.mode!=="verification"||response.compiledAsset!==true||response.status!==200||responseBytes>limits.compiledAssetBytes))throw Error("Renderer response budget.");
+            operation="relay-total-budget";relayBytes+=responseBytes;
+            if(relayBytes>maxRelayBytes)throw new Error("Browser relay budget.");
             const contentType=response.headers["content-type"];
+            if(large){
+              operation="relay-compiled-asset-capability";
+              if(!assetChunksSupported||!contentType)throw Error("Renderer compiled asset protocol unavailable.");
+              operation="relay-compiled-asset-chunks";
+              const writePart=async(value:object,last:boolean)=>{
+                if(finished||performance.now()>=deadline)throw Error("Renderer deadline.");
+                const frame=JSON.stringify(value)+"\n";replyFrameBytes=Buffer.byteLength(frame);
+                if(replyFrameBytes>MAX_REPLY)throw Error("Renderer frame budget.");
+                // Backpressure on every frame. The next request may arrive as
+                // soon as the last chunk is received, not after its callback.
+                if(last)busy=false;
+                await new Promise<void>((resolve,reject)=>channel.write(frame,(error?:Error|null)=>error?reject(error):resolve()));
+              };
+              await writePart({status:200,contentType,compiledAssetBytes:responseBytes},false);
+              let sent=0;
+              for(const chunk of compiledAssetBase64Chunks(response.bodyBase64)){
+                sent+=decodedRelayBytes(chunk);
+                await writePart({bodyBase64:chunk},sent===responseBytes);
+              }
+              return;
+            }
             const reply=response.status===200&&contentType?{status:200,contentType,bodyBase64:response.bodyBase64}:{status:404};
-            const frame=JSON.stringify(reply)+"\n";
-            if(Buffer.byteLength(frame)>MAX_REPLY)throw new Error("Thumbnail reply budget.");
+            operation="relay-frame-budget";
+            const frame=JSON.stringify(reply)+"\n";replyFrameBytes=Buffer.byteLength(frame);
+            if(replyFrameBytes>MAX_REPLY)throw new Error("Thumbnail reply budget.");
             busy=false;
             channel.write(frame,(error?:Error|null)=>{if(error)fail();});
           } catch(error) {
@@ -399,7 +438,7 @@ async function runIsolatedRenderer(input:RendererInput):Promise<RendererResult> 
     hostStage="container-start";await container.start();
     hostStage="renderer-protocol";return await result;
   } catch(error){
-    console.info("[ZOE-RENDERER-HOST]",{mode:input.mode,stage:hostStage,code:rendererFailureCode(error),dockerStatus:dockerStatus(error)??null,...(input.mode==="thumbnail"?{lastPhase:lastThumbnailPhase,protocolFailure,completedReads:thumbnailReads}:{})});throw error;
+    console.info("[ZOE-RENDERER-HOST]",{mode:input.mode,stage:hostStage,code:rendererFailureCode(error),dockerStatus:dockerStatus(error)??null,lastPhase,protocolFailure,completedReads,relayBytes,responseBytes,replyFrameBytes,maxRelayBytes});throw error;
   } finally {
     if(timer)clearTimeout(timer);
     try {(stream as (NodeJS.ReadWriteStream & {destroy?:()=>void})|undefined)?.destroy?.();}catch{/* Docker removal remains mandatory. */}
@@ -458,7 +497,8 @@ export function createCandidateBrowserReader(artifact:TanstackWorkerArtifactV1,
       }
       if(path==="")homeSeen=true;
       if(asset && /\.(?:js|mjs)$/i.test(path) && /^(?:text|application)\/(?:javascript|ecmascript)(?:\s*;|$)/i.test(mime))scriptSeen=true;
-      return reply;
+      // The marker is derived here, never from upstream headers or browser input.
+      return {status:reply.status,headers:reply.headers,bodyBase64:reply.bodyBase64,...(asset&&!document&&decodedRelayBytes(reply.bodyBase64)>limits.responseBodyBytes?{compiledAsset:true as const}:{})};
     },
     statefulRead:async(raw:StandaloneBrowserRequest):Promise<StandaloneBrowserReply>=>{
       const request=parseStandaloneBrowserRequest(raw);

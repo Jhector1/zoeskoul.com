@@ -443,13 +443,13 @@ describe("durable verification recovery deadline",()=>{
   const d=dependencies();
   const result=await verifyTanstackWorkerEditCandidate({...input(),verificationId:id,automaticRecovery:true,retainedRecovery:{...retained,nextEligibleAt:null},dependencies:d.injected});
   expect(result).toMatchObject({state:"not-run",reason:"runner-service-error",recovery:{attempt:2,nextEligibleAt:null,deadlineAt:2000}});
-  expect(d.limit).not.toHaveBeenCalled();expect(d.build).not.toHaveBeenCalled();
+  expect(d.prepare).not.toHaveBeenCalled();expect(d.limit).not.toHaveBeenCalled();expect(d.build).not.toHaveBeenCalled();
  });
  it("persists expiration before new admission and never dispatches",async()=>{
   const d=dependencies(),onRecovery=vi.fn(async()=>{});
   const result=await verifyTanstackWorkerEditCandidate({...input(),verificationId:id,automaticRecovery:true,retainedRecovery:retained,onRecovery,dependencies:{...d.injected,now:()=>2000}});
   expect(result.recovery).toMatchObject({attempt:2,nextEligibleAt:null,deadlineAt:2000});
-  expect(onRecovery).toHaveBeenCalledWith(result.recovery);expect(d.limit).not.toHaveBeenCalled();expect(d.build).not.toHaveBeenCalled();
+  expect(onRecovery).toHaveBeenCalledWith(result.recovery);expect(d.prepare).not.toHaveBeenCalled();expect(d.limit).not.toHaveBeenCalled();expect(d.build).not.toHaveBeenCalled();
  });
  it("persists exhausted transport evidence when the clock advances during backoff",async()=>{
   const d=dependencies({error:new Error("Runner fetch failed for /build/jobs/production-build")}),onRecovery=vi.fn(async()=>{});let clock=1000;
@@ -457,4 +457,12 @@ describe("durable verification recovery deadline",()=>{
   expect(result).toMatchObject({state:"not-run",reason:"runner-transport",recovery:{attempt:1,nextEligibleAt:null,deadlineAt:301000}});
   expect(onRecovery).toHaveBeenCalledTimes(2);expect(onRecovery).toHaveBeenLastCalledWith(result.recovery);expect(d.build).toHaveBeenCalledOnce();
  });
+});
+
+
+it.each([true,false])("retains the exact pending attempt when local admission is denied (limiter available=%s)",async available=>{
+ const id="11111111-1111-4111-8111-111111111111",d=dependencies({limited:available,unavailable:!available}),onRecovery=vi.fn(async()=>{});
+ const result=await verifyTanstackWorkerEditCandidate({...input(),verificationId:id,automaticRecovery:true,retainedRecovery:{verificationId:id,reason:"runner-service-error",verifierState:"not-run",attempt:1,maxAttempts:3,deadlineAt:301000,nextEligibleAt:1500},onRecovery,dependencies:{...d.injected,now:()=>1000}});
+ expect(result).toMatchObject({state:"not-run",reason:available?"capacity":"unavailable",recovery:{verificationId:id,attempt:1,maxAttempts:3,deadlineAt:301000,nextEligibleAt:null}});
+ expect(onRecovery).toHaveBeenCalledWith(result.recovery);expect(d.build).not.toHaveBeenCalled();expect(d.actorKey).not.toHaveBeenCalled();
 });

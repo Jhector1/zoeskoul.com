@@ -76,3 +76,15 @@ it("requires both the nested preview suffix and its registrable parent boundary"
  expect(requiredPreviewCookieBoundaries("site")).toEqual([]);
  expect(()=>resolveNativePreviewOriginConfig({NODE_ENV:"production",ZOEBUILD_EDITOR_ORIGIN:"https://build.zoeskoul.com",ZOEBUILD_APPLICATION_PREVIEW_ORIGIN:"https://preview.zoebuild.site"})).toThrow("NATIVE_PREVIEW_PUBLIC_SUFFIX_BOUNDARY_REQUIRED");
 });
+
+it("rejects retired Fly configuration without disabling editor authority",()=>{
+ const prod={NODE_ENV:"production",ZOEBUILD_EDITOR_ORIGIN:"https://build.zoeskoul.com"};
+ for(const provider of ["fly","managed-domain","cloudflare-pages"]){
+  for(const origin of ["https://fly.dev","https://old-project.fly.dev"]){
+   expect(tryResolveNativePreviewOriginConfig({...prod,ZOEBUILD_PREVIEW_ORIGIN_PROVIDER:provider,ZOEBUILD_APPLICATION_PREVIEW_ORIGIN:origin})).toBeNull();
+  }
+ }
+ expect(tryResolveNativePreviewOriginConfig({...prod,ZOEBUILD_PREVIEW_ORIGIN_PROVIDER:"fly",ZOEBUILD_APPLICATION_PREVIEW_ORIGIN:"https://pages.dev"})).toBeNull();
+ expect(resolveNativePreviewEditorConfig(prod).editorOrigin).toBe(prod.ZOEBUILD_EDITOR_ORIGIN);
+ expect(resolveNativePreviewOriginConfig({...prod,ZOEBUILD_PREVIEW_ORIGIN_PROVIDER:"cloudflare-pages",ZOEBUILD_APPLICATION_PREVIEW_ORIGIN:"https://pages.dev"}).provider).toBe("cloudflare-pages");
+});

@@ -55,12 +55,12 @@ beforeEach(() => {
 
   vi.stubEnv(
     "ZOEBUILD_APPLICATION_PREVIEW_ORIGIN",
-    "https://fly.dev",
+    "https://pages.dev",
   );
 
   vi.stubEnv(
     "ZOEBUILD_PREVIEW_ORIGIN_PROVIDER",
-    "fly",
+    "cloudflare-pages",
   );
 
   origin = nativePreviewApplicationOrigin(project);
@@ -129,7 +129,7 @@ function rewrittenRequest(
 
 describe("native preview proxy-to-route contract", () => {
 
-  it("dispatches the Fly application root", async () => {
+  it("dispatches the Pages application root", async () => {
     const request = rewrittenRequest("/");
 
     const response = await GET(request, context);

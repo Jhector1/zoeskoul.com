@@ -1,6 +1,7 @@
 /** Bounded JPEG structural check. This is not a full image decoder. Both
  * control planes require exact viewport dimensions and JPEG marker grammar. */
-export const PROJECT_THUMBNAIL_MAX_BYTES=512*1024;
+import { ZOEBUILD_RENDERER_LIMITS } from "./zoebuildResourcePolicy";
+export const PROJECT_THUMBNAIL_MAX_BYTES=ZOEBUILD_RENDERER_LIMITS.projectThumbnailJpegBytes;
 export function assertProjectThumbnailJpeg(bytes:Uint8Array):Uint8Array {
   return assertBrowserDebugJpeg(bytes,{width:1280,height:720});
 }

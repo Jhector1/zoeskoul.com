@@ -1,14 +1,14 @@
-import {STANDALONE_RENDER_SMOKE_CHECKS} from "@zoeskoul/build-executor-contracts";
+import {STANDALONE_RENDER_SMOKE_CHECKS,ZOEBUILD_RENDERER_LIMITS as limits} from "@zoeskoul/build-executor-contracts";
 import {type StandalonePrivateApiCheck} from "./standalonePrivateApiChecks.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TanstackWorkerArtifactV1 } from "@zoeskoul/build-executor-contracts";
-const m=vi.hoisted(()=>({browserRpc:vi.fn(),api:vi.fn(),attach:vi.fn(),create:vi.fn(),start:vi.fn(),remove:vi.fn(),inspect:vi.fn(),fetch:vi.fn(),probe:vi.fn(),probeDatabase:vi.fn(),retire:vi.fn(),read:vi.fn()}));
+const m=vi.hoisted(()=>({largeAsset:vi.fn(),browserRpc:vi.fn(),api:vi.fn(),attach:vi.fn(),create:vi.fn(),start:vi.fn(),remove:vi.fn(),inspect:vi.fn(),fetch:vi.fn(),probe:vi.fn(),probeDatabase:vi.fn(),retire:vi.fn(),read:vi.fn()}));
 vi.mock("../docker/dockerClient.js",()=>({docker:{createContainer:m.create}}));
 vi.mock("./executeProductionBuild.js",()=>({buildProductionBuildContainerOptions:({command,immutableImageId,dependencyLease}: {command:readonly string[];immutableImageId?:string;dependencyLease?:{nodeModulesDir:string}})=>({
   Image:immutableImageId??"fixture", Cmd:[...command], Env:["RUNNER_EXEC_MODE=oneshot"], User:"1000:0", Labels:{},
   HostConfig:{Binds:["/workspaces/fixture:/workspace:rw",...(dependencyLease?[`${dependencyLease.nodeModulesDir}:/workspace/node_modules:ro`]:[])],NetworkMode:"none",Privileged:false,ReadonlyRootfs:true,CapDrop:["ALL"],SecurityOpt:["no-new-privileges:true"],Memory:1024,MemorySwap:1024,CpuQuota:100000,CpuPeriod:100000,PidsLimit:64,Tmpfs:{"/tmp":"rw,noexec,nosuid,size=256m"}},
 })}));
-vi.mock("./tanstackPreviewDockerTransport.js",()=>({fetchStandaloneBrowserInsideSandbox:m.browserRpc,fetchTanstackHttpInsideSandbox:m.fetch,probeTanstackListenerInsideSandbox:m.probe,probeStandaloneDatabaseInsideSandbox:m.probeDatabase,retireTanstackHttpWorker:m.retire,verifyStandalonePrivateApiInsideSandbox:m.api}));
+vi.mock("./tanstackPreviewDockerTransport.js",()=>({verifyCompiledAssetHttpInsideSandbox:m.largeAsset,fetchStandaloneBrowserInsideSandbox:m.browserRpc,fetchTanstackHttpInsideSandbox:m.fetch,probeTanstackListenerInsideSandbox:m.probe,probeStandaloneDatabaseInsideSandbox:m.probeDatabase,retireTanstackHttpWorker:m.retire,verifyStandalonePrivateApiInsideSandbox:m.api}));
 vi.mock("./standaloneDatabaseSandbox.js",()=>({attachStandaloneDatabaseSandbox:m.attach}));
 vi.mock("./tanstackWorkerArtifact.js",()=>({readTanstackWorkerArtifact:m.read}));
 import { runTanstackWorkerRuntimeSmoke, workerSmokeContainerOptions } from "./tanstackWorkerRuntimeSmoke.js";
@@ -281,4 +281,18 @@ it.each([["queue_capacity","HEALTH_TRANSPORT_BUSY"],["docker_exec_attach","HEALT
     .mockRejectedValueOnce(Object.assign(Error("private transport text"),{name:"TanstackPreviewTransportError",stage}));
   await expect(run().promise).resolves.toEqual({state:"failed",stage:"health",artifactSha256:artifact.sha256,healthDiagnostic});
   expect(m.remove).toHaveBeenCalledOnce();
+});
+
+// A valid asset above the buffered HTTP limit must still be verified through
+// the exact disposable runtime, never replayed without HTTP identity evidence.
+it.each([false,true])("uses bounded HTTP identity evidence for large client assets (reject=%s)",async(reject)=>{
+ const data=Buffer.alloc(limits.responseBodyBytes+1,97).toString("base64");
+ const large={...artifact,files:artifact.files.map(f=>f.path==="client/assets/app.js"?{...f,data}:f)};
+ m.read.mockResolvedValue(large);
+ if(reject)m.largeAsset.mockRejectedValue(Error("fixture mismatch"));
+ else m.largeAsset.mockResolvedValue({status:200,headers:{"content-type":"text/javascript"},bodyBase64:data});
+ const result=await runTanstackWorkerRuntimeSmoke({workspaceDir:"/workspaces/fixture",artifact:large,runId:"run",onContainerCreated:async()=>{},onContainerRemoved:async()=>{}});
+ expect(m.largeAsset).toHaveBeenCalledWith("container","/assets/app.js","*/*",data);
+ expect(m.fetch.mock.calls.some(call=>call[1]?.path==="/assets/app.js")).toBe(false);
+ expect(result.state).toBe(reject?"failed":"passed");
 });
