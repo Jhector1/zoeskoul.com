@@ -402,4 +402,39 @@ class ReconciliationTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError,'ADMISSION_CLOSED'):r.live_reconciliation(base,'infra',manual)
 
 
+    def test_renderer_v18_exact_overlay_and_effective_delta(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp).resolve();directory=root/r.RECOVERED_REV;directory.mkdir()
+            base=directory/'runner.json';base.write_text('{}')
+            overlay=directory/'renderer-v18.json';raw=r.canonical({'services':{'runner':{'environment':{r.RENDERER_V18_KEY:r.RENDERER_V18_ID}}}});overlay.write_bytes(raw);overlay.chmod(0o600)
+            e={'wd':str(directory),'project':'zoebuild-runner','service':'runner','envfiles':[],'candidate_hash':r.RENDERER_V18_BEFORE}
+            labels={'com.docker.compose.project.working_dir':str(directory),'com.docker.compose.project':'zoebuild-runner','com.docker.compose.service':'runner','com.docker.compose.project.config_files':str(base)+','+str(overlay),'com.docker.compose.config-hash':r.RENDERER_V18_AFTER}
+            row={'Config':{'Labels':labels,'Env':[r.RENDERER_V18_KEY+'='+r.RENDERER_V18_ID]},'HostConfig':{'Memory':1073741824,'MemorySwap':1073741824}}
+            before={'services':{'runner':{'image':r.RECOVERED_RUNNER,'environment':{'OTHER':'retained'}}}}
+            after=copy.deepcopy(before);after['services']['runner']['environment'][r.RENDERER_V18_KEY]=r.RENDERER_V18_ID
+            def outputs(a=after,first=r.RENDERER_V18_BEFORE,last=r.RENDERER_V18_AFTER):
+                return [r.canonical(before),('runner '+first+'\n').encode(),r.canonical(a),('runner '+last+'\n').encode()]
+            original=Path.lstat
+            # Preserve real mode, size, and identity fields; only emulate root ownership.
+            from types import SimpleNamespace
+            def owned(path,*args,**kwargs):
+                st=original(path,*args,**kwargs)
+                return SimpleNamespace(**{k:(0 if k=='st_uid' else getattr(st,k)) for k in ('st_uid','st_mode','st_nlink','st_size','st_dev','st_ino','st_mtime_ns','st_ctime_ns')})
+            with patch.object(r,'MANUAL_BASE',root),patch.object(r,'RENDERER_V18_OVERLAY_SHA',r.digest(raw)),patch.object(Path,'lstat',owned),patch.object(r.subprocess,'check_output',side_effect=outputs()) as docker:
+                self.assertTrue(r.renderer_v18_config(e,row));self.assertEqual(docker.call_count,4)
+                self.assertNotIn(str(overlay),docker.call_args_list[0].args[0]);self.assertIn(str(overlay),docker.call_args_list[2].args[0])
+                self.assertTrue(all('config' in x.args[0] for x in docker.call_args_list))
+                docker.side_effect=outputs(first='0'*64)
+                with self.assertRaisesRegex(RuntimeError,'COMPOSE_HASH'):r.renderer_v18_config(e,row)
+                bad=copy.deepcopy(after);bad['services']['runner']['environment']['OTHER']='changed';docker.side_effect=outputs(bad)
+                with self.assertRaisesRegex(RuntimeError,'UNRELATED_CONFIG_DRIFT'):r.renderer_v18_config(e,row)
+                wrong=copy.deepcopy(row);wrong['Config']['Env']=[];docker.side_effect=outputs()
+                with self.assertRaisesRegex(RuntimeError,'LIVE_SETTINGS'):r.renderer_v18_config(e,wrong)
+                wrong=copy.deepcopy(row);wrong['Config']['Labels']['com.docker.compose.config-hash']='0'*64
+                with self.assertRaisesRegex(RuntimeError,'LIVE_IMAGE_OR_CONFIG'):r.renderer_v18_config(e,wrong)
+                overlay.write_bytes(b'{}')
+                with self.assertRaisesRegex(RuntimeError,'OVERLAY_PIN'):r.renderer_v18_config(e,row)
+
+
+
 if __name__=='__main__':unittest.main(verbosity=2)

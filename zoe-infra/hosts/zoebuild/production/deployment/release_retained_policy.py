@@ -1,5 +1,6 @@
 """Prior routine continuity export and exact reviewed historical reconciliation."""
 import base64
+import copy
 import hashlib
 import io
 import json
@@ -133,6 +134,49 @@ def assert_old_inactive():
         parts=row.split();need(len(parts)>=4 and parts[0].endswith(SUPERSEDED_RUN[:32]+'.service') and parts[2] in ('inactive','failed'),'RECONCILIATION_OLD_UNIT_ACTIVE')
 
 
+# The reviewed V18 renderer activation superseded only the Runner Compose
+# configuration after the accepted V15.3 journal. Do not accept arbitrary drift.
+RENDERER_V18_KEY='ZOEBUILD_THUMBNAIL_RENDERER_IMAGE_ID'
+RENDERER_V18_ID='sha256:fa8c8735de40e3b86f6ae88e552fb021931cda790ebc59fa660c571c084a6f3a'
+RENDERER_V18_OVERLAY_SHA='f872241e98735226aaa2b5812a28b9309878caff5c026e9fdafbbcc592b07372'
+RENDERER_V18_BEFORE='ec5c281295497b2d41480536302194d2eafa9b3b0ad14de5b754060a2538e665'
+RENDERER_V18_AFTER='4dc9e90c3e252d7ccffc46b6350525941dc6fbc4b32572dd0eff5fda9be7c99a'
+
+
+def renderer_v18_config(e,row):
+    cfg=row['Config'];labels=cfg['Labels']
+    need(e['candidate_hash']==RENDERER_V18_BEFORE and labels.get('com.docker.compose.config-hash')==RENDERER_V18_AFTER,'RECONCILIATION_LIVE_IMAGE_OR_CONFIG')
+    path=MANUAL_BASE/RECOVERED_REV/'renderer-v18.json'
+    # The manual journal and its parent directories have already been pinned.
+    # This separate overlay must also be a root-owned immutable evidence input.
+    st=path.lstat();need(stat.S_ISREG(st.st_mode) and st.st_uid==0 and st.st_nlink==1 and not st.st_mode&0o022 and path.resolve()==path and 0<st.st_size<=4096,'RECONCILIATION_RENDERER_OVERLAY_PATH')
+    raw=path.read_bytes();after=path.lstat()
+    need((st.st_dev,st.st_ino,st.st_mode,st.st_uid,st.st_size,st.st_mtime_ns,st.st_ctime_ns)==(after.st_dev,after.st_ino,after.st_mode,after.st_uid,after.st_size,after.st_mtime_ns,after.st_ctime_ns) and len(raw)==st.st_size and digest(raw)==RENDERER_V18_OVERLAY_SHA and json.loads(raw)=={'services':{'runner':{'environment':{RENDERER_V18_KEY:RENDERER_V18_ID}}}},'RECONCILIATION_RENDERER_OVERLAY_PIN')
+    wd=e['wd'];need(Path(wd).is_absolute() and Path(wd).is_dir() and labels.get('com.docker.compose.project.working_dir')==wd and e['project']=='zoebuild-runner'==labels.get('com.docker.compose.project') and e['service']=='runner'==labels.get('com.docker.compose.service'),'RECONCILIATION_RENDERER_COMPOSE_SCOPE')
+    def paths(key):
+        return [str((Path(wd)/p).resolve()) for p in labels.get(key,'').split(',') if p.strip() and p!='<no value>']
+    files=paths('com.docker.compose.project.config_files');envfiles=paths('com.docker.compose.project.environment_file')
+    need(len(files)>1 and files[-1]==str(path) and files.count(str(path))==1 and envfiles==e['envfiles'] and all(Path(p).is_file() for p in files+envfiles),'RECONCILIATION_RENDERER_COMPOSE_INPUTS')
+    env=dict(os.environ,COMPOSE_PROFILES='*',COMPOSE_REMOVE_ORPHANS='false')
+    for key in ('DOCKER_HOST','DOCKER_CONTEXT','COMPOSE_FILE','COMPOSE_PROJECT_NAME','COMPOSE_ENV_FILES'):env.pop(key,None)
+    def resolve(selected):
+        cmd=['/usr/bin/docker','--host','unix:///var/run/docker.sock','compose','--project-directory',wd,'-p','zoebuild-runner']
+        for p in envfiles:cmd+=['--env-file',p]
+        for p in selected:cmd+=['-f',p]
+        try:
+            config=json.loads(subprocess.check_output(cmd+['config','--format','json'],cwd=wd,env=env,stdin=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=60))
+            hashes=subprocess.check_output(cmd+['config','--hash','runner'],cwd=wd,env=env,stdin=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=60).decode().split()
+        except (subprocess.SubprocessError,ValueError):raise RuntimeError('RECONCILIATION_RENDERER_COMPOSE_RESOLUTION') from None
+        need(len(hashes)==2 and hashes[0]=='runner' and HEX.fullmatch(hashes[1]),'RECONCILIATION_RENDERER_COMPOSE_HASH')
+        return config,hashes[1]
+    before,old_hash=resolve(files[:-1]);current,new_hash=resolve(files)
+    need((old_hash,new_hash)==(RENDERER_V18_BEFORE,RENDERER_V18_AFTER),'RECONCILIATION_RENDERER_COMPOSE_HASH')
+    wanted=copy.deepcopy(before);wanted['services']['runner']['environment'][RENDERER_V18_KEY]=RENDERER_V18_ID
+    need(wanted==current and current['services']['runner']['image']==RECOVERED_RUNNER,'RECONCILIATION_RENDERER_UNRELATED_CONFIG_DRIFT')
+    need([v for v in cfg.get('Env',[]) if v.startswith(RENDERER_V18_KEY+'=')]==[RENDERER_V18_KEY+'='+RENDERER_V18_ID] and row['HostConfig']['Memory']==row['HostConfig']['MemorySwap']==1073741824,'RECONCILIATION_RENDERER_LIVE_SETTINGS')
+    return True
+
+
 def live_reconciliation(base,role,manual):
     # The manual journal only proves an accepted prior rollout. Check its exact
     # selected images and Compose config hashes, not a generic healthy marker.
@@ -148,7 +192,9 @@ def live_reconciliation(base,role,manual):
         if name in recorded_restart:need(restart==recorded_restart[name],'RECONCILIATION_RESTART_POLICY_DRIFT')
         if name in names:
             e=entries[name];ref=names[name]
-            need(e['new']==ref and e['new_id']==ref.split('@')[1] and row['Image']==e['new_id'] and cfg['Image']==ref and labels.get('org.opencontainers.image.revision')==RECOVERED_REV and HEX.fullmatch(e['candidate_hash']) and labels.get('com.docker.compose.config-hash')==e['candidate_hash'],'RECONCILIATION_LIVE_IMAGE_OR_CONFIG')
+            need(e['new']==ref and e['new_id']==ref.split('@')[1] and row['Image']==e['new_id'] and cfg['Image']==ref and labels.get('org.opencontainers.image.revision')==RECOVERED_REV and HEX.fullmatch(e['candidate_hash']),'RECONCILIATION_LIVE_IMAGE_OR_CONFIG')
+            if labels.get('com.docker.compose.config-hash')!=e['candidate_hash']:
+                need(role=='infra' and name=='zoebuild-runner-runner-1' and renderer_v18_config(e,row),'RECONCILIATION_LIVE_IMAGE_OR_CONFIG')
         else:
             receiver=manual['receiver'];need(row['Id']==receiver['id'] and row['Image']==receiver['image'] and restart==receiver['policy'],'RECONCILIATION_RECEIVER_DRIFT')
         proof[name]={'id':row['Id'],'image_id':row['Image'],'config_sha256':labels.get('com.docker.compose.config-hash'),'restart_policy':restart}
