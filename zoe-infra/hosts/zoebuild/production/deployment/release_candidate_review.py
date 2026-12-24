@@ -5,6 +5,7 @@ Intentionally writes a separate receipt. Legacy single-run activation paths must
 not mistake a reviewed candidate for a prepared or authorized release.
 """
 import argparse
+from datetime import datetime, timedelta
 import fcntl
 import json
 import os
@@ -78,6 +79,52 @@ def step_messages(raw, job, step):
     return messages
 
 
+
+def hosted_records(raw, job, steps, revision):
+    """Recover exact hosted records when gh cannot attribute reusable steps.
+
+    Successful step metadata is still mandatory. For UNKNOWN STEP, use the
+    matching step's UTC execution window, allowing only its final second of
+    timestamp rounding. Never accept a record assigned to another named step.
+    """
+    publish = re.compile(re.escape(revision)+r': digest: (sha256:[0-9a-f]{64}) size: [1-9][0-9]*')
+    markers = {'REAL_NODE_IMAGE_SMOKE=PASS', 'CUSTOM_DOMAIN_IMAGE_SMOKE=PASS'}
+    meta = {s['name']: s for s in steps}
+    records = {build.HOSTED_RUNTIME_PUBLISH_STEP: [], build.HOSTED_RUNTIME_TEST_STEP: []}
+    fallback = False
+
+    def utc(value):
+        need(isinstance(value, str) and value.endswith('Z'), 'MULTI_RUN_HOSTED_LOG_TIME')
+        return datetime.fromisoformat(value.replace('Z', '+00:00'))
+
+    for line in raw.decode('utf-8', errors='strict').splitlines():
+        fields = line.split('\t', 2)
+        if len(fields) != 3 or fields[0] != job:
+            continue
+        match = re.fullmatch(r'(\d{4}-\d\d-\d\dT\S+Z) (.*)', fields[2])
+        if not match:
+            continue
+        stamp, msg = match.groups()
+        msg = msg.strip()
+        target = (build.HOSTED_RUNTIME_PUBLISH_STEP if publish.fullmatch(msg) else
+                  build.HOSTED_RUNTIME_TEST_STEP if msg in markers else None)
+        if target is None or fields[1] not in (target, 'UNKNOWN STEP'):
+            continue
+        when = utc(stamp)
+        if fields[1] == 'UNKNOWN STEP':
+            fallback = True
+            start = utc(meta[target].get('startedAt'))
+            end = utc(meta[target].get('completedAt'))
+            need(start <= end and start <= when < end+timedelta(seconds=1),
+                 'MULTI_RUN_HOSTED_LOG_WINDOW:'+target)
+        records[target].append((when, msg))
+    pushes = records[build.HOSTED_RUNTIME_PUBLISH_STEP]
+    smokes = records[build.HOSTED_RUNTIME_TEST_STEP]
+    if fallback and pushes and smokes:
+        need(max(t for t, _ in smokes) < min(t for t, _ in pushes),
+             'MULTI_RUN_HOSTED_LOG_ORDER')
+    return ({publish.fullmatch(m).group(1) for _, m in pushes}, {m for _, m in smokes})
+
 def verify_component(key, row, revision, jobs, raw):
     _, _, job, required = COMPONENTS[key]
     need(job in jobs and jobs[job]['conclusion'] == 'success', 'MULTI_RUN_JOB:'+key)
@@ -97,11 +144,10 @@ def verify_component(key, row, revision, jobs, raw):
         pins = {m.group(1) for s in messages if (m := re.fullmatch(tag_pattern+r': digest: (sha256:[0-9a-f]{64}) size: [0-9]+', s))}
         need(pins == {digest}, 'MULTI_RUN_PUBLISHED_DIGEST:'+key)
     else:
-        # The reusable hosted workflow records a tested candidate push. Bind
-        # to its publish step, not arbitrary mentions of the digest in the run.
-        pins = {m.group(1) for s in messages if (m := re.fullmatch(re.escape(revision)+r': digest: (sha256:[0-9a-f]{64}) size: [0-9]+', s))}
+        # Reusable workflow logs may lack CLI step attribution. Preserve exact
+        # job, successful step metadata, timestamp windows and record syntax.
+        pins, smoke = hosted_records(raw, job, jobs[job]['steps'], revision)
         need(pins == {digest}, 'MULTI_RUN_PUBLISHED_DIGEST:'+key)
-        smoke = step_messages(raw, job, build.HOSTED_RUNTIME_TEST_STEP)
         for marker in ('REAL_NODE_IMAGE_SMOKE=PASS', 'CUSTOM_DOMAIN_IMAGE_SMOKE=PASS'):
             need(marker in smoke, 'MULTI_RUN_HOSTED_SMOKE:'+marker)
     return {'run_id': row['run_id'], 'image': row['image'], 'job': job, 'acceptance_steps': list(required),

@@ -127,6 +127,62 @@ class ReviewTest(unittest.TestCase):
         self.c.logs['33']=[x for x in self.c.logs['33'] if 'CUSTOM_DOMAIN_IMAGE_SMOKE' not in x]
         with self.assertRaisesRegex(RuntimeError,'HOSTED_SMOKE'):self.run_review()
 
+    def unknown_hosted(self):
+        job = build.HOSTED_RUNTIME_JOB
+        digest = self.c.value['components']['hosted_runtime_image']['image'].split('@')[1]
+        for step in self.c.jobs['33'][job]['steps']:
+            if step['name'] == build.HOSTED_RUNTIME_TEST_STEP:
+                step.update(startedAt='2026-12-24T04:02:37Z', completedAt='2026-12-24T04:02:52Z')
+            elif step['name'] == build.HOSTED_RUNTIME_PUBLISH_STEP:
+                step.update(startedAt='2026-12-24T04:02:52Z', completedAt='2026-12-24T04:02:55Z')
+        self.c.logs['33'] = [job+'\tUNKNOWN STEP\t'+stamp+' '+msg for stamp,msg in (
+            ('2026-12-24T04:02:34.0922140Z','#15 exporting manifest '+digest+' done'),
+            ('2026-12-24T04:02:52.1690503Z','REAL_NODE_IMAGE_SMOKE=PASS'),
+            ('2026-12-24T04:02:52.1690818Z','CUSTOM_DOMAIN_IMAGE_SMOKE=PASS'),
+            ('2026-12-24T04:02:54.5139629Z',REV+': digest: '+digest+' size: 2756'),
+        )]
+
+    def test_unknown_hosted_step_with_successful_timed_metadata(self):
+        self.unknown_hosted()
+        self.assertFalse(self.run_review()['activation_authorized'])
+
+    def test_unknown_hosted_rejects_missing_step_timing(self):
+        self.unknown_hosted()
+        for step in self.c.jobs['33'][build.HOSTED_RUNTIME_JOB]['steps']:
+            step.pop('startedAt', None)
+        with self.assertRaisesRegex(RuntimeError,'HOSTED_LOG_TIME'):self.run_review()
+
+    def test_unknown_hosted_rejects_publication_outside_step(self):
+        self.unknown_hosted()
+        self.c.logs['33'][-1] = self.c.logs['33'][-1].replace('04:02:54','04:02:34')
+        with self.assertRaisesRegex(RuntimeError,'HOSTED_LOG_WINDOW'):self.run_review()
+
+    def test_unknown_hosted_rejects_digest_only_in_build_output(self):
+        self.unknown_hosted()
+        self.c.logs['33'].pop()
+        with self.assertRaisesRegex(RuntimeError,'PUBLISHED_DIGEST'):self.run_review()
+
+    def test_unknown_hosted_rejects_wrong_job(self):
+        self.unknown_hosted()
+        self.c.logs['33'][-1] = self.c.logs['33'][-1].replace(build.HOSTED_RUNTIME_JOB,'other job')
+        with self.assertRaisesRegex(RuntimeError,'PUBLISHED_DIGEST'):self.run_review()
+
+    def test_unknown_hosted_rejects_conflicting_publication(self):
+        self.unknown_hosted()
+        digest = self.c.value['components']['hosted_runtime_image']['image'].split('@')[1]
+        self.c.logs['33'].append(self.c.logs['33'][-1].replace(digest,'sha256:'+'0'*64))
+        with self.assertRaisesRegex(RuntimeError,'PUBLISHED_DIGEST'):self.run_review()
+
+    def test_unknown_hosted_rejects_publication_before_smoke(self):
+        self.unknown_hosted()
+        self.c.logs['33'][-1] = self.c.logs['33'][-1].replace('04:02:54.5139629','04:02:52.1000000')
+        with self.assertRaisesRegex(RuntimeError,'HOSTED_LOG_ORDER'):self.run_review()
+
+    def test_unknown_hosted_still_requires_successful_acceptance_step(self):
+        self.unknown_hosted()
+        self.c.jobs['33'][build.HOSTED_RUNTIME_JOB]['steps'][-1]['conclusion']='failure'
+        with self.assertRaisesRegex(RuntimeError,'ACCEPTANCE'):self.run_review()
+
     def test_reject_registry_drift(self):
         self.c.bad_registry=True
         with self.assertRaisesRegex(RuntimeError,'REGISTRY_DIGEST'):self.run_review()
