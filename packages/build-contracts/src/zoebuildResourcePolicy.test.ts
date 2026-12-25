@@ -1,7 +1,7 @@
 /// <reference types="node" />
 import { readdirSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { ZOEBUILD_PROJECT_LIMITS, ZOEBUILD_HOSTING_LIMITS, ZOEBUILD_RENDERER_LIMITS, ZOEBUILD_PREVIEW_TRANSPORT_LIMITS, ZOEBUILD_WORKER_RESULT_LIMITS } from "./zoebuildResourcePolicy";
+import { ZOEBUILD_PROJECT_LIMITS, ZOEBUILD_HOSTING_LIMITS, ZOEBUILD_RENDERER_LIMITS, ZOEBUILD_PREVIEW_TRANSPORT_LIMITS, ZOEBUILD_PREVIEW_RETENTION, ZOEBUILD_WORKER_RESULT_LIMITS } from "./zoebuildResourcePolicy";
 
 describe("canonical ZoeBuild resource policy", () => {
   it("requires a matching versioned managed binary database constraint", () => {
@@ -56,4 +56,8 @@ it("reserves encoded result and journal overhead rather than a decoded artifact 
   expect(r.payloadBytes).toBeGreaterThan(Math.ceil(ZOEBUILD_HOSTING_LIMITS.publicationArtifactTotalBytes/3)*4);
   expect(r.recordBytes).toBeGreaterThan(r.payloadBytes);
   expect(r.journalBytes).toBeGreaterThan(r.recordBytes);
+});
+
+it("keeps one finite development retention policy without changing immutable previews",()=>{
+  expect(ZOEBUILD_PREVIEW_RETENTION).toEqual({developmentIdleMs:30*60_000,immutableIdleMs:10*60_000,developmentHardMs:12*60*60_000,immutableHardMs:60*60_000,sweepIntervalMs:60_000});
 });

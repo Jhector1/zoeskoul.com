@@ -27,7 +27,7 @@ export type PreviewLifecycleState = "idle" | "starting" | "ready" |
 /** Only emitted after validating an existing development lease's owner/project.
  * Still fail closed: this signals a retryable fence, not permission to read. */
 export class DevelopmentPreviewRevisionTransitionError extends Error {
-  constructor() { super("Preview not found."); this.name="DevelopmentPreviewRevisionTransitionError"; }
+  constructor(readonly reason: "stale" | "updating" = "stale") { super("Preview not found."); this.name="DevelopmentPreviewRevisionTransitionError"; }
 }
 
 /** Explicit user stop is different from idle expiry or infrastructure recovery. */
@@ -210,8 +210,10 @@ export class SharedFullStackPreviewRegistry {
         !Number.isSafeInteger(input.sourceVersion) || input.sourceVersion < 1 ||
         lease.basePath.startsWith("/quarantined/") || this.closing.has(input.previewId))
       throw new Error("Preview not found.");
-    if (lease.sourceVersion !== input.sourceVersion || this.updates.has(input.previewId))
-      throw new DevelopmentPreviewRevisionTransitionError();
+    if (lease.sourceVersion !== input.sourceVersion)
+      throw new DevelopmentPreviewRevisionTransitionError("stale");
+    if (this.updates.has(input.previewId))
+      throw new DevelopmentPreviewRevisionTransitionError("updating");
     return lease;
   }
 
@@ -398,7 +400,7 @@ export class SharedFullStackPreviewRegistry {
     }
     return removed;
   }
-  async sweep(now: number, idleMs: number, hardMs: number, developmentHardMs=hardMs) {
+  async sweep(now: number, idleMs: number, hardMs: number, developmentHardMs=hardMs, developmentIdleMs=idleMs) {
     this.pruneUserPauses(now);
     for (const candidate of this.list()) {
       // Earlier teardown awaits may have allowed this lease to be touched or
@@ -407,10 +409,15 @@ export class SharedFullStackPreviewRegistry {
       if(!lease)continue;
       const lifetime=lease.mode==="development"?developmentHardMs:hardMs;
       const hardExpired=now-lease.createdAt>=lifetime;
-      const idleExpired=now-lease.lastActivityAt>=idleMs &&
+      const idleLimit=lease.mode==="development"?developmentIdleMs:idleMs;
+      const idleExpired=now-lease.lastActivityAt>=idleLimit &&
         !this.updates.has(lease.id) && !this.healthChecks.has(lease.id) &&
         !this.startingProjects.has(this.projectKey(lease.ownerKey,lease.buildProjectId));
-      if(hardExpired||idleExpired) await this.close(lease.id);
+      if(hardExpired||idleExpired) {
+        // Fixed categories only; no owner, project, URL or capability data.
+        console.info("RUNNER preview expiry",{mode:lease.mode??"immutable",reason:hardExpired?"hard_lifetime":"idle",ageMs:now-lease.createdAt,idleMs:now-lease.lastActivityAt});
+        await this.close(lease.id);
+      }
     }
   }
   /** Only safe when all preview operations are already settled (test teardown). */

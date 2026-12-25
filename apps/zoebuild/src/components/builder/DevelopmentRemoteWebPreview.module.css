@@ -18,3 +18,10 @@
 
 /* No repeated blur animation when a previously verified session loads a new document. */
 .document[data-preview-revalidating="true"] { transition: none; }
+
+/* An update is a blocking preview transition, not a bottom notification. */
+.updateOverlay { position:absolute; inset:0; z-index:30; display:grid; place-items:center; pointer-events:auto; background:rgba(16,24,40,.2); padding:16px; }
+.updateCard { display:grid; justify-items:center; gap:8px; width:max-content; max-width:min(420px,100%); background:rgba(15,23,42,.94); color:white; border-radius:var(--zb-radius); padding:18px 24px; text-align:center; font-size:12px; box-shadow:var(--zb-shadow-raised); }
+.updateCard strong { font-size:14px; }
+.updateSpinner { width:24px; height:24px; border:2px solid rgba(255,255,255,.3); border-top-color:white; border-radius:50%; animation:zoePreviewSpin 1s linear infinite; }
+@media (prefers-reduced-motion: reduce) { .updateSpinner { animation:none; } }

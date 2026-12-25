@@ -466,7 +466,11 @@ export function useReactDevelopmentPreview(input: Readonly<{
     // unattended documents do not defeat Runner idle cleanup. HMR state alone
     // cannot prove that the native HTTP route and partitioned grant still work.
     const healthTick=async()=>{
-      if(disposed||recoveryIssued||healthRunning||!bound||document.visibilityState!=="visible"||Date.now()-lastActivity>5*60_000||admissionCallbacksRef.current.renewalPaused?.()===true)return;
+      // An already-admitted saved preview may stay warm during visible AI work.
+      // Hidden tabs and unsaved/revision-transition documents still cannot probe.
+      const activeGeneration=admissionCallbacksRef.current.maintenancePaused?.()===true;
+      if(disposed||recoveryIssued||healthRunning||!bound||document.visibilityState!=="visible"||
+          (!activeGeneration&&Date.now()-lastActivity>5*60_000)||admissionCallbacksRef.current.renewalPaused?.()===true)return;
       const version=readyVersion();if(version===null||Date.now()-lastProbe<30_000)return;
       const pending=bridge.probeHealth(version);if(!pending)return;
       lastProbe=Date.now();healthRunning=true;
@@ -673,7 +677,8 @@ export function useReactDevelopmentPreview(input: Readonly<{
       try{
         const response=await fetch(path,{method:"POST",credentials:"same-origin",cache:"no-store",headers:{"Content-Type":"application/json"},body:JSON.stringify({sourceVersion:input.sourceVersion}),signal:abort.signal});
         status=response.status;
-        if(status===200&&!(await isThumbnailCaptureReceipt(response,input.sourceVersion)))status=502;
+        // A malformed success receipt is not a transient gateway failure.
+        if(status===200&&!(await isThumbnailCaptureReceipt(response,input.sourceVersion)))status=422;
         if(process.env.NODE_ENV==="development")console.info("[ZOE-THUMBNAIL]",JSON.stringify({sourceVersion:input.sourceVersion,status,attempt:attempt.attempts}));
       }catch{/* A failed network attempt is retryable only while this saved preview is still live. */}
       finally{running=false;}

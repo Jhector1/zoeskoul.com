@@ -1,3 +1,4 @@
+import { ZOEBUILD_PREVIEW_RETENTION } from "@zoeskoul/build-executor-contracts";
 import { PreviewCapacityWaitQueue } from "./previewCapacityWaitQueue.js";
 import { env } from "../../lib/env.js";
 import { countActiveSessionsForActor, countActiveSessionsGlobal } from "../sessions/sessionStore.js";
@@ -13,12 +14,11 @@ import { assertZoeBuildPreviewCapacity, resolveZoeBuildPreviewSlotLimit, ZoeBuil
 const pendingByActor = new Map<string, number>();
 let pendingGlobal = 0;
 export const previewCapacityWaitQueue = new PreviewCapacityWaitQueue();
-const IDLE_MS = 10 * 60_000;
-export const TANSTACK_PREVIEW_HARD_LIFETIME_MS = 60 * 60_000;
+export const TANSTACK_PREVIEW_HARD_LIFETIME_MS = ZOEBUILD_PREVIEW_RETENTION.immutableHardMs;
 // Development browser grants have a separately enforced twelve-hour absolute
 // lifetime. Keep an actively used mutable runtime available across its
 // authorized grant renewals, while preserving a finite server-side hard cap.
-export const TANSTACK_DEVELOPMENT_PREVIEW_HARD_LIFETIME_MS = 12 * 60 * 60_000;
+export const TANSTACK_DEVELOPMENT_PREVIEW_HARD_LIFETIME_MS = ZOEBUILD_PREVIEW_RETENTION.developmentHardMs;
 function slotLimit() {
   return resolveZoeBuildPreviewSlotLimit({
     memoryBudgetMiB:process.env.RUNNER_PREVIEW_BUDGET_MEMORY_MIB,
@@ -53,7 +53,7 @@ export function tanstackPreviewOwnerAtLimit(owner: string, freshOnly=false): boo
   const now=Date.now();
   const active=freshOnly
     ? sharedFullStackPreviews.list().filter(lease=>lease.ownerKey===owner &&
-        now-lease.lastActivityAt<IDLE_MS &&
+        now-lease.lastActivityAt<(lease.mode==="development"?ZOEBUILD_PREVIEW_RETENTION.developmentIdleMs:ZOEBUILD_PREVIEW_RETENTION.immutableIdleMs) &&
         now-lease.createdAt<(lease.mode==="development"?TANSTACK_DEVELOPMENT_PREVIEW_HARD_LIFETIME_MS:TANSTACK_PREVIEW_HARD_LIFETIME_MS)).length
       +(pendingByActor.get(owner)??0)
     : activeForActor(owner);
@@ -74,8 +74,8 @@ export function assertTanstackPreviewOwnerCapacity(ownerKey: string, projectId: 
 export async function reclaimTanstackPreviewCapacity(ownerKey: string, buildProjectId: string): Promise<void> {
   if (!ownerKey || !buildProjectId) throw new Error("Preview identity required.");
   const now = Date.now();
-  await sharedFullStackPreviews.sweep(now, IDLE_MS, TANSTACK_PREVIEW_HARD_LIFETIME_MS,
-    TANSTACK_DEVELOPMENT_PREVIEW_HARD_LIFETIME_MS);
+  await sharedFullStackPreviews.sweep(now, ZOEBUILD_PREVIEW_RETENTION.immutableIdleMs, TANSTACK_PREVIEW_HARD_LIFETIME_MS,
+    TANSTACK_DEVELOPMENT_PREVIEW_HARD_LIFETIME_MS, ZOEBUILD_PREVIEW_RETENTION.developmentIdleMs);
   // No pressure-driven eviction: a new tab/project never steals a fresh
   // lease, regardless of ownership. The canonical expiry sweep is sufficient.
 }

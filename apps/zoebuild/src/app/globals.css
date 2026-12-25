@@ -2390,3 +2390,10 @@ a {
 .zb-maintenance-progress progress::-webkit-progress-value { background: currentColor; border-radius: 4px; }
 .zb-maintenance-progress progress::-moz-progress-bar { background: currentColor; border-radius: 4px; }
 .zb-maintenance-notice[data-phase="completed"] .zb-maintenance-progress progress { color: #39825d; }
+
+/* The canonical editor owns this panel even when rendered into Preview. */
+.zb-preview-source-resolution { position:absolute; inset:0; z-index:30; pointer-events:auto; display:grid; place-items:center; padding:20px; overflow:auto; background:var(--zb-surface,var(--background,#fff)); color:var(--zb-text,inherit); }
+.zb-preview-source-resolution-card { display:grid; gap:12px; width:100%; max-width:380px; text-align:center; padding:20px; border:1px solid var(--zb-border); border-radius:var(--zb-radius); }
+.zb-preview-source-resolution-card strong { font-size:16px; }
+.zb-preview-source-resolution-card p { margin:0; font-size:13px; overflow-wrap:anywhere; }
+.zb-preview-source-resolution-actions { display:flex; flex-wrap:wrap; gap:8px; align-items:center; justify-content:center; }

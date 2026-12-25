@@ -10,7 +10,7 @@ describe("ZoeBuild React preview route reuse",()=>{
   expect(shell).toContain('href={`/${encodeURIComponent(props.locale)}/projects`}');
  });
  it("retains the single preview host during route reuse",()=>{
-   expect(host).toContain("HOST_RELEASE_GRACE_MS = 10 * 60_000");
+   expect(host).toContain("HOST_RELEASE_GRACE_MS = ZOEBUILD_PREVIEW_RETENTION.developmentIdleMs");
    expect(host).toContain("scheduleRelease(projectId)");
    expect(host).toContain("hasTarget(current)");
    expect(host).not.toContain("/cancel");

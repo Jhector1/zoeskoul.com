@@ -23,8 +23,8 @@ describe("ZoeBuild persistent React preview host",()=>{
   expect(host).toContain("measure(); // Initial panel switch is measured before paint.");
  });
 
- it("parks browser state for the runner ten-minute idle window",()=>{
-  expect(host).toContain("10 * 60_000");
+ it("parks browser state for the canonical development idle window",()=>{
+  expect(host).toContain("HOST_RELEASE_GRACE_MS = ZOEBUILD_PREVIEW_RETENTION.developmentIdleMs");
   expect(host).toContain('"hidden"');
   expect(host).not.toContain("/cancel");
  });
@@ -82,3 +82,21 @@ it("keeps the development iframe source independent from client-side navigation"
   expect(native).toContain("subscribeDevelopmentNavigation(root,state=>");
   expect(native).not.toContain("developmentPreviewDocumentUrl(root, page)");
 });
+
+ it("centers a blocking blurred overlay and uses one editor-owned save/discard path",()=>{
+  const host=read("src/components/builder/PersistentReactPreviewHost.tsx");
+  const shell=read("src/app/[locale]/projects/[buildProjectId]/ProjectBuilderShell.tsx");
+  const client=read("src/app/[locale]/projects/[buildProjectId]/BuildWorkspaceClient.tsx");
+  const css=read("src/components/builder/DevelopmentRemoteWebPreview.module.css");
+  expect(host).toContain('data-preview-backdrop={previousPreview?"true":"false"}');
+  expect(host).toContain('className={revealStyles.updateOverlay}');
+  expect(css).toContain('.updateOverlay { position:absolute; inset:0;');
+  expect(css).toContain('place-items:center; pointer-events:auto;');
+  expect(shell).toContain('!dependencyRecoveryNeedsAttention && !codeDirty');
+  expect(client).toContain('createPortal(resolutionPanel,previewResolutionTarget)');
+  expect(client).toContain('active={remotePreviewActive&&!resolutionRequired}');
+  expect(client).toContain('mediaExplorer.applyApplicationDraft(latestWorkspaceRef.current,savedWorkspaceRef.current)');
+  expect(client).toContain('onClick={()=>void saveSource()}');
+  expect(client.match(/method: "PATCH"/g)).toHaveLength(1);
+  expect(shell).toContain('unsavedSource={codeDirty}');
+ });

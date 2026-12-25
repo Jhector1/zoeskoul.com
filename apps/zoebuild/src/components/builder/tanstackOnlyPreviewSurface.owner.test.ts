@@ -31,7 +31,7 @@ describe("ZoeBuild single TanStack preview renderer", () => {
   it("preserves source-version fencing and the sandboxed runner surface", () => {
     expect(shell).toContain("confirmedSourceVersion !== previewSourceVersion");
     expect(shell).toContain("allowDependencyBootstrap: !codeDirty");
-    expect(shell).toContain(`active={!settingsOpen && mode === "preview" && !dependencyRecoveryNeedsAttention}`);
+    expect(shell).toContain(`active={!settingsOpen && mode === "preview" && !dependencyRecoveryNeedsAttention && !codeDirty}`);
     const remote = source("../../../../../packages/learner-workspace/src/runner/components/RemoteWebPreview.tsx");
     expect(remote).not.toContain("allow-same-origin");
   });

@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { ZOEBUILD_PREVIEW_RETENTION as retention } from "@zoeskoul/build-executor-contracts";
 import { SharedFullStackPreviewRegistry, DevelopmentPreviewRevisionTransitionError } from "./sharedPreviewRegistry.js";
 
 const identity={sourceFingerprint:"source",dependencyFingerprint:"dependencies",
@@ -105,6 +106,35 @@ describe("shared ZoeBuild preview leases",()=>{
     const sweep=registry.sweep(100,50,1000);
     await Promise.resolve();registry.touch("second",99);release();await sweep;
     expect(registry.get("first")).toBeNull();expect(registry.get("second")).not.toBeNull();
+  });
+  it("uses the canonical development idle window independently of immutable previews",async()=>{
+    const registry=new SharedFullStackPreviewRegistry(),stopped:string[]=[];
+    const start=1_000_000;
+    registry.register({...lease("immutable","owner","one",async()=>{stopped.push("immutable")},start),mode:"immutable"});
+    registry.register({...lease("development","owner","two",async()=>{stopped.push("development")},start),mode:"development"});
+    const sweep=(now:number)=>registry.sweep(now,retention.immutableIdleMs,retention.immutableHardMs,retention.developmentHardMs,retention.developmentIdleMs);
+    await sweep(start+retention.immutableIdleMs);
+    expect(stopped).toEqual(["immutable"]);
+    await sweep(start+retention.developmentIdleMs-1);
+    expect(registry.get("development")).not.toBeNull();
+    registry.touch("development",start+retention.developmentIdleMs-1);
+    await sweep(start+retention.developmentIdleMs);
+    expect(registry.get("development")).not.toBeNull();
+    await sweep(start+2*retention.developmentIdleMs-1);
+    expect(stopped).toEqual(["immutable","development"]);
+  });
+  it("preserves a development preview during an active update until the hard cap",async()=>{
+    const registry=new SharedFullStackPreviewRegistry();
+    registry.register({...lease("dev","owner","project",async()=>{},1),mode:"development"});
+    let finish!:()=>void;
+    const update=registry.withDevelopmentUpdate("dev",async()=>new Promise<void>(resolve=>{finish=resolve;}));
+    for(let i=0;i<10&&!finish;i++)await Promise.resolve();
+    try{
+      await registry.sweep(retention.developmentIdleMs+2,retention.immutableIdleMs,retention.immutableHardMs,retention.developmentHardMs,retention.developmentIdleMs);
+      expect(registry.get("dev")).not.toBeNull();
+    }finally{finish();await update;}
+    await registry.sweep(retention.developmentIdleMs+2,retention.immutableIdleMs,retention.immutableHardMs,retention.developmentHardMs,retention.developmentIdleMs);
+    expect(registry.get("dev")).toBeNull();
   });
   it("keeps an active development lease across the immutable hard boundary but enforces its own hard cap",async()=>{
     const registry=new SharedFullStackPreviewRegistry(),stopped:string[]=[];
@@ -320,11 +350,15 @@ describe("Phase 4F5H10P lease generation and revision fence",()=>{
     const registry=setup();
     const args={previewId:"dev",ownerKey:"owner",buildProjectId:"project",sourceVersion:1};
     expect(()=>registry.assertDevelopmentReadOpen({...args,sourceVersion:2})).toThrow(DevelopmentPreviewRevisionTransitionError);
+    try{registry.assertDevelopmentReadOpen({...args,sourceVersion:2});throw Error("Unexpected read");}
+    catch(error){expect(error).toMatchObject({reason:"stale"});}
     let finish!:()=>void;
     const pending=registry.withDevelopmentUpdate("dev",async()=>new Promise<void>(r=>{finish=r;}));
     await Promise.resolve();
     try {
       expect(()=>registry.assertDevelopmentReadOpen(args)).toThrow(DevelopmentPreviewRevisionTransitionError);
+      try{registry.assertDevelopmentReadOpen(args);throw Error("Unexpected read");}
+      catch(error){expect(error).toMatchObject({reason:"updating"});}
       for(const invalid of [{...args,ownerKey:"other"},{...args,buildProjectId:"other"},{...args,sourceVersion:0}]) {
         try {registry.assertDevelopmentReadOpen(invalid);throw new Error("Unexpected read");}
         catch(error){expect(error).not.toBeInstanceOf(DevelopmentPreviewRevisionTransitionError);expect((error as Error).message).toBe("Preview not found.");}

@@ -2,6 +2,7 @@ import {describe,expect,it,vi} from "vitest";
 import type {NextFunction,Request,Response} from "express";
 import {makeNativeDevelopmentFetchRoute} from "./build.previews.developmentNativeFetch.js";
 import {TanstackPreviewTransportError} from "../services/build/tanstackPreviewDockerTransport.js";
+import {DevelopmentPreviewRevisionTransitionError} from "../services/build/sharedPreviewRegistry.js";
 
 const actorKey=`u:${"a".repeat(64)}`;
 const previewId="preview_12345678-1234-4123-8123-123456789abc";
@@ -36,6 +37,12 @@ describe("native development application transport boundary",()=>{
     expect(result.headers.get("Retry-After")).toBe(stage==="queue_capacity"?"1":undefined);
   });
 
+  it("classifies an authorized update as temporary without authorizing a read",async()=>{
+    const result=await setup(new DevelopmentPreviewRevisionTransitionError("updating"))();
+    expect(result).toMatchObject({status:503,payload:{ok:false,code:"PREVIEW_TRANSPORT_UNAVAILABLE"}});
+    expect(result.headers.get("Retry-After")).toBe("1");
+    expect(await setup(new DevelopmentPreviewRevisionTransitionError("stale"))()).toMatchObject({status:410,payload:{ok:false,code:"PREVIEW_ROUTE_STALE"}});
+  });
   it("keeps authorization and identity failures indistinguishable while classifying stale routing",async()=>{
     expect(await setup(Error("private authority detail"))()).toMatchObject({
       status:410,payload:{ok:false,code:"PREVIEW_ROUTE_STALE"},

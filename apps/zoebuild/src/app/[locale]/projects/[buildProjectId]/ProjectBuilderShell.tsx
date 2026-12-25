@@ -237,6 +237,7 @@ export default function ProjectBuilderShell(props: {
   // This ref is updated synchronously from editor events so in-flight AI saves
   // cannot discard manual work using an out-of-date async state closure.
   const codeDirtyRef = useRef(false);
+  const [previewResolutionTarget,setPreviewResolutionTarget]=useState<HTMLDivElement|null>(null);
 
   // Keep the editor and preview in sync with the canonical saved source after
   // an AI apply, without remounting the Zoé conversation or entire page.
@@ -2371,7 +2372,7 @@ export default function ProjectBuilderShell(props: {
             </button>
           </div>
 
-          <PublishProjectButton leadingControl={<ZoeBuildSettingsMenu />} locale={props.locale} initialRevisionPending={previewSourceVersion===0} onDomains={()=>{setAssistantSettingsSection("domains");setAssistantNavigationVersion(v=>v+1);setSettingsOpen(true);}} />
+          <PublishProjectButton leadingControl={<ZoeBuildSettingsMenu />} locale={props.locale} initialRevisionPending={previewSourceVersion===0} unsavedSource={codeDirty} onDomains={()=>{setAssistantSettingsSection("domains");setAssistantNavigationVersion(v=>v+1);setSettingsOpen(true);}} />
           {commerceEnabled && !settingsOpen && mode === "preview" ? (
             <StripeCheckoutReturnNotice buildProjectId={props.project.buildProjectId} />
           ) : null}
@@ -2426,8 +2427,10 @@ export default function ProjectBuilderShell(props: {
               buildProjectId={props.project.buildProjectId}
               slotId="project-preview"
               preview={fullStackPreview}
-              active={!settingsOpen && mode === "preview" && !dependencyRecoveryNeedsAttention}
+              active={!settingsOpen && mode === "preview" && !dependencyRecoveryNeedsAttention && !codeDirty}
             />}
+            <div ref={setPreviewResolutionTarget} data-preview-source-resolution-target
+              style={{position:"absolute",inset:0,zIndex:30,pointerEvents:"none"}}/>
         </div>
 
         <div
@@ -2467,6 +2470,7 @@ export default function ProjectBuilderShell(props: {
             onManageStorage={()=>{setAssistantSettingsSection("files");setAssistantNavigationVersion(v=>v+1);setSettingsOpen(true);}}
             replacementBlocked={codeDirty||backgroundActive||assistantChecking||applyingFileEdit||applyingPlan||Boolean(pendingWatchHandoff||pendingFileEdit||pendingPlan||historySwitch)}
             remoteWebPreview={fullStackPreview}
+            previewResolutionTarget={previewResolutionTarget}
             remotePreviewActive={
               !settingsOpen && mode === "code"
             }

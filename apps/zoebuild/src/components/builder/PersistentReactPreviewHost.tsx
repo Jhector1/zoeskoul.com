@@ -9,7 +9,9 @@ import type { RemoteWebPreviewDescriptor } from "@zoeskoul/learner-workspace/run
 import { previewViewerIdentity } from "@/lib/build/reactPreviewSessionRecovery";
 import revealStyles from "./DevelopmentRemoteWebPreview.module.css";
 
-const HOST_RELEASE_GRACE_MS = 10 * 60_000;
+import { ZOEBUILD_PREVIEW_RETENTION } from "@zoeskoul/build-executor-contracts";
+
+const HOST_RELEASE_GRACE_MS = ZOEBUILD_PREVIEW_RETENTION.developmentIdleMs;
 
 type HostRect = Readonly<{ top:number; left:number; width:number; height:number }>;
 type HostSlot = Readonly<{ target:HTMLDivElement|null; active:boolean }>;
@@ -164,8 +166,7 @@ export function PersistentReactPreviewProvider(props:Readonly<{children:ReactNod
   const previousPreview=enabled&&isPreparing&&!entry?.preview?.waitingForCapacity&&
     lastReadyPreviewRef.current?.projectId===entry?.buildProjectId
       ? lastReadyPreviewRef.current.preview : null;
-  // Only the native saved-revision update gets the compact presentation.
-  // Recovery, dependency preparation and history selection remain blocking.
+  // Both update and recovery retain a blurred, read-only previous document.
   const warmUpdate=Boolean(previousPreview && entry?.preview?.state === "syncing" &&
     entry.preview.runtimeMode === "native" && previousPreview.runtimeMode === "native");
   const renderedPreview=previousPreview??entry?.preview??null;
@@ -184,22 +185,19 @@ export function PersistentReactPreviewProvider(props:Readonly<{children:ReactNod
         visibility:shown?"visible":"hidden",pointerEvents:shown?"auto":"none",
         overflow:"hidden"}}
     >
-       <div inert={Boolean(previousPreview)} className={revealStyles.backdrop} data-preview-backdrop={previousPreview&&!warmUpdate?"true":"false"} style={{height:"100%",pointerEvents:previousPreview?"none":"auto"}}>
+       <div inert={Boolean(previousPreview)} className={revealStyles.backdrop} data-preview-backdrop={previousPreview?"true":"false"} style={{height:"100%",pointerEvents:previousPreview?"none":"auto"}}>
          {renderedPreview ? <DevelopmentRemoteWebPreview
            key={previewViewerIdentity(entry.buildProjectId, renderedPreview.src)}
            preview={renderedPreview}/> : null}
        </div>
        {previousPreview ? <div data-preview-previous-version role="status" aria-live="polite"
          data-preview-warm-update={warmUpdate?"true":"false"}
-         style={warmUpdate
-           ? {position:"absolute",bottom:8,left:8,right:8,zIndex:30,display:"grid",placeItems:"center",pointerEvents:"none"}
-           : {position:"absolute",inset:0,zIndex:30,display:"grid",placeItems:"center",
-               pointerEvents:"auto",background:"rgba(16,24,40,.2)",padding:16}}>
-         <span style={{maxWidth:420,background:"rgba(15,23,42,.94)",color:"white",
-           borderRadius:"var(--zb-radius)",padding:"6px 10px",textAlign:"center",fontSize:12,
-           boxShadow:"var(--zb-shadow-raised)"}}>
-           {warmUpdate ? "Updating preview… Previous version shown until confirmed." :
-             "Opening version… Previous preview is read-only."}
+         className={revealStyles.updateOverlay}>
+         <span className={revealStyles.updateCard}>
+           <span className={revealStyles.updateSpinner} aria-hidden="true"/>
+           <strong>{warmUpdate ? "Updating preview…" : "Opening version…"}</strong>
+           <span>{warmUpdate ? "Previous version shown until confirmed." :
+             "Previous preview is read-only."}</span>
            {!warmUpdate&&entry.preview.startupProgress!==undefined? <span style={{display:"grid",gap:5,marginTop:6}}>
              <span>{entry.preview.startupProgress}%</span>
              <span role="progressbar" aria-label="Preparing preview" aria-valuemin={0} aria-valuemax={100} aria-valuenow={entry.preview.startupProgress} className={revealStyles.progressTrack}><span className={revealStyles.progressSegment} style={{width:`${entry.preview.startupProgress}%`}}/></span>
@@ -225,7 +223,7 @@ export function PersistentReactPreviewSlot(props:Readonly<{
 
   useEffect(()=>host.updatePreview(props.buildProjectId,props.preview),
     [host,props.buildProjectId,props.preview]);
-  useEffect(()=>host.setActive(props.buildProjectId,props.slotId,props.active),
+  useLayoutEffect(()=>host.setActive(props.buildProjectId,props.slotId,props.active),
     [host,props.buildProjectId,props.slotId,props.active]);
 
   return <div ref={targetRef} data-persistent-react-preview-slot

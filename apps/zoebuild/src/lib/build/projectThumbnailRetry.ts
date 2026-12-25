@@ -10,7 +10,7 @@ export async function isThumbnailCaptureReceipt(response:Response,sourceVersion:
   return !!value&&typeof value==="object"&&"ok" in value&&value.ok===true&&"sourceVersion" in value&&value.sourceVersion===sourceVersion;
 }
 export function thumbnailRetryDelay(attempts: number, status: number | null): number | null {
-  if (status !== null && status !== 503 && status !== 429) return null;
+  if (status !== null && status !== 502 && status !== 503 && status !== 504 && status !== 429) return null;
   return THUMBNAIL_RETRY_DELAYS_MS[attempts - 1] ?? null;
 }
 

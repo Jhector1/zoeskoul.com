@@ -101,6 +101,16 @@ export const ZOEBUILD_HOSTING_LIMITS = Object.freeze({
   publicationArtifactTotalBytes: ZOEBUILD_PROJECT_LIMITS.maxWorkspaceBytes,
   publicationObjectBytes: ZOEBUILD_PROJECT_LIMITS.maxTransportBodyBytes,
 } as const);
+/** Runtime retention, not an HTTP deadline or a resource admission increase.
+ * Immutable previews keep their existing shorter idle and hard limits. */
+export const ZOEBUILD_PREVIEW_RETENTION = Object.freeze({
+  developmentIdleMs: 30 * 60_000,
+  immutableIdleMs: 10 * 60_000,
+  developmentHardMs: 12 * 60 * 60_000,
+  immutableHardMs: 60 * 60_000,
+  sweepIntervalMs: 60_000,
+} as const);
+
 /** Private preview HTTP worker transport. The request budget is shared with
  * edge ingress; response and framing budgets remain independent of published
  * application traffic. Embedded Python consumes these values at module load. */

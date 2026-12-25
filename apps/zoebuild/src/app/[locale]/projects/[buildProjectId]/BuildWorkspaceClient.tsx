@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 
 import type { WorkspaceStateV2 } from "@zoeskoul/learner-workspace/ide/types";
 import type { RemoteWebPreviewDescriptor } from "@zoeskoul/learner-workspace/runner/remotePreview";
@@ -53,6 +54,7 @@ export default function BuildWorkspaceClient({
   onDirtyChange,
   remoteWebPreview,
   remotePreviewActive,
+  previewResolutionTarget,
   replacementBlocked=false,
   onManageStorage,
   fileOpenRequest,
@@ -66,6 +68,7 @@ export default function BuildWorkspaceClient({
   onDirtyChange?: (dirty: boolean) => void;
   remoteWebPreview: RemoteWebPreviewDescriptor;
   remotePreviewActive: boolean;
+  previewResolutionTarget?: HTMLDivElement | null;
   replacementBlocked?: boolean;
   onManageStorage?:()=>void;
   fileOpenRequest?:Readonly<{nodeId:string;requestId:string}>;
@@ -242,6 +245,33 @@ export default function BuildWorkspaceClient({
     } finally { saveInFlightRef.current=false; }
   }, [dirty, project.buildProjectId, project.codeProjectId, saveState.kind, sourceVersion,binaryReferences]);
 
+  // Restore only the last acknowledged source. The existing authoritative
+  // saved-head watcher will reconcile any concurrent server revision.
+  const discardSource = () => {
+    if(saveInFlightRef.current || saveState.kind==="saving" || !dirty)return;
+    if(!window.confirm("Discard all unsaved code changes? This cannot be undone."))return;
+    try {
+      mediaExplorer.applyApplicationDraft(latestWorkspaceRef.current,savedWorkspaceRef.current);
+      setSaveState({kind:"idle",message:null});
+    } catch(error) {
+      setSaveState({kind:"error",message:error instanceof Error?error.message:"Unsaved changes could not be discarded."});
+    }
+  };
+  const resolutionRequired=dirty||saveState.kind==="saving";
+  const resolutionPanel=resolutionRequired?<div data-preview-source-resolution role="region" aria-label="Resolve unsaved code changes"
+    className="zb-preview-source-resolution">
+    <div className="zb-preview-source-resolution-card">
+      <strong>{saveState.kind==="saving"?"Saving changes…":"Unsaved code changes"}</strong>
+      <p>Save your changes to update the preview, or discard them to return to the last saved source.</p>
+      {saveState.kind==="error"?<p role="alert">{saveState.message}</p>:null}
+      <div className="zb-preview-source-resolution-actions">
+        <button type="button" className="ui-btn-ide-border" disabled={saveState.kind==="saving"} onClick={discardSource}>Discard changes</button>
+        <button type="button" className={`zb-code-savebar-button ${actionStyles.primary}`} disabled={saveState.kind==="saving"} onClick={()=>void saveSource()}>{saveState.kind==="saving"?"Saving…":"Save & preview"}</button>
+      </div>
+      {saveState.kind==="error"&&saveState.capacityRequired?<button type="button" className="underline" onClick={onManageStorage}>Manage storage</button>:null}
+    </div>
+  </div>:null;
+
   useLayoutEffect(()=>{
     if(!applicationAssetMutationRef)return;
     const apply:ApplyApplicationAssetMutation=async(baseVersion,command)=>{
@@ -280,6 +310,7 @@ export default function BuildWorkspaceClient({
 
   return (
     <div className="zb-code-workspace">
+      {previewResolutionTarget&&resolutionPanel?createPortal(resolutionPanel,previewResolutionTarget):null}
       <div className="zb-code-savebar">
         <span className="zb-code-savebar-status">
           {sourceVersion===0?"Initial workspace — no saved revision":dirty
@@ -358,12 +389,15 @@ export default function BuildWorkspaceClient({
                 remoteWebPreview={remoteWebPreview}
                 webPreviewSessionKey={project.buildProjectId}
                 remoteWebPreviewSurface={
-                  <PersistentReactPreviewSlot
-                    buildProjectId={project.buildProjectId}
-                    slotId="code-preview"
-                    preview={remoteWebPreview}
-                    active={remotePreviewActive}
-                  />
+                  <div className="relative h-full min-h-0 w-full">
+                    <PersistentReactPreviewSlot
+                      buildProjectId={project.buildProjectId}
+                      slotId="code-preview"
+                      preview={remoteWebPreview}
+                      active={remotePreviewActive&&!resolutionRequired}
+                    />
+                    {resolutionPanel}
+                  </div>
                 }
                 draftStorageMode="off"
                 fullHeight

@@ -14,7 +14,7 @@ describe("bounded idle thumbnail retries",()=>{
     expect(await isThumbnailCaptureReceipt(new Response("<html>Login</html>"),7)).toBe(false);
   });
   it("retries transient network and capacity failures, not stale or unauthorized requests",()=>{
-    for(const status of [null,429,503])expect(thumbnailRetryDelay(1,status)).toBe(8000);
-    for(const status of [200,400,401,403,404,409,413,500])expect(thumbnailRetryDelay(1,status)).toBeNull();
+    for(const status of [null,429,502,503,504])expect(thumbnailRetryDelay(1,status)).toBe(8000);
+    for(const status of [200,400,401,403,404,409,413,422,500])expect(thumbnailRetryDelay(1,status)).toBeNull();
   });
 });

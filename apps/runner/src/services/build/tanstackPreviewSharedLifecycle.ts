@@ -1,4 +1,5 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { ZOEBUILD_PREVIEW_RETENTION } from "@zoeskoul/build-executor-contracts";
 import { assertZoebuildPreviewAdmissionOpen } from "./zoebuildPreviewAdmission.js";
 import { env } from "../../lib/env.js";
 import { trustedTanstackDevelopmentWorkspaces } from "./tanstackDevelopmentWorkspaceStore.js";
@@ -346,7 +347,7 @@ async function startAdmittedPreviewWithMode(
             identity: input.identity,
             containerId: error.orphan.containerId ?? "orphan-workspace",
             basePath: `/quarantined/${id}/`,
-            createdAt: now - 60 * 60_000, lastActivityAt: now - 10 * 60_000,
+            createdAt: now - TANSTACK_PREVIEW_HARD_LIFETIME_MS, lastActivityAt: now - ZOEBUILD_PREVIEW_RETENTION.developmentIdleMs,
             close: error.recover,
           });
           throw new Error("Preview failed; sandbox cleanup requires reconciliation.", { cause: error });
@@ -364,7 +365,7 @@ async function startAdmittedPreviewWithMode(
               id, ownerKey, buildProjectId:request.buildProjectId,sourceVersion:request.sourceVersion,
               identity:input.identity,
               containerId:held.containerId,basePath:`/quarantined/${id}/`,
-              createdAt:now-60*60_000,lastActivityAt:now-10*60_000,
+              createdAt:now-TANSTACK_PREVIEW_HARD_LIFETIME_MS,lastActivityAt:now-ZOEBUILD_PREVIEW_RETENTION.developmentIdleMs,
               close:()=>stopIsolatedTanstackPreview(controller,held),
             });
             throw new Error("Preview failed; sandbox cleanup requires reconciliation.",{cause:error});
@@ -385,7 +386,6 @@ export function startAdmittedTanstackPreview(input: AdmittedPreviewStartInput) {
   return startAdmittedPreviewWithMode(input, "immutable");
 }
 
-const DEVELOPMENT_PREVIEW_IDLE_MS = 10 * 60_000;
 let developmentSweepTimer: ReturnType<typeof setInterval> | null = null;
 function ensureZoebuildDevelopmentLeaseSweeper() {
   if (developmentSweepTimer || process.env.RUNNER_EXECUTION_POOL !== "zoebuild") return;
@@ -395,9 +395,9 @@ function ensureZoebuildDevelopmentLeaseSweeper() {
         void sharedFullStackPreviews.close(lease.id).catch(()=>undefined);
     }
     void sharedFullStackPreviews.sweep(Date.now(),
-      DEVELOPMENT_PREVIEW_IDLE_MS,TANSTACK_PREVIEW_HARD_LIFETIME_MS,
-      TANSTACK_DEVELOPMENT_PREVIEW_HARD_LIFETIME_MS).catch(() => undefined);
-  },60_000);
+      ZOEBUILD_PREVIEW_RETENTION.immutableIdleMs,TANSTACK_PREVIEW_HARD_LIFETIME_MS,
+      TANSTACK_DEVELOPMENT_PREVIEW_HARD_LIFETIME_MS,ZOEBUILD_PREVIEW_RETENTION.developmentIdleMs).catch(() => undefined);
+  },ZOEBUILD_PREVIEW_RETENTION.sweepIntervalMs);
   developmentSweepTimer.unref?.();
 }
 

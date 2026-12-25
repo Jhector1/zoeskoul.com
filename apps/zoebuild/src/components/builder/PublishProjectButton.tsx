@@ -439,7 +439,7 @@ export function PrivateDeploymentHistory() {
   </>;
 }
 
-export function PublishProjectButton({initialRevisionPending=false,locale="en",onDomains,leadingControl}:Readonly<{initialRevisionPending?:boolean;locale?:string;onDomains?:()=>void;leadingControl?:ReactNode}>={}) {
+export function PublishProjectButton({initialRevisionPending=false,unsavedSource=false,locale="en",onDomains,leadingControl}:Readonly<{initialRevisionPending?:boolean;unsavedSource?:boolean;locale?:string;onDomains?:()=>void;leadingControl?:ReactNode}>={}) {
   const {publishError,deployment,publishing,managing,checking,message,managementMessage,publishBlocked,publishBlockReason,publish,history,manage,refreshHistory,privateManagementAvailable,siteUrl}=useProjectPublishing();
   const dialog=useRef<HTMLDialogElement>(null);
   const trigger=useRef<HTMLButtonElement>(null);
@@ -480,8 +480,8 @@ export function PublishProjectButton({initialRevisionPending=false,locale="en",o
   const buttonStyle={"--zb-publish-progress":`${buttonProgress}%`} as CSSProperties;
   const buttonLabel=managingInWorker||managing?"Updating…":publishingInWorker?"Publishing…":buttonState==="published"?"Published":null;
   const label=recovering?"Recover publication":history?.supersessionAvailable?"Publish latest":history?.nextPublishedVersion?`Publish v${history.nextPublishedVersion}`:"Publish";
-  const blocked=initialRevisionPending||publishing||managing||checking||inProgress||(publishBlocked&&!recovering)||publishedFlash;
-  const reason=initialRevisionPending?"Save the first verified revision before publishing.":publishBlockReason;
+  const blocked=initialRevisionPending||(unsavedSource&&!recovering)||publishing||managing||checking||inProgress||(publishBlocked&&!recovering)||publishedFlash;
+  const reason=unsavedSource&&!recovering?"Save or discard unsaved code changes before publishing.":initialRevisionPending?"Save the first verified revision before publishing.":publishBlockReason;
   function close(){dialog.current?.close();}
   return <div className="zb-project-modebar-actions">
     {leadingControl}

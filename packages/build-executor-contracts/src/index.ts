@@ -7,7 +7,7 @@ export type {BrowserFunctionalChecks,BrowserFunctionalEvidence,BrowserCheckStep,
 export * from "./workerProgress";
 export {standaloneVerificationEvidenceMode} from "./standaloneVerificationEvidenceMode";
 export const BUILD_EXECUTOR_PROTOCOL_VERSION = 1 as const;
-export { ZOEBUILD_PROJECT_LIMITS, ZOEBUILD_HOSTING_LIMITS, ZOEBUILD_PREVIEW_TRANSPORT_LIMITS, ZOEBUILD_RENDERER_LIMITS, ZOEBUILD_WORKER_RESULT_LIMITS } from "./zoebuildResourcePolicy";
+export { ZOEBUILD_PROJECT_LIMITS, ZOEBUILD_HOSTING_LIMITS, ZOEBUILD_PREVIEW_TRANSPORT_LIMITS, ZOEBUILD_PREVIEW_RETENTION, ZOEBUILD_RENDERER_LIMITS, ZOEBUILD_WORKER_RESULT_LIMITS } from "./zoebuildResourcePolicy";
 import { ZOEBUILD_PROJECT_LIMITS, ZOEBUILD_HOSTING_LIMITS } from "./zoebuildResourcePolicy";
 
 /** Shared browser/Runner ingress bound derived from the canonical policy. */
