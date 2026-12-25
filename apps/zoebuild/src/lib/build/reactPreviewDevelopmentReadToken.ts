@@ -1,4 +1,5 @@
 import "server-only";
+import { ZOEBUILD_TIMING as timing } from "@zoeskoul/build-executor-contracts";
 
 import {
   createCipheriv, createDecipheriv, randomBytes,
@@ -9,7 +10,7 @@ import {
  * The eventual read gateway must recheck current project ownership in the DB
  * AND Runner lease identity on every request (including asset requests).
  */
-export const DEVELOPMENT_PREVIEW_READ_TOKEN_TTL_MS = 120_000;
+export const DEVELOPMENT_PREVIEW_READ_TOKEN_TTL_MS = timing.authorization.readTokenMs;
 const PREVIEW = /^preview_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const PROJECT = /^[A-Za-z0-9_-]{1,128}$/;
 const USER = /^[A-Za-z0-9_-]{1,128}$/;

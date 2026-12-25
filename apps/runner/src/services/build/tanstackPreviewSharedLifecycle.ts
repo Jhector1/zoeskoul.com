@@ -374,7 +374,7 @@ async function startAdmittedPreviewWithMode(
         throw error;
       } finally { releasePending(); }
     } finally { endLifecycleStart(); endStart(); }
-  }); }
+  }, input.signal); }
   catch (error) {
     endQueue?.(input.signal?.aborted ? "cancelled" : "error");
     throw error;

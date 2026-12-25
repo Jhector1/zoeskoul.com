@@ -19,14 +19,14 @@ let active=0;
  * No persistent disk cache, public URLs, arbitrary keys or full-object RAM
  * buffer. In particular a suffix range still verifies the entire original.
  * The slot covers verification AND response consumption. */
-export async function verifiedSourceMediaResponse(req:Request,input:PrivateMediaResponseInput,scope:ManagedBinaryScope,asset:ServerVerifiedBinaryAsset,readChunks:ChunkReader):Promise<Response>{
+export async function verifiedSourceMediaResponse(req:Request,input:PrivateMediaResponseInput,scope:ManagedBinaryScope,asset:ServerVerifiedBinaryAsset,readChunks:ChunkReader,deliverySignal?:AbortSignal):Promise<Response>{
   const verified=validateServerVerifiedBinaryAsset(asset,scope);
   if(input.byteLength!==verified.byteLength||input.mimeType!==verified.mimeType||input.byteLength>ZOEBUILD_PROJECT_LIMITS.maxBinaryFileBytes)throw integrity();
   const shape=privateMediaResponseShape(req,input,true);
   const headers=new Headers();for(const [key,value] of Object.entries(shape.headers))if(value!==undefined)headers.set(key,value);
   if(shape.status===416)return new Response(null,{status:416,headers});
   if(active>=limits.sourceMediaConcurrentReads)throw new MediaHttpError(503,"BUILD_MEDIA_DELIVERY_BUSY");
-  const signal=AbortSignal.any([req.signal,AbortSignal.timeout(limits.sourceMediaDeadlineMs)]);
+  const signal=AbortSignal.any([req.signal,AbortSignal.timeout(limits.sourceMediaDeadlineMs),...(deliverySignal?[deliverySignal]:[])]);
   signal.throwIfAborted();active++;
   let handle:FileHandle|undefined,dir:string|undefined,disposed=false;
   // Start cleanup after setup/verification or when the returned body is closed.

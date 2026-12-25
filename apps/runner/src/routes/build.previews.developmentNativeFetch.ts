@@ -20,13 +20,14 @@ export function makeNativeDevelopmentFetchRoute(deps:Dependencies=production):Re
     try{
       const actorKey=deps.actorKey(req),previewId=String(req.params.previewId??"");
       const body=req.body as Record<string,unknown>;
-      if(!body||typeof body!=="object"||Array.isArray(body)||Object.keys(body).sort().join(",")!=="buildProjectId,request,sourceVersion"||
+      if(!body||typeof body!=="object"||Array.isArray(body)||!["buildProjectId,request,sourceVersion","buildProjectId,deadlineAtMs,request,sourceVersion"].includes(Object.keys(body).sort().join(","))||
           !ACTOR.test(actorKey)||!PREVIEW.test(previewId)||typeof body.buildProjectId!=="string"||!PROJECT.test(body.buildProjectId)||
           typeof body.sourceVersion!=="number"||!Number.isSafeInteger(body.sourceVersion)||body.sourceVersion<1||
+          (body.deadlineAtMs!==undefined&&(typeof body.deadlineAtMs!=="number"||!Number.isSafeInteger(body.deadlineAtMs)||body.deadlineAtMs<1))||
           (requestId!==undefined&&!REQUEST_ID.test(requestId)))
         throw new Error("Invalid request.");
       const result=await deps.fetch({ownerKey:actorKey,previewId,buildProjectId:body.buildProjectId,
-        sourceVersion:body.sourceVersion,request:body.request});
+        sourceVersion:body.sourceVersion,request:body.request,...(typeof body.deadlineAtMs==="number"?{deadlineAtMs:body.deadlineAtMs}:{})});
       return res.status(200).json({ok:true,...result});
     }catch(error){
       if(error instanceof StandaloneDatabasePreviewUnavailable)

@@ -1,3 +1,5 @@
+import {zoeBuildSiteBadgeScript} from "../../components/chrome/zoeBuildBrand";
+import { ZOEBUILD_TIMING as timing } from "@zoeskoul/build-executor-contracts";
 import {NATIVE_PREVIEW_HEALTH_PATH,CHECKOUT_INTENT_HEADER,CHECKOUT_TICKET,NAVIGATION_TTL_MS} from "./reactPreviewExternalNavigationProtocol";
 import {NATIVE_PREVIEW_COMMERCE_PATH} from "../commerce/nativePreviewCommerceContract";
 /**
@@ -382,7 +384,7 @@ export const ZOEBUILD_IFRAME_HMR_SCRIPT = String.raw`(function () {
       } else if(value.kind==="health-probe"&&Number.isSafeInteger(value.id)&&value.id>0&&Number.isSafeInteger(value.sourceVersion)&&value.sourceVersion>0){
         const ownedChannel=channel,id=value.id,sourceVersion=value.sourceVersion;
         // A separate fixed HEAD probe; never replace fetch/XHR or replay app requests.
-        void window.fetch(${JSON.stringify(NATIVE_PREVIEW_HEALTH_PATH)},{method:"HEAD",credentials:"same-origin",cache:"no-store",redirect:"error",signal:AbortSignal.timeout(8000)}).then(response=>response.status===204&&response.headers.get("X-ZoeBuild-Preview-Version")===String(sourceVersion)).catch(()=>false).then(ok=>{if(!retired&&channel===ownedChannel)ownedChannel.postMessage({kind:"health-result",id,sourceVersion,ok});});
+        void window.fetch(${JSON.stringify(NATIVE_PREVIEW_HEALTH_PATH)},{method:"HEAD",credentials:"same-origin",cache:"no-store",redirect:"error",signal:AbortSignal.timeout(${timing.hmr.healthFetchMs})}).then(response=>response.status===204&&response.headers.get("X-ZoeBuild-Preview-Version")===String(sourceVersion)).catch(()=>false).then(ok=>{if(!retired&&channel===ownedChannel)ownedChannel.postMessage({kind:"health-result",id,sourceVersion,ok});});
       } else if(value.kind==="navigation-routes"&&Array.isArray(value.routes)&&value.routes.length<=512){
         knownPages=new Set(value.routes.filter(validRoute));
       } else if (value.kind==="navigation-command") {
@@ -418,7 +420,7 @@ export const ZOEBUILD_IFRAME_HMR_SCRIPT = String.raw`(function () {
 })();`;
 
 /** Fail closed rather than inserting after Vite's client has already loaded. */
-export function injectNativeIframeHmrBootstrap(html: string, editorOrigin="https://build.invalid", sourceVersion?: number): string {
+export function injectNativeIframeHmrBootstrap(html: string, editorOrigin="https://build.invalid", sourceVersion?: number, badgeProjectId?: string): string {
   if (typeof html !== "string" || html.length > 6*1024*1024 || html.includes("__zoebuildHmrInstalled"))
     throw new Error("Unsafe HMR document.");
   const head=/<head(?:\s[^<>]*)?>/i.exec(html);
@@ -430,5 +432,6 @@ export function injectNativeIframeHmrBootstrap(html: string, editorOrigin="https
   if(sourceVersion!==undefined && (!Number.isSafeInteger(sourceVersion)||sourceVersion<1))throw new Error("Invalid preview document revision.");
   const script=ZOEBUILD_IFRAME_HMR_SCRIPT.replace("const editorOrigin = null;","const editorOrigin = "+JSON.stringify(editorOrigin)+";");
   const stamped=sourceVersion===undefined?script:script.replace("const documentSourceVersion = null;","const documentSourceVersion = "+sourceVersion+";");
-  return html.slice(0,offset)+"<script>"+stamped+"</script>"+html.slice(offset);
+  const badge=badgeProjectId===undefined?"":zoeBuildSiteBadgeScript({mode:"preview",editorOrigin,projectId:badgeProjectId});
+  return html.slice(0,offset)+"<script>"+stamped+"</script>"+badge+html.slice(offset);
 }

@@ -1,4 +1,4 @@
-import {isStandaloneRenderSmokeChecks,ZOEBUILD_RENDERER_LIMITS as limits} from "@zoeskoul/build-executor-contracts";
+import {isStandaloneRenderSmokeChecks,ZOEBUILD_RENDERER_LIMITS as limits,ZOEBUILD_TIMING as timing} from "@zoeskoul/build-executor-contracts";
 import {parseCandidateCommerceFrame,parseCandidateCommerceReply,type CandidateCommerceFrame,type CandidateCommerceReply} from "@zoeskoul/build-executor-contracts";
 import { PROJECT_THUMBNAIL_MAX_BYTES, assertProjectThumbnailJpeg, type TanstackWorkerArtifactV1, isTanstackWorkerBrowserDiagnostic, type TanstackWorkerBrowserDiagnosticV1, type BrowserFunctionalChecks, BROWSER_CHECK_MAX_STEPS, parseBrowserFunctionalChecks, parseBrowserFailureObservation, type BrowserFailureObservation, type BrowserProgressStep,parseBrowserDebugCommand,parseBrowserDebugMessage,type BrowserDebugCommand,type BrowserDebugObservation,type BrowserDebugClosed } from "@zoeskoul/build-executor-contracts";
 import {parseStandaloneBrowserRequest,isStandaloneBrowserRpc,type StandaloneBrowserRequest,type StandaloneBrowserReply} from "./standaloneBrowserTransport.js";
@@ -188,9 +188,9 @@ function dockerStatus(error:unknown):number|undefined {
 
 /** AutoRemove can race explicit removal. Only a verified 404 proves absence. */
 export async function verifyThumbnailRemoval(container:Pick<Awaited<ReturnType<typeof docker.createContainer>>,"inspect"|"remove">):Promise<void> {
-  const started=Date.now(), deadline=started+10_000;
+  const started=globalThis.performance.now(), deadline=started+timing.renderer.cleanupMs;
   async function withinBudget<T>(operation:()=>Promise<T>):Promise<T>{
-    const remaining=deadline-Date.now();
+    const remaining=deadline-globalThis.performance.now();
     if(remaining<=0)throw new Error("Thumbnail cleanup deadline.");
     let timer:ReturnType<typeof setTimeout>|undefined;
     try {
@@ -199,14 +199,14 @@ export async function verifyThumbnailRemoval(container:Pick<Awaited<ReturnType<t
       })]);
     } finally {if(timer)clearTimeout(timer);}
   }
-  while(Date.now()<deadline){
+  while(globalThis.performance.now()<deadline){
     try {await withinBudget(()=>container.inspect());}
     catch(error){if(dockerStatus(error)===404)return;throw error;}
-    if(Date.now()-started>=2_000){
+    if(globalThis.performance.now()-started>=timing.renderer.cleanupForceAfterMs){
       try {await withinBudget(()=>container.remove({force:true}));}
       catch(error){if(dockerStatus(error)!==404&&dockerStatus(error)!==409)throw error;}
     }
-    await new Promise(resolve=>setTimeout(resolve,250));
+    await new Promise(resolve=>setTimeout(resolve,Math.min(timing.renderer.cleanupPollMs,Math.max(0,deadline-globalThis.performance.now()))));
   }
   throw new Error("Thumbnail removal not verified.");
 }

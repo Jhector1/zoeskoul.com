@@ -368,3 +368,10 @@ it("forwards hosted bundle stream cancellation to the signed R2 response",async(
   const next=reader.next();stop.abort();await expect(next).rejects.toThrow("fixture cancelled");
   expect(requested?.aborted).toBe(true);
 });
+
+it("never dispatches a signed managed object read for an already canceled request",async()=>{
+ const stop=new AbortController();stop.abort();let requests=0;
+ const reader=createCloudflareR2ManagedBinaryChunkReader(config,{fetchImpl:(async()=>{requests++;return new Response(png);}) as typeof fetch});
+ await expect(reader.readChunks(key,stop.signal)[Symbol.asyncIterator]().next()).rejects.toThrow();
+ expect(requests).toBe(0);
+});

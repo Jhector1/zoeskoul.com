@@ -43,7 +43,13 @@ docker network inspect "${RUNNER_INGRESS_NETWORK:-zoeskoul-runner-ingress}" >/de
 }
 RUNTIME_IMAGE="${RUNNER_IMAGE_REF:-ghcr.io/${GHCR_OWNER}/zoeskoul-runtime:${IMAGE_TAG:-prod}}"
 echo "Pulling runtime into dedicated ${POOL} executor..."
-pool_docker pull "$RUNTIME_IMAGE"
+if [ "$POOL" = zoebuild ]; then
+  # Exact digest reuse consumes no additional image; new pulls are serialized
+  # and capacity-checked in the dedicated executor before Compose changes.
+  [ "$(pool_preview_image_guard pull "$RUNTIME_IMAGE")" = "$RUNTIME_IMAGE" ] || exit 1
+else
+  pool_docker pull "$RUNTIME_IMAGE"
+fi
 echo "Pulling ${POOL} service images..."
 docker compose --env-file .env -f compose.yml pull
 echo "Starting ${POOL}..."

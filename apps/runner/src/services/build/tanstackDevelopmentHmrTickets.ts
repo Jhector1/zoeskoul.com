@@ -1,11 +1,12 @@
+import { ZOEBUILD_TIMING as timing, ZOEBUILD_PREVIEW_CAPACITY } from "@zoeskoul/build-executor-contracts";
 import { createHash, randomBytes } from "node:crypto";
 
 const ACTOR = /^u:[a-f0-9]{64}$/;
 const PROJECT = /^[A-Za-z0-9_-]{1,128}$/;
 const PREVIEW = /^preview_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const TOKEN = /^[A-Za-z0-9_-]{43}$/;
-const TTL_MS = 20_000;
-const MAX_TICKETS = 128;
+const TTL_MS = timing.hmr.ticketTtlMs;
+const MAX_TICKETS = ZOEBUILD_PREVIEW_CAPACITY.pendingHmrTickets;
 
 export type DevelopmentHmrIdentity = Readonly<{
   ownerKey: string;

@@ -131,6 +131,13 @@ describe("Phase 4E3C4A browser WebSocket admission (no iframe wiring)", () => {
       expect(f.statuses).toHaveBeenCalledWith("unavailable");
     }
   });
+  it("classifies authenticated control denial separately from missing lease",async()=>{
+    for(const status of [401,403]){
+      const f=make({fetchClient:vi.fn(async()=>new Response("untrusted",{status}))});
+      await expect(f.client.connect()).rejects.toMatchObject({accessDeniedStatus:status,requiresPreviewReadmission:false});
+      expect(f.openWebSocket).not.toHaveBeenCalled();
+    }
+  });
   it("classifies missing and stale ticket identities without trusting an error payload", async () => {
     for (const status of [404,409,503]) {
       const f=make({fetchClient:vi.fn(async()=>new Response("untrusted",{status}))});

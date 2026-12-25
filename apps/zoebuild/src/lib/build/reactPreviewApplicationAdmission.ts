@@ -1,11 +1,12 @@
 import "server-only";
+import { ZOEBUILD_TIMING as timing } from "@zoeskoul/build-executor-contracts";
 import {createHash,randomBytes} from "node:crypto";
 import {prisma} from "@zoeskoul/platform-server/prisma";
 import {DURABLE_PREVIEW_GRANT_ABSOLUTE_MS,DURABLE_PREVIEW_GRANT_IDLE_MS} from "./reactPreviewDevelopmentDurableGrant";
 
 export const NATIVE_PREVIEW_ADMISSION_PATH="/.well-known/zoebuild/admit";
 export const NATIVE_PREVIEW_SESSION_COOKIE="__Host-zoebuild-preview-session";
-export const NATIVE_PREVIEW_CHALLENGE_MS=30_000;
+export const NATIVE_PREVIEW_CHALLENGE_MS=timing.authorization.admissionChallengeMs;
 const CHALLENGE=/^dpa1\.[A-Za-z0-9_-]{43}$/;
 const ID=/^[A-Za-z0-9_-]{1,128}$/;
 const PREVIEW=/^preview_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;

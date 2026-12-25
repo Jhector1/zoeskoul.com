@@ -1,3 +1,4 @@
+import { ZOEBUILD_TIMING as timing } from "@zoeskoul/build-executor-contracts";
 /**
  * Phase 4E3B — opt-in editor orchestration around the saved-source-only
  * browser controller. No workspace bytes, actor key or Vite capability cross
@@ -59,15 +60,15 @@ export function createDevelopmentPreviewEditorLifecycle(input: Readonly<{
   };
   let deferredMaintenanceVersion:number|null=null;
   let lastPublishedVersion:number|null=null;
-  const maintenanceDelay=input.maintenanceDelay??(()=>new Promise<void>(resolve=>setTimeout(resolve,5000)));
+  const maintenanceDelay=input.maintenanceDelay??(()=>new Promise<void>(resolve=>setTimeout(resolve,timing.recovery.maintenancePollMs)));
   const admissionRecovered = new Set<number>();
   let recovering=false;
   let retryVersion:number|null=null;
   let phase:DevelopmentEditorLifecyclePhase="idle";
-  const maxRecoveryAttempts=input.maxRecoveryAttempts ?? 3;
+  const maxRecoveryAttempts=input.maxRecoveryAttempts ?? timing.recovery.admissionMaxAttempts;
   const recoveryDelay=input.recoveryDelay ??
-    ((attempt:number)=>new Promise<void>(resolve=>setTimeout(resolve,Math.min(1500,250*attempt))));
-  if(!Number.isSafeInteger(maxRecoveryAttempts) || maxRecoveryAttempts<0 || maxRecoveryAttempts>5)
+    ((attempt:number)=>new Promise<void>(resolve=>setTimeout(resolve,Math.min(timing.recovery.admissionDelayMaxMs,timing.recovery.admissionDelayBaseMs*attempt))));
+  if(!Number.isSafeInteger(maxRecoveryAttempts) || maxRecoveryAttempts<0 || maxRecoveryAttempts>timing.recovery.admissionMaxOverride)
     throw new Error("Invalid preview recovery policy.");
 
   const valid = (v: number): boolean => Number.isSafeInteger(v) && v >= 1;
@@ -151,18 +152,18 @@ export function createDevelopmentPreviewEditorLifecycle(input: Readonly<{
       if(disposed||failed)return;
       if(error instanceof DevelopmentBrowserSessionError && error.code==="BUILD_PREVIEW_CAPACITY" &&
           error.httpStatus===429 && error.preAllocationCapacity && (attemptedAction==="start"||attemptedAction==="restart")){
-        if(capacityAttempts>=40){fail(error);return;}
+        if(capacityAttempts>=timing.recovery.capacityMaxAttempts){fail(error);return;}
         capacityAttempts++;
         phase="waiting-for-capacity";capacityWaiting=true;
         // Never retry an obsolete or unsaved head. A source change does not
         // bypass the same controller's capacity backoff.
         pending=selectedReady?selectedVersion:null;
-        const delay=Math.min(30_000,5_000*2**Math.min(3,capacityAttempts-1))+Math.floor(Math.random()*5_000);
+        const delay=Math.min(timing.recovery.capacityMaxMs,timing.recovery.capacityBaseMs*2**Math.min(3,capacityAttempts-1))+Math.floor(Math.random()*timing.recovery.capacityJitterMs);
         capacityTimer=setTimeout(()=>{capacityTimer=undefined;void pump();},delay);
         input.onCapacityWaiting?.();
         return;
       }
-      if (error instanceof DevelopmentBrowserSessionError && developmentCapacityFailure(error.code)) {
+      if (error instanceof DevelopmentBrowserSessionError && (error.code==="ACCESS_DENIED" || developmentCapacityFailure(error.code))) {
         fail(error);
         return;
       }
@@ -305,7 +306,7 @@ export function createDevelopmentPreviewEditorLifecycle(input: Readonly<{
       if (!disposed && !failed) publish(renewed);
     } catch(error) {
       if (disposed || failed) return;
-      if (error instanceof DevelopmentBrowserSessionError && developmentCapacityFailure(error.code)) {
+      if (error instanceof DevelopmentBrowserSessionError && (error.code==="ACCESS_DENIED" || developmentCapacityFailure(error.code))) {
         fail(error);
         return;
       }
@@ -351,6 +352,14 @@ export function createDevelopmentPreviewEditorLifecycle(input: Readonly<{
     if(!capacityWaiting||disposed||failed)return;
     fail(new DevelopmentBrowserSessionError("CAPACITY_WAIT_CANCELED","Preview waiting paused. Your project is saved."));
   }
-  return {savedRevision,renewIfDue,resume:()=>{void pump();},dispose,cancelCapacityWait,readyDocument,snapshot:()=>({phase,recoveryAttempts,
+  // Authenticated editor HMR control responses use the same terminal path as
+  // admission/renewal. A late response for a replaced lease is not authority.
+  function denyHmrAccess(expected:Readonly<{previewId:string;sourceVersion:number;documentUrl:string}>,status:401|403):boolean {
+    const current=readyDocument();
+    if(!current||current.previewId!==expected.previewId||current.sourceVersion!==expected.sourceVersion||current.documentUrl!==expected.documentUrl)return false;
+    fail(new DevelopmentBrowserSessionError("ACCESS_DENIED","Preview access is unavailable. Check your session and retry.",status));
+    return true;
+  }
+  return {savedRevision,renewIfDue,denyHmrAccess,resume:()=>{void pump();},dispose,cancelCapacityWait,readyDocument,snapshot:()=>({phase,recoveryAttempts,
     selectedVersion,selectedReady,pending,running}) as const};
 }

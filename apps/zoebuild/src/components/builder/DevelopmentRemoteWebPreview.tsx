@@ -1,5 +1,8 @@
 "use client";
 
+import { ZOEBUILD_TIMING as timing } from "@zoeskoul/build-executor-contracts";
+
+import { nativePreviewProgress } from "@/lib/build/reactPreviewDevelopmentPresentation";
 import { nativePreviewProgressLabel } from "@/lib/build/reactPreviewStartupProgress";
 import {DEVELOPMENT_PREVIEW_SANDBOX} from "@/lib/build/reactPreviewDevelopmentSandboxPolicy";
 import {isExternalPreviewRoute} from "@/lib/build/reactPreviewExternalTab";
@@ -44,7 +47,7 @@ function DevelopmentPreviewDocument({preview}: Readonly<{
   const submittedChallenge=useRef<string|null>(null);
   const thumbnailStatus=(preview as RemoteWebPreviewDescriptor & {thumbnailStatus?:ThumbnailStatus}).thumbnailStatus;
   const thumbnailMessage=thumbnailStatus==="failed"?"Thumbnail unavailable · retry from projects":null;
-  const root = isTrustedDevelopmentPreviewRoot(preview.src) ? preview.src : null;
+  const root = isTrustedDevelopmentPreviewRoot(preview.src,typeof window==="undefined"?undefined:window.location.origin) ? preview.src : null;
   const [documentRoute,setDocumentRoute]=useState(ROOT_ROUTE);
   const [page,setPage]=useState(ROOT_ROUTE);
   const [navigation,setNavigation]=useState<DevelopmentNavigationState|null>(null);
@@ -58,7 +61,7 @@ function DevelopmentPreviewDocument({preview}: Readonly<{
   const [connectionNotice,setConnectionNotice]=useState(false);
   useEffect(()=>{
     if(preview.hmrConnection!=="reconnecting"){setConnectionNotice(false);return;}
-    const timer=setTimeout(()=>setConnectionNotice(true),1200);
+    const timer=setTimeout(()=>setConnectionNotice(true),timing.hmr.reconnectNoticeMs);
     return ()=>clearTimeout(timer);
   },[preview.hmrConnection]);
   const unregisterFrame = useRef<(() => void) | null>(null);
@@ -151,31 +154,32 @@ function DevelopmentPreviewDocument({preview}: Readonly<{
     const timer=setTimeout(()=>{
       if(deliveryProbe.current?.nonce!==nonce)return;
       cancelProbe();setDelivery("unavailable");
-    },20_000);
+    },timing.startup.documentAckMs);
     deliveryProbe.current={nonce,source,origin,timer};
     try{source.postMessage({kind:"zoebuild-preview-delivery-probe",nonce},origin);}
     catch{cancelProbe();setDelivery("unavailable");}
   }
 
-  const message = !root && preview.src ? "Untrusted development preview URL." :
+  const paused = preview.state === "paused";
+  const message = paused ? (preview.message ?? "Your project is saved. Resume when you are ready.") : !root && preview.src ? "Untrusted development preview URL." :
     preview.state === "error" ? (preview.message ?? "Preview unavailable.") :
     !root ? (preview.message ?? "Preparing saved preview…") :
     delivery === "unavailable" ? "The development document could not be verified. Retry the preview." :
     delivery === "loading" ? "Loading saved development preview…" :
     !hmrOff && applicationRuntime === "loading" ? "Development document delivered. Client hydration has not yet been confirmed." :
     "Development document delivered.";
-  const status = native.ownerControl?.kind==="limit" ? "Preview limit" : native.ownerControl?.kind==="paused" ? "Stopped" : native.ownerControl?.kind==="stopping" ? "Stopping…" : preview.waitingForCapacity ? "Waiting for capacity" : preview.state === "error" || delivery === "unavailable" ? "Preview error" :
+  const status = native.ownerControl?.kind==="limit" ? "Preview limit" : native.ownerControl?.kind==="paused" || paused ? "Paused" : native.ownerControl?.kind==="stopping" ? "Stopping…" : preview.waitingForCapacity ? "Waiting for capacity" : preview.state === "error" || delivery === "unavailable" ? "Preview error" :
     connectionNotice ? "Reconnecting" :
     preview.state === "syncing" ? "Updating" :
     preview.state === "ready" && delivery === "delivered" && (preview.hmrConnection === "live" || hmrOff) ? "Live" :
     verifiedOnce ? "Preview" : "Connecting";
 
-  const retryReady = preview.state === "error" || delivery === "unavailable" || Boolean(preview.src && !root);
+  const retryReady = paused || preview.state === "error" || delivery === "unavailable" || Boolean(preview.src && !root);
   const waitingForPreview = !retryReady && ((!documentUrl && !preview.src && (preview.state === "starting" || preview.state === "syncing")) || Boolean(documentUrl && delivery === "loading"));
   // Reveal only after the existing authenticated document check and native readiness.
   // This is a presentation transition, not evidence of React hydration.
   const revealReady=preview.state==="ready" && delivery==="delivered";
-  const progressPercent=revealReady?100:preview.state==="ready"&&root?90:preview.startupProgress??0;
+  const progressPercent=nativePreviewProgress({state:preview.state,delivered:delivery==="delivered",hasRoot:Boolean(root),retryReady,startupProgress:preview.startupProgress});
   const progress=<><span className={revealStyles.progressValue}>{progressPercent}%</span>
     <span className={revealStyles.progressTrack} role="progressbar" aria-label="Preparing preview"
       aria-valuemin={0} aria-valuemax={100} aria-valuenow={progressPercent}>
@@ -221,7 +225,7 @@ function DevelopmentPreviewDocument({preview}: Readonly<{
         action={native.nativeAdmissionUrl} method="post" target={frameName} className="hidden" aria-hidden="true">
         <input type="hidden" name="challenge" value={native.nativeAdmissionChallenge}/>
       </form>:null}
-      {documentUrl && preview.state !== "error" ? <iframe
+      {documentUrl && !paused && preview.state !== "error" ? <iframe
         ref={bindFrame}
         key={`${documentUrl}:${refresh}`}
         title="Saved ZoeBuild development preview"
@@ -242,9 +246,9 @@ function DevelopmentPreviewDocument({preview}: Readonly<{
       {(!documentUrl || waitingForPreview || retryReady) ? <div
         role={native.ownerControl?undefined:"status"} className="absolute inset-0 grid place-items-center overflow-auto bg-white/95 p-3 text-center text-xs text-neutral-700 dark:bg-neutral-950/95 dark:text-neutral-200">
         {native.ownerControl?<PreviewOwnerControlPanel key={native.ownerControl.buildProjectId+":"+native.ownerControl.kind} control={native.ownerControl} onRetry={preview.onRetry??undefined}/>:<div className={revealStyles.loadingState} aria-busy={waitingForPreview}>
-          {waitingForPreview ? <svg className={revealStyles.previewLoader} viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true"><path d="M12 3a9 9 0 1 1-9 9"/></svg> : retryReady ? <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><path d="M12 3 2 20h20L12 3Z M12 9v5 M12 17h.01"/></svg> : null}
-          {preview.waitingForCapacity ? <><strong>Waiting for preview capacity</strong><p>{message}</p>{progress}{preview.onCancelWaiting ? <button type="button" className="rounded-md border border-neutral-300 px-2.5 py-1.5 dark:border-white/20" onClick={preview.onCancelWaiting}>Cancel waiting</button> : null}</> : waitingForPreview ? <><strong>Preparing preview…</strong><p>{nativePreviewProgressLabel(progressPercent)}</p>{progress}</> : <><strong>{retryReady?"Preview needs attention":"Development preview"}</strong><p>{message}</p>{retryReady&&(preview.startupProgress!==undefined||root)?progress:null}</>}
-          {retryReady && preview.onRetry ? <button type="button" className="inline-flex items-center gap-1.5 rounded-md border border-neutral-300 px-2.5 py-1.5 dark:border-white/20" onClick={() => preview.onRetry?.()}><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><path d="M20 12a8 8 0 1 0-2.34 5.66 M20 6v6h-6"/></svg>{preview.retryLabel ?? "Retry preview"}</button> : null}
+          {waitingForPreview ? <svg className={revealStyles.previewLoader} viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true"><path d="M12 3a9 9 0 1 1-9 9"/></svg> : retryReady && !paused ? <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><path d="M12 3 2 20h20L12 3Z M12 9v5 M12 17h.01"/></svg> : null}
+          {preview.waitingForCapacity ? <><strong>Waiting for preview capacity</strong><p>{message}</p>{progress}{preview.onCancelWaiting ? <button type="button" className="rounded-md border border-neutral-300 px-2.5 py-1.5 dark:border-white/20" onClick={preview.onCancelWaiting}>Cancel waiting</button> : null}</> : waitingForPreview ? <><strong>Preparing preview…</strong><p>{nativePreviewProgressLabel(progressPercent)}</p>{progress}</> : <><strong>{paused?"Preview paused":retryReady?"Preview needs attention":"Development preview"}</strong><p>{message}</p></>}
+          {retryReady && preview.onRetry ? <button type="button" className="inline-flex items-center gap-1.5 rounded-md border border-neutral-300 px-2.5 py-1.5 dark:border-white/20" onClick={() => preview.onRetry?.()}><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><path d="M20 12a8 8 0 1 0-2.34 5.66 M20 6v6h-6"/></svg>{preview.retryLabel ?? (paused?"Resume preview":"Retry preview")}</button> : null}
         </div>}
       </div> : null}
       {thumbnailMessage && delivery === "delivered" ? <div role="status" className="pointer-events-none absolute bottom-2 right-2 rounded-md bg-neutral-950/80 px-2 py-1 text-xs text-white">{thumbnailMessage}</div> : null}

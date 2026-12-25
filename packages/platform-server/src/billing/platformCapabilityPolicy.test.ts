@@ -22,8 +22,8 @@ it("preserves old revisions, supports paid branding defaults and rejects partial
  const extended=withBuilderBrandingDefaults(legacy);
  expect(extended.plans.free.remove_branding).toBe(false);
  expect(builderCapabilityConfigured(extended,"advanced","remove_branding")).toBe(true);
- expect(builderCapabilityConfigured({...extended,global:{...extended.global,remove_branding:false}},"advanced","remove_branding")).toBe(false);
- expect(builderCapabilityConfigured({...extended,plans:{...extended.plans,basic:{...extended.plans.basic,remove_branding:false}}},"basic","remove_branding")).toBe(false);
+ expect(builderCapabilityConfigured({...extended,global:{...extended.global,remove_branding:false}},"advanced","remove_branding")).toBe(true);
+ expect(builderCapabilityConfigured({...extended,plans:{...extended.plans,basic:{...extended.plans.basic,remove_branding:false}}},"basic","remove_branding")).toBe(true);
  expect(()=>parseBuilderCapabilityConfiguration({...extended,plans:{...extended.plans,free:{...extended.plans.free,remove_branding:true}}})).toThrow();
  expect(()=>parseBuilderCapabilityConfiguration({...extended,plans:legacy.plans})).toThrow();
  expect(()=>parseBuilderCapabilityConfiguration({...legacy,plans:extended.plans})).toThrow();

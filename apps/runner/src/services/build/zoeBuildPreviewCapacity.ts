@@ -1,6 +1,7 @@
+import { ZOEBUILD_PREVIEW_CAPACITY } from "@zoeskoul/build-executor-contracts";
 /** Process-local, runner-owned admission for ZoeBuild TanStack previews. */
 // An unreviewed installation retains the historical conservative ceiling.
-export const UNREVIEWED_PREVIEW_SLOT_LIMIT = 1 as const;
+export const UNREVIEWED_PREVIEW_SLOT_LIMIT = ZOEBUILD_PREVIEW_CAPACITY.unreviewedSlots;
 
 export class ZoeBuildPreviewCapacityError extends Error {
   constructor(message = "Runner is busy. Preview capacity is temporarily full.") {

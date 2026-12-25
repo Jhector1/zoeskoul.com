@@ -76,7 +76,7 @@ test("renewal-only identity and projection counts distinguish policy failure fro
  assert.notEqual(hostedRouteCoverage(free),hostedRouteCoverage(paid));
  const extended=withBuilderBrandingDefaults(configuration);
  h.scope.mockResolvedValue({kind:"paid_policy",access:{packageKey:"basic"},configuration:{...extended,plans:{...extended.plans,basic:{...extended.plans.basic,remove_branding:false}}}});
- assert.equal((await projectHostedProductionRouteGrants(client,enabled))[0]?.showZoeBuildBranding,true);
+ assert.equal((await projectHostedProductionRouteGrants(client,enabled))[0]?.showZoeBuildBranding,false);
  h.scope.mockResolvedValue({kind:"paid_policy",access:{packageKey:"basic"}});
  await assert.rejects(projectHostedProductionRouteGrants(client,enabled),/HOSTED_BRANDING_POLICY_UNAVAILABLE/);
  h.scope.mockResolvedValue({kind:"unavailable"});

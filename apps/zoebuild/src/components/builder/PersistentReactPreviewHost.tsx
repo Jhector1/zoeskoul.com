@@ -149,7 +149,7 @@ export function PersistentReactPreviewProvider(props:Readonly<{children:ReactNod
   useLayoutEffect(()=>{
     // A previously cached frame is never a fallback across an auth disable,
     // project switch or terminal error. Retain it only for same-project preparation.
-    if (!enabled || !entry || entry.preview?.state === "error" || entry.preview?.waitingForCapacity ||
+    if (!enabled || !entry || entry.preview?.state === "error" || entry.preview?.state === "paused" || entry.preview?.waitingForCapacity ||
         lastReadyPreviewRef.current?.projectId!==entry.buildProjectId) {
       lastReadyPreviewRef.current=null;
     }

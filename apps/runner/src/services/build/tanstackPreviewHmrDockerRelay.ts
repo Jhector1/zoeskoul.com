@@ -1,3 +1,4 @@
+import { ZOEBUILD_TIMING as timing, ZOEBUILD_PREVIEW_CAPACITY as capacity } from "@zoeskoul/build-executor-contracts";
 import {adapters, type ToolchainName} from "./zoeToolchain.js";
 import { PassThrough } from "node:stream";
 import { docker } from "../docker/dockerClient.js";
@@ -6,9 +7,9 @@ import { TANSTACK_PREVIEW_HMR_WORKER } from "./tanstackPreviewHmrWorker.js";
 
 const MAX_FRAME_BYTES = 64 * 1024;
 const MAX_WORKER_LINE = 90 * 1024;
-const CONNECTION_MS = 7_000;
-const RENEW_AFTER_MS = 65_000;
-const MAX_CONNECTION_MS = 100_000;
+const CONNECTION_MS = timing.hmr.relayConnectMs;
+const RENEW_AFTER_MS = timing.hmr.renewAfterMs;
+const MAX_CONNECTION_MS = timing.hmr.maxConnectionMs;
 
 export type DevelopmentHmrLeaseIdentity = Readonly<{
   ownerKey: string;
@@ -59,25 +60,40 @@ export async function openTanstackHmrWorkerInDocker(
     throw new PrivateHmrRelayError();
   // Keep the Docker lifecycle inside the fail-closed boundary. Never log
   // sandbox output or expose its private URL in error messages.
-  const wire = await (async () => {
-    try {
-      const execution = await docker.getContainer(containerId).exec({
-        Cmd: ["python3", "-u", "-c", TANSTACK_PREVIEW_HMR_WORKER],
-        AttachStdin: true, AttachStdout: true, AttachStderr: false, Tty: false,
-      });
-      return await execution.start({hijack:true,stdin:true});
-    } catch {throw new PrivateHmrRelayError();}
-  })();
+  const deadline=performance.now()+CONNECTION_MS;
+  let expired=false;
+  const acquire=async()=>{
+    const execution = await docker.getContainer(containerId).exec({
+      Cmd: ["python3", "-u", "-c", TANSTACK_PREVIEW_HMR_WORKER],
+      AttachStdin: true, AttachStdout: true, AttachStderr: false, Tty: false,
+    });
+    if(expired || performance.now()>=deadline)throw new PrivateHmrRelayError();
+    const stream=await execution.start({hijack:true,stdin:true});
+    if(expired || performance.now()>=deadline){stream.destroy();throw new PrivateHmrRelayError();}
+    return stream;
+  };
+  let acquisitionTimer:ReturnType<typeof setTimeout>|undefined;
+  const acquisitionDeadline=new Promise<never>((_,reject)=>{
+    acquisitionTimer=setTimeout(()=>{expired=true;reject(new PrivateHmrRelayError());},CONNECTION_MS);
+  });
+  // Docker exec creation and attach consume the same budget as worker ready.
+  // A late attach is destroyed; a late exec creation is never started.
+  const wire=await Promise.race([acquire(),acquisitionDeadline])
+    .catch(()=>{expired=true;throw new PrivateHmrRelayError();})
+    .finally(()=>clearTimeout(acquisitionTimer));
+  const remaining=Math.floor(deadline-performance.now());
+  if(remaining<=0){wire.destroy();throw new PrivateHmrRelayError();}
   const stdout = new PassThrough();
   const stderr = new PassThrough();
-  docker.modem.demuxStream(wire, stdout, stderr);
+  try {docker.modem.demuxStream(wire, stdout, stderr);}
+  catch {stdout.destroy();stderr.destroy();wire.destroy();throw new PrivateHmrRelayError();}
   let closed = false;
   let ready = false;
   let pending = "";
   let accept!: (worker: Worker) => void;
   let reject!: (error: PrivateHmrRelayError) => void;
   const result = new Promise<Worker>((resolve, fail) => {accept=resolve;reject=fail;});
-  const timeout = setTimeout(() => shutdown(), CONNECTION_MS);
+  const timeout = setTimeout(() => shutdown(), remaining);
   function shutdown() {
     if (closed) return;
     closed = true;
@@ -122,10 +138,11 @@ export async function openTanstackHmrWorkerInDocker(
           throw new PrivateHmrRelayError();
         const {event, data} = message as {event?:unknown;data?:unknown};
         if (event==="ready" && !ready && data===undefined) {
+          if(performance.now()>=deadline)throw new PrivateHmrRelayError();
           ready=true;
           clearTimeout(timeout);
-          if (path===adapters.oj.hmrPath) onText('{"type":"connected"}');
           accept(worker);
+          if (path===adapters.oj.hmrPath) onText('{"type":"connected"}');
           continue;
         }
         if (event==="text" && ready) {
@@ -225,7 +242,7 @@ export async function openOwnedTanstackDevelopmentHmrRelay(input: Readonly<{
         const safeText=text;
         sanitized(safeText);
         if (status()==="updating") {
-          if (queued.length>=16) throw new PrivateHmrRelayError();
+          if (queued.length>=capacity.hmrRevisionQueueFrames) throw new PrivateHmrRelayError();
           queued.push(safeText);
         } else {
           drain();
@@ -235,7 +252,7 @@ export async function openOwnedTanstackDevelopmentHmrRelay(input: Readonly<{
     },stop,adapters[before.identity.toolchain??"vite"].hmrPath);
     if (stopped) {worker.close();throw new PrivateHmrRelayError();}
     if (status()!=="open") throw new PrivateHmrRelayError();
-    monitor=setInterval(() => {try {drain();} catch {stop();}},500);
+    monitor=setInterval(() => {try {drain();} catch {stop();}},timing.hmr.relayRevisionPollMs);
     monitor.unref?.();
     // Give even a timer-throttled tab time to obtain a new one-use ticket.
     renewal=setTimeout(()=>{try{input.onRenew?.();}catch{stop();}},RENEW_AFTER_MS);

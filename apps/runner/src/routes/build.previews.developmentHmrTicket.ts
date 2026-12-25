@@ -1,3 +1,4 @@
+import { ZOEBUILD_TIMING as timing } from "@zoeskoul/build-executor-contracts";
 import type { Request, RequestHandler } from "express";
 import { getRequiredActorKey } from "../middleware/serviceAuth.js";
 import { sharedFullStackPreviews } from "../services/build/sharedPreviewRegistry.js";
@@ -57,7 +58,7 @@ export function makeTanstackDevelopmentHmrTicketRoute(
       const ticket = deps.issue(identity, values.origin);
       // Never expose internal Docker, Vite, or preview capability paths.
       return res.status(200).set("Cache-Control", "no-store").json({
-        ok: true, ticket, expiresInMs: 20_000,
+        ok: true, ticket, expiresInMs: timing.hmr.ticketTtlMs,
         wsPath: `/build/previews/${encodeURIComponent(identity.previewId)}/development-hmr/ws`,
       });
     } catch {

@@ -1,3 +1,4 @@
+import { ZOEBUILD_TIMING as timing } from "@zoeskoul/build-executor-contracts";
 import {adapters, assertPreviewToolchainPath, type ToolchainName} from "./zoeToolchain.js";
 import { ZOEBUILD_PREVIEW_TRANSPORT_LIMITS } from "@zoeskoul/build-executor-contracts";
 import {createHash} from "node:crypto";
@@ -76,8 +77,8 @@ export function tanstackNativePreviewAllowedHost(projectId:string,domain:string|
   return host;
 }
 
-export const TANSTACK_PREVIEW_READY_TIMEOUT_MS = 60_000;
-export const TANSTACK_PREVIEW_PROBE_INTERVAL_MS = 800;
+export const TANSTACK_PREVIEW_READY_TIMEOUT_MS = timing.startup.readyDeadlineMs;
+export const TANSTACK_PREVIEW_PROBE_INTERVAL_MS = timing.startup.probeIntervalMs;
 
 /** External capability and app-local route are different trust domains. */
 export function tanstackInternalPreviewPath(basePath: string, request: TanstackPreviewTransportRequest, toolchain?:ToolchainName): string {

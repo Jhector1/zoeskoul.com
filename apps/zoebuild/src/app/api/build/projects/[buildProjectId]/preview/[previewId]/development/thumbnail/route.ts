@@ -14,7 +14,7 @@ export async function POST(req:Request,ctx:{params:Promise<{buildProjectId:strin
     const version=await readDevelopmentPreviewRevision(req);
     // Explicit opt-in query; body and authorization boundary remain unchanged.
     const refresh=new URL(req.url).searchParams.get("refresh")==="1";
-    await captureProjectThumbnail(req,buildProjectId,parseReactPreviewId(previewId),version,refresh);
+    await captureProjectThumbnail(req,buildProjectId,parseReactPreviewId(previewId),version,refresh,id);
     return response(id,{ok:true,sourceVersion:version});
   }catch(error){return browserError(id,error);}
 }

@@ -6,11 +6,14 @@ import {readFileSync,writeFileSync} from 'node:fs';
 import {resolve} from 'node:path';
 import {execFileSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
-import {ZOEBUILD_HOSTING_LIMITS as h,ZOEBUILD_RENDERER_LIMITS as r} from '../src/zoebuildResourcePolicy.ts';
+import {getProductionAppOrigin} from '../../app-config/src/index.ts';
+import {zoeBuildSiteBadgeScript} from '../../../apps/zoebuild/src/components/chrome/zoeBuildBrand.ts';
+import {ZOEBUILD_HOSTING_LIMITS as h,ZOEBUILD_RENDERER_LIMITS as r,ZOEBUILD_TIMING as timing,ZOEBUILD_PREVIEW_CAPACITY as preview,assertZoeBuildTimingPolicy} from '../src/zoebuildResourcePolicy.ts';
 
 const root=fileURLToPath(new URL('../../../',import.meta.url));
 const args=process.argv.slice(2);
 if(args.length!==1||!['--check','--write'].includes(args[0]))throw Error('Expected --check or --write');
+assertZoeBuildTimingPolicy();
 const changes=[];
 const factor='[0-9][0-9_]*(?:[ \\t]*\\*[ \\t]*[0-9][0-9_]*)*';
 function numberValue(expression){
@@ -31,11 +34,19 @@ function py(source,fields){
   for(const [key,value] of Object.entries(fields))source=replaceNumber(source,`^${key}[ \\t]*=[ \\t]*`,'[ \\t]*$',value);
   return source;
 }
+const executorImagePolicy={defaultPerOwner:preview.defaultPerOwner,defaultActorLimit:preview.defaultActorLimit,
+  imageMultiplier:preview.imageMultiplier,...timing.executorImages};
+project('zoe-infra/hosts/runner/shared/preview-image-policy.generated.json',()=>JSON.stringify(executorImagePolicy,null,2)+'\n');
 const host='zoe-infra/hosts/zoebuild';
 project(`${host}/hosting-resource-policy.generated.json`,before=>{
   const parsed=JSON.parse(before);
   if(Object.keys(parsed).sort().join(',')!==Object.keys(h).sort().join(','))throw Error('Unexpected generated hosting policy fields');
   return Object.entries(h).every(([k,v])=>parsed[k]===v)?before:JSON.stringify(h,null,2)+'\n';
+});
+project(`${host}/publish-control/publication_http.py`,source=>{
+  const pattern=/^BRANDING_SCRIPT=.*\.encode\(['"]ascii['"]\)$/gm;
+  if([...source.matchAll(pattern)].length!==1)throw Error('Unexpected branding projection shape');
+  return source.replace(pattern,()=>`BRANDING_SCRIPT=${JSON.stringify(zoeBuildSiteBadgeScript({mode:'published',editorOrigin:getProductionAppOrigin('zoebuild')}))}.encode('ascii')`);
 });
 project(`${host}/publish-control/publication_runtime.py`,source=>{
   source=py(source,{MAX_OBJECT:h.publicationObjectBytes,MAX_FILE:h.publicationArtifactFileBytes,MAX_TOTAL:h.publicationArtifactTotalBytes,MAX_PROBE_BODY:h.bufferedResponseBytes});
@@ -48,7 +59,7 @@ project(`${host}/publish-control/hosted_application_http.py`,source=>{
   source=replaceNumber(source,'\\(size\\+=k\\.length\\+v\\.length\\)>','(?=\\))',h.headerBytes,2);
   return source;
 });
-project('apps/runner/thumbnail-renderer/render.py',source=>replaceNumber(py(source,{MAX_REPLY:r.responseFrameBytes,MAX_JPEG:r.projectThumbnailJpegBytes,MAX_COMPILED_ASSET:r.compiledAssetBytes,COMPILED_ASSET_CHUNK:r.compiledAssetChunkBytes}),'if len\\(body\\) > ',':',r.statefulRequestBodyBytes));
+project('apps/runner/thumbnail-renderer/render.py',source=>replaceNumber(py(source,{MAX_REPLY:r.responseFrameBytes,MAX_JPEG:r.projectThumbnailJpegBytes,MAX_COMPILED_ASSET:r.compiledAssetBytes,COMPILED_ASSET_CHUNK:r.compiledAssetChunkBytes,CHECK_TIMEOUT_MS:timing.renderer.checkTimeoutMs,STATEFUL_ASSERTION_LIMIT_SECONDS:timing.renderer.statefulAssertionSeconds,VERIFICATION_BASE_SECONDS:timing.renderer.verificationBaseSeconds,VERIFICATION_STEP_SECONDS:timing.renderer.verificationStepSeconds,PRE_HANDSHAKE_ALARM_SECONDS:timing.renderer.preHandshakeAlarmSeconds,DEBUG_ALARM_SECONDS:timing.renderer.debugAlarmSeconds}),'if len\\(body\\) > ',':',r.statefulRequestBodyBytes));
 project(`${host}/ingress-signer/preview-edge-contract.mjs`,source=>replaceNumber(source,'export const MAX_BODY[ \\t]*=[ \\t]*',';',h.previewRequestBytes));
 if(changes.length&&args[0]==='--check'){
   for(const row of changes)console.error('CANONICAL_POLICY_DRIFT '+row.path);

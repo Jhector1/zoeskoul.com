@@ -16,7 +16,12 @@ MAX_COMPILED_ASSET = 67108864
 COMPILED_ASSET_CHUNK = 65535
 MAX_JPEG = 512 * 1024
 MAX_CHECK_STEPS = 16
+# Timing constants projected by sync-zoebuild-resource-consumers.mjs.
 CHECK_TIMEOUT_MS = 2500
+VERIFICATION_BASE_SECONDS = 70
+VERIFICATION_STEP_SECONDS = 3
+PRE_HANDSHAKE_ALARM_SECONDS = 45
+DEBUG_ALARM_SECONDS = 230
 # Keep the existing global renderer alarm. Only read-only assertions can
 # observe a pending stateful RPC beyond their ordinary quiet window.
 STATEFUL_ASSERTION_LIMIT_SECONDS = 20
@@ -149,7 +154,7 @@ def verification_alarm_seconds(checks):
     count = len(checks) if checks is not None else 0
     if not 0 <= count <= MAX_CHECK_STEPS:
         raise ValueError("checks")
-    return 70 + 3 * count
+    return VERIFICATION_BASE_SECONDS + VERIFICATION_STEP_SECONDS * count
 
 HOST = "/__zoe_verification_host__"
 SANDBOX = "allow-scripts allow-forms"
@@ -479,7 +484,7 @@ async def debug_session(page, context, progress, origin, document_paths, lock, r
 
 
 async def render():
-    signal.alarm(45)
+    signal.alarm(PRE_HANDSHAKE_ALARM_SECONDS)
     mark("python_started")
     # One bounded stdin reader; no synchronous pipe reads inside browser callbacks.
     loop = asyncio.get_running_loop()
@@ -507,7 +512,7 @@ async def render():
             verification, checks = parse_handshake(ack)
         origin = STATEFUL_ORIGIN if stateful or commerce else ORIGIN
         if verification:
-            signal.alarm(230 if debug else verification_alarm_seconds(checks))
+            signal.alarm(DEBUG_ALARM_SECONDS if debug else verification_alarm_seconds(checks))
         navigation_url = origin + ("/" if verification else BASE)
         document_paths = {"/", *(step["path"] for step in checks or [] if step["op"] in ("navigate", "assert-route"))}
         mark("ready_acknowledged")

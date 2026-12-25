@@ -68,7 +68,7 @@ export default function PreviewOwnerControlPanel({control,onRetry}:{control:Prev
   return <section className={styles.panel} aria-labelledby={titleId} aria-busy={busy}>
     <div className={styles.heading}>
       <span className={styles.headingIcon}><Icon name={control.kind==="stopping"?"loader":"monitor"} spin={control.kind==="stopping"}/></span>
-      <div><h2 id={titleId}>{control.kind==="limit"?"Preview limit reached":control.kind==="paused"?"Preview stopped":"Stopping preview…"}</h2>
+      <div><h2 id={titleId}>{control.kind==="limit"?"Preview limit reached":control.kind==="paused"?"Preview paused":"Stopping preview…"}</h2>
       <p>{control.kind==="limit"?"Stop one of your previews to open this project.":control.kind==="paused"?"Resume this preview when you're ready.":"Waiting for the runner to release the preview slot."}</p></div>
       {control.kind==="limit"&&usage?<span className={styles.count}>{used}/{usage.limit}</span>:null}
     </div>

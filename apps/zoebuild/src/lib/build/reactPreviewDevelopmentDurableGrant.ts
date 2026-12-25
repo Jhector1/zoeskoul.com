@@ -1,4 +1,5 @@
 import "server-only";
+import { ZOEBUILD_TIMING as timing } from "@zoeskoul/build-executor-contracts";
 import { createHash, randomBytes } from "node:crypto";
 import { prisma } from "@zoeskoul/platform-server/prisma";
 
@@ -6,8 +7,8 @@ import { prisma } from "@zoeskoul/platform-server/prisma";
  * The same browser URL can survive renewals, but the lease cannot outlive its
  * absolute lifetime. Renewal requires the authenticated editor session.
  */
-export const DURABLE_PREVIEW_GRANT_IDLE_MS = 30 * 60_000;
-export const DURABLE_PREVIEW_GRANT_ABSOLUTE_MS = 12 * 60 * 60_000;
+export const DURABLE_PREVIEW_GRANT_IDLE_MS = timing.authorization.grantIdleMs;
+export const DURABLE_PREVIEW_GRANT_ABSOLUTE_MS = timing.authorization.grantAbsoluteMs;
 export const DURABLE_PREVIEW_GRANT_PATTERN = /^dpg1\.[A-Za-z0-9_-]{43}$/;
 const ID=/^[A-Za-z0-9_-]{1,128}$/;
 const PREVIEW=/^preview_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -89,7 +90,7 @@ export async function checkDurablePreviewGrant(token:string,identity:DurablePrev
       WHERE "id"=${digest} AND "revokedAt" IS NULL
         AND "expiresAt">NOW() AND "absoluteExpiresAt">NOW()
         AND (NOT ${reuseWithoutRenewal} OR
-          ("expiresAt">NOW()+INTERVAL '60 seconds' AND "absoluteExpiresAt">NOW()+INTERVAL '60 seconds'))
+          ("expiresAt">NOW()+(${timing.authorization.grantReuseMarginMs}::bigint * INTERVAL '1 millisecond') AND "absoluteExpiresAt">NOW()+(${timing.authorization.grantReuseMarginMs}::bigint * INTERVAL '1 millisecond')))
       LIMIT 1
   `;
   if (!validRow(rows[0],identity)) throw new DurablePreviewGrantError();
@@ -99,7 +100,7 @@ export async function renewDurablePreviewGrant(token:string,identity:DurablePrev
   const digest=digestDurablePreviewGrant(token);
   const rows=await prisma.$queryRaw<DurablePreviewGrantRow[]>`
     UPDATE "BuildDevelopmentPreviewReadGrant"
-       SET "expiresAt"=LEAST("absoluteExpiresAt",NOW()+INTERVAL '30 minutes'), "updatedAt"=NOW()
+       SET "expiresAt"=LEAST("absoluteExpiresAt",NOW()+(${DURABLE_PREVIEW_GRANT_IDLE_MS}::bigint * INTERVAL '1 millisecond')), "updatedAt"=NOW()
      WHERE "id"=${digest} AND "userId"=${identity.userId}
        AND "buildProjectId"=${identity.buildProjectId} AND "previewId"=${identity.previewId}
        AND "sourceVersionFloor"<=${identity.sourceVersion}
@@ -120,7 +121,7 @@ export async function touchDurablePreviewGrant(token:string,identity:DurablePrev
   const digest=digestDurablePreviewGrant(token);
   const rows=await prisma.$queryRaw<(DurablePreviewGrantRow & {renewalDue:boolean})[]>`
     SELECT "id", "userId", "buildProjectId", "previewId", "sourceVersionFloor", "expiresAt", "absoluteExpiresAt", "revokedAt",
-           ("expiresAt" < LEAST("absoluteExpiresAt",NOW()+INTERVAL '29 minutes')) AS "renewalDue"
+           ("expiresAt" < LEAST("absoluteExpiresAt",NOW()+(${timing.authorization.grantTouchThresholdMs}::bigint * INTERVAL '1 millisecond'))) AS "renewalDue"
       FROM "BuildDevelopmentPreviewReadGrant"
       WHERE "id"=${digest} AND "userId"=${identity.userId}
         AND "buildProjectId"=${identity.buildProjectId} AND "previewId"=${identity.previewId}

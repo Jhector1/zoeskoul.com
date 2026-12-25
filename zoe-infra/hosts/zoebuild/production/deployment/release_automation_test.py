@@ -54,6 +54,81 @@ class RetentionRecoveryTests(unittest.TestCase):
         self.assertEqual(payload['web_accepted'],self.accepted if role=='infra' else [])
         return self.receipt(payload['receipt_nonce'],role,shlex.split(cmd)[-2])
 
+    def test_historical_recovery_pulls_exact_missing_digest_only_when_authorized(self):
+        import cutover_operations as ops,subprocess
+        ref='ghcr.io/jhector1/zoeskoul-runner@sha256:'+'1'*64;image_id='sha256:'+'2'*64
+        svc={'service':'runner','old_image_id':image_id,'rollback_image':ref,'overlays':{'rollback':a.overlay('runner',ref)}}
+        plan={'services':[svc]};c=Mock();c.D=['docker'];missing=subprocess.CalledProcessError(1,'inspect')
+        with patch.object(ops.subprocess,'run') as pull:
+            c.inspect.side_effect=missing
+            with self.assertRaises(subprocess.CalledProcessError):ops.exact_service(c,plan,svc,'rollback')
+            pull.assert_not_called()
+            c.inspect.side_effect=[missing,{'Id':image_id,'RepoDigests':[ref]}]
+            self.assertEqual(ops.exact_service(c,plan,svc,'rollback',allow_pull=True),(image_id,ref))
+            self.assertEqual(pull.call_args.args[0],['docker','pull','--platform','linux/amd64',ref])
+            c.inspect.side_effect=[missing,{'Id':'sha256:'+'3'*64,'RepoDigests':[ref]}]
+            with self.assertRaisesRegex(RuntimeError,'CUTOVER_IMAGE_IDENTITY'):ops.exact_service(c,plan,svc,'rollback',allow_pull=True)
+
+    def test_retention_dispatch_binds_canonical_validator_without_cli(self):
+        e=self.engine
+        scope={'__name__':'retention_transport_fixture'}
+        exec(compile(e.retention_command_source(),'<retention-test>','exec'),scope)
+        validator=scope['_retained_policy']
+        import release_retained_policy as canonical
+        self.assertEqual(validator.SUPERSEDED_RUN,canonical.SUPERSEDED_RUN)
+        self.assertEqual(validator.SUPERSEDED_PINS,canonical.SUPERSEDED_PINS)
+        self.assertEqual(validator.reconciled.__code__.co_code,canonical.reconciled.__code__.co_code)
+        with patch.object(validator,'reconciled',return_value=None) as check:
+            self.assertFalse(scope['reconciled_routine'](Path('/fixture'),Path('/fixture/run'),{'status':'blocked'}))
+            check.assert_called_once()
+
+    def test_retention_full_source_shell_transport_and_digest(self):
+        import base64,hashlib,shlex,socket,subprocess,sys,zlib
+        e=self.engine
+        m=e.manifest(e.HERE/'release-v1.json')
+        # Full production-sized manifest and cross-host proof list, but a host
+        # identity that can never match: no privileged or Docker operations.
+        m['HOSTS']['web'][1]='invalid-selftest-'+socket.gethostname()
+        payload={'release':{},'web_accepted':['%064x'%i for i in range(1,65)],'receipt_nonce':'1'*32}
+        args=('web',json.dumps(m,separators=(',',':')),'plan',json.dumps(payload,separators=(',',':')))
+        source=e.retention_command_source()
+        cmd=e.retention_source_command(source,args)
+        words=shlex.split(cmd)
+        self.assertEqual(words[:5],['sudo','/usr/bin/python3','-I','-B','-c'])
+        raw=zlib.decompress(base64.b64decode(words[6],validate=True))
+        self.assertEqual(raw,source.encode('utf-8'))
+        self.assertEqual(words[7],hashlib.sha256(raw).hexdigest())
+        self.assertEqual(words[8:],list(args))
+        self.assertLessEqual(len(cmd.encode()),96*1024)
+        def run():
+            local=' '.join(shlex.quote(v) for v in (sys.executable,*words[2:]))
+            return subprocess.run(['/bin/bash','-c',local],capture_output=True,timeout=15)
+        result=run()
+        self.assertEqual(result.returncode,1)
+        self.assertIn(b'RuntimeError: RETENTION_HOST_IDENTITY',result.stderr)
+        words[7]='0'*64
+        result=run()
+        self.assertEqual(result.returncode,1)
+        self.assertIn(b'RuntimeError: RETENTION_SOURCE_DIGEST',result.stderr)
+        self.assertNotIn(b'RETENTION_HOST_IDENTITY',result.stderr)
+
+    def test_retention_oversize_command_rejected_before_ssh(self):
+        e=self.engine
+        with patch.object(e,'ssh') as remote:
+            with self.assertRaisesRegex(RuntimeError,'RETENTION_SOURCE_COMMAND_LIMIT'):
+                e.retention_host(self.manifest,'web','plan',{'fixture':'x'*(96*1024)},[])
+            remote.assert_not_called()
+        with self.assertRaisesRegex(RuntimeError,'RETENTION_SOURCE_SIZE'):
+            e.retention_source_command('x'*1048577,())
+
+    def test_manual_cleanup_must_not_report_deferred_as_success(self):
+        e=self.engine
+        with patch.object(e,'manifest',return_value={'IMAGES':{}}),patch.object(e,'receipt_path'),patch.object(e,'verify_pages_cutover_local'),patch.object(e,'retention_local',return_value=False) as retention:
+            for dry in (True,False):
+                with self.assertRaisesRegex(RuntimeError,'IMAGE_RETENTION_RECONCILIATION_REQUIRED'):
+                    e.local('cleanup',Path('/fixture'),dry_run=dry)
+                self.assertEqual(retention.call_args.args[1],'plan' if dry else 'apply')
+
     def test_duplicate_and_stale_receipt_recovers_then_infra(self):
         from types import SimpleNamespace
         e=self.engine

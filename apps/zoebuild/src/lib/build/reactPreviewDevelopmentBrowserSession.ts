@@ -1,3 +1,4 @@
+import { ZOEBUILD_TIMING as timing } from "@zoeskoul/build-executor-contracts";
 /**
  * Phase 4E3A — browser-only control-plane session; opt-in integration pending.
  *
@@ -20,7 +21,7 @@ const PREVIEW_ID = /^preview_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9
 // Renew before the durable grant's thirty-minute idle fence. The server and
 // database remain the authority; this browser interval only requests a fresh
 // owner-authorized one-time admission challenge.
-export const DEVELOPMENT_BROWSER_GRANT_RENEW_MS = 20 * 60_000;
+export const DEVELOPMENT_BROWSER_GRANT_RENEW_MS = timing.authorization.grantRenewMs;
 
 export type DevelopmentBrowserSession = Readonly<{
   previewId: string;
@@ -33,7 +34,7 @@ export type DevelopmentBrowserSession = Readonly<{
 
 export class DevelopmentBrowserSessionError extends Error {
   constructor(readonly code: "INVALID_REVISION" | "RESTART_REQUIRED" |
-    "RETRYABLE_UPDATE" | "BUSY" | "UNAVAILABLE" | "CLOSED" |
+    "RETRYABLE_UPDATE" | "BUSY" | "UNAVAILABLE" | "CLOSED" | "ACCESS_DENIED" |
     "START_CONFLICT" | "DEPENDENCY_PREPARATION_REQUIRED" | "START_UNAVAILABLE" | "PROJECT_DRAINING" |
     "BUILD_PREVIEW_CAPACITY" | "BUILD_PREVIEW_OWNER_LIMIT" | "BUILD_PREVIEW_USER_PAUSED" | "CAPACITY_WAIT_CANCELED" | "RUNNER_DISK_LOW" | "RUNNER_WORKSPACE_STORAGE_LIMIT" | "FLY_PREVIEW_CAPACITY_FULL" | "BUILD_PREVIEW_ORIGIN_CAPACITY" | "ORIGIN_PROVISIONING", message: string,
     readonly httpStatus?: number, readonly requestId?: string, readonly sourceVersion?: number,
@@ -60,7 +61,7 @@ function publicReadPath(project: string, preview: string, url: unknown): url is 
     parsed.pathname==="/"&&!parsed.search&&!parsed.hash&&/^p-[a-z2-7]{2,50}-[a-f0-9]{10}\.[a-z0-9.-]+$/.test(parsed.hostname);}
   catch{return false;}
 }
-async function postRevision(fetchClient: FetchClient, path: string, sourceVersion: number, attemptId?:string): Promise<ResponseObject> {
+async function postRevision(fetchClient: FetchClient, path: string, sourceVersion: number, attemptId?:string, signal?:AbortSignal): Promise<ResponseObject> {
   const started = Date.now();
   const suffix = path.split("/").pop();
   const operation = suffix && ["start", "read-access", "update"].includes(suffix)
@@ -75,7 +76,7 @@ async function postRevision(fetchClient: FetchClient, path: string, sourceVersio
     response = await fetchClient(path, {
     method: "POST", credentials: "same-origin", cache: "no-store",
     headers: { "Content-Type": "application/json", "Accept": "application/json", ...(attemptId?{"x-zoe-preview-attempt":attemptId}:{}) },
-    body: JSON.stringify({ sourceVersion }),
+    body: JSON.stringify({ sourceVersion }), ...(signal ? {signal} : {}),
     });
   } catch (error) {
     diagnostic("control_transport_failure");
@@ -92,6 +93,11 @@ async function postRevision(fetchClient: FetchClient, path: string, sourceVersio
     console.info("[ZOE-HMR]", JSON.stringify({event:"update_conflict_classified",
       operation, sourceVersion, code:body.code}));
   }
+  // The editor API is authenticated. Do not turn a denied request into
+  // another automatic admission; a missing lease has its own typed response.
+  if(response.status===401 || response.status===403)
+    throw new DevelopmentBrowserSessionError("ACCESS_DENIED", "Preview access is unavailable. Check your session and retry.",
+      response.status, developmentFailureRequestId((exactKeys(body,["requestId"])?body.requestId:undefined)??response.headers.get("X-Request-Id"))??undefined, sourceVersion);
   if(operation==="read-access"&&response.status===202&&exactKeys(body,["ok","code"])&&body.ok===false&&body.code==="BUILD_PREVIEW_ORIGIN_PROVISIONING")
     throw new DevelopmentBrowserSessionError("ORIGIN_PROVISIONING","Preparing isolated preview origin.",202);
   if (response.status === 429 && exactKeys(body,["ok","code"]) && body.ok === false && (body.code==="BUILD_PREVIEW_CAPACITY" || body.code==="BUILD_PREVIEW_OWNER_LIMIT")) {
@@ -171,6 +177,7 @@ export function createDevelopmentPreviewBrowserSession(input: Readonly<{
   let closed = false;
   let generation = 0;
   let stopProgress:(()=>void)|null=null;
+  let pendingGrant:AbortController|null=null;
 
   function begin() {
     if (closed) throw new DevelopmentBrowserSessionError("CLOSED", "Preview session closed.");
@@ -189,25 +196,53 @@ export function createDevelopmentPreviewBrowserSession(input: Readonly<{
   }
   async function readGrant(previewId: string, sourceVersion: number, snapshot: number): Promise<DevelopmentBrowserSession> {
     const path=`${root}/${encodeURIComponent(previewId)}/development/read-access`;
-    const data=await (async()=>{
-      const deadline=Date.now()+120_000;
+    // One absolute budget covers every pending-origin response, body read and
+    // delay. Closing this browser controller cancels observation, not the
+    // server-owned preview lease. Never renew the budget on a pending reply.
+    const abort=new AbortController();
+    pendingGrant=abort;
+    const budget=timing.startup.originProvisionDeadlineMs;
+    const deadline=performance.now()+budget;
+    const timeoutError=()=>new DevelopmentBrowserSessionError("UNAVAILABLE", "Preview access preparation timed out.", undefined, undefined, sourceVersion);
+    let delayTimer:ReturnType<typeof setTimeout>|undefined;
+    let rejectAbort!:(reason:unknown)=>void;
+    const canceled=new Promise<never>((_,reject)=>{rejectAbort=reject;});
+    const onAbort=()=>rejectAbort(closed||generation!==snapshot
+      ? new DevelopmentBrowserSessionError("CLOSED", "Preview session closed.") : timeoutError());
+    abort.signal.addEventListener("abort",onAbort,{once:true});
+    const timer=setTimeout(()=>abort.abort(),budget);
+    const checkBudget=()=>{
+      assertActive(snapshot);
+      if(abort.signal.aborted||performance.now()>=deadline)throw timeoutError();
+    };
+    let data:ResponseObject;
+    try{
       for(;;){
-        assertActive(snapshot);
-        try{return await postRevision(input.fetchClient,path,sourceVersion);}
-        catch(error){
-          assertActive(snapshot);
-          if(!(error instanceof DevelopmentBrowserSessionError)||error.code!=="ORIGIN_PROVISIONING"||Date.now()>=deadline)throw error;
-          await new Promise<void>(resolve=>setTimeout(resolve,1500));
+        checkBudget();
+        try{
+          data=await Promise.race([postRevision(input.fetchClient,path,sourceVersion,undefined,abort.signal),canceled]);
+          checkBudget();
+          break;
+        }catch(error){
+          checkBudget();
+          if(!(error instanceof DevelopmentBrowserSessionError)||error.code!=="ORIGIN_PROVISIONING")throw error;
+          const delay=Math.min(timing.startup.originProvisionPollMs,Math.max(0,deadline-performance.now()));
+          await Promise.race([new Promise<void>(resolve=>{delayTimer=setTimeout(resolve,delay);}),canceled]);
+          clearTimeout(delayTimer);delayTimer=undefined;
         }
       }
-    })();
+    }finally{
+      clearTimeout(timer);clearTimeout(delayTimer);
+      abort.signal.removeEventListener("abort",onAbort);
+      if(pendingGrant===abort)pendingGrant=null;
+    }
     assertActive(snapshot);
     if (data.sourceVersion !== sourceVersion ||
         !publicReadPath(input.buildProjectId, previewId, data.documentUrl) ||
         data.basePath !== data.documentUrl || typeof data.admissionUrl!=="string" ||
         data.admissionUrl!==new URL("/.well-known/zoebuild/admit",data.documentUrl).href ||
         typeof data.challengeToken!=="string" || !/^dpa1\.[A-Za-z0-9_-]{43}$/.test(data.challengeToken) ||
-        data.challengeExpiresInMs!==30_000)
+        data.challengeExpiresInMs!==timing.authorization.admissionChallengeMs)
       throw new DevelopmentBrowserSessionError("UNAVAILABLE", "Untrusted preview document location.");
     return { previewId, sourceVersion, documentUrl: data.documentUrl,admissionUrl:data.admissionUrl,
       admissionChallenge:data.challengeToken,grantIssuedAt: now() };
@@ -324,6 +359,6 @@ export function createDevelopmentPreviewBrowserSession(input: Readonly<{
     snapshot: (): DevelopmentBrowserSession | null => current ? { ...current } : null,
     renewalDue: (): boolean => !!current && now() >= current.grantIssuedAt &&
       now() - current.grantIssuedAt >= DEVELOPMENT_BROWSER_GRANT_RENEW_MS,
-    close: () => { stopProgress?.();stopProgress=null;closed = true; generation++; current = null; retry=null; },
+    close: () => { stopProgress?.();stopProgress=null;closed = true; generation++; pendingGrant?.abort();current = null; retry=null; },
   };
 }

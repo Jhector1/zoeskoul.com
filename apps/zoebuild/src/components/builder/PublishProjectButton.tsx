@@ -412,31 +412,33 @@ export function useProjectPublishing() {
 }
 
 export function PrivateDeploymentHistory() {
-  const {history, publishing, managing, managementMessage, refreshHistory, manage} = useProjectPublishing();
-  const busy = publishing || managing || managementBusy(history);
-  return <>
-    <button type="button" className="zb-project-published-link" disabled={busy} onClick={()=>void refreshHistory()}>
-      {history ? "Refresh deployments" : "Load deployments"}
-    </button>
-    {history ? <>
-      {history.fenced ? <p style={{fontSize:12,margin:"8px 0"}}>{history.publicHosting?"Public hosting":"Private hosting"}{history.publicHostname ? ` · ${history.active ? "Website" : "Reserved address"}: ${history.publicHostname}` : ""}{history.publicHosting?"":". Public HTTPS is not configured."}</p>:null}
-      {history.command ? <p role="status" style={{fontSize:12}}>Latest attempt: {history.command.retry?historyMessage(history):history.command.status} · R{history.command.sourceVersion}</p>:null}
-      {history.pending ? <div role="status" style={{fontSize:12,margin:"8px 0"}}>{history.supersessionAvailable?"A newer saved revision is eligible to replace the failed publication.":"Publication pending. Serving authorization may be unavailable."}<div><button type="button" className="zb-project-published-link" disabled={busy} onClick={()=>void manage("recover",null)}>Recover operation</button> <button type="button" className="zb-project-published-link" disabled={busy||history.pending.action!=="rollback"} title="Retry the exact retained deployment operation" onClick={()=>void manage("retry",null)}>Retry exact operation</button></div></div>:null}
-      <p style={{fontSize:12,margin:"8px 0"}}>{history.active?publishedDeploymentLabel(history.active):"Site unpublished"} · {history.releases.length} retained {history.releases.length===1?"deployment":"deployments"}</p>
+  const {history, publishing, managing, checking, managementMessage, refreshHistory, manage} = useProjectPublishing();
+  const refreshingBlocked = publishing || managing || checking || managementBusy(history);
+  const busy = refreshingBlocked || publicationCommandInProgress(history?.command?.status);
+  return <div className={styles.releaseHistory}>
+    {!history?.active && history?.publicHostname ? <p className={styles.releaseMeta}>Reserved address: {history.publicHostname}</p> : null}
+    {history?.fenced&&!history.publicHosting ? <p role="status">Public HTTPS is not configured.</p> : null}
+    {history?.command && (history.command.status!=="succeeded" || history.active?.sourceVersion!==history.command.sourceVersion) ? <p role="status" className={styles.releaseMeta}>Latest attempt: {history.command.retry?historyMessage(history):history.command.status} · R{history.command.sourceVersion}</p>:null}
+    {history?.pending ? <div role="status" className={styles.releaseMeta}>{history.supersessionAvailable?"A newer saved revision is eligible to replace the failed publication.":"Publication pending. Serving authorization may be unavailable."}<div className={styles.releaseActions}><button type="button" className="zb-project-published-link" disabled={busy} onClick={()=>void manage("recover",null)}>Recover operation</button><button type="button" className="zb-project-published-link" disabled={busy||history.pending.action!=="rollback"} title="Retry the exact retained deployment operation" onClick={()=>void manage("retry",null)}>Retry exact operation</button></div></div>:null}
+    <div className={styles.releaseActions}>
+      <button type="button" className="zb-project-published-link" disabled={refreshingBlocked} onClick={()=>void refreshHistory()}>{history?"Refresh deployments":"Load deployments"}</button>
+      {history?.active ? <button type="button" className="zb-project-published-link" disabled={busy||history.unpublishAvailable!==true} onClick={()=>void manage("unpublish",null)}>Unpublish</button>:null}
+    </div>
+    {history ? <details className={styles.retainedReleases}>
+      <summary><span>Retained deployments</span><span className={styles.releaseCount}>{history.releases.length}</span><svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="none"><path d="m4 6 4 4 4-4" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"/></svg></summary>
       {history.releases.length===0 ? <p>No retained deployments yet.</p> : null}
       {history.releases.map(release=>{
         const active=history.active?.deploymentId===release.deploymentId;
-        return <div key={release.deploymentId} style={{display:"flex",alignItems:"center",justifyContent:"space-between",flexWrap:"wrap",gap:12,borderTop:"1px solid var(--zb-border, GrayText)",padding:"10px 0",fontSize:13}}>
-          <div><strong>{release.publishedVersion?`Version ${release.publishedVersion}`:`Source revision ${release.sourceVersion}`}</strong><div style={{fontSize:11,opacity:.8}}>Source revision {release.sourceVersion} · {new Date(release.createdAt).toLocaleString()}</div></div>
-          {active?<span>{history.pending?"Last committed":"Active"}</span>:<button type="button" className="zb-project-published-link" disabled={busy||release.restoreAvailable!==true} title={release.restoreAvailable?undefined:"Retained runtime is not eligible for rollback"} onClick={()=>void manage("restore",release.deploymentId)}>{history.active?"Rollback":"Republish"}</button>}
+        return <div key={release.deploymentId} className={styles.releaseEntry}>
+          <div><strong>{release.publishedVersion?`Version ${release.publishedVersion}`:`Source revision ${release.sourceVersion}`}</strong><div className={styles.releaseMeta}>{release.publishedVersion?`Source revision ${release.sourceVersion} · `:""}{new Date(release.createdAt).toLocaleString()}</div></div>
+          {active?<span className={styles.releaseState}>{history.pending?"Last committed":"Active"}</span>:<button type="button" className="zb-project-published-link" disabled={busy||release.restoreAvailable!==true} title={release.restoreAvailable?undefined:"Retained runtime is not eligible for rollback"} onClick={()=>void manage("restore",release.deploymentId)}>{history.active?"Rollback":"Republish"}</button>}
         </div>;
       })}
-      {history.active ? <button type="button" className="zb-project-published-link" style={{marginTop:12}} disabled={busy||history.unpublishAvailable!==true} onClick={()=>void manage("unpublish",null)}>Unpublish</button>:null}
-    </> : null}
-    {managementBusy(history)?<p role="status"> {history?.managementCommand?.action==="unpublish"?"Unpublishing site…":"Updating deployment…"}</p>:null}
+    </details> : null}
+    {managementBusy(history)?<p role="status">{history?.managementCommand?.action==="unpublish"?"Unpublishing site…":"Updating deployment…"}</p>:null}
     {managing?<p role="status">{history?"Updating deployment…":"Loading deployments…"}</p>:null}
-    {managementMessage?<p role="status" style={{fontSize:12}}>{managementMessage}</p>:null}
-  </>;
+    {managementMessage?<p role="status" className={styles.releaseMeta}>{managementMessage}</p>:null}
+  </div>;
 }
 
 export function PublishProjectButton({initialRevisionPending=false,unsavedSource=false,locale="en",onDomains,leadingControl}:Readonly<{initialRevisionPending?:boolean;unsavedSource?:boolean;locale?:string;onDomains?:()=>void;leadingControl?:ReactNode}>={}) {

@@ -402,7 +402,7 @@ export default function ProjectBuilderShell(props: {
     reactPreview.state === "ready" && Boolean(reactPreview.src) &&
     reactPreview.confirmedSourceVersion !== previewSourceVersion;
   const visibleReactPreview = reactPreview && reactPreview.confirmedSourceVersion !== previewSourceVersion
-    ? {...reactPreview, src:null, state:reactPreview.state === "error" ? "error" as const :
+    ? {...reactPreview, src:null, state:reactPreview.state === "error" || reactPreview.state === "paused" ? reactPreview.state :
         warmSavedUpdate ? "syncing" as const : "starting" as const}
     : reactPreview;
   useEffect(() => {

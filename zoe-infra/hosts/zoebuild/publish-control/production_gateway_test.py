@@ -566,6 +566,12 @@ class ProductionWebSocket(unittest.TestCase):
         a,h=self.handshake();self.assertIn(b'101 ',h);b,h=self.handshake();self.assertIn(b'101 ',h);c,h=self.handshake();self.assertIn(b'503 ',h);c.close();a.close();b.close()
 
 class BrandingHeadTests(unittest.TestCase):
+    def test_branded_document_uses_canonical_logo_and_public_landing_page(self):
+        self.assertIn(b'Built with ZoeBuild',gateway.BRANDING_SCRIPT)
+        self.assertIn(b'https://build.zoeskoul.com/zoebuild-logo.png',gateway.BRANDING_SCRIPT)
+        self.assertIn(b'background:#c6ff32',gateway.BRANDING_SCRIPT)
+        self.assertNotIn(b'Edit with ZoeBuild',gateway.BRANDING_SCRIPT)
+
     def test_every_chunk_boundary_preserves_original_bytes(self):
         raw='<!doctype html><html><head><!-- </head> --><script>var t="</head>";</script><title>Zoé</title></HEAD><body>Hi</body></html>'.encode('utf-8')
         expected=raw.replace(b'</HEAD>',gateway.BRANDING_SCRIPT+b'</HEAD>')

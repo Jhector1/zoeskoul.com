@@ -19,13 +19,17 @@ def verify_files(c, plan):
         need(c.file_digest(P(path)) == digest, 'CUTOVER_CONFIG_DRIFT:'+P(path).name)
 
 
-def exact_service(c, plan, svc, mode):
+def exact_service(c, plan, svc, mode, *, allow_pull=False):
     """Verify a target against the immutable plan; never resolve a mutable tag."""
     need(mode in ('candidate','rollback') and svc in plan['services'], 'CUTOVER_SERVICE_SCOPE')
     expected=svc['candidate_image_id'] if mode=='candidate' else svc['old_image_id']
     ref=svc['candidate_image'] if mode=='candidate' else svc['rollback_image']
     need(re.fullmatch(r'ghcr\.io/jhector1/[a-z0-9-]+@sha256:[a-f0-9]{64}',ref), 'CUTOVER_IMAGE_REF')
-    image=c.inspect(c.D,'image',ref)
+    try:image=c.inspect(c.D,'image',ref)
+    except subprocess.CalledProcessError:
+        if not allow_pull:raise
+        subprocess.run(c.D+['pull','--platform','linux/amd64',ref],check=True,stdin=subprocess.DEVNULL,timeout=1200)
+        image=c.inspect(c.D,'image',ref)
     need(image['Id']==expected and ref in image.get('RepoDigests',[]), 'CUTOVER_IMAGE_IDENTITY')
     if mode=='candidate':need(c.valid_image(image,ref),'CUTOVER_CANDIDATE_REVISION')
     expected_overlay=activation.overlay(svc['service'],ref)
@@ -95,7 +99,7 @@ def recreate_stopped(c,plan,svc,overlay_dir,mode,assert_fenced,record):
     """
     assert_fenced();verify_files(c,plan)
     activation.safe_root(overlay_dir,True)
-    expected,ref=exact_service(c,plan,svc,mode)
+    expected,ref=exact_service(c,plan,svc,mode,allow_pull=True)
     old=c.inspect(c.D,'container',svc['name'])
     need(service_labels(old,svc) and not old['State']['Running'],'CUTOVER_TARGET_NOT_STOPPED')
     # The only allowed existing image identities are the planned old and new.

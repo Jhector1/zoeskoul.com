@@ -98,3 +98,29 @@ pool_check_headroom() {
   printf '%s free=%s required=%s\n' "$label" "$free" "$required"
   if (( free < required )); then echo "ERROR: $label below safe headroom" >&2;return 1;fi
 }
+
+# The same rootless image-pull gate serves latest-main, pinned deployments and
+# the migration path. Render Compose first: host shell overrides are not proof
+# of the values the Runner actually receives. Never print rendered secrets.
+pool_preview_image_guard() {
+  local mode="$1" ref="${2:-}" uid="${RUNNER_CONTAINER_USER%%:*}" limit shared
+  [ "$RUNNER_EXECUTION_POOL" = zoebuild ] || return 1
+  [[ "$uid" =~ ^[1-9][0-9]*$ ]] || return 1
+  [ "$RUNNER_DOCKER_SOCKET_HOST" = "/run/user/$uid/docker.sock" ] || return 1
+  shared="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)" || return 1
+  local helper="$shared/preview-image-admission.py" policy="$shared/preview-image-policy.generated.json"
+  limit="$(docker compose --env-file .env -f compose.yml config --format json | \
+    python3 -B "$helper" limit "$policy")" || return 1
+  [[ "$limit" =~ ^[1-9][0-9]*$ ]] || return 1
+  # The executor account need not have access to the operator's checkout.
+  # Source and generated non-secret policy are passed by value, as with other
+  # sealed host-controller invocations; no .env values other than the cap.
+  local source policy_json
+  source="$(cat "$helper")" || return 1
+  policy_json="$(cat "$policy")" || return 1
+  if [ "$(id -u)" = "$uid" ]; then
+    /usr/bin/python3 -I -B -c "$source" "$mode" "${GHCR_OWNER,,}" "$limit" "$policy_json" "$ref"
+  else
+    sudo -u "#$uid" /usr/bin/python3 -I -B -c "$source" "$mode" "${GHCR_OWNER,,}" "$limit" "$policy_json" "$ref"
+  fi
+}

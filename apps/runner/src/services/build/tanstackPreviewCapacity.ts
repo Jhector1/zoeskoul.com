@@ -1,4 +1,4 @@
-import { ZOEBUILD_PREVIEW_RETENTION } from "@zoeskoul/build-executor-contracts";
+import { ZOEBUILD_PREVIEW_RETENTION, ZOEBUILD_PREVIEW_CAPACITY } from "@zoeskoul/build-executor-contracts";
 import { PreviewCapacityWaitQueue } from "./previewCapacityWaitQueue.js";
 import { env } from "../../lib/env.js";
 import { countActiveSessionsForActor, countActiveSessionsGlobal } from "../sessions/sessionStore.js";
@@ -35,7 +35,7 @@ export function previewOwnerLimit():number {
   // installations keep the conservative default of two; host/global limits
   // and verified teardown remain separate hard admission constraints.
   return process.env.RUNNER_MAX_CONCURRENT_PER_ACTOR===undefined
-    ? Math.min(2,env.maxConcurrentPerActor) : env.maxConcurrentPerActor;
+    ? Math.min(ZOEBUILD_PREVIEW_CAPACITY.defaultPerOwner,env.maxConcurrentPerActor) : env.maxConcurrentPerActor;
 }
 export function previewOwnerUsage(ownerKey:string) {
   return {limit:previewOwnerLimit(),pendingStarts:pendingByActor.get(ownerKey)??0,

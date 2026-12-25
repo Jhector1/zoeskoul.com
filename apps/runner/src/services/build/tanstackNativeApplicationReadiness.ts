@@ -1,3 +1,4 @@
+import { ZOEBUILD_TIMING } from "@zoeskoul/build-executor-contracts";
 import { performance } from "node:perf_hooks";
 import { fetchNativeApplicationHttpInsideSandbox, TanstackPreviewTransportError } from "./tanstackPreviewDockerTransport.js";
 import { normalizeNativeApplicationPath } from "./tanstackNativeApplicationHttp.js";
@@ -6,7 +7,7 @@ import { normalizeNativeApplicationPath } from "./tanstackNativeApplicationHttp.
  * A listener or redirect alone is not readiness. Follow only bounded same-origin
  * GET redirects, never external destinations, cookies or platform endpoints. */
 export async function probeNativeApplicationReadiness(containerId:string,host:string,
-  readinessBudgetMs=20_000, transport=fetchNativeApplicationHttpInsideSandbox){
+  readinessBudgetMs:number=ZOEBUILD_TIMING.nativeHttp.executionMs, transport=fetchNativeApplicationHttpInsideSandbox){
   const origin=`https://${host}`;
   const deadline=performance.now()+readinessBudgetMs;
   let path="/";

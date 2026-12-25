@@ -9,12 +9,14 @@
 export async function readBoundedRequestBody(
   request: Pick<Request, "headers" | "body">,
   maxBytes: number,
-  options: Readonly<{ ignoreContentLength?: boolean }> = {},
+  options: Readonly<{ ignoreContentLength?: boolean; signal?: AbortSignal }> = {},
 ): Promise<Uint8Array | null> {
   if (!Number.isSafeInteger(maxBytes) || maxBytes < 0) {
     throw new RangeError("Invalid request body limit.");
   }
 
+  const signal=options.signal;
+  signal?.throwIfAborted();
   const declaredLength = request.headers.get("content-length");
   if (
     !options.ignoreContentLength &&
@@ -32,22 +34,31 @@ export async function readBoundedRequestBody(
   const reader = request.body.getReader();
   const chunks: Uint8Array[] = [];
   let total = 0;
-
+  // Cancel the pending read itself. A custom underlying source may never
+  // settle its cancel callback; that must not hold the request open.
+  const onAbort=()=>{void reader.cancel(signal?.reason).catch(()=>undefined);};
+  signal?.addEventListener("abort",onAbort,{once:true});
   try {
+    if(signal?.aborted)onAbort();
+    signal?.throwIfAborted();
     for (;;) {
       const { done, value } = await reader.read();
+      signal?.throwIfAborted();
       if (done) break;
       total += value.byteLength;
       if (total > maxBytes) {
-        await reader.cancel().catch(() => undefined);
+        const cancelled=reader.cancel().catch(() => undefined);
+        if(!signal)await cancelled;
         return null;
       }
       chunks.push(value);
     }
   } catch (error) {
-    await reader.cancel().catch(() => undefined);
+    const cancelled=reader.cancel().catch(() => undefined);
+    if(!signal)await cancelled;
     throw error;
   } finally {
+    signal?.removeEventListener("abort",onAbort);
     reader.releaseLock();
   }
 

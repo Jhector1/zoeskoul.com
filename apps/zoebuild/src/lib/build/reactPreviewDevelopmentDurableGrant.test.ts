@@ -1,4 +1,5 @@
 import {afterEach,beforeEach,describe,expect,it,vi} from "vitest";
+import {ZOEBUILD_TIMING as timing} from "@zoeskoul/build-executor-contracts";
 import {prisma} from "@zoeskoul/platform-server/prisma";
 import {createDurablePreviewGrant,digestDurablePreviewGrant,lookupDurablePreviewGrant,
   checkDurablePreviewGrant,renewDurablePreviewGrant,touchDurablePreviewGrant,revokeDurablePreviewGrants,
@@ -39,7 +40,9 @@ describe("Phase 4E3C4B2 shared SQL grant persistence",()=>{
  it("only reads active matching owner/project/preview/floor and fails closed if missing",async()=>{
   const token=await createDurablePreviewGrant(identity);
   expect((await lookupDurablePreviewGrant(token)).userId).toBe(identity.userId);
-  await checkDurablePreviewGrant(token,{...identity,sourceVersion:8});
+  await checkDurablePreviewGrant(token,{...identity,sourceVersion:8},true);
+  const check=vi.mocked(prisma.$queryRaw).mock.calls.at(-1)!;
+  expect(check.slice(-2)).toEqual([timing.authorization.grantReuseMarginMs,timing.authorization.grantReuseMarginMs]);
   await expect(checkDurablePreviewGrant(token,{...identity,userId:"other"})).rejects.toThrow();
   await expect(checkDurablePreviewGrant(token,{...identity,sourceVersion:6})).rejects.toThrow();
   vi.mocked(prisma.$queryRaw).mockResolvedValueOnce([]);
@@ -69,8 +72,8 @@ describe("GEN12K5 durable native response touch",()=>{
      expect(sql).toContain('SELECT');expect(sql).not.toContain('UPDATE');
      expect(sql).toContain('"revokedAt" IS NULL');expect(sql).toContain('"expiresAt">NOW()');
      expect(sql).toContain('"absoluteExpiresAt">NOW()');expect(sql).toContain('"sourceVersionFloor"<=');
-     expect(sql).toContain(`LEAST("absoluteExpiresAt",NOW()+INTERVAL '29 minutes')`);
-     expect(call.slice(1)).toEqual([digestDurablePreviewGrant(token),identity.userId,identity.buildProjectId,identity.previewId,identity.sourceVersion]);
+     expect(sql).toContain(`LEAST("absoluteExpiresAt",NOW()+(?::bigint * INTERVAL '1 millisecond'))`);
+     expect(call.slice(1)).toEqual([timing.authorization.grantTouchThresholdMs,digestDurablePreviewGrant(token),identity.userId,identity.buildProjectId,identity.previewId,identity.sourceVersion]);
    }
    expect(prisma.$executeRaw).not.toHaveBeenCalled();
  });
@@ -79,7 +82,8 @@ describe("GEN12K5 durable native response touch",()=>{
    await touchDurablePreviewGrant(token,identity);
    expect(query).toHaveBeenCalledTimes(2);
    const sql=Array.from(query.mock.calls[1]![0] as TemplateStringsArray).join("?");
-   expect(sql).toContain('UPDATE');expect(sql).toContain(`LEAST("absoluteExpiresAt",NOW()+INTERVAL '30 minutes')`);
+   expect(sql).toContain('UPDATE');expect(sql).toContain(`LEAST("absoluteExpiresAt",NOW()+(?::bigint * INTERVAL '1 millisecond'))`);
+   expect(query.mock.calls[1]![1]).toBe(timing.authorization.grantIdleMs);
    expect(sql).toContain('"revokedAt" IS NULL');expect(sql).toContain('"expiresAt">NOW()');
    expect(sql).toContain('"absoluteExpiresAt">NOW()');expect(sql).toContain('"sourceVersionFloor"<=');
  });

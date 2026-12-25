@@ -34,10 +34,10 @@ export function nativeResponseHasBody(method:string,status:number):boolean {
   return method!=="HEAD"&&status!==204&&status!==205&&status!==304;
 }
 
-export async function readBoundedNativeBody(request:Request,max:number):Promise<Uint8Array> {
+export async function readBoundedNativeBody(request:Request,max:number,signal:AbortSignal=request.signal):Promise<Uint8Array> {
   const length=request.headers.get("content-length");
   if(length!==null&&(!/^\d+$/.test(length)||Number(length)>max))throw new Error("NATIVE_PREVIEW_BODY_DENIED");
-  const result=await readBoundedRequestBody(request,max);
+  const result=await readBoundedRequestBody(request,max,{signal});
   if(result===null)throw new Error("NATIVE_PREVIEW_BODY_DENIED");
   return result;
 }

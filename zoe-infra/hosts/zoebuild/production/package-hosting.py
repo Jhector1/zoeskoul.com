@@ -256,6 +256,12 @@ def main():
                 })
             self_test(gateway_v155, archive(gateway_v155))
             print('GATEWAY_V155_PREDECESSOR_CLOSURE=PASS OFFLINE_ONLY=YES')
+            artifact_hotfix = historical_contents(files, 'CONTROLLER.fff84ef3.sha256',
+                'fff84ef3ea579e1060905daea4deea8ab19e15e7184ed4f209106742761ad6e6', {
+                    'controller/publication_http.py': 'publication_http.ac83a474.py',
+                })
+            self_test(artifact_hotfix, archive(artifact_hotfix))
+            print('ARTIFACT_HOTFIX_PREDECESSOR_CLOSURE=PASS OFFLINE_ONLY=YES')
             predecessor = static_reuse_predecessor_contents(files)
             self_test(predecessor, archive(predecessor))
             print('STATIC_REUSE_PREDECESSOR_CLOSURE=PASS OFFLINE_ONLY=YES')

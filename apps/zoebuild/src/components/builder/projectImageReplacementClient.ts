@@ -1,4 +1,6 @@
 import {replacementMediaKind,IMAGE_REPLACEMENT_ASSET,isReplacementOperationId,type ImageReplacementCommand,type ImageReplacementStatus} from "@/lib/build/managedImageReplacementCommand";
+import { ZOEBUILD_TIMING as timing } from "@zoeskoul/build-executor-contracts";
+import {replacementRetryAfter} from "@/lib/build/projectImageReplacementPolling";
 import {privateMediaPath} from "./projectMediaClient";
 export const ZOE_MEDIA_REPLACEMENT_SAVED="zoebuild:managed-image-replacement-saved";
 export type ReplacementSelection={sourceAssetId:string;baseVersion?:number}|{nodeId:string;baseVersion:number};
@@ -32,12 +34,15 @@ export function replacementMessage(code:unknown):string{
  }
 }
 export class ImageReplacementRequestError extends Error{
- constructor(readonly code:unknown){super(replacementMessage(code));}
+ constructor(readonly code:unknown,readonly status?:number,readonly retryAfterMs?:number|null){super(replacementMessage(code));}
 }
 const endpoint=(projectId:string)=>`${privateMediaPath(projectId)}/replacement`;
 async function request(projectId:string,query:URLSearchParams,signal:AbortSignal,transport:typeof fetch,command?:ImageReplacementCommand){
- const response=await transport(endpoint(projectId)+(query.size?`?${query}`:""),{method:command?"POST":"GET",credentials:"same-origin",cache:"no-store",signal,...(command?{headers:{"Content-Type":"application/json"},body:JSON.stringify(command)}:{})});
- const payload=record(await response.json().catch(()=>null));if(!response.ok||payload?.ok!==true)throw new ImageReplacementRequestError(payload?.code);return payload;
+ const requestSignal=command?signal:AbortSignal.any([signal,AbortSignal.timeout(timing.replacementRead.requestMs)]);
+ const response=await transport(endpoint(projectId)+(query.size?`?${query}`:""),{method:command?"POST":"GET",credentials:"same-origin",cache:"no-store",signal:requestSignal,...(command?{headers:{"Content-Type":"application/json"},body:JSON.stringify(command)}:{})});
+ const payload=record(await response.json().catch(()=>null));
+ if(requestSignal.aborted)throw requestSignal.reason;
+ if(!response.ok||payload?.ok!==true)throw new ImageReplacementRequestError(payload?.code,response.status,replacementRetryAfter(response.headers.get("Retry-After")));return payload;
 }
 export async function listReplacementCandidates(projectId:string,selection:ReplacementSelection,cursor:string|null,signal:AbortSignal,transport:typeof fetch=fetch){
  const params=new URLSearchParams();if("sourceAssetId" in selection)params.set("sourceAssetId",selection.sourceAssetId);else params.set("nodeId",selection.nodeId);if(selection.baseVersion!==undefined)params.set("baseVersion",String(selection.baseVersion));if(cursor)params.set("cursor",cursor);

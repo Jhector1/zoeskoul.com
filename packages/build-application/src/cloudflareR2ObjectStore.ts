@@ -9,7 +9,7 @@
  * Media and publish artifacts use separate fixed private key policies.
  */
 import type { BuildMediaPrivateObjectStore } from "./projectMediaStorage";
-import { NATIVE_AV_MIME_BY_EXTENSION,WEBSITE_PASSIVE_ASSET_MIME_BY_EXTENSION,PROJECT_FILE_MIMES,PRIVATE_ORIGINAL_PART_BYTES,PRIVATE_ORIGINAL_MAX_PARTS,ZOEBUILD_PROJECT_LIMITS,ZOEBUILD_HOSTING_LIMITS } from "@zoeskoul/build-contracts";
+import { NATIVE_AV_MIME_BY_EXTENSION,WEBSITE_PASSIVE_ASSET_MIME_BY_EXTENSION,PROJECT_FILE_MIMES,PRIVATE_ORIGINAL_PART_BYTES,PRIVATE_ORIGINAL_MAX_PARTS,ZOEBUILD_PROJECT_LIMITS,ZOEBUILD_HOSTING_LIMITS,ZOEBUILD_TIMING } from "@zoeskoul/build-contracts";
 
 export type BuildMediaR2Configuration = Readonly<{
   accountId: string;
@@ -183,8 +183,9 @@ function createPrivateStore(rawConfig: BuildMediaR2Configuration, options: R2Opt
   const config = safeConfig(rawConfig);
   const fetchImpl = options.fetchImpl ?? fetch;
   const now = options.now ?? (() => new Date());
-  const timeoutMs = options.timeoutMs ?? 30_000;
-  if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1_000 || timeoutMs > 120_000) {
+  const timing=ZOEBUILD_TIMING.storage;
+  const timeoutMs = options.timeoutMs ?? timing.r2RequestMs;
+  if (!Number.isSafeInteger(timeoutMs) || timeoutMs < timing.r2MinimumRequestMs || timeoutMs > timing.r2MaximumRequestMs) {
     refuse("BUILD_MEDIA_R2_TIMEOUT_INVALID");
   }
   const host = `${config.accountId}.r2.cloudflarestorage.com`;
@@ -201,6 +202,11 @@ function createPrivateStore(rawConfig: BuildMediaR2Configuration, options: R2Opt
     listExactMultipart?: true;
     signal?: AbortSignal;
   }>): Promise<Response> {
+    // Include signing in the existing per-request budget; do not dispatch
+    // a request after its parent operation has expired.
+    const timeout=AbortSignal.timeout(timeoutMs);
+    const signal=input.signal?AbortSignal.any([input.signal,timeout]):timeout;
+    if(signal.aborted)throw new BuildMediaR2Error("BUILD_MEDIA_R2_NETWORK_UNAVAILABLE");
     const key = safeKey(input.key, keyPattern);
     // ListMultipartUploads is bucket-scoped, but the only allowed listing is
     // a signed exact original-key prefix. No generic bucket listing surface.
@@ -251,6 +257,7 @@ function createPrivateStore(rawConfig: BuildMediaR2Configuration, options: R2Opt
     // 'host' is owned by fetch/URL (can't be spoofed); the signer still signs it.
     requestHeaders.delete("host");
     try {
+      signal.throwIfAborted();
       return await fetchImpl(`https://${host}${path}${query?`?${query}`:""}`, {
         method: input.method,
         headers: requestHeaders,
@@ -258,7 +265,7 @@ function createPrivateStore(rawConfig: BuildMediaR2Configuration, options: R2Opt
           input.bytes!==undefined ? {body: Uint8Array.from(input.bytes)} : {}),
         redirect: "error",
         cache: "no-store",
-        signal: input.signal?AbortSignal.any([input.signal,AbortSignal.timeout(timeoutMs)]):AbortSignal.timeout(timeoutMs),
+        signal,
       });
     } catch {
       // No exception details: errors from SDK/network clients can contain URLs or secrets.
@@ -355,7 +362,9 @@ function createPrivateStore(rawConfig: BuildMediaR2Configuration, options: R2Opt
     let total=0;
     try {
       for (;;) {
+        signal?.throwIfAborted();
         const {done,value}=await reader.read();
+        signal?.throwIfAborted();
         if (done) break;
         total+=value.byteLength;
         if(total>maxBytes||(declared!==null&&total>Number(declared)))refuse("BUILD_MEDIA_R2_READ_TOO_LARGE");

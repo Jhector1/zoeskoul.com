@@ -1,5 +1,6 @@
 import {afterEach,beforeEach,describe,it,expect,vi} from "vitest";
 import {createHmac} from "node:crypto";
+import {createZoeBuildRequestBudget} from "../build/zoebuildRequestBudget";
 import {serveNativePreviewCommerce} from "./nativePreviewCommerce";
 import {executePreviewCommerce} from "./commercePreviewOperations";
 import {rateLimit} from "@zoeskoul/platform-server/security/ratelimit";
@@ -51,4 +52,11 @@ describe("native commerce execution boundary",()=>{
  expect(prepare).toHaveBeenCalledWith("a".repeat(32));expect(prepare.mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(executePreviewCommerce).mock.invocationCallOrder[0]!);expect(complete.mock.invocationCallOrder[0]).toBeLessThan(seal.mock.invocationCallOrder[0]!);expect(seal).toHaveBeenCalledWith(result);
  complete.mockRejectedValueOnce(Error("revoked"));expect((await call(request("checkout.begin",{cartId:"opaque"},true,headers))).status).toBe(503);expect(seal).toHaveBeenCalledTimes(1);expect(executePreviewCommerce).toHaveBeenCalledTimes(2);
  });
+});
+
+it("never dispatches a commerce operation after its admission budget expires",async()=>{
+ const stop=new AbortController(),budget=createZoeBuildRequestBudget(stop.signal,1000);
+ verify.mockImplementationOnce(async()=>{stop.abort();});
+ const response=await serveNativePreviewCommerce({request:request(),buildProjectId:"project",userId:"owner",applicationOrigin:origin,verify,complete,admissionBudget:budget});
+ expect(response.status).toBe(503);expect(executePreviewCommerce).not.toHaveBeenCalled();
 });

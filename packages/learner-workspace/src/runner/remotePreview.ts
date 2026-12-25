@@ -2,6 +2,7 @@ export type RemoteWebPreviewState =
     | "starting"
     | "ready"
     | "syncing"
+    | "paused"
     | "error";
 
 export type RemoteWebPreviewRoute = Readonly<{

@@ -1,3 +1,4 @@
+import { ZOEBUILD_TIMING as timing, ZOEBUILD_PREVIEW_CAPACITY } from "@zoeskoul/build-executor-contracts";
 /** A bounded, server-owned cold-start waiting order. Entries survive HTTP
  * requests (not Runner restart), allocate no containers, and carry no source,
  * credentials or browser capability. Only the authenticated saved-source
@@ -7,8 +8,8 @@
 type Waiter = {ownerKey:string; projectId:string; touchedAt:number};
 export class PreviewCapacityWaitQueue {
   private readonly waiters = new Map<string,Waiter>();
-  constructor(private readonly limit=256, private readonly perOwner=4,
-    private readonly ttlMs=75_000, private readonly now=()=>performance.now()) {
+  constructor(private readonly limit:number=ZOEBUILD_PREVIEW_CAPACITY.maxQueueEntries, private readonly perOwner:number=ZOEBUILD_PREVIEW_CAPACITY.maxQueueEntriesPerOwner,
+    private readonly ttlMs:number=timing.recovery.capacityQueueTtlMs, private readonly now=()=>performance.now()) {
     if (![limit,perOwner,ttlMs].every(n=>Number.isSafeInteger(n)&&n>0) || perOwner>limit)
       throw new Error("Invalid preview capacity queue policy.");
   }

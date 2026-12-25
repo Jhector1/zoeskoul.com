@@ -43,8 +43,41 @@ describe("private homepage thumbnail cache",()=>{
     await expect(capture()).rejects.toMatchObject({status:409});expect(mocks.put).not.toHaveBeenCalled();
   });
   it("stores a valid screenshot only for the exact revision",async()=>{
-    await capture();expect(mocks.runner).toHaveBeenCalledWith(`/build/previews/${preview}/thumbnail`,expect.any(String),{buildProjectId:project,sourceVersion:3});
+    await capture();expect(mocks.runner).toHaveBeenCalledWith(`/build/previews/${preview}/thumbnail`,expect.any(String),{buildProjectId:project,sourceVersion:3},expect.objectContaining({signal:expect.any(AbortSignal)}));
     expect(mocks.put).toHaveBeenCalledWith(expect.objectContaining({mimeType:"image/jpeg",bytes:jpeg}));
+  });
+  it("does not dispatch a cancelled capture",async()=>{
+    const abort=new AbortController();abort.abort();
+    await expect(captureProjectThumbnail(new Request(req,{signal:abort.signal}),project,preview,3)).rejects.toMatchObject({status:408});
+    expect(mocks.runner).not.toHaveBeenCalled();expect(mocks.put).not.toHaveBeenCalled();
+  });
+  it("forwards cancellation and refuses a late renderer result",async()=>{
+    const abort=new AbortController();
+    mocks.runner.mockImplementationOnce(async(_path,_actor,_body,options)=>{
+      abort.abort();expect(options.signal.aborted).toBe(true);
+      return {ok:true,sourceVersion:3,bodyBase64:jpeg.toString("base64")};
+    });
+    await expect(captureProjectThumbnail(new Request(req,{signal:abort.signal}),project,preview,3)).rejects.toMatchObject({status:408});
+    expect(mocks.put).not.toHaveBeenCalled();
+    await capture();expect(mocks.put).toHaveBeenCalledTimes(1);
+  });
+  it("rejects a late renderer result after its transport deadline",async()=>{
+    const signals:AbortController[]=[];
+    const timeout=vi.spyOn(AbortSignal,"timeout").mockImplementation(()=>{
+      const controller=new AbortController();signals.push(controller);return controller.signal;
+    });
+    try{
+      mocks.runner.mockImplementationOnce(async()=>{
+        signals[1]!.abort();return {ok:true,sourceVersion:3,bodyBase64:jpeg.toString("base64")};
+      });
+      await expect(capture()).rejects.toMatchObject({status:504});
+      expect(mocks.put).not.toHaveBeenCalled();
+    }finally{timeout.mockRestore();}
+  });
+  it("rechecks authorization before acknowledging a cached screenshot",async()=>{
+    mocks.read.mockResolvedValue(jpeg);
+    mocks.find.mockResolvedValueOnce({codeProject:{currentVersion:3}}).mockResolvedValueOnce(null);
+    await expect(capture()).rejects.toMatchObject({status:404});expect(mocks.runner).not.toHaveBeenCalled();
   });
   it("dashboard reads never invoke Runner or return stale revisions",async()=>{
     mocks.read.mockResolvedValue(jpeg);

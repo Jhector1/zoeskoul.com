@@ -1,3 +1,4 @@
+import { ZOEBUILD_TIMING as timing } from "@zoeskoul/build-executor-contracts";
 /** Browser-only transport bridge. The trusted editor owns a ticketed WebSocket;
  * the sandboxed iframe receives only Vite protocol payloads and navigation
  * commands. No application HTTP, platform credentials, or Runner secrets cross
@@ -116,7 +117,7 @@ export function createDevelopmentHmrIframeBridge(input: Readonly<{
     if(closed||probe||!port||!boundDocument||uniqueDocument(input.documentUrl)!==boundDocument||boundDocument.frame.closest?.("[inert]")||input.getReadySourceVersion?.()!==version)return null;
     const current=port,id=++probeSequence;
     return new Promise<boolean|null>(resolve=>{
-      const timer=setTimeout(()=>{if(probe?.id===id)finishProbe(false);},10000);
+      const timer=setTimeout(()=>{if(probe?.id===id)finishProbe(false);},timing.hmr.healthBridgeMs);
       probe={id,version,finish:ok=>{clearTimeout(timer);resolve(ok);}};
       try{current.postMessage({kind:"health-probe",id,sourceVersion:version});}catch{finishProbe(false);}
     });
@@ -214,7 +215,7 @@ export function createDevelopmentHmrIframeBridge(input: Readonly<{
       input.onResync?.(reason);
       if(resyncTimer===null)resyncTimer=setTimeout(()=>{
         resyncTimer=null;close();input.onDeliveryFailure?.("document_rebind_timeout");
-      },15_000);
+      },timing.hmr.bindMs);
       // The bridge alone can turn a confirmed form navigation into an exact
       // src navigation. A replaced frame or different URL cannot inherit it.
       exactReloads.set(document,target);
@@ -259,7 +260,7 @@ export function createDevelopmentHmrIframeBridge(input: Readonly<{
     const channel=new MessageChannel();
     const current=channel.port1;
     const offer=++offerSequence;
-    const timer=setTimeout(()=>retireCandidate(nonce),5000);
+    const timer=setTimeout(()=>retireCandidate(nonce),timing.hmr.documentOfferMs);
     candidates.set(nonce,{port:current,timer,offer});
     current.onmessage=(message:MessageEvent)=>{
       if(closed)return;

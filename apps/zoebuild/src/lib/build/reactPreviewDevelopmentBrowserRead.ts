@@ -1,4 +1,5 @@
 import "server-only";
+import { ZOEBUILD_TIMING as timing } from "@zoeskoul/build-executor-contracts";
 
 import { requireOwnedReactPreviewHead, ReactPreviewRequestError } from "@/lib/build/reactPreviewServer";
 import {RunnerHttpError} from "@zoeskoul/platform-server/server/runnerClient";
@@ -50,10 +51,12 @@ export async function issueOwnedDevelopmentPreviewBrowserRead(input:Readonly<{
   // before the editor declares the document ready. Never probe by replaying an
   // application mutation.
   try{
+    const probeStarted=performance.now();
     const host=new URL(documentUrl).hostname;
     const actorKey=await requireRunnerActorKey(input.access.userId);
     const probe=await proxyNativeDevelopmentApplicationAtRunner({actorKey,previewId:input.previewId,
       buildProjectId:input.buildProjectId,sourceVersion:input.sourceVersion,requestId:input.requestId,
+      remainingRunnerMs:timing.nativeHttp.runnerMs-(performance.now()-probeStarted),
       request:{operation:"native-application-http",path:"/",method:"HEAD",accept:"text/html",contentType:"",cookie:"",range:"",host,origin:new URL(documentUrl).origin,serverFn:false,bodyBase64:""}});
     if(probe.sourceVersion!==input.sourceVersion||probe.response.status<200||probe.response.status>=400)
       throw new Error("Preview unavailable.");
@@ -79,6 +82,6 @@ export async function issueOwnedDevelopmentPreviewBrowserRead(input:Readonly<{
     documentUrl,
     admissionUrl:`${documentUrl.slice(0,-1)}${NATIVE_PREVIEW_ADMISSION_PATH}`,
     challengeToken,
-    challengeExpiresInMs:30_000,
+    challengeExpiresInMs:timing.authorization.admissionChallengeMs,
   };
 }

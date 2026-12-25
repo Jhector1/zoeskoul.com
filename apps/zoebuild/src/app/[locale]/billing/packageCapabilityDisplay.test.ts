@@ -26,3 +26,10 @@ describe("published package capability presentation",()=>{
  it("never invents a launch state for historical policy",()=>{const {availability,...legacy}=config();void availability;expect(packageCapabilityDisplay({id:"legacy",configuration:parseBuilderCapabilityConfiguration(legacy)},"free","website")).toBe("unknown");});
  it("reports unknown instead of inventing membership without a policy",()=>{expect(packageCapabilityDisplay(null,"free","website")).toBe("unknown");});
 });
+
+it("presents branding removal consistently on verified paid plans",()=>{
+ const r=revision(config());
+ expect(packageCapabilityDisplay(r,"free","remove_branding")).toBe("disabled");
+ for(const plan of ["basic","intermediate","advanced"] as const)expect(packageCapabilityDisplay(r,plan,"remove_branding")).toBe("configured");
+ expect(packageCapabilityDisplay(null,"basic","remove_branding")).toBe("unknown");
+});

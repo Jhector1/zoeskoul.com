@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { previewDocumentGatewayUrl, classifyPreviewDocumentHealth } from "./previewDocumentIntegrity";
+import { isTrustedDevelopmentPreviewRoot } from "./reactDevelopmentPreviewDocumentRoot";
 const root = process.cwd();
 const read = (f:string) => readFileSync(path.resolve(root, f), "utf8");
 const base = "/api/build/projects/project1/preview/preview_aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa/content/abcdefghijklmnopqrstuvwxyzABCDEF/";
@@ -37,7 +38,10 @@ describe("K11 preview document integrity", () => {
   it("native viewer verifies the exact document and maintains sandbox isolation",()=>{
     const viewer=read("src/components/builder/DevelopmentRemoteWebPreview.tsx");
     const verify=read("src/lib/build/reactDevelopmentPreviewDocumentVerification.ts");
-    expect(viewer).toContain("isTrustedDevelopmentPreviewRoot(preview.src)");
+    expect(viewer).toContain('isTrustedDevelopmentPreviewRoot(preview.src,typeof window==="undefined"?undefined:window.location.origin)');
+    const dedicated = "https://p-me-ca978112ca.preview.test/";
+    expect(isTrustedDevelopmentPreviewRoot(dedicated,"https://build.zoeskoul.com")).toBe(true);
+    expect(isTrustedDevelopmentPreviewRoot(dedicated,new URL(dedicated).origin)).toBe(false);
     expect(viewer).toContain("isDevelopmentPreviewDeliveryAck(event,probe)");
     expect(viewer).toContain('source.postMessage({kind:"zoebuild-preview-delivery-probe",nonce},origin)');
     expect(viewer).toContain('sandbox={DEVELOPMENT_PREVIEW_SANDBOX}');

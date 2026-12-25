@@ -5,7 +5,7 @@
  * does not follow redirects, accept browser cookies, or contact arbitrary
  * destinations. Not connected to any route in Phase 3B1.
  */
-import { ZOEBUILD_PREVIEW_TRANSPORT_LIMITS, ZOEBUILD_RENDERER_LIMITS } from "@zoeskoul/build-executor-contracts";
+import { ZOEBUILD_PREVIEW_TRANSPORT_LIMITS, ZOEBUILD_RENDERER_LIMITS, ZOEBUILD_TIMING, ZOEBUILD_PREVIEW_CAPACITY } from "@zoeskoul/build-executor-contracts";
 import {DATABASE_PROBE_WORKER_MS,PUBLICATION_DATABASE_PROBE_WORKER_MS} from "./publicationRuntimeAuthorityBudget.js";
 import {STANDALONE_DATABASE_PROBE} from "./standaloneDatabaseRuntimeProbe.js";
 
@@ -19,7 +19,12 @@ MAX_STATEFUL_BODY = ${ZOEBUILD_RENDERER_LIMITS.statefulRequestBodyBytes}
 MAX_COMPILED_ASSET = ${ZOEBUILD_RENDERER_LIMITS.compiledAssetBytes}
 COMPILED_ASSET_CHUNK = ${ZOEBUILD_RENDERER_LIMITS.compiledAssetChunkBytes}
 LOCK = threading.Lock()
-POOL = concurrent.futures.ThreadPoolExecutor(max_workers=6)
+POOL = concurrent.futures.ThreadPoolExecutor(max_workers=${ZOEBUILD_PREVIEW_CAPACITY.httpWorkerActive})
+# Bound the executor's own queue even if its trusted upstream violates the
+# multiplexing window. Blocking the stdin reader propagates pipe backpressure.
+POOL_ADMISSION = threading.BoundedSemaphore(${ZOEBUILD_PREVIEW_CAPACITY.httpWorkerActive + ZOEBUILD_PREVIEW_CAPACITY.httpWorkerQueued})
+def release_pool_admission(_):
+    POOL_ADMISSION.release()
 
 class WorkerFailure(Exception):
     def __init__(self, code):
@@ -40,8 +45,8 @@ class CookieResponse:
 # cookie policy already used by the private verification transport.
 RPC_SESSION_LOCK = threading.Lock()
 RPC_SESSIONS = {}
-RPC_SESSION_LIMIT = 32
-RPC_SESSION_LIFETIME = 30 * 60
+RPC_SESSION_LIMIT = ${ZOEBUILD_PREVIEW_CAPACITY.httpWorkerRpcSessions}
+RPC_SESSION_LIFETIME = ${ZOEBUILD_TIMING.httpWorker.rpcSessionLifetimeMs / 1000}
 
 def rpc_remaining(deadline):
     remaining = (deadline - time.time_ns() // 1000000) / 1000
@@ -116,7 +121,7 @@ def verify_private_api(item):
     checks = validate_private_api_checks(item["checks"])
     deadline = item["deadlineMs"]
     now = time.time_ns() // 1000000
-    if type(deadline) is not int or not now < deadline <= now + 20000:
+    if type(deadline) is not int or not now < deadline <= now + ${ZOEBUILD_TIMING.privateVerification.privateApiWorkerMaxMs}:
         raise WorkerFailure("deadline")
     jars = {name: http.cookiejar.CookieJar(policy=http.cookiejar.DefaultCookiePolicy(strict_ns_domain=http.cookiejar.DefaultCookiePolicy.DomainStrict)) for name in ("a", "b")}
     for index, step in enumerate(checks):
@@ -201,7 +206,7 @@ def verify_browser_request(item):
         raise ValueError("browser method")
     deadline = item["deadlineMs"]
     remaining = (deadline - time.time_ns() // 1000000) / 1000 if type(deadline) is int else -1
-    if not 0 < remaining <= 20:
+    if not 0 < remaining <= ${ZOEBUILD_TIMING.privateVerification.browserWorkerMaxMs / 1000}:
         raise WorkerFailure("deadline")
     headers = {"Accept": r["accept"] or "*/*", "Accept-Encoding": "identity"}
     if rpc:
@@ -253,7 +258,7 @@ def native_application_http(item):
     if len(body)>MAX_REQUEST or method in ("GET","HEAD","OPTIONS") and body: raise ValueError("native body")
     deadline=item["deadlineMs"]
     remaining=(deadline-time.time_ns()//1000000)/1000 if type(deadline) is int else -1
-    if not 0<remaining<=20: raise WorkerFailure("deadline")
+    if not 0<remaining<=${ZOEBUILD_TIMING.nativeHttp.executionMs / 1000}: raise WorkerFailure("deadline")
     headers={"Accept":item["accept"] or "*/*","Accept-Encoding":"identity","Host":item["host"],"Origin":item["origin"],"X-Forwarded-Host":item["host"],"X-Forwarded-Proto":"https"}
     if "fetchSite" in item:
         fetch_site=item["fetchSite"]
@@ -265,7 +270,7 @@ def native_application_http(item):
     if item["contentType"]: headers["Content-Type"]=item["contentType"]
     if item["cookie"]: headers["Cookie"]=item["cookie"]
     if item["range"]: headers["Range"]=item["range"]
-    connection=http.client.HTTPConnection("127.0.0.1",5173,timeout=min(remaining,15))
+    connection=http.client.HTTPConnection("127.0.0.1",5173,timeout=min(remaining,${ZOEBUILD_TIMING.nativeHttp.socketIdleMs / 1000}))
     try:
         try:
             connection.connect()
@@ -314,7 +319,7 @@ def verify_compiled_asset(item):
         raise ValueError("compiled asset request")
     def remaining():
         seconds = (deadline - time.time_ns() // 1000000) / 1000
-        if not 0 < seconds <= 20:
+        if not 0 < seconds <= ${ZOEBUILD_TIMING.privateVerification.compiledAssetMs / 1000}:
             raise WorkerFailure("deadline")
         return seconds
     connection = http.client.HTTPConnection("127.0.0.1", 5173, timeout=remaining())
@@ -469,7 +474,7 @@ def perform(item):
         session_deadline = item.get("applicationSessionDeadlineMs")
         if native_rpc:
             now = time.time_ns() // 1000000
-            if not isinstance(session_scope, str) or not re.fullmatch(r"[a-f0-9]{64}", session_scope) or type(session_deadline) is not int or not now < session_deadline <= now + 20000:
+            if not isinstance(session_scope, str) or not re.fullmatch(r"[a-f0-9]{64}", session_scope) or type(session_deadline) is not int or not now < session_deadline <= now + ${ZOEBUILD_TIMING.privateVerification.rpcSessionRequestMs}:
                 raise WorkerFailure("worker_protocol")
             if mutation and session_deadline > deadline:
                 raise WorkerFailure("deadline")
@@ -560,7 +565,13 @@ for line in sys.stdin:
     try:
         item = json.loads(line)
         if isinstance(item, dict):
-            POOL.submit(perform, item)
+            POOL_ADMISSION.acquire()
+            try:
+                future = POOL.submit(perform, item)
+            except BaseException:
+                POOL_ADMISSION.release()
+                raise
+            future.add_done_callback(release_pool_admission)
     except Exception:
         continue
 POOL.shutdown(wait=True)

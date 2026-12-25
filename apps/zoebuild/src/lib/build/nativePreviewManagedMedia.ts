@@ -7,6 +7,7 @@ import {resolveSourceMediaAsset} from "./readSourceMediaAsset";
 import {requirePrivateMediaReadBudget} from "./privateBuildMediaHttp";
 import {createZoeBuildManagedBinaryChunkReader} from "./cloudflareR2MediaServer";
 import {verifiedSourceMediaResponse} from "./verifiedSourceMediaStream";
+import type {ZoeBuildRequestBudget} from "./zoebuildRequestBudget";
 import type {NativeApplicationFetchResult} from "./reactPreviewRunnerClient";
 
 export type NativePreviewManagedMedia=Readonly<{scope:ManagedBinaryScope;binding:ManagedBinaryBinding;fileName:string}>;
@@ -35,11 +36,12 @@ export function matchesNativePreviewMediaHead(media:NativePreviewManagedMedia,he
     head.headers["content-length"]===String(media.binding.byteLength);
 }
 
-export async function streamNativePreviewManagedMedia(request:Request,media:NativePreviewManagedMedia,requestId:string):Promise<Response>{
-  await requirePrivateMediaReadBudget(media.scope.ownerId,media.scope.buildProjectId);
+export async function streamNativePreviewManagedMedia(request:Request,media:NativePreviewManagedMedia,requestId:string,budget?:ZoeBuildRequestBudget):Promise<Response>{
+  const admit=()=>requirePrivateMediaReadBudget(media.scope.ownerId,media.scope.buildProjectId);
+  if(budget)await budget.wait(admit);else await admit();
   const response=await verifiedSourceMediaResponse(request,{byteLength:media.binding.byteLength,mimeType:media.binding.mimeType,
     filenameStem:"source-media",requestId,sourceFile:{name:media.fileName,download:false}},media.scope,media.binding,
-    (key,signal)=>createZoeBuildManagedBinaryChunkReader().readChunks(key,signal));
+    (key,signal)=>createZoeBuildManagedBinaryChunkReader().readChunks(key,signal),budget?.signal);
   response.headers.set("Referrer-Policy","same-origin");
   response.headers.set("Cross-Origin-Resource-Policy","same-origin");
   return response;

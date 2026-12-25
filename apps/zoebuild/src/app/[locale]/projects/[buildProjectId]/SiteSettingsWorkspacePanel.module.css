@@ -206,3 +206,7 @@
 .dbCaption { font-size:10px; line-height:1.4; color:var(--zb-muted); }
 .dbUnavailable { border:1px solid var(--zb-border); border-radius:7px; padding:9px 10px; font-size:12px; margin:4px 0; background:var(--zb-surface); }
 @media (pointer:coarse) { .dbEnvironmentSelect { min-height:44px; } }
+
+.deploymentHeader {display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;}
+.deploymentHeader h3 {font-size:14px;font-weight:600;margin:0;}
+.deploymentHeader .deploymentStatus {margin:4px 0 0;color:var(--zb-muted);font-size:12px;}

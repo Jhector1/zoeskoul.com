@@ -1,7 +1,8 @@
+import { ZOEBUILD_TIMING as timing } from "@zoeskoul/build-executor-contracts";
 /** User-initiated native preview navigation. Checkout completion is receipt-only. */
 export const NAVIGATION_INTENT=/^[a-f0-9]{32}$/;
 export const CHECKOUT_TICKET=/^pco1\.[A-Za-z0-9_-]{40,8192}$/;
-export const NAVIGATION_TTL_MS=60_000;
+export const NAVIGATION_TTL_MS=timing.authorization.navigationTicketMs;
 export const CHECKOUT_INTENT_HEADER="x-zoebuild-checkout-intent";
 export const CHECKOUT_REDEEM_PATH="/api/build/commerce/preview-checkout";
 export type NavigationPurpose="checkout"|"authentication"|"external";

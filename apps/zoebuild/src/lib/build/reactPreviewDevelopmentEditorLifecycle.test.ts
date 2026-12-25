@@ -30,6 +30,18 @@ function make(recoverAdmission?: Parameters<typeof createDevelopmentPreviewEdito
 const flush=async()=>{await Promise.resolve();await Promise.resolve();await Promise.resolve();};
 
 describe("Phase 4E3B saved-revision editor integration",()=>{
+  it("stops only the exact current lease on authenticated HMR denial",async()=>{
+    const f=make();f.lifecycle.savedRevision(7,true);await flush();
+    const lease=f.lifecycle.readyDocument()!;
+    expect(f.lifecycle.denyHmrAccess({...lease,sourceVersion:6},403)).toBe(false);
+    expect(f.lifecycle.denyHmrAccess({...lease,documentUrl:lease.documentUrl+"old"},403)).toBe(false);
+    expect(f.lifecycle.denyHmrAccess(lease,403)).toBe(true);
+    expect(f.onFailure).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({code:"ACCESS_DENIED",httpStatus:403}));
+    expect(f.lifecycle.readyDocument()).toBeNull();
+    f.lifecycle.savedRevision(8,true);f.lifecycle.resume();await flush();
+    expect(f.controller.start).toHaveBeenCalledOnce();expect(f.controller.restart).not.toHaveBeenCalled();
+    f.lifecycle.dispose();
+  });
   it.each(["BUILD_PREVIEW_CAPACITY","BUILD_PREVIEW_OWNER_LIMIT","BUILD_PREVIEW_USER_PAUSED","RUNNER_DISK_LOW","RUNNER_WORKSPACE_STORAGE_LIMIT"] as const)("stops automatic restart for %s",async(code)=>{
     const f=make();
     const error=new DevelopmentBrowserSessionError(code,"capacity",503);

@@ -1,3 +1,4 @@
+import { ZOEBUILD_TIMING as timing } from "@zoeskoul/build-executor-contracts";
 /** Fixed presentation weights, not elapsed time or an estimate of remaining work. */
 export function parseNativePreviewProgress(v:unknown):number|null {
   return typeof v==="number"&&[0,10,20,35,50,60,70,75].includes(v)?v:null;
@@ -24,7 +25,7 @@ export function observeNativePreviewProgress(input:{
   fetchClient:(path:string,init:RequestInit)=>Promise<Response>;
   path:string;requestId:string;sourceVersion:number;report:(percent:number)=>void;
 }):()=>void {
-  let stopped=false, last=0, failures=0, delayMs=750;
+  let stopped=false, last=0, failures=0, delayMs:number=timing.startup.progressPollMs;
   let timer:ReturnType<typeof setTimeout>|undefined;
   let inFlight:AbortController|undefined;
   const schedule=()=>{if(!stopped)timer=setTimeout(()=>{void poll();},delayMs);};
@@ -33,24 +34,24 @@ export function observeNativePreviewProgress(input:{
     // should never generate an endless stream of failing requests. This
     // terminates telemetry only, not the authoritative startup request.
     failures++;
-    delayMs=Math.min(5000,750*2**failures);
-    if(failures>=4)stopped=true;
+    delayMs=Math.min(timing.startup.progressPollMaxMs,timing.startup.progressPollMs*2**failures);
+    if(failures>=timing.startup.progressMaxFailures)stopped=true;
   }
   async function poll(){
     if(stopped)return;
     const abort=new AbortController();
     inFlight=abort;
-    const timeout=setTimeout(()=>abort.abort(),3000);
+    const timeout=setTimeout(()=>abort.abort(),timing.startup.progressRequestMs);
     try{
       const res=await input.fetchClient(input.path,{method:"POST",credentials:"same-origin",cache:"no-store",
         headers:{"Content-Type":"application/json","Accept":"application/json"},
         body:JSON.stringify({requestId:input.requestId,sourceVersion:input.sourceVersion}),signal:abort.signal});
       if(res.status===202){
         // Pending registration is normal. Reduce polling while no proof exists.
-        failures=0;delayMs=Math.min(5000,Math.max(1500,delayMs*2));return;
+        failures=0;delayMs=Math.min(timing.startup.progressPollMaxMs,Math.max(2*timing.startup.progressPollMs,delayMs*2));return;
       }
       if(!res.ok){unavailable();return;}
-      failures=0;delayMs=750;
+      failures=0;delayMs=timing.startup.progressPollMs;
       const body=await res.json();
       const value=body?.ok===true?parseNativePreviewProgress(body.percent):null;
       if(!stopped&&value!==null&&value>last){last=value;input.report(value);}

@@ -196,7 +196,8 @@ class ReviewTest(unittest.TestCase):
         import activation
         c=build.Commands(review.HERE.parents[4])
         result=review.controller_evidence(c,[])
-        self.assertEqual(result['pins'],activation.ARTIFACT_HOTFIX_NEXT)
+        self.assertEqual(result['pins'],activation.BRANDING_PRESENTATION_NEXT)
+        self.assertEqual({k for k,v in result['pins'].items() if v!=activation.ARTIFACT_HOTFIX_NEXT[k]},{'controller/publication_http.py'})
         self.assertRegex(result['bundle_sha256'],r'^[0-9a-f]{64}$')
 
 

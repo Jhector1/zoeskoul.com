@@ -16,6 +16,10 @@ export function historyPreviewTransitionCopy(input: Readonly<{
     title: `Opening Revision ${input.target}…`,
     description: "Waiting for the saved-version selection response. Your previous source is preserved until the server confirms the change.",
   };
+  if (input.previewState === "paused") return {
+    title: `Revision ${input.target} preview paused`,
+    description: "The selected files are saved. Resume the preview when you are ready.",
+  };
   if (input.previewState === "error") return {
     title: `Revision ${input.target} preview needs attention`,
     description: input.previewMessage ?? "The preview operation reported an error. The selected files remain available in Code.",

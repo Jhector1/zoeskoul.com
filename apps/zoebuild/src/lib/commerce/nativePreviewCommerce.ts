@@ -1,5 +1,6 @@
 import "server-only";
 import {rateLimit} from "@zoeskoul/platform-server/security/ratelimit";
+import type {ZoeBuildRequestBudget} from "../build/zoebuildRequestBudget";
 import {readBoundedNativeBody} from "@/lib/build/reactPreviewNativeHttpPolicy";
 import {trustedCommerceBuyerIpFromRequest} from "./trustedCommerceBuyerIp";
 import {executePreviewCommerce} from "./commercePreviewOperations";
@@ -24,13 +25,13 @@ function safeFailureCode(error:unknown):string{
  const code=error instanceof Error?(error as Error&{code?:unknown}).code:undefined;
  return typeof code==="string"&&commerceFailureCodes.has(code)?code:"UNCLASSIFIED";
 }
-export async function serveNativePreviewCommerce(input:Readonly<{request:Request;buildProjectId:string;userId:string;applicationOrigin:string;verify:()=>Promise<void>;complete:()=>Promise<void>;prepareCheckoutNavigation?:(intent:string)=>(result:unknown)=>string}>):Promise<Response>{
+export async function serveNativePreviewCommerce(input:Readonly<{request:Request;buildProjectId:string;userId:string;applicationOrigin:string;admissionBudget?:ZoeBuildRequestBudget;verify:()=>Promise<void>;complete:()=>Promise<void>;prepareCheckoutNavigation?:(intent:string)=>(result:unknown)=>string}>):Promise<Response>{
  const {request,buildProjectId,userId,applicationOrigin}=input;
  if(request.method!=="POST")return fail(405,"COMMERCE_METHOD_DENIED");
  if(request.headers.get("origin")!==applicationOrigin||request.headers.get("sec-fetch-site")!=="same-origin")return fail(403,"COMMERCE_ORIGIN_DENIED");
  if(request.headers.get("content-type")?.split(";",1)[0].trim().toLowerCase()!=="application/json")return fail(415,"COMMERCE_CONTENT_TYPE_INVALID");
  let parsed:ReturnType<typeof parseNativePreviewCommerce>;
- try{parsed=parseNativePreviewCommerce(JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(await readBoundedNativeBody(request,16384))));}catch{return fail(400,"COMMERCE_REQUEST_INVALID");}
+ try{parsed=parseNativePreviewCommerce(JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(await readBoundedNativeBody(request,16384,input.admissionBudget?.signal??request.signal))));}catch{return input.admissionBudget?.signal.aborted?fail(503,"COMMERCE_PREVIEW_UNAVAILABLE"):fail(400,"COMMERCE_REQUEST_INVALID");}
  if(!parsed)return fail(400,"COMMERCE_REQUEST_INVALID");
  const intent=request.headers.get(CHECKOUT_INTENT_HEADER);
  if(parsed.method==="checkout.begin"?(intent===null||!NAVIGATION_INTENT.test(intent)||!input.prepareCheckoutNavigation):intent!==null)return fail(400,"COMMERCE_REQUEST_INVALID");
@@ -42,10 +43,12 @@ export async function serveNativePreviewCommerce(input:Readonly<{request:Request
  let stage="rate-limit";
  try{
   // Same per-owner/project bucket as the existing editor commerce surface.
-  const limited=await rateLimit(`zoebuild-commerce-preview:${userId}:${buildProjectId}`,{bucket:"zoebuild-commerce-preview",limit:1200,window:"1 h"});
+  const checkLimit=()=>rateLimit(`zoebuild-commerce-preview:${userId}:${buildProjectId}`,{bucket:"zoebuild-commerce-preview",limit:1200,window:"1 h"});
+  const limited=input.admissionBudget?await input.admissionBudget.wait(checkLimit):await checkLimit();
   if(!limited.ok)return fail(429,"BUILD_RATE_LIMITED",Math.max(1,Math.ceil((limited.resetMs-Date.now())/1000)));
   stage="verify";
   await input.verify();
+  input.admissionBudget?.assert();
   if(request.signal.aborted)return fail(503,"COMMERCE_PREVIEW_UNAVAILABLE");
   stage="checkout-navigation-prepare";
   const seal=intent===null?null:input.prepareCheckoutNavigation!(intent);

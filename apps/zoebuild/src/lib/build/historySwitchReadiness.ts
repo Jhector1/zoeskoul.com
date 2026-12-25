@@ -7,7 +7,7 @@ export function historySwitchHasSettled(input: Readonly<{
   acknowledgedSourceVersion:number|null; attemptedSourceVersion:number|null; previewState:string;
 }>): boolean {
   if (input.expectedSourceVersion !== input.hydratedSourceVersion) return false;
-  if (input.previewState === "error")
+  if (input.previewState === "error" || input.previewState === "paused")
     return input.attemptedSourceVersion === input.expectedSourceVersion;
   return input.previewState === "ready" &&
     input.acknowledgedSourceVersion === input.expectedSourceVersion;

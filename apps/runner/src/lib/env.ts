@@ -1,6 +1,7 @@
 import { configuredToolchains } from "../services/build/zoeToolchain.js";
 // apps/runner/src/lib/env.ts
 import { z } from "zod";
+import { ZOEBUILD_PREVIEW_CAPACITY } from "@zoeskoul/build-executor-contracts";
 import { resolvePreviewDependencyCachePolicy } from "./previewDependencyCachePolicy.js";
 
 const intEnv = (defaultValue: number) =>
@@ -53,7 +54,8 @@ const envSchema = z.object({
   RUNNER_MAX_ENTRIES: intEnv(200),
   RUNNER_MAX_RUNTIME_ENTRIES: intEnv(1000),
   RUNNER_MAX_CONCURRENT_PER_ACTOR: z.coerce.number().int().positive().optional(),
-  MAX_ACTIVE_SESSIONS_PER_USER: intEnv(4),
+  MAX_ACTIVE_SESSIONS_PER_USER: intEnv(process.env.RUNNER_EXECUTION_POOL === "zoebuild"
+    ? ZOEBUILD_PREVIEW_CAPACITY.defaultActorLimit : 4),
   RUNNER_MAX_CONCURRENT_GLOBAL: intEnv(40),
   // Legacy shared limit. Keep it as the shell fallback so existing deployments
   // retain their terminal-abuse policy while code runs get their own budget.

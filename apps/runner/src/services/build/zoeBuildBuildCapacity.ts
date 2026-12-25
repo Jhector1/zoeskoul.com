@@ -1,3 +1,4 @@
+import { ZOEBUILD_BUILD_CAPACITY, ZOEBUILD_TIMING } from "@zoeskoul/build-executor-contracts";
 import { assertZoebuildPreviewAdmissionOpen } from "./zoebuildPreviewAdmission.js";
 
 /**
@@ -11,7 +12,7 @@ import { assertZoebuildPreviewAdmissionOpen } from "./zoebuildPreviewAdmission.j
  * requires a distributed admission owner BEFORE adding runner replicas.
  * This is not a second executor and does not grant generated code a socket.
  */
-export const MAX_ZOEBUILD_CONCURRENT_BUILDS = 1 as const;
+export const MAX_ZOEBUILD_CONCURRENT_BUILDS = ZOEBUILD_BUILD_CAPACITY.concurrentBuilds;
 
 // Extend the existing operator-controlled preview gate; no second switch.
 function assertTrustedBuildAdmissionOpen(): void {
@@ -86,8 +87,8 @@ export async function withZoeBuildBuildSlot<T>(
  * Exact duplicate requests (including actor and source bytes) share one
  * execution. A queue item is removed on success, error, or timeout.
  */
-export const ZOEBUILD_BOOTSTRAP_MAX_WAITING = 3 as const;
-export const ZOEBUILD_BOOTSTRAP_QUEUE_WAIT_MS = 30_000 as const;
+export const ZOEBUILD_BOOTSTRAP_MAX_WAITING = ZOEBUILD_BUILD_CAPACITY.maxWaitingBootstraps;
+export const ZOEBUILD_BOOTSTRAP_QUEUE_WAIT_MS = ZOEBUILD_TIMING.startup.bootstrapQueueWaitMs;
 
 type QueuedBootstrapWaiter = {
   resolve: () => void;

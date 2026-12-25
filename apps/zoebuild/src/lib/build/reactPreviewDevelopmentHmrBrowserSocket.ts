@@ -1,3 +1,4 @@
+import { ZOEBUILD_TIMING as timing } from "@zoeskoul/build-executor-contracts";
 /**
  * Phase 4E3C4A: editor-origin WebSocket transport admission, NOT native iframe HMR.
  *
@@ -14,9 +15,9 @@
 const PROJECT = /^[A-Za-z0-9_-]{1,128}$/;
 const PREVIEW = /^preview_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const TICKET = /^[A-Za-z0-9_-]{43}$/;
-const TICKET_TTL_MS = 20_000;
+const TICKET_TTL_MS = timing.hmr.ticketTtlMs;
 const MAX_SIGNAL_BYTES = 64 * 1024;
-const SOCKET_CONNECT_MS = 8_000;
+const SOCKET_CONNECT_MS = timing.hmr.browserConnectMs;
 const SIGNALS = new Set(["connected", "update", "full-reload", "prune", "error", "custom"]);
 
 export type DevelopmentHmrSignal = "connected" | "update" | "full-reload" | "prune" | "error" | "custom";
@@ -32,7 +33,8 @@ export type DevelopmentHmrWebSocket = {
 };
 
 export class DevelopmentHmrBrowserSocketError extends Error {
-  constructor(public readonly requiresPreviewReadmission = false) {
+  constructor(public readonly requiresPreviewReadmission = false,
+    public readonly accessDeniedStatus?: 401 | 403) {
     super("Development HMR connection unavailable.");
     this.name = "DevelopmentHmrBrowserSocketError";
   }
@@ -142,6 +144,12 @@ export function createDevelopmentHmrBrowserSocket(input: Readonly<{
     if (closed || attempted) throw new DevelopmentHmrBrowserSocketError();
     attempted = true;
     const stamp = ++generation;
+    // Preserve the separate ticket and socket phase caps, with one monotonic
+    // operation budget. Late ticket/body parsing cannot refresh that budget.
+    const started=performance.now();
+    const ticketDeadline=started+SOCKET_CONNECT_MS;
+    const deadline=ticketDeadline+timeoutMs;
+    const ticketSignal=AbortSignal.any([ticketRequest.signal,AbortSignal.timeout(SOCKET_CONNECT_MS)]);
     input.onStatus?.("connecting");
     try {
       const response = await input.fetchClient(
@@ -150,25 +158,29 @@ export function createDevelopmentHmrBrowserSocket(input: Readonly<{
           method: "POST", credentials: "same-origin", cache: "no-store",
           headers: { "content-type": "application/json", accept: "application/json" },
           body: JSON.stringify({ sourceVersion: input.sourceVersion }),
-          signal:AbortSignal.any([ticketRequest.signal,AbortSignal.timeout(SOCKET_CONNECT_MS)]),
+          signal:ticketSignal,
         },
       );
-      if (closed || stamp !== generation) throw new DevelopmentHmrBrowserSocketError();
+      if (closed || stamp !== generation || ticketSignal.aborted || performance.now()>=ticketDeadline) throw new DevelopmentHmrBrowserSocketError();
       // A missing/changed ticket identity is not a transient socket failure.
       // Do not trust an error body or request another ticket for this lease.
+      if (response.status === 401 || response.status === 403)
+        throw new DevelopmentHmrBrowserSocketError(false,response.status);
       if (response.status === 404 || response.status === 409)
         throw new DevelopmentHmrBrowserSocketError(true);
       if (!response.ok ||
           !(response.headers.get("content-type") ?? "").startsWith("application/json"))
         throw new DevelopmentHmrBrowserSocketError();
       const raw: unknown = await response.json();
-      if (closed || stamp !== generation) throw new DevelopmentHmrBrowserSocketError();
+      if (closed || stamp !== generation || ticketSignal.aborted || performance.now()>=ticketDeadline) throw new DevelopmentHmrBrowserSocketError();
       const ticket = requireTicketBody(raw);
       const url = developmentHmrBrowserWebSocketUrl({
         publicIngressOrigin: input.publicIngressOrigin,
         previewId: input.previewId, ticket,
       });
       if (closed || stamp !== generation) throw new DevelopmentHmrBrowserSocketError();
+      const remaining=Math.min(timeoutMs,Math.floor(deadline-performance.now()));
+      if(remaining<=0)throw new DevelopmentHmrBrowserSocketError();
       const socket = input.openWebSocket(url, "vite-hmr");
       ws = socket;
       await new Promise<void>((resolve, reject) => {
@@ -180,7 +192,7 @@ export function createDevelopmentHmrBrowserSocket(input: Readonly<{
           rejectOpening = null;
           try { socket.close(); } catch { /* ignore */ }
           reject(new DevelopmentHmrBrowserSocketError());
-        }, timeoutMs);
+        }, remaining);
         const openingFailure = (error: DevelopmentHmrBrowserSocketError) => {
           if (settled) return;
           settled = true;

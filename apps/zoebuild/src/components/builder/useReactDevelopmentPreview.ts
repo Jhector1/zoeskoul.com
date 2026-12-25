@@ -1,6 +1,9 @@
 "use client";
 
+import { ZOEBUILD_TIMING as timing } from "@zoeskoul/build-executor-contracts";
+
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { isNativePreviewTerminal } from "@/lib/build/reactPreviewDevelopmentPresentation";
 import { THUMBNAIL_INITIAL_DELAY_MS, THUMBNAIL_MAX_ATTEMPTS, thumbnailRetryDelay, thumbnailCaptureDelay, isThumbnailCaptureReceipt, type ThumbnailStatus } from "@/lib/build/projectThumbnailRetry";
 import type { RemoteWebPreviewDescriptor } from "@zoeskoul/learner-workspace/runner/remotePreview";
 import type { WorkspaceStateV2 } from "@zoeskoul/learner-workspace/ide/types";
@@ -28,9 +31,9 @@ type Preview = RemoteWebPreviewDescriptor & {
   nativeOpenPreviewAction?:string;
   ownerControl?:PreviewOwnerControl;
 };
-const RENEW_CHECK_MS = 10_000;
-const HMR_RECOVERY_ATTEMPTS = 3;
-const LIFECYCLE_FAILURE_LIMIT = 3;
+const RENEW_CHECK_MS = timing.authorization.grantCheckMs;
+const HMR_RECOVERY_ATTEMPTS = timing.hmr.maxRecoveryFailures;
+const LIFECYCLE_FAILURE_LIMIT = timing.recovery.lifecycleMaxFailures;
 
 type Active = ReturnType<typeof createDevelopmentPreviewEditorLifecycle>;
 
@@ -79,7 +82,7 @@ export function useReactDevelopmentPreview(input: Readonly<{
   const [retryGeneration, setRetryGeneration] = useState(0);
   const [recoveryPlan, setRecoveryPlan] = useState<{projectId:string;delayMs:number} | null>(null);
   if (!recoveryCircuitRef.current) recoveryCircuitRef.current=createDevelopmentRecoveryCircuit({
-    maxFailures:LIFECYCLE_FAILURE_LIMIT,baseDelayMs:1_000,maxDelayMs:8_000,
+    maxFailures:LIFECYCLE_FAILURE_LIMIT,baseDelayMs:timing.recovery.handoffBaseMs,maxDelayMs:timing.recovery.handoffMaxMs,
   });
   recoveryCircuitRef.current.bindProject(input.buildProjectId);
   const nativeHmrEnabled=true;
@@ -98,12 +101,12 @@ export function useReactDevelopmentPreview(input: Readonly<{
   // briefly receive a prior project's tokenized iframe URL on first render.
   const resultForProject = result?.projectId === input.buildProjectId ? result : null;
   const recovering = recoveryPlan?.projectId === input.buildProjectId;
-  const blocked = resultForProject?.preview?.state === "error";
+  const blocked = isNativePreviewTerminal(resultForProject?.preview?.state);
   const active = input.enabled && !recovering && !blocked;
   // Only a newer authoritative saved revision clears a stopped startup.
   // Capacity and unrelated admission errors retain their existing behavior.
   useEffect(() => {
-    if (!blocked || !input.savedSourceReady || resultForProject?.attempted == null ||
+    if (resultForProject?.preview?.state !== "error" || !input.savedSourceReady || resultForProject?.attempted == null ||
         input.sourceVersion <= resultForProject.attempted) return;
     recoveryCircuitRef.current?.resetForRetry(input.buildProjectId);
     setResult(current => current === resultForProject ? null : current);
@@ -285,10 +288,18 @@ export function useReactDevelopmentPreview(input: Readonly<{
             admissionCallbacksRef.current.onDevelopmentError?.(version,"startup");
           return;
         }
+        if(error?.code==="ACCESS_DENIED"){
+          activeRef.current=null;handoff.close();setRecoveryPlan(null);
+          const requestId=developmentFailureRequestId(error.requestId);
+          setResult({projectId:buildProjectId,previewId:null,confirmed:null,attempted:null,
+            preview:{src:null,state:"error",revision:0,retryLabel:"Retry preview",
+              message:`Preview access is unavailable. Check your sign-in or project access and retry. Your saved project is unchanged.${requestId ? ` (request ${requestId})` : ""}`}});
+          return;
+        }
         if(error?.code==="CAPACITY_WAIT_CANCELED"){
           activeRef.current=null;handoff.close();setRecoveryPlan(null);
-          setResult({projectId:buildProjectId,previewId:null,confirmed:null,attempted:null,
-            preview:{src:null,state:"error",revision:0,message:"Preview waiting paused. Your project is saved.",retryLabel:"Resume preview"}});
+          setResult({projectId:buildProjectId,previewId:null,confirmed:null,attempted:selectedRef.current.sourceVersion,
+            preview:{src:null,state:"paused",revision:0,message:"Preview paused. Your project is saved.",retryLabel:"Resume preview"}});
           return;
         }
         const capacity = developmentCapacityFailure(error?.code);
@@ -308,8 +319,8 @@ export function useReactDevelopmentPreview(input: Readonly<{
           handoff.close();
           setRecoveryPlan(null);
           const requestId = developmentFailureRequestId(error?.requestId);
-          setResult({projectId:buildProjectId,previewId:null,confirmed:null,attempted:null,
-            preview:{src:null,state:"error",revision:0,
+          setResult({projectId:buildProjectId,previewId:null,confirmed:null,attempted:capacity.code==="BUILD_PREVIEW_USER_PAUSED"?selectedRef.current.sourceVersion:null,
+            preview:{src:null,state:capacity.code==="BUILD_PREVIEW_USER_PAUSED"?"paused":"error",revision:0,
               message:`${capacity.message} (${capacity.code}${requestId ? `; request ${requestId}` : ""})`,
               ...(capacity.code==="BUILD_PREVIEW_OWNER_LIMIT"||capacity.code==="BUILD_PREVIEW_USER_PAUSED"?
                 {ownerControl:{kind:capacity.code==="BUILD_PREVIEW_OWNER_LIMIT"?"limit":"paused",buildProjectId} as PreviewOwnerControl}:{})}});
@@ -414,7 +425,7 @@ export function useReactDevelopmentPreview(input: Readonly<{
     };
     type BrowserSocket=ReturnType<typeof createDevelopmentHmrBrowserSocket>;
     const rotation=createDevelopmentHmrRotationCoordinator<BrowserSocket>({
-      maxFailures:HMR_RECOVERY_ATTEMPTS,baseDelayMs:250,maxDelayMs:1_500,
+      maxFailures:HMR_RECOVERY_ATTEMPTS,baseDelayMs:timing.hmr.recoveryBaseMs,maxDelayMs:timing.hmr.recoveryMaxMs,
     });
     let activeAttempt:number|null=null;
     let activeSocket:BrowserSocket|null=null;
@@ -470,24 +481,24 @@ export function useReactDevelopmentPreview(input: Readonly<{
       // Hidden tabs and unsaved/revision-transition documents still cannot probe.
       const activeGeneration=admissionCallbacksRef.current.maintenancePaused?.()===true;
       if(disposed||recoveryIssued||healthRunning||!bound||document.visibilityState!=="visible"||
-          (!activeGeneration&&Date.now()-lastActivity>5*60_000)||admissionCallbacksRef.current.renewalPaused?.()===true)return;
-      const version=readyVersion();if(version===null||Date.now()-lastProbe<30_000)return;
+          (!activeGeneration&&Date.now()-lastActivity>timing.hmr.activeHealthIdleMs)||admissionCallbacksRef.current.renewalPaused?.()===true)return;
+      const version=readyVersion();if(version===null||Date.now()-lastProbe<timing.hmr.healthIntervalMs)return;
       const pending=bridge.probeHealth(version);if(!pending)return;
       lastProbe=Date.now();healthRunning=true;
       const ok=await pending;healthRunning=false;
       if(ok===null||disposed||recoveryIssued||!bound||readyVersion()!==version)return;
       if(ok){healthFailures=0;return;}
-      if(++healthFailures>=2)requestDevelopmentRecovery("native_http_health_unavailable");
+      if(++healthFailures>=timing.hmr.healthMaxFailures)requestDevelopmentRecovery("native_http_health_unavailable");
     };
     const onHealthActivity=(event:Event)=>{if(event.isTrusted){lastActivity=Date.now();void healthTick();}};
     const onHealthVisible=()=>{if(document.visibilityState==="visible"){lastActivity=Date.now();void healthTick();bridgeWakeRef.current?.();}};
     document.addEventListener("pointerdown",onHealthActivity,true);
     document.addEventListener("keydown",onHealthActivity,true);
     document.addEventListener("visibilitychange",onHealthVisible);
-    const healthTimer=window.setInterval(()=>void healthTick(),30_000);
+    const healthTimer=window.setInterval(()=>void healthTick(),timing.hmr.healthIntervalMs);
     const bindTimeout=window.setTimeout(()=>{
       if (!disposed && !bound) requestDevelopmentRecovery("bridge_bind_timeout");
-    },15_000);
+    },timing.hmr.bindMs);
     let socket: ReturnType<typeof createDevelopmentHmrBrowserSocket> | null=null;
     let connecting:BrowserSocket|null=null;
     let retryTimer:number|null=null;
@@ -573,6 +584,9 @@ export function useReactDevelopmentPreview(input: Readonly<{
       try {
         await next.connect();
         if (disposed || recoveryIssued || activeRef.current!==recoveryOwner) {next.close();return;}
+        // A ticket is bound to the revision selected when it was requested.
+        // A save during the handshake must not promote that obsolete socket.
+        if(readyVersion()!==version){next.close();rotationDeferred=true;return;}
         const promoted=rotation.promote(attempt,next);
         if(!promoted.accepted){next.close();return;}
         if(retryTimer!==null){window.clearTimeout(retryTimer);retryTimer=null;}
@@ -590,9 +604,23 @@ export function useReactDevelopmentPreview(input: Readonly<{
         markMeaningfulRecovery();
       } catch (error) {
         next.close();
+        if(disposed||recoveryIssued||activeRef.current!==recoveryOwner)return;
+        if(readyVersion()!==version){rotationDeferred=true;return;}
+        if(error instanceof DevelopmentHmrBrowserSocketError && error.accessDeniedStatus!==undefined){
+          if(recoveryOwner.lifecycle.denyHmrAccess({previewId:currentPreviewId,sourceVersion:version,documentUrl:currentDocumentUrl},error.accessDeniedStatus)){
+            recoveryIssued=true;diagnostic("hmr_ticket_access_denied");
+            rotation.close()?.close();bridge.setConnected(false);
+            return;
+          }
+          rotationDeferred=true;return;
+        }
         const readmit=error instanceof DevelopmentHmrBrowserSocketError && error.requiresPreviewReadmission;
-        if (!disposed) scheduleRecovery(readmit?"hmr_ticket_readmission_required":"socket_connect_failed",attempt,next,readmit);
-      } finally {connecting=null;}
+        scheduleRecovery(readmit?"hmr_ticket_readmission_required":"socket_connect_failed",attempt,next,readmit);
+      } finally {
+        connecting=null;
+        // A wake may have arrived while the superseded ticket was pending.
+        if(rotationDeferred&&!disposed&&!recoveryIssued&&readyVersion()!==null&&document.visibilityState==="visible")void connect();
+      }
     };
     const wake=()=>{
       if(disposed||document.visibilityState!=="visible")return;
@@ -674,17 +702,19 @@ export function useReactDevelopmentPreview(input: Readonly<{
       report("capturing");
       const path=`/api/build/projects/${encodeURIComponent(input.buildProjectId)}/preview/${encodeURIComponent(currentPreviewId!)}/development/thumbnail${attempt.refresh?"?refresh=1":""}`;
       let status:number|null=null;
+      const requestSignal=AbortSignal.any([abort.signal,AbortSignal.timeout(timing.thumbnail.browserRequestMs)]);
       try{
-        const response=await fetch(path,{method:"POST",credentials:"same-origin",cache:"no-store",headers:{"Content-Type":"application/json"},body:JSON.stringify({sourceVersion:input.sourceVersion}),signal:abort.signal});
+        const response=await fetch(path,{method:"POST",credentials:"same-origin",cache:"no-store",headers:{"Content-Type":"application/json"},body:JSON.stringify({sourceVersion:input.sourceVersion}),signal:requestSignal});
         status=response.status;
         // A malformed success receipt is not a transient gateway failure.
         if(status===200&&!(await isThumbnailCaptureReceipt(response,input.sourceVersion)))status=422;
+        if(requestSignal.aborted)status=null;
         if(process.env.NODE_ENV==="development")console.info("[ZOE-THUMBNAIL]",JSON.stringify({sourceVersion:input.sourceVersion,status,attempt:attempt.attempts}));
       }catch{/* A failed network attempt is retryable only while this saved preview is still live. */}
       finally{running=false;}
       if(!isCurrent())return;
       if(status===200){attempt.finished=true;report("saved");return;}
-      const delay=thumbnailRetryDelay(attempt.attempts,status);
+      const delay=thumbnailRetryDelay(attempt.attempts,status,attempt.refresh);
       if(delay===null){attempt.finished=true;report("failed");return;}
       report("retrying");
       lastActivityAt=Date.now();
@@ -742,14 +772,14 @@ export function useReactDevelopmentPreview(input: Readonly<{
     if (selectedRef.current.projectId!==projectId) return;
     setResult(current=>current?.projectId===projectId && current.previewId===previewId
       ? {projectId,previewId:stopped?null:previewId,confirmed:null,attempted:null,
-          preview:{src:null,state:"error",revision:0,
-            message:stopped?"Preview stopped. Your saved project is unchanged.":"Could not confirm preview was stopped. Retry stopping it before starting another.",
+          preview:{src:null,state:stopped?"paused":"error",revision:0,
+            message:stopped?"Preview paused. Your saved project is unchanged.":"Could not confirm preview was stopped. Retry stopping it before starting another.",
             retryLabel:stopped?"Resume preview":"Retry stop"}}
       : current);
   };
   return {
       ...preview,
-      startupProgress:startup?.projectId===input.buildProjectId&&startup.sourceVersion===input.sourceVersion?startup.percent:undefined,
+      startupProgress:!blocked && startup?.projectId===input.buildProjectId&&startup.sourceVersion===input.sourceVersion?startup.percent:undefined,
       runtimeMode:"native",
       thumbnailStatus:thumbnailReady && thumbnailState?.key===thumbnailKey ? thumbnailState.status : undefined,
       hmrConnection:!nativeHmrEnabled?"disabled":active && ready && hmrStatus?.projectId===input.buildProjectId && hmrStatus.url===preview.src ? hmrStatus.state : recovering?"reconnecting":"connecting",

@@ -176,26 +176,24 @@ function DomainsPublishingSettings({locale,projectId}:{locale:string;projectId:s
   return <section className={styles.page} aria-label="Domains and publishing">
     <h2>Domains &amp; publishing</h2>
     <div className={styles.publishCards}>
-      <section className={styles.publishCard} aria-label="Website status">
-        <h3>Website status</h3>
-        <p role="status">{publishing ? "Publishing…" : checking ? "Checking deployment status…" : deployment ? `${history?.pending ? "Last committed" : "Committed"} · ${deployment.publishedVersion?`Version ${deployment.publishedVersion}`:`Source revision ${deployment.sourceVersion}`}` : privateManagementAvailable ? "Site unpublished" : "No confirmed deployment"}</p>
-        {deployment?.publishedVersion ? <p>Source revision {deployment.sourceVersion}</p> : null}
-        {message && !publishing && !checking && (history?.command || history?.pending || !deployment) ? <p role="status">{message}</p> : null}
-        {history?.publishDenialCode && publishBlockReason ? <p role="status">{publishBlockReason}</p> : null}
-        <div className={styles.publishActions}>
-          {history?.publishDenialCode==="BUILDER_V1_FEATURE_NOT_INCLUDED" ? <a className="zb-project-published-link" href={zoeBillingUrl(locale,"billing")} target="_blank" rel="noopener noreferrer">Manage plan</a> : null}
-          {siteUrl ? <a className="zb-project-published-link" href={siteUrl} target="_blank" rel="noreferrer">View site</a> : null}
-          {privateManagementAvailable ? <PublishProjectButton locale={locale}/> : null}
-        </div>
-      </section>
       <section className={styles.publishCard} aria-label="Domains">
         <CustomDomainSettings key={projectId} projectId={projectId} locale={locale}/>
       </section>
       <section className={styles.publishCard} aria-label="Deployment history">
-        <h3>Deployment history</h3>
-        {privateManagementAvailable ? <>
-          <PrivateDeploymentHistory />
-        </> : <p>{checking ? "Checking release management availability…" : "Publishing management is unavailable for this project."}</p>}
+        <div className={styles.deploymentHeader}>
+          <div>
+            <h3>Deployment history</h3>
+            <p role="status" className={styles.deploymentStatus}>{publishing ? "Publishing…" : checking ? "Checking deployment status…" : deployment ? `${history?.pending ? "Last committed" : "Committed"} · ${deployment.publishedVersion?`Version ${deployment.publishedVersion}`:`Source revision ${deployment.sourceVersion}`}` : privateManagementAvailable ? "Site unpublished" : "No confirmed deployment"}</p>
+          </div>
+          <div className={styles.publishActions}>
+            {history?.publishDenialCode==="BUILDER_V1_FEATURE_NOT_INCLUDED" ? <a className="zb-project-published-link" href={zoeBillingUrl(locale,"billing")} target="_blank" rel="noopener noreferrer">Manage plan</a> : null}
+            {siteUrl ? <a className="zb-project-published-link" href={siteUrl} target="_blank" rel="noopener noreferrer">View site</a> : null}
+            {privateManagementAvailable ? <PublishProjectButton locale={locale}/> : null}
+          </div>
+        </div>
+        {message && !publishing && !checking && (history?.command || history?.pending || !deployment) ? <p role="status">{message}</p> : null}
+        {history?.publishDenialCode && publishBlockReason ? <p role="status">{publishBlockReason}</p> : null}
+        {privateManagementAvailable ? <PrivateDeploymentHistory /> : <p>{checking ? "Checking release management availability…" : "Publishing management is unavailable for this project."}</p>}
       </section>
     </div>
   </section>;

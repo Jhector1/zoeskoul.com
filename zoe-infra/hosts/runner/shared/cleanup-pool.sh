@@ -11,6 +11,9 @@ if [ "$POOL" = zoebuild ]; then
   # Keeping reusable image identities is intentional; only stopped ephemeral containers
   # are collected here. Source/workspaces are managed by the runner's session lifecycle.
   pool_docker container prune -f --filter until=72h >/dev/null
+  # Report existing image overflow, without guessing which shared build or
+  # rollback image is safe to remove. No image prune in the ZoeBuild pool.
+  pool_preview_image_guard audit
 else
   pool_docker container prune -f --filter until=24h >/dev/null
   pool_docker image prune -f --filter until=168h >/dev/null

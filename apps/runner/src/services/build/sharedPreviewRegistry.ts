@@ -402,6 +402,7 @@ export class SharedFullStackPreviewRegistry {
   }
   async sweep(now: number, idleMs: number, hardMs: number, developmentHardMs=hardMs, developmentIdleMs=idleMs) {
     this.pruneUserPauses(now);
+    const failures: unknown[] = [];
     for (const candidate of this.list()) {
       // Earlier teardown awaits may have allowed this lease to be touched or
       // advanced. Re-read the live entry immediately before publishing close.
@@ -416,9 +417,11 @@ export class SharedFullStackPreviewRegistry {
       if(hardExpired||idleExpired) {
         // Fixed categories only; no owner, project, URL or capability data.
         console.info("RUNNER preview expiry",{mode:lease.mode??"immutable",reason:hardExpired?"hard_lifetime":"idle",ageMs:now-lease.createdAt,idleMs:now-lease.lastActivityAt});
-        await this.close(lease.id);
+        // A failed teardown remains counted; do not starve later expired leases.
+        try { await this.close(lease.id); } catch (error) { failures.push(error); }
       }
     }
+    if (failures.length) throw failures[0];
   }
   /** Only safe when all preview operations are already settled (test teardown). */
   resetForTests() {

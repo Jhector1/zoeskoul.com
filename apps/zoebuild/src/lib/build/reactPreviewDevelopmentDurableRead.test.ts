@@ -2,7 +2,7 @@ import {afterEach,beforeEach,describe,expect,it,vi} from "vitest";
 import {requireOwnedReactPreviewHead} from "./reactPreviewServer";
 import {requireRunnerActorKey} from "@/lib/server/runnerActorKey";
 import {proxyNativeDevelopmentApplicationAtRunner} from "./reactPreviewRunnerClient";
-import {checkDurablePreviewGrant,lookupDurablePreviewGrant,touchDurablePreviewGrant} from "./reactPreviewDevelopmentDurableGrant";
+import {DurablePreviewGrantError,checkDurablePreviewGrant,lookupDurablePreviewGrant,touchDurablePreviewGrant} from "./reactPreviewDevelopmentDurableGrant";
 import {NATIVE_PREVIEW_SESSION_COOKIE} from "./reactPreviewApplicationAdmission";
 import {nativePreviewApplicationOrigin} from "./reactPreviewApplicationOrigin";
 import {serveNativePreviewApplication} from "./reactPreviewApplicationGateway";
@@ -14,7 +14,7 @@ vi.mock("@zoeskoul/platform-server/prisma",()=>({prisma:{}}));
 vi.mock("./reactPreviewServer",()=>({ReactPreviewRequestError:class extends Error {},requireOwnedReactPreviewHead:vi.fn()}));
 vi.mock("@/lib/server/runnerActorKey",()=>({requireRunnerActorKey:vi.fn()}));
 vi.mock("./reactPreviewRunnerClient",()=>({proxyNativeDevelopmentApplicationAtRunner:vi.fn()}));
-vi.mock("./reactPreviewDevelopmentDurableGrant",()=>({lookupDurablePreviewGrant:vi.fn(),checkDurablePreviewGrant:vi.fn(),touchDurablePreviewGrant:vi.fn(),revokeDurablePreviewGrantToken:vi.fn()}));
+vi.mock("./reactPreviewDevelopmentDurableGrant",()=>({DurablePreviewGrantError:class extends Error {},lookupDurablePreviewGrant:vi.fn(),checkDurablePreviewGrant:vi.fn(),touchDurablePreviewGrant:vi.fn(),revokeDurablePreviewGrantToken:vi.fn()}));
 vi.mock("@/lib/commerce/nativePreviewCommerce",()=>({serveNativePreviewCommerce:vi.fn(async (input:{verify:()=>Promise<void>;complete:()=>Promise<void>})=>{try{await input.verify();await input.complete();return new Response("commerce",{status:200});}catch{return new Response("denied",{status:503});}})}));
 const project="project_1",previewId="preview_11111111-1111-4111-8111-111111111111",token="dpg1."+"a".repeat(43);
 const grant={id:"f".repeat(64),userId:"owner_1",buildProjectId:project,previewId,sourceVersionFloor:7,expiresAt:new Date(Date.now()+100000),absoluteExpiresAt:new Date(Date.now()+1000000),revokedAt:null};
@@ -36,9 +36,38 @@ describe("native application gateway ownership and revision fences",()=>{
    vi.mocked(touchDurablePreviewGrant).mockRejectedValueOnce(Error("revoked"));
    const denied=await read();expect(denied.status).toBe(502);expect(denied.headers.has("server-timing")).toBe(false);
  });
+ it("adds the edit badge only to eligible external preview documents",async()=>{
+   const html="<html><head></head><body>Customer</body></html>";
+   const document=response(8,"text/html",html);
+   vi.mocked(proxyNativeDevelopmentApplicationAtRunner).mockResolvedValue(document as never);
+   const external=await (await read("/",{headers:{"sec-fetch-dest":"document"}})).text();
+   expect(external).toContain('data-zoebuild-branding');
+   expect(external).toContain('https://editor.example.com/en/projects/project_1');
+   expect(external).toContain('Edit with ZoeBuild');
+   expect(await (await read("/",{headers:{"sec-fetch-dest":"iframe"}})).text()).not.toContain('data-zoebuild-branding');
+   vi.mocked(proxyNativeDevelopmentApplicationAtRunner).mockResolvedValue({...document,response:{...document.response,headers:{...document.response.headers,"content-disposition":"attachment"}}} as never);
+   expect(await (await read("/")).text()).not.toContain('data-zoebuild-branding');
+ });
  it("rejects absent and duplicate platform cookies before Runner",async()=>{expect((await read("/",{},null)).status).toBe(401);expect((await read("/",{},`${NATIVE_PREVIEW_SESSION_COOKIE}=${token}; ${NATIVE_PREVIEW_SESSION_COOKIE}=${token}`)).status).toBe(401);expect(proxyNativeDevelopmentApplicationAtRunner).not.toHaveBeenCalled();});
- it("denies foreign project, revoked grant and regressed source",async()=>{vi.mocked(lookupDurablePreviewGrant).mockResolvedValueOnce({...grant,buildProjectId:"other"});expect((await read()).status).toBe(403);vi.mocked(checkDurablePreviewGrant).mockRejectedValueOnce(Error("revoked"));expect((await read()).status).toBe(403);vi.mocked(requireOwnedReactPreviewHead).mockResolvedValueOnce({sourceVersion:6} as never);expect((await read()).status).toBe(404);expect(proxyNativeDevelopmentApplicationAtRunner).not.toHaveBeenCalled();});
+ it("denies foreign project, revoked grant and regressed source",async()=>{vi.mocked(lookupDurablePreviewGrant).mockResolvedValueOnce({...grant,buildProjectId:"other"});expect((await read()).status).toBe(403);vi.mocked(checkDurablePreviewGrant).mockRejectedValueOnce(new DurablePreviewGrantError());expect((await read()).status).toBe(403);vi.mocked(requireOwnedReactPreviewHead).mockResolvedValueOnce({sourceVersion:6} as never);expect((await read()).status).toBe(404);expect(proxyNativeDevelopmentApplicationAtRunner).not.toHaveBeenCalled();});
  it("discards bytes on stale Runner revision, changed saved head or mid-flight grant revocation",async()=>{vi.mocked(proxyNativeDevelopmentApplicationAtRunner).mockResolvedValueOnce(response(7) as never);expect((await read()).status).toBe(502);vi.mocked(requireOwnedReactPreviewHead).mockResolvedValueOnce({sourceVersion:8} as never).mockResolvedValueOnce({sourceVersion:9} as never);expect((await read()).status).toBe(502);vi.mocked(touchDurablePreviewGrant).mockRejectedValueOnce(Error("revoked"));expect((await read()).status).toBe(502);});
+ it("classifies document authority outages as temporary without weakening typed denials",async()=>{
+   vi.mocked(lookupDurablePreviewGrant).mockRejectedValueOnce(Error("private database detail"));
+   const failed=await read();expect(failed.status).toBe(503);expect(failed.headers.get("x-request-id")).toBeTruthy();
+   expect(await failed.text()).not.toContain("private database detail");
+   vi.mocked(requireOwnedReactPreviewHead).mockRejectedValueOnce(Error("database unavailable"));expect((await read()).status).toBe(503);
+   vi.mocked(checkDurablePreviewGrant).mockRejectedValueOnce(Error("database unavailable"));expect((await read()).status).toBe(503);
+   vi.mocked(lookupDurablePreviewGrant).mockRejectedValueOnce(new DurablePreviewGrantError());expect((await read()).status).toBe(403);
+   expect(proxyNativeDevelopmentApplicationAtRunner).not.toHaveBeenCalled();
+ });
+ it("does not dispatch a mutation after a pending ownership read is canceled",async()=>{
+   const stop=new AbortController();let finish!:(value:typeof grant)=>void;let entered!:()=>void;
+   const started=new Promise<void>(resolve=>{entered=resolve;});
+   vi.mocked(lookupDurablePreviewGrant).mockImplementationOnce(()=>new Promise(resolve=>{finish=resolve;entered();}));
+   const pending=read("/api/order",{method:"POST",headers:{origin},body:"x",signal:stop.signal});
+   await started;stop.abort();expect((await pending).status).toBe(408);
+   finish(grant);await Promise.resolve();expect(proxyNativeDevelopmentApplicationAtRunner).not.toHaveBeenCalled();
+ });
  it("does not replay a failed mutation or resource request",async()=>{vi.mocked(proxyNativeDevelopmentApplicationAtRunner).mockRejectedValueOnce(Error("transition"));expect((await read("/api/order",{method:"POST",headers:{origin},body:"x"})).status).toBe(502);expect(proxyNativeDevelopmentApplicationAtRunner).toHaveBeenCalledTimes(1);vi.mocked(proxyNativeDevelopmentApplicationAtRunner).mockRejectedValueOnce(Error("transition"));expect((await read("/assets/a.png")).status).toBe(502);expect(proxyNativeDevelopmentApplicationAtRunner).toHaveBeenCalledTimes(2);});
  it("preserves bounded transport backpressure and deadlines without retrying requests",async()=>{
    const fetch=vi.mocked(proxyNativeDevelopmentApplicationAtRunner);
@@ -77,6 +106,26 @@ describe("native application gateway ownership and revision fences",()=>{
    expect((await read(path,init,null)).status).toBe(401);expect(proxyNativeDevelopmentApplicationAtRunner).not.toHaveBeenCalled();
    vi.mocked(proxyNativeDevelopmentApplicationAtRunner).mockRejectedValueOnce(new RunnerHttpError(410,"private detail","PREVIEW_ROUTE_STALE"));
    expect((await read(path,init)).status).toBe(503);expect(touchDurablePreviewGrant).not.toHaveBeenCalled();expect(proxyNativeDevelopmentApplicationAtRunner).toHaveBeenCalledTimes(1);
+ });
+ it("distinguishes missing, denied and unavailable health authority without weakening the fence",async()=>{
+   const path="/.well-known/zoebuild/health",init={method:"HEAD",headers:{"sec-fetch-site":"same-origin"}};
+   const log=vi.spyOn(console,"warn").mockImplementation(()=>{});
+   try{
+     vi.mocked(lookupDurablePreviewGrant).mockRejectedValueOnce(new DurablePreviewGrantError());
+     const denied=await read(path,init);expect(denied.status).toBe(403);expect(denied.headers.get("x-request-id")).toBeTruthy();
+     vi.mocked(lookupDurablePreviewGrant).mockRejectedValueOnce(Error("private database detail"));
+     expect((await read(path,init)).status).toBe(503);
+     vi.mocked(requireOwnedReactPreviewHead).mockRejectedValueOnce(Error("private database detail"));
+     expect((await read(path,init)).status).toBe(503);
+     vi.mocked(checkDurablePreviewGrant).mockRejectedValueOnce(new DurablePreviewGrantError());
+     expect((await read(path,init)).status).toBe(403);
+     vi.mocked(checkDurablePreviewGrant).mockRejectedValueOnce(Error("private database detail"));
+     expect((await read(path,init)).status).toBe(503);
+     expect(proxyNativeDevelopmentApplicationAtRunner).not.toHaveBeenCalled();
+     expect(log.mock.calls.map(([,value])=>(value as {stage:string}).stage)).toEqual(["grant-denied","grant-unavailable","project-unavailable","grant-check-denied","grant-check-unavailable"]);
+     expect(JSON.stringify(log.mock.calls)).not.toContain("private database detail");
+     expect(JSON.stringify(log.mock.calls)).not.toContain(token);
+   }finally{log.mockRestore();}
  });
  it("rejects a foreign mutation origin before grant lookup",async()=>{expect((await read("/api/order",{method:"POST",headers:{origin:"https://other.example.net"},body:"x"})).status).toBe(403);expect(lookupDurablePreviewGrant).not.toHaveBeenCalled();});
  it("forwards verified browser metadata unchanged for TanStack's CSRF middleware",async()=>{

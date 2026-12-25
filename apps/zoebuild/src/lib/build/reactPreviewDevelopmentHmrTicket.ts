@@ -1,4 +1,5 @@
 import "server-only";
+import { ZOEBUILD_TIMING as timing } from "@zoeskoul/build-executor-contracts";
 
 import { ReactPreviewRequestError, parseReactPreviewId, requireOwnedReactPreviewHead } from "@/lib/build/reactPreviewServer";
 import { requireRunnerActorKey } from "@/lib/server/runnerActorKey";
@@ -6,7 +7,7 @@ import { issueTrustedReactDevelopmentHmrTicketAtRunner } from "@/lib/build/react
 
 const PREVIEW = /^preview_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const TICKET = /^[A-Za-z0-9_-]{43}$/;
-const TICKET_TTL_MS = 20_000;
+const TICKET_TTL_MS = timing.hmr.ticketTtlMs;
 
 /** An exact, deployment-configured origin, never chosen by the browser body.
  * Opaque-origin sandbox iframes are intentionally unsupported in this phase. */

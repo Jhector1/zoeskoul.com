@@ -332,6 +332,12 @@ ARTIFACT_HOTFIX_NEXT={**OCCUPIED_NEXT,
     'controller/publication_http.py':'ac83a4744f5d5f800cca33eeb30377c2c32fe2c78c03b8b928d0f23c239034e8',
 }
 
+# Exact presentation-only candidate for local packaging and CI evidence.
+# Deliberately NOT admitted to a live gateway transition or renewal policy.
+BRANDING_PRESENTATION_NEXT={**ARTIFACT_HOTFIX_NEXT,
+    'controller/publication_http.py':'3d348fa3b4b22a72d1ced158c2f7aad59f2f68d1d46ff8fc502c1cde33e68ed5',
+}
+
 RUNTIME_POLICY_KEYS={'fly_max_gateways','multipart_customer_upload','managed_replacement','runtime_dependency_export','project_thumbnails','ingress_signer_image','retained_ingress_signer_image','ingress_maintenance_progress','retained_storage_admission','custom_domains','shared_web','hosted_renewal','preview_budget','cloudflare_preview_signer','cloudflare_pages_worker','live_web_search','cloudflare_pages_preview','cloudflare_pages_runner','redirect_transition','coordinated_release','private_authority_hosting','rpc_transport_transition','database_rollout','retain_published_runtimes','renderer_image','retain_shared_web','v154_controller_transition'}
 
 PRIVATE_AUTHORITY_HOSTING_ENV={

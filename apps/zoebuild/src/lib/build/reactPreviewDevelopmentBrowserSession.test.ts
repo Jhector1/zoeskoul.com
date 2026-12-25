@@ -1,3 +1,4 @@
+import { ZOEBUILD_TIMING as timing } from "@zoeskoul/build-executor-contracts";
 import {describe,expect,it,vi} from "vitest";
 import {createDevelopmentPreviewBrowserSession,DEVELOPMENT_BROWSER_GRANT_RENEW_MS,DevelopmentBrowserSessionError} from "./reactPreviewDevelopmentBrowserSession";
 
@@ -17,7 +18,7 @@ function fixture(){
     expect(Number.isSafeInteger(version) && version > 0).toBe(true);
     if(path.endsWith("/development/start"))return json({ok:true,previewId,sourceVersion:version});
     if(path.endsWith("/development/read-access"))return json({ok:true,sourceVersion:version,documentUrl,basePath:documentUrl,
-      admissionUrl,challengeToken:challenge,challengeExpiresInMs:30000});
+      admissionUrl,challengeToken:challenge,challengeExpiresInMs:timing.authorization.admissionChallengeMs});
     if(path.endsWith("/development/update"))return json({ok:true,action:"updated",sourceVersion:version});
     throw new Error("unexpected request");
   });
@@ -151,4 +152,77 @@ it("retains only the safe support request ID for read-access failure",async()=>{
  fetchClient.mockImplementation(async(path,init)=>path.endsWith("/read-access")?json({ok:false,code:"BUILD_PREVIEW_UNAVAILABLE",message:"private upstream text",requestId},503):normal(path,init));
  const error=await session.start(7).catch(value=>value);
  expect(error).toMatchObject({code:"UNAVAILABLE",httpStatus:503,requestId,sourceVersion:7});expect(error.message).not.toContain("private upstream text");
+});
+
+// These tests exercise the real controller, not a second recovery implementation.
+it("cancels a hung read-access request on controller disposal, without replaying admission",async()=>{
+  const {fetchClient,session}=fixture(),normal=fetchClient.getMockImplementation()!;
+  let observed:AbortSignal|undefined;
+  fetchClient.mockImplementation(async(path,init)=>{
+    if(!path.endsWith("/read-access"))return normal(path,init);
+    observed=init.signal??undefined;
+    return new Promise<Response>(()=>{});
+  });
+  const result=session.start(7).catch(error=>error);
+  await vi.waitFor(()=>expect(observed).toBeDefined());
+  session.close();
+  expect(await result).toMatchObject({code:"CLOSED"});
+  expect(observed?.aborted).toBe(true);
+  expect(session.snapshot()).toBeNull();
+  expect(fetchClient).toHaveBeenCalledTimes(2);
+});
+it("does not let a stalled read-access response exceed the original provisioning deadline",async()=>{
+  vi.useFakeTimers();
+  try{
+    const {fetchClient,session}=fixture(),normal=fetchClient.getMockImplementation()!;
+    let reads=0,observed:AbortSignal|undefined;
+    fetchClient.mockImplementation(async(path,init)=>{
+      if(!path.endsWith("/read-access"))return normal(path,init);
+      observed=init.signal??undefined;
+      if(++reads===1)return json({ok:false,code:"BUILD_PREVIEW_ORIGIN_PROVISIONING"},202);
+      return new Promise<Response>(()=>{});
+    });
+    const result=session.start(7).catch(error=>error);
+    await vi.advanceTimersByTimeAsync(timing.startup.originProvisionPollMs+100);
+    expect(reads).toBe(2);
+    await vi.advanceTimersByTimeAsync(timing.startup.originProvisionDeadlineMs-timing.startup.originProvisionPollMs-100);
+    expect(await result).toMatchObject({code:"UNAVAILABLE"});
+    expect(observed?.aborted).toBe(true);
+    expect(session.snapshot()).toBeNull();
+    expect(fetchClient).toHaveBeenCalledTimes(3);
+  }finally{vi.useRealTimers();}
+});
+it.each([401,403])("does not restart a preview after authenticated editor API denial %s",async(status)=>{
+  const {fetchClient,session}=fixture(),normal=fetchClient.getMockImplementation()!;
+  fetchClient.mockImplementation(async(path,init)=>path.endsWith("/read-access")?json({ok:false,code:"DENIED",message:"private upstream text"},status):normal(path,init));
+  const onFailure=vi.fn(),onDocument=vi.fn(),recoveryDelay=vi.fn(async()=>{});
+  const lifecycle=createDevelopmentPreviewEditorLifecycle({controller:session,onFailure,onDocument,onWaiting:vi.fn(),recoveryDelay});
+  try{
+    lifecycle.savedRevision(7,true);
+    await vi.waitFor(()=>expect(onFailure).toHaveBeenCalledTimes(1));
+    expect(onFailure.mock.calls[0][0]).toMatchObject({code:"ACCESS_DENIED",httpStatus:status});
+    expect(onFailure.mock.calls[0][0].message).not.toContain("private upstream text");
+    expect(onDocument).not.toHaveBeenCalled();expect(recoveryDelay).not.toHaveBeenCalled();
+    expect(fetchClient).toHaveBeenCalledTimes(2);
+  }finally{lifecycle.dispose();}
+});
+
+it("stops automatic recovery on a denied grant renewal",async()=>{
+  const {fetchClient}=fixture();
+  let now=1_000;
+  const session=createDevelopmentPreviewBrowserSession({buildProjectId:project,fetchClient,now:()=>now});
+  const onFailure=vi.fn(),onDocument=vi.fn(),recoveryDelay=vi.fn(async()=>{});
+  const lifecycle=createDevelopmentPreviewEditorLifecycle({controller:session,onFailure,onDocument,onWaiting:vi.fn(),recoveryDelay});
+  try{
+    lifecycle.savedRevision(7,true);
+    await vi.waitFor(()=>expect(lifecycle.readyDocument()?.sourceVersion).toBe(7));
+    now+=DEVELOPMENT_BROWSER_GRANT_RENEW_MS;
+    fetchClient.mockResolvedValueOnce(json({ok:false,code:"DENIED"},403));
+    await lifecycle.renewIfDue();
+    expect(onFailure).toHaveBeenCalledTimes(1);
+    expect(onFailure.mock.calls[0][0]).toMatchObject({code:"ACCESS_DENIED",httpStatus:403});
+    expect(lifecycle.readyDocument()).toBeNull();
+    expect(recoveryDelay).not.toHaveBeenCalled();
+    expect(fetchClient).toHaveBeenCalledTimes(3);
+  }finally{lifecycle.dispose();}
 });

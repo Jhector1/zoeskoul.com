@@ -1179,3 +1179,5 @@ export * from "./mediaOptimization";
 export { ZOEBUILD_PROJECT_LIMITS, ZOEBUILD_HOSTING_LIMITS, ZOEBUILD_PREVIEW_TRANSPORT_LIMITS, ZOEBUILD_PREVIEW_RETENTION, ZOEBUILD_RENDERER_LIMITS, ZOEBUILD_WORKER_RESULT_LIMITS, ZOEBUILD_MEDIA_LIMITS, isZoeBuildMediaByteLengthAllowed } from "./zoebuildResourcePolicy";
 
 export {firstInvalidImportedJson} from "./importedJsonValidation";
+
+export { ZOEBUILD_TIMING, assertZoeBuildTimingPolicy, ZOEBUILD_PREVIEW_CAPACITY, ZOEBUILD_BUILD_CAPACITY, zoeBuildGlobalPreviewImageLimit } from "./zoebuildResourcePolicy";

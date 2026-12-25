@@ -17,3 +17,8 @@ export const BUILDER_PLAN_FEATURE_ROWS=[
 export const BUILDER_CAPABILITY_KEYS=Object.freeze(BUILDER_PLAN_FEATURE_ROWS.map(row=>row.key));
 export const BUILDER_CAPABILITY_PLANS=["free","basic","intermediate","advanced"] as const;
 export const BUILDER_BRANDING_CAPABILITY_KEYS=[...BUILDER_CAPABILITY_KEYS,"remove_branding"] as const;
+
+/** Public branding is a Free-plan presentation rule, not an authorization grant. */
+export function builderPlanRemovesBranding(plan:typeof BUILDER_CAPABILITY_PLANS[number]):boolean {
+ return plan!=="free";
+}

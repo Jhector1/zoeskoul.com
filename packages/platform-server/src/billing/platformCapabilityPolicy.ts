@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { Prisma, PrismaClient } from "@zoeskoul/db";
 
-import {BUILDER_CAPABILITY_KEYS,BUILDER_CAPABILITY_PLANS,BUILDER_BRANDING_CAPABILITY_KEYS} from "./platformCapabilityVocabulary";
+import {BUILDER_CAPABILITY_KEYS,BUILDER_CAPABILITY_PLANS,BUILDER_BRANDING_CAPABILITY_KEYS,builderPlanRemovesBranding} from "./platformCapabilityVocabulary";
 export {BUILDER_CAPABILITY_KEYS,BUILDER_CAPABILITY_PLANS,BUILDER_BRANDING_CAPABILITY_KEYS} from "./platformCapabilityVocabulary";
 
 export type BuilderCapabilityKey = typeof BUILDER_BRANDING_CAPABILITY_KEYS[number];
@@ -36,7 +36,7 @@ export function hasBuilderBrandingPolicy(configuration:BuilderCapabilityConfigur
  * drafts with the initial paid-only branding defaults after coordinated rollout. */
 export function withBuilderBrandingDefaults(configuration:BuilderCapabilityConfiguration):BuilderCapabilityConfiguration {
   if(hasBuilderBrandingPolicy(configuration))return configuration;
-  return parseBuilderCapabilityConfiguration({schemaVersion:1,...(configuration.availability?{availability:configuration.availability}:{}),global:{...configuration.global,remove_branding:true},plans:Object.fromEntries(BUILDER_CAPABILITY_PLANS.map(plan=>[plan,{...configuration.plans[plan],remove_branding:plan!=="free"}]))});
+  return parseBuilderCapabilityConfiguration({schemaVersion:1,...(configuration.availability?{availability:configuration.availability}:{}),global:{...configuration.global,remove_branding:true},plans:Object.fromEntries(BUILDER_CAPABILITY_PLANS.map(plan=>[plan,{...configuration.plans[plan],remove_branding:builderPlanRemovesBranding(plan)}]))});
 }
 /** Strict validation. Unknown/missing keys fail closed; no truthy coercion. */
 export function parseBuilderCapabilityConfiguration(value:unknown):BuilderCapabilityConfiguration {
@@ -70,7 +70,9 @@ export function withBuilderAvailabilityDraft(configuration:BuilderCapabilityConf
 /** Configuration is one prerequisite, never proof of eligibility, payment,
  * implementation readiness, project ownership, balance or metering. */
 export function builderCapabilityConfigured(configuration:BuilderCapabilityConfiguration,plan:BuilderCapabilityPlan,feature:BuilderCapabilityKey):boolean {
-  if(feature==="remove_branding")return plan!=="free" && (!hasBuilderBrandingPolicy(configuration) || configuration.global.remove_branding===true && configuration.plans[plan]?.remove_branding===true);
+  // All verified paid plans remove the public badge. Historical branding switches
+  // remain readable for revision compatibility, but cannot brand a paid customer.
+  if(feature==="remove_branding")return builderPlanRemovesBranding(plan);
   return configuration.global[feature]===true && configuration.plans[plan]?.[feature]===true && configuration.availability?.[feature]!=="planned";
 }
 export function resolveBuilderCapability(input:{configuration:BuilderCapabilityConfiguration;plan:BuilderCapabilityPlan;feature:BuilderCapabilityKey;eligible:boolean;operationReady:boolean}):boolean {

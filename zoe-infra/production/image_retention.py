@@ -39,7 +39,7 @@ def repo_of(ref):
     return ref.rsplit(':', 1)[0] if ':' in ref.rsplit('/', 1)[-1] else ref
 
 
-def plan(repo, images, container_ids, current, rollback, protected=(), *, accepted=False):
+def plan(repo, images, container_ids, current, rollback, protected=(), *, accepted=False, track_pairs=None):
     """Pure planner. Current/rollback/protected are *local image IDs*, not tags.
 
     All container references (running AND stopped) and externally supplied
@@ -65,7 +65,12 @@ def plan(repo, images, container_ids, current, rollback, protected=(), *, accept
             family[i] = repos
     require((current | rollback) <= set(family), 'RETENTION_PIN_OUTSIDE_FAMILY')
     if accepted:
-        require(len(current) == 1 and len(rollback) == 1, 'RETENTION_ACCEPTED_PAIR_REQUIRED')
+        if track_pairs is None:
+            require(len(current) == 1 and len(rollback) == 1, 'RETENTION_ACCEPTED_PAIR_REQUIRED')
+        else:
+            require(bool(track_pairs) and all(len(pair) in (1,2) and len(set(pair))==len(pair) for pair in track_pairs.values())
+                    and current=={pair[0] for pair in track_pairs.values()}
+                    and rollback=={pair[1] for pair in track_pairs.values() if len(pair)==2}, 'RETENTION_TRACK_PAIRS_REQUIRED')
     rows = []
     for i, repos in sorted(family.items()):
         reasons = []
@@ -184,6 +189,16 @@ def plans(doc):
     return rows
 
 
+def reconciled_routine(base, folder, journal):
+    # The canonical deployment transport supplies the existing retained-policy
+    # source in an isolated namespace. Never accept a receipt on its own, or
+    # synthesize a successful journal from a historical supersession.
+    validator = globals().get('_retained_policy')
+    if validator is None:
+        return False
+    return validator.reconciled(base, folder, journal) is not None
+
+
 def read_routines(base, role, host):
     safe_dir(base); safe_dir(base/'runs'); safe_dir(base/'update-prepared')
     result = []
@@ -211,7 +226,8 @@ def read_routines(base, role, host):
         if j is not None:
             require(j['schema']==1 and j['role']==role and j['scope']==scope and isinstance(j['events'],list),
                     'RETENTION_JOURNAL_SCOPE')
-            require(j['status'] in TERMINAL, 'RETENTION_UNRESOLVED_ROUTINE:'+folder.name)
+            require(j['status'] in TERMINAL or reconciled_routine(base,folder,j),
+                    'RETENTION_UNRESOLVED_ROUTINE:'+folder.name)
         result.append((folder.name, doc, j))
     return result
 
@@ -366,6 +382,11 @@ def pending_pins(base, role, host, images, live, routines, extra, *, provenance=
     accepted=set(accepted_runs)
     for rid,doc,j in routines:
         if j is not None:
+            if j['status'] not in TERMINAL:
+                # A verified supersession is NOT accepted image-pair evidence.
+                # Keep all historical operation pins until separately reconciled.
+                pin([doc,j],'routine/'+rid+'/reconciled-history')
+                continue
             # Historical terminal routine evidence may include images from a
             # previously replaced platform component. Only omit that
             # component's *own* prior image IDs when a different exact
@@ -409,6 +430,130 @@ def pending_pins(base, role, host, images, live, routines, extra, *, provenance=
             # services. Unrelated dependencies remain pinned.
             pin(sorted(reference_ids(value,images)-obsolete),'legacy/'+folder.name+'/'+name)
     return protected
+
+
+def direct_evidence_report(base, role, images):
+    """Bounded, read-only diagnostic. Never promote a direct receipt to a pin.
+
+    Old direct app rollouts did not record accepted image pairs. Report exact
+    local references from available root-owned evidence without exporting
+    raw receipt contents, environment variables or database credentials.
+    """
+    folder=base/'direct-rollouts'
+    if not folder.exists():return []
+    safe_dir(folder)
+    result=[]
+    for work in sorted(folder.iterdir()):
+        if not work.is_dir() or work.is_symlink():continue
+        safe_dir(work)
+        for path in sorted(work.glob('*.json')):
+            if path.name!='journal.json' and not path.name.endswith(('-rollback.json','-receipt.json')):continue
+            if len(result)>=100:
+                return result+[{'truncated':True}]
+            try:
+                value=safe_json(path)
+                require(isinstance(value,dict),'RETENTION_DIRECT_EVIDENCE_FORMAT')
+                if value.get('role') not in (None,role):continue
+                status=value.get('status',value.get('phase'))
+                if not isinstance(status,str) or not re.fullmatch('[a-zA-Z0-9_-]{1,64}',status):status=None
+                refs=sorted(reference_ids(value,images))
+                result.append({'file':str(path.relative_to(folder)), 'status':status,
+                               'local_image_ids':refs[:40], 'reference_count':len(refs)})
+            except (RuntimeError,OSError,ValueError,KeyError) as exc:
+                result.append({'file':str(path.relative_to(folder)), 'read_error':type(exc).__name__})
+    return result
+
+
+
+# V15.5 historical manual deployment, independently verified against the
+# cross-host plan 074992cce1c3103aceeb84046251ddd583bbea894faca4acb7075cea5fa8f03b.
+# This is evidence for a preview only, never a substitute for acceptance.
+DIRECT_REVIEWED = {
+    'web': ('bb4fd3b43-web-u1v734qb', '0d2211b6d6e22dec7bb58c923c148a39518378cfabbd80f9e098ba68a5dcebe5',
+            'zoebuild-web', 'ghcr.io/jhector1/zoeskoul-zoebuild',
+            ('zoebuild','zoebuild-generation-worker','zoebuild-private-authority')),
+    'infra': ('bb4fd3b43-infra-9lnqqq59', '8c819cb79ba1bc50b357f8b0c4308d4061040ca278fadcb8f9d967b1432c36bb',
+              'zoebuild-runner','ghcr.io/jhector1/zoeskoul-runner', ('runner',)),
+}
+
+
+def reviewed_direct_pair(base, role, repo, names, docker=D):
+    work_name, baseline_pin, project, expected_repo, services = DIRECT_REVIEWED[role]
+    require(repo==expected_repo and set(names)=={project+'-'+s+'-1' for s in services},
+            'RETENTION_DIRECT_REVIEW_SCOPE')
+    parent=base/'direct-rollouts';work=parent/work_name
+    safe_dir(parent);safe_dir(work)
+    baseline_file=work/'baseline.json'
+    baseline=safe_json(baseline_file)
+    require(hashlib.sha256(baseline_file.read_bytes()).hexdigest()==baseline_pin
+            and set(baseline)==set(services),'RETENTION_DIRECT_BASELINE_DRIFT')
+    images,refs=inventory(docker);live=service_rows(docker,names)
+    current=set();rollback=set()
+    for svc in services:
+        b=baseline[svc];name=project+'-'+svc+'-1';row=live[name]
+        old,new=b['image'],b['candidate']
+        require(ID.fullmatch(old) and ID.fullmatch(new) and old!=new
+                and row['Image']==new and row['Id']!=b['container']
+                and row['Config']['Image']==repo+'@'+new,
+                'RETENTION_DIRECT_LIVE_DRIFT:'+name)
+        for suffix,image_id in (('.json',new),('-rollback.json',old)):
+            require(resolve(images,repo+'@'+image_id)==image_id
+                    and safe_json(work/(svc+suffix))=={'services':{svc:{'image':repo+'@'+image_id,'pull_policy':'never'}}},
+                    'RETENTION_DIRECT_OVERLAY_DRIFT:'+name)
+        labels=row['Config'].get('Labels') or {}
+        require(labels.get('com.docker.compose.project')==project and labels.get('com.docker.compose.service')==svc
+                and str(work/(svc+'.json')) in labels.get('com.docker.compose.project.config_files','').split(','),
+                'RETENTION_DIRECT_COMPOSE_DRIFT:'+name)
+        current.add(new);rollback.add(old)
+    require(len(current)==len(rollback)==1,'RETENTION_DIRECT_MIXED_PAIR')
+    return images,refs,live,current,rollback,parent
+
+
+def reviewed_direct_preview(base, role, host, repo, names, extra, docker=D):
+    images,refs,live,current,rollback,parent=reviewed_direct_pair(base,role,repo,names,docker)
+    routines=read_routines(base,role,host);sources={}
+    # No retirement based on a historical manual image pair. Preserve all
+    # pending/legacy pins and every local immutable reference in direct JSON.
+    protected=set(pending_pins(base,role,host,images,live,routines,extra,provenance=sources))
+    for folder in sorted(parent.iterdir()):
+        # Historical V15.4 wrote its database backup beside rollout directories.
+        # It is not image evidence: validate metadata only, never read or remove it.
+        st=folder.lstat()
+        if re.fullmatch(r'platform-before-v154-[a-zA-Z0-9_-]+\.dump',folder.name) and stat.S_ISREG(st.st_mode):
+            require(st.st_uid==EVIDENCE_UID and not st.st_mode & 0o077
+                    and st.st_nlink==1 and folder.resolve()==folder,
+                    'RETENTION_UNSAFE_BACKUP:'+folder.name)
+            continue
+        safe_dir(folder)
+        for root,dirs,files in os.walk(folder,followlinks=False):
+            root=Path(root);safe_dir(root)
+            for d in dirs:safe_dir(root/d)
+            for filename in sorted(files):
+                if not filename.endswith('.json'):continue
+                path=root/filename
+                value=safe_json(path)
+                for image_id in reference_ids(value,images):
+                    protected.add(image_id)
+                    sources.setdefault(image_id,set()).add('direct-rollouts/'+str(path.relative_to(parent)))
+    # Report known shared consumers without treating their unreviewed rollback
+    # dependencies as dispensable. This is a diagnostic, not deletion authority.
+    family={r['Id'] for r in images if any(repo_of(x)==repo for x in (r.get('RepoTags') or [])+(r.get('RepoDigests') or []))}
+    shared={}
+    for cid in output(docker+['ps','-aq','--no-trunc']).splitlines():
+        row=json.loads(output(docker+['container','inspect',cid]))[0]
+        if row['Image'] in family and row['Name'].lstrip('/') not in live:
+            shared[row['Name'].lstrip('/')]=row['Image']
+    result=plan(repo,images,refs,current,rollback,protected,accepted=True)
+    for row in result['images']:
+        row['pin_sources']=sorted(sources.get(row['image_id'],()))[:12]
+        row['pin_source_count']=len(sources.get(row['image_id'],()))
+        if row['action']=='eligible-after-revalidation':row['action']='unproven-obsolete-review-required'
+    result.update(accepted_activation=False, eligible_count=0,
+                  proof_kind='verified-historical-manual-pair-preview-only',
+                  current=sorted(current),rollback=sorted(rollback),accepted_runs=[],
+                  shared_consumers=shared,shared_rollback_review_required=bool(shared),
+                  execution_blocked='RETENTION_DIRECT_ROLLOUT_IMAGE_PROOF_REQUIRED')
+    return result
 
 
 def free_bytes(docker):
@@ -542,9 +687,10 @@ def execute_plan(review, refresh, remove, audit):
     for row in review['images']:
         if row['action']!='eligible-after-revalidation':continue
         image_id=row['image_id'];fresh=refresh()
-        require(all(fresh[k]==review[k] for k in ('repository','current','rollback','accepted_runs')) and fresh.get('shared_consumers')==review.get('shared_consumers'),'RETENTION_ACCEPTED_PAIR_DRIFT')
+        require(all(fresh[k]==review[k] for k in ('repository','current','rollback','accepted_runs')) and all(fresh.get(k)==review.get(k) for k in ('shared_consumers','track_pairs','pair_sources','live_containers')),'RETENTION_ACCEPTED_PAIR_DRIFT')
         match=[x for x in fresh['images'] if x['image_id']==image_id]
-        require(len(match)==1 and match[0]['action']=='eligible-after-revalidation','RETENTION_IMAGE_PROTECTION_DRIFT')
+        require(len(match)==1 and match[0]['action']=='eligible-after-revalidation'
+                and all(match[0].get(k)==row.get(k) for k in ('registry_refs','local_tags')),'RETENTION_IMAGE_PROTECTION_DRIFT')
         audit('remove-intent',image_id)
         try:remove(image_id)
         except subprocess.CalledProcessError:
@@ -650,6 +796,263 @@ def prune_web_build_cache(role, mode, accepted, docker=D):
                    check=True,stdin=subprocess.DEVNULL,timeout=600)
 
 
+# Only these platform families are enrolled by this release. Rootless customer
+# runtime, preview and publication images never enter the platform eviction plan.
+PLATFORM_GROUPS={
+    'web': {'app': ('zoebuild-web-zoebuild-1','zoebuild-web-zoebuild-generation-worker-1','zoebuild-web-zoebuild-private-authority-1'),
+            'signer': ('zoebuild-web-zoebuild-ingress-signer-1',), 'shared-web': ('zoeskoul-web',)},
+    'infra': {'runner': ('zoebuild-runner-runner-1',)},
+}
+PLATFORM_CONSUMERS={'zoebuild-web-zoebuild-hosted-renewal-1','zoeskoul-learning-runner-1','zoeskoul-social-challenge-scheduler','zoebuild-web-zoebuild-fly-receiver-1'}
+
+
+def registry_digest_proof(docker, ref):
+    # Same immutable manifest check as release_candidate_review.verify_registry.
+    require(re.fullmatch(r'ghcr\.io/jhector1/[a-z0-9-]+@sha256:[a-f0-9]{64}',ref), 'RETENTION_REGISTRY_REF')
+    raw=subprocess.check_output(docker+['buildx','imagetools','inspect',ref],text=True,stdin=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=60)
+    require(re.findall(r'^Digest:\s+(sha256:[0-9a-f]{64})\s*$',raw,re.M)==[ref.split('@')[1]], 'RETENTION_REGISTRY_DIGEST')
+
+
+def platform_family_plan(base,role,host,repo,names,overrides,web_accepted,docker=D):
+    images,refs=inventory(docker);live=service_rows(docker,names)
+    routines=read_routines(base,role,host)
+    # A bound, still-live routine is a real operation, not historical evidence.
+    for rid,doc,j in routines:
+        if j is None:
+            require(not any(x['name'] in live and x['old_container_id']==live[x['name']]['Id'] for x in plans(doc)),
+                    'RETENTION_LIVE_BOUND_ROUTINE:'+rid)
+    try:
+        current,rollback,proof=accepted_pair(routines,live,role,images,repo,web_accepted)
+    except RuntimeError as e:
+        if str(e)!='RETENTION_NO_UNAMBIGUOUS_ACCEPTED_PAIR':raise
+        reviewed=DIRECT_REVIEWED.get(role)
+        if reviewed and repo==reviewed[3] and set(names)=={reviewed[2]+'-'+n+'-1' for n in reviewed[4]}:
+            _,_,_,current,rollback,_=reviewed_direct_pair(base,role,repo,names,docker);proof=[]
+        else:
+            current={row['Image'] for row in live.values()};rollback=set();proof=[]
+    family={r['Id']:r for r in images if any(repo_of(x)==repo for x in (r.get('RepoTags') or [])+(r.get('RepoDigests') or []))}
+    all_rows={}
+    containers=output(docker+['ps','-aq','--no-trunc']).splitlines()
+    for offset in range(0,len(containers),100):
+        for row in json.loads(output(docker+['container','inspect']+containers[offset:offset+100])):
+            if row['Image'] in family:all_rows[row['Name'].lstrip('/')]=row
+    require(set(live)<=set(all_rows) and all(all_rows[n]['Id']==r['Id'] and all_rows[n]['Image']==r['Image'] for n,r in live.items()),'RETENTION_PLATFORM_INVENTORY_DRIFT')
+    for rid,doc,j in routines:
+        if j is None:
+            require(not any(x['name'] in all_rows and x['old_container_id']==all_rows[x['name']]['Id'] for x in plans(doc)),
+                    'RETENTION_LIVE_BOUND_ROUTINE:'+rid)
+    registry_path=base/'image-retention-consumers.json'
+    registry=safe_json(registry_path) if registry_path.exists() else {'schema':1,'host':host,'consumers':{}}
+    require(registry.get('schema')==1 and registry.get('host')==host and isinstance(registry.get('consumers'),dict),'RETENTION_CONSUMER_REGISTRY_SCOPE')
+    pairs={};missing=[];sources={}
+    for name,row in sorted(all_rows.items()):
+        if name not in live and name not in PLATFORM_CONSUMERS:
+            missing.append({'service':name,'reason':'UNENROLLED_CONTAINER_REFERENCE'});continue
+        require(row['State']['Running'] and not row['State'].get('Restarting') and not row['State'].get('OOMKilled'), 'RETENTION_PLATFORM_SERVICE_NOT_RUNNING:'+name)
+        require(row['State'].get('Health',{}).get('Status') in (None,'healthy'),'RETENTION_PLATFORM_SERVICE_UNHEALTHY:'+name)
+        cur=row['Image'];entry=overrides.get(name);source='operator-reviewed-pair'
+        if entry is not None:
+            require(set(entry)=={'current','rollback'} and resolve(images,entry['current'])==cur and repo_of(entry['current'])==repo,'RETENTION_OPERATOR_PAIR_SCOPE:'+name)
+            if entry['rollback'] is None:
+                # Explicit one-image baseline ONLY for a previously enrolled frozen
+                # consumer, whose immutable container identity is unchanged.
+                frozen=registry['consumers'].get(name,{})
+                require(name not in live and frozen.get('mode')=='frozen'
+                        and frozen.get('repository')==repo and frozen.get('rollback') is None
+                        and frozen.get('container_id')==row['Id'] and frozen.get('created')==row['Created']
+                        and frozen.get('current')==entry['current']==row['Config']['Image']
+                        and row['State'].get('Health',{}).get('Status')=='healthy',
+                        'RETENTION_FROZEN_BASELINE_DRIFT:'+name)
+                pairs[name]=[cur];sources[name]='operator-reviewed-frozen-current-only';continue
+            require(repo_of(entry['rollback'])==repo,'RETENTION_OPERATOR_PAIR_SCOPE:'+name)
+            prev=resolve(images,entry['rollback'])
+            if name in live and rollback:require(prev in rollback,'RETENTION_OPERATOR_PAIR_CONFLICT:'+name)
+        elif name in live and rollback:
+            prev=next(iter(rollback));source='accepted-or-reviewed-direct-pair'
+        else:
+            entry=registry['consumers'].get(name,{})
+            if entry.get('mode')=='pair':
+                require(entry.get('repository')==repo and resolve(images,entry['current'])==cur,'RETENTION_CONSUMER_PAIR_DRIFT:'+name)
+                prev=resolve(images,entry['rollback']);source='shared-consumer-registry'
+            else:
+                try:
+                    _,old,_=accepted_pair(routines,{name:row},role,images,repo,web_accepted);prev=next(iter(old));source='accepted-routine'
+                except RuntimeError as e:
+                    if str(e)!='RETENTION_NO_UNAMBIGUOUS_ACCEPTED_PAIR':raise
+                    missing.append({'service':name,'current':cur,'reason':'LAST_VERIFIED_IMAGE_REQUIRED'});continue
+        require(prev!=cur and prev in family,'RETENTION_PLATFORM_ROLLBACK_SCOPE:'+name)
+        pairs[name]=[cur,prev];sources[name]=source
+    # An unverified shared consumer prevents eviction from the whole repository.
+    # A stopped or unrelated container is never removed by image retention.
+    if missing:
+        return {'repository':repo,'current':sorted(current),'rollback':sorted(rollback),'accepted_runs':proof,
+                'missing_pairs':missing,'track_pairs':pairs,'pair_sources':sources,'images':[],
+                'eligible_count':0,'local_family_versions':len(family),'deletion_performed':False,
+                'available_images':[{'image_id':i,'registry_refs':sorted(r for r in (im.get('RepoDigests') or []) if repo_of(r)==repo),'revision':(im.get('Config',{}).get('Labels') or {}).get('org.opencontainers.image.revision')} for i,im in sorted(family.items())]}
+    current={p[0] for p in pairs.values()};rollback={p[1] for p in pairs.values() if len(p)==2}
+    # Historical journals deliberately do not become local pins. Current
+    # deployment lock, actual references, and exact per-consumer pairs govern.
+    result=plan(repo,images,refs,current,rollback,accepted=True,track_pairs=pairs)
+    for row in result['images']:
+        im=family[row['image_id']];registry_refs=sorted(r for r in (im.get('RepoDigests') or []) if repo_of(r)==repo and ID.fullmatch(r.split('@')[-1]))
+        row['registry_refs']=registry_refs
+        # A legacy runner rollback tag is only a local alias of the same image.
+        # Other repositories or unknown aliases still block eviction.
+        legacy_alias='zoebuild-local/runner:prod6b-rollback-'+row['image_id'][7:19]
+        aliases={r for r in (im.get('RepoTags') or [])+(im.get('RepoDigests') or []) if r not in ('<none>:<none>','<none>@<none>') and repo_of(r)!=repo}
+        known_alias=(repo=='ghcr.io/jhector1/zoeskoul-runner' and aliases=={legacy_alias} and legacy_alias in (im.get('RepoTags') or []))
+        if known_alias and row['reasons']==['shared-repository-alias']:
+            row.update(action='eligible-after-revalidation',reasons=[])
+        row['local_tags']=sorted(r for r in (im.get('RepoTags') or []) if (repo_of(r)==repo or known_alias and r==legacy_alias) and r not in registry_refs)
+        if row['action']=='eligible-after-revalidation' and not registry_refs:
+            row.update(action='keep',reasons=['immutable-registry-reference-required'])
+    result.update(current=sorted(current),rollback=sorted(rollback),accepted_runs=proof,track_pairs=pairs,pair_sources=sources,
+                  live_containers={n:r['Id'] for n,r in all_rows.items()},missing_pairs=[],
+                  eligible_count=sum(r['action']=='eligible-after-revalidation' for r in result['images']))
+    return result
+
+
+def record_retention_event(base,role,key,review,event,image_id):
+    record={'time':datetime.datetime.now(datetime.timezone.utc).isoformat(),'role':role,'component':key,'event':event,'image_id':image_id,'accepted_runs':review['accepted_runs']}
+    if 'track_pairs' in review:
+        record['registry_refs']=next((x.get('registry_refs',[]) for x in review['images'] if x['image_id']==image_id),[])
+    af=os.open(base/'image-retention-audit.jsonl',os.O_WRONLY|os.O_APPEND|os.O_CREAT|os.O_NOFOLLOW,0o600)
+    try:
+        st=os.fstat(af);require(stat.S_ISREG(st.st_mode) and st.st_uid==0 and st.st_nlink==1 and not st.st_mode&0o077,'RETENTION_AUDIT_IDENTITY')
+        os.write(af,(json.dumps(record,sort_keys=True)+'\n').encode());os.fsync(af)
+    finally:os.close(af)
+    print('RETENTION_EVENT='+json.dumps(record,sort_keys=True),flush=True)
+
+
+def platform_cleanup(base,role,manifest,mode,request,web_accepted,docker=D):
+    require(set(request)=={'kind','role','plan_sha256','pairs'} and request['role']==role and request['kind']=='strict-platform-v1','RETENTION_PLATFORM_REQUEST')
+    approved=request['plan_sha256'];overrides=request['pairs']
+    require(isinstance(overrides,dict) and set(overrides)<=set(PLATFORM_CONSUMERS)|{n for names in PLATFORM_GROUPS[role].values() for n in names},'RETENTION_PLATFORM_PAIR_SCOPE')
+    require(all(isinstance(v,dict) and set(v)=={'current','rollback'} and all(isinstance(r,str) and re.fullmatch(r'ghcr\.io/jhector1/[a-z0-9-]+@sha256:[a-f0-9]{64}',r) for r in (v['current'],) + ((v['rollback'],) if v['rollback'] is not None else ())) for v in overrides.values()),'RETENTION_PLATFORM_PAIR_FORMAT')
+    require((mode=='plan' and approved is None) or (mode=='apply' and isinstance(approved,str) and HEX.fullmatch(approved)),'RETENTION_PLATFORM_APPROVAL_REQUIRED')
+    groups=PLATFORM_GROUPS[role];host=manifest['HOSTS'][role][1]
+    def refresh(key):
+        names=groups[key];repo='ghcr.io/jhector1/zoeskoul-web' if key=='shared-web' else repo_of(manifest['IMAGES'][key])
+        try:return platform_family_plan(base,role,host,repo,names,overrides,web_accepted,docker)
+        except RuntimeError as e:
+            reason=str(e)
+            # A blocked family contributes no removal authority. Other independently
+            # verified families can still be reviewed; unknown errors fail closed.
+            if not re.fullmatch(r'RETENTION_[A-Z0-9_]+(?::[A-Za-z0-9_-]+)?',reason):raise
+            return {'repository':repo,'current':[],'rollback':[],'accepted_runs':[],
+                    'missing_pairs':[{'reason':reason}],'track_pairs':{},'images':[],
+                    'eligible_count':0,'local_family_versions':None,'deletion_performed':False}
+    reviews={key:refresh(key) for key in groups};pin=digest(reviews)
+    for key,review in reviews.items():print('STRICT_PLATFORM_PLAN='+json.dumps({'component':key,**review},sort_keys=True),flush=True)
+    print('STRICT_PLATFORM_PLAN_SHA='+pin+' ROLE='+role,flush=True)
+    print('STRICT_PLATFORM_SUMMARY='+json.dumps({'role':role,'families':{k:{'versions':v['local_family_versions'],'eligible':v['eligible_count'],'missing_pairs':v['missing_pairs'],'track_pairs':v['track_pairs']} for k,v in reviews.items()}},sort_keys=True),flush=True)
+    if mode=='plan':return 'PASS'
+    require(pin==approved,'RETENTION_PLATFORM_PLAN_DRIFT')
+    # Verify every approved eviction is remotely recoverable before any removal.
+    for review in reviews.values():
+        for row in review['images']:
+            if row['action']=='eligible-after-revalidation':
+                for ref in row['registry_refs']:registry_digest_proof(docker,ref)
+    removed=[];start=free_bytes(docker)
+    for key,review in reviews.items():
+        if review['missing_pairs']:continue
+        def remove(image_id):
+            # Non-force deletion; multiple same-repo tags can otherwise block ID removal.
+            row=next(x for x in review['images'] if x['image_id']==image_id)
+            for tag in row['local_tags']:
+                actual=json.loads(output(docker+['image','inspect',tag]))[0]
+                require(actual['Id']==image_id,'RETENTION_TAG_DRIFT')
+                subprocess.run(docker+['image','rm','--no-prune',tag],check=True,stdin=subprocess.DEVNULL,timeout=120)
+            if image_id in {r['Id'] for r in inventory(docker)[0]}:
+                subprocess.run(docker+['image','rm','--no-prune',image_id],check=True,stdin=subprocess.DEVNULL,timeout=120)
+        removed.extend(execute_plan(review,lambda:refresh(key),remove,lambda event,i:record_retention_event(base,role,key,review,event,i)))
+    final={key:refresh(key) for key in groups}
+    complete=all(not r['missing_pairs'] and {x['image_id'] for x in r['images']}==set(r['current'])|set(r['rollback']) for r in final.values())
+    print('STRICT_PLATFORM_RESULT='+json.dumps({'role':role,'removed':removed,'reclaimed_bytes':free_bytes(docker)-start,'enrolled_families_complete':complete,'all_host_services_enrolled':False,'remaining':{k:{'versions':v['local_family_versions'],'missing_pairs':v['missing_pairs']} for k,v in final.items()}},sort_keys=True),flush=True)
+    return 'PASS' if complete else 'DEFERRED'
+
+
+
+def strict_platform_selftest():
+    from unittest.mock import patch,Mock
+    import tempfile,contextlib,io
+    repo='ghcr.io/jhector1/zoeskoul-runner';a,b,c,d,e,f,g=['sha256:'+str(i)*64 for i in range(1,8)]
+    name='zoebuild-runner-runner-1';shared='zoeskoul-learning-runner-1'
+    def image(i):return {'Id':i,'RepoDigests':[repo+'@'+i],'RepoTags':[]}
+    images=[image(i) for i in (a,b,c,d,e,f,g)]
+    images[-1]['RepoTags']=['other.example/other/service:keep']
+    def row(n,i,cid):return {'Name':'/'+n,'Image':i,'Id':cid,'State':{'Running':True,'Health':{'Status':'healthy'}},'Config':{'Image':repo+'@'+i}}
+    live={name:row(name,a,'1'*64),shared:row(shared,c,'2'*64)}
+    manifest={'HOSTS':{'infra':['host','host']},'IMAGES':{'runner':repo+'@'+a}}
+    old={'name':name,'old_image_id':b,'candidate_image_id':a,'old_container_id':'3'*64,'rollback_image':repo+'@'+b,'candidate_image':repo+'@'+a}
+    doc={'services':[old],'baseline':{name:{'id':'3'*64,'image_id':b}}};rid='a'*64
+    journal={'status':'opened','containers':{name:'1'*64},'events':[],'historical_pin':e}
+    request={'kind':'strict-platform-v1','role':'infra','plan_sha256':None,'pairs':{shared:{'current':repo+'@'+c,'rollback':repo+'@'+d}}}
+    def out(args):
+        if 'ps' in args:return '\n'.join(r['Id'] for r in live.values())
+        if 'container' in args:return json.dumps(list(live.values()))
+        raise AssertionError(args)
+    with tempfile.TemporaryDirectory() as td, patch(__name__+'.inventory',side_effect=lambda _: (images,{r['Image'] for r in live.values()})),patch(__name__+'.service_rows',side_effect=lambda _,names:{n:live[n] for n in names}),patch(__name__+'.read_routines',return_value=[(rid,doc,journal)]),patch(__name__+'.output',side_effect=out),patch(__name__+'.pending_pins',side_effect=AssertionError('historical pins must not be consulted')):
+        base=Path(td).resolve()
+        def review(pairs):return platform_family_plan(base,'infra','host',repo,[name],pairs,[rid])
+        blocked=review({});assert blocked['missing_pairs'][0]['service']==shared and blocked['eligible_count']==0
+        frozen_request={shared:{'current':repo+'@'+c,'rollback':None}}
+        live[shared]['Created']='2026-11-01T18:56:53.555261331Z'
+        frozen={'schema':1,'host':'host','consumers':{shared:{'repository':repo,'mode':'frozen','current':repo+'@'+c,'container_id':live[shared]['Id'],'created':live[shared]['Created']}}}
+        path=base/'image-retention-consumers.json';path.write_text(json.dumps(frozen));path.chmod(0o600)
+        with patch(__name__+'.safe_json',return_value=frozen):
+            fr=review(frozen_request);assert fr['track_pairs']=={name:[a,b],shared:[c]}
+            assert fr['eligible_count']==3 and fr['pair_sources'][shared]=='operator-reviewed-frozen-current-only'
+            with contextlib.redirect_stdout(io.StringIO()):
+                assert platform_cleanup(base,'infra',manifest,'plan',dict(request,pairs=frozen_request),[rid])=='PASS'
+            alias='zoebuild-local/runner:prod6b-rollback-'+g[7:19]
+            images[-1]['RepoTags']=[alias]
+            ar=review(frozen_request);assert ar['eligible_count']==4 and next(x for x in ar['images'] if x['image_id']==g)['local_tags']==[alias]
+            images[-1]['RepoTags']=[alias,'other.example/other/service:keep'];assert review(frozen_request)['eligible_count']==3
+            images[-1]['RepoTags']=['other.example/other/service:keep']
+            frozen['consumers'][shared]['container_id']='changed'
+            try:review(frozen_request)
+            except RuntimeError as ex:assert str(ex)=='RETENTION_FROZEN_BASELINE_DRIFT:'+shared
+            else:raise AssertionError('changed frozen consumer accepted')
+        path.unlink()
+        r=review(request['pairs']);assert r['track_pairs']=={name:[a,b],shared:[c,d]}
+        assert {x['image_id'] for x in r['images'] if x['action']=='eligible-after-revalidation'}=={e,f}
+        assert next(x for x in r['images'] if x['image_id']==g)['reasons']==['shared-repository-alias']
+        # A customer or other unknown consumer sharing the platform repo is not evictable.
+        live['customer-preview']=row('customer-preview',e,'4'*64)
+        assert review(request['pairs'])['missing_pairs'][0]['reason']=='UNENROLLED_CONTAINER_REFERENCE'
+        del live['customer-preview']
+        approved=digest({'runner':r});request['plan_sha256']=approved
+        remove=Mock();audit=Mock()
+        with patch(__name__+'.registry_digest_proof',side_effect=RuntimeError('REGISTRY_UNAVAILABLE')),patch(__name__+'.subprocess.run',remove),patch(__name__+'.record_retention_event',audit),contextlib.redirect_stdout(io.StringIO()):
+            try:platform_cleanup(base,'infra',manifest,'apply',request,[rid])
+            except RuntimeError as ex:assert str(ex)=='REGISTRY_UNAVAILABLE'
+            else:raise AssertionError('registry failure authorized removal')
+            remove.assert_not_called();audit.assert_not_called()
+        request['plan_sha256']='0'*64
+        with patch(__name__+'.subprocess.run',remove),contextlib.redirect_stdout(io.StringIO()):
+            try:platform_cleanup(base,'infra',manifest,'apply',request,[rid])
+            except RuntimeError as ex:assert str(ex)=='RETENTION_PLATFORM_PLAN_DRIFT'
+            else:raise AssertionError('stale plan authorized removal')
+            remove.assert_not_called()
+        request['plan_sha256']=approved
+        def rm(args,**kwargs):
+            assert args[:len(D)]==D and args[len(D):-1]==['image','rm','--no-prune']
+            images[:]=[im for im in images if im['Id']!=args[-1]]
+        with patch(__name__+'.registry_digest_proof') as verify,patch(__name__+'.subprocess.run',side_effect=rm),patch(__name__+'.record_retention_event',audit),patch(__name__+'.free_bytes',return_value=0),contextlib.redirect_stdout(io.StringIO()):
+            assert platform_cleanup(base,'infra',manifest,'apply',request,[rid])=='DEFERRED' # unrelated alias still present
+            assert {im['Id'] for im in images}=={a,b,c,d,g};assert verify.call_count==2
+            images[:]=[im for im in images if im['Id']!=g]
+            request['plan_sha256']=digest({'runner':review(request['pairs'])})
+            assert platform_cleanup(base,'infra',manifest,'apply',request,[rid])=='PASS'
+        # Remote ref proof cannot accept mutable tags or a different digest.
+        with patch(__name__+'.subprocess.check_output',return_value='Digest: '+e+'\n'):
+            registry_digest_proof(D,repo+'@'+e)
+            try:registry_digest_proof(D,repo+'@'+f)
+            except RuntimeError as ex:assert str(ex)=='RETENTION_REGISTRY_DIGEST'
+            else:raise AssertionError('incorrect remote digest accepted')
+    print('IMAGE_RETENTION_STRICT_PLATFORM_SELF_TEST=PASS (two per track, shared consumer, historical eviction, registry proof, approval drift, customer exclusion; mocked Docker)',flush=True)
+
 def cleanup(role, manifest, mode, extra):
     require(os.geteuid()==0 and socket.gethostname()==manifest['HOSTS'][role][1],'RETENTION_HOST_IDENTITY')
     require(mode in ('apply','plan','proof'),'RETENTION_MODE')
@@ -671,8 +1074,27 @@ def cleanup(role, manifest, mode, extra):
         def receipt(status):
             if nonce is not None:
                 print('RETENTION_RECEIPT_'+nonce+'='+json.dumps({'role':role,'mode':mode,'accepted':accepted,'status':status},sort_keys=True),flush=True)
+        runs=read_routines(BASE,role,manifest['HOSTS'][role][1])
+        reconciled=sorted(rid for rid,_,j in runs if j and j['status'] not in TERMINAL)
+        request=extra.get('release',{})
+        if isinstance(request,dict) and request.get('kind')=='strict-platform-v1':
+            if role=='web':accepted=sorted(rid for rid,_,j in runs if j and j['status']=='passed' and j['events'] and j['events'][-1]['event']=='technical-health-passed')
+            if mode=='proof':
+                require(role=='web' and request=={'kind':'strict-platform-v1','role':'web','plan_sha256':None,'pairs':{}},'RETENTION_PLATFORM_PROOF_SCOPE')
+                receipt('PASS');return
+            require(mode in ('plan','apply'),'RETENTION_PLATFORM_MODE')
+            status=platform_cleanup(BASE,role,manifest,mode,request,accepted)
+            receipt(status);return
+        if reconciled:
+            print('RETENTION_RECONCILED_HISTORY='+json.dumps(reconciled),flush=True)
+            # Direct/manual rollout acceptance and rollback evidence is not yet
+            # understood by the image planner. Do not enable deletion merely
+            # because the historical routine was superseded.
+            require(mode=='plan','RETENTION_DIRECT_ROLLOUT_IMAGE_PROOF_REQUIRED')
+            print('RETENTION_DIRECT_ROLLOUT_IMAGE_PROOF_REQUIRED=YES NO_IMAGE_REMOVAL=YES',flush=True)
+            images,_=inventory(D)
+            print('RETENTION_DIRECT_EVIDENCE='+json.dumps(direct_evidence_report(BASE,role,images),sort_keys=True),flush=True)
         if role=='web':
-            runs=read_routines(BASE,role,manifest['HOSTS'][role][1])
             accepted=sorted(rid for rid,_,j in runs if j and j['status']=='passed' and j['events'] and j['events'][-1]['event']=='technical-health-passed')
             print('RETENTION_WEB_ACCEPTED_RUNS='+json.dumps(accepted),flush=True)
         if mode=='proof':
@@ -690,26 +1112,27 @@ def cleanup(role, manifest, mode, extra):
             else:
                 repo='ghcr.io/jhector1/zoeskoul-web' if key=='shared-web' else repo_of(manifest['IMAGES'][key])
                 def refresh():return executable_plan(BASE,role,manifest['HOSTS'][role][1],repo,names,{'manifest':manifest['IMAGES'],'extra':extra},web_accepted)
-            try:review=refresh()
+            try:
+                if reconciled and mode=='plan' and key in ('app','runner'):
+                    review=reviewed_direct_preview(BASE,role,manifest['HOSTS'][role][1],repo,names,{'manifest':manifest['IMAGES'],'extra':extra},docker)
+                else:review=refresh()
             except RuntimeError as e:
-                if str(e) not in ('RETENTION_NO_UNAMBIGUOUS_ACCEPTED_PAIR','RETENTION_MIXED_ACTIVE_IMAGES','RETENTION_SHARED_CONSUMER_REVIEW_REQUIRED'):
-                    raise
-                skipped.append(key);print('RETENTION_FAMILY_SKIPPED='+key+':'+str(e),flush=True);continue
+                # During a reconciled-history preview, expose all controlled
+                # validation blockers without treating any of them as success.
+                known=str(e) in ('RETENTION_NO_UNAMBIGUOUS_ACCEPTED_PAIR','RETENTION_MIXED_ACTIVE_IMAGES','RETENTION_SHARED_CONSUMER_REVIEW_REQUIRED')
+                if not known and not (mode=='plan' and reconciled):raise
+                reason=str(e) if re.fullmatch(r'[A-Z0-9_a-z:-]{1,160}',str(e)) else type(e).__name__
+                skipped.append(key);print('RETENTION_FAMILY_SKIPPED='+key+':'+reason,flush=True);continue
+            if reconciled:
+                review['execution_blocked']='RETENTION_DIRECT_ROLLOUT_IMAGE_PROOF_REQUIRED'
             print('RETENTION_PLAN='+json.dumps({'component':key,**review},sort_keys=True),flush=True)
             if mode=='plan':
                 if sum(x['action']=='keep' for x in review['images'])>POLICY['maximumSteadyStateVersions']:
                     overflow.append(key)
                 continue
             def audit(event,image_id):
-                record={'time':datetime.datetime.now(datetime.timezone.utc).isoformat(),'role':role,'component':key,'event':event,'image_id':image_id,'accepted_runs':review['accepted_runs']}
-                path=BASE/'image-retention-audit.jsonl'
-                af=os.open(path,os.O_WRONLY|os.O_APPEND|os.O_CREAT|os.O_NOFOLLOW,0o600)
-                try:
-                    s=os.fstat(af);require(stat.S_ISREG(s.st_mode) and s.st_uid==0 and s.st_nlink==1 and not s.st_mode&0o077,'RETENTION_AUDIT_IDENTITY')
-                    os.write(af,(json.dumps(record,sort_keys=True)+'\n').encode());os.fsync(af)
-                finally:os.close(af)
+                record_retention_event(BASE,role,key,review,event,image_id)
                 if event=='remove-refused':refused.append(image_id)
-                print('RETENTION_EVENT='+json.dumps(record,sort_keys=True),flush=True)
             def remove(i):subprocess.run(docker+['image','rm','--no-prune',i],check=True,stdin=subprocess.DEVNULL,timeout=120)
             removed.extend(execute_plan(review,refresh,remove,audit))
             final=refresh()
@@ -727,9 +1150,9 @@ def cleanup(role, manifest, mode, extra):
         elif role=='web' and mode=='plan' and accepted:
             print('RETENTION_BUILD_CACHE=plan:unused-older-than-24h:keep-2GB',flush=True)
         finish=free_bytes(D)
-        print('RETENTION_RESULT='+json.dumps({'role':role,'mode':mode,'removed':removed,'refused':refused,'skipped_families':skipped,'protected_overflow':overflow,'build_cache':cache_status,'free_before':start,'free_after':finish,'reclaimed_bytes':finish-start},sort_keys=True),flush=True)
+        print('RETENTION_RESULT='+json.dumps({'role':role,'mode':mode,'removed':removed,'refused':refused,'skipped_families':skipped,'protected_overflow':overflow,'reconciled_history':reconciled,'build_cache':cache_status,'free_before':start,'free_after':finish,'reclaimed_bytes':finish-start},sort_keys=True),flush=True)
         print('DOCKER_STORAGE_SUMMARY_AFTER\n'+output(D+['system','df']),flush=True)
-        status='DEFERRED' if skipped or refused or overflow or cache_status=='deferred' else 'PASS'
+        status='DEFERRED' if reconciled or skipped or refused or overflow or cache_status=='deferred' else 'PASS'
         print('IMAGE_RETENTION_COMPLETE='+status,flush=True)
         receipt(status)
     finally:os.close(fd)
@@ -859,10 +1282,79 @@ def execution_selftest():
         assert ids[4] not in pending_pins(base,'web','host',rows,live,routines,{},accepted_runs=[rid])
         put(legacy/(prefix+'.web.json'),dict(old_j,status='blocked'))
         assert ids[4] in pending_pins(base,'web','host',rows,live,routines,{},accepted_runs=[rid])
-        put(folder/'routine-journal.json',dict(journal,status='blocked'));reject(lambda:read_routines(base,'web','host'),'RETENTION_UNRESOLVED_ROUTINE')
+        blocked=dict(journal,status='blocked')
+        put(folder/'routine-journal.json',blocked);reject(lambda:read_routines(base,'web','host'),'RETENTION_UNRESOLVED_ROUTINE')
+        before=(folder/'routine-journal.json').read_bytes()
+        with patch(__name__+'._retained_policy',create=True) as validator:
+            validator.reconciled.return_value=None
+            reject(lambda:read_routines(base,'web','host'),'RETENTION_UNRESOLVED_ROUTINE')
+            validator.reconciled.return_value=({'activation_authorized':False,'canonical_activation_claimed':False},{},{},b'')
+            reconciled=read_routines(base,'web','host')
+            validator.reconciled.assert_called_with(base,folder,blocked)
+            assert reconciled[0][2]==blocked and (folder/'routine-journal.json').read_bytes()==before
+            reject(lambda:accepted_pair(reconciled,live,'web',rows,repo),'RETENTION_NO_UNAMBIGUOUS_ACCEPTED_PAIR')
+            assert {ids[0],ids[1]} <= pending_pins(base,'web','host',rows,live,reconciled,{})
+            validator.reconciled.side_effect=RuntimeError('RECONCILIATION_JOURNAL_DRIFT')
+            reject(lambda:read_routines(base,'web','host'),'RECONCILIATION_JOURNAL_DRIFT')
+        direct=base/'direct-rollouts';direct.mkdir(mode=0o700)
+        work=direct/'fixture';work.mkdir(mode=0o700)
+        put(work/'journal.json',{'role':'web','phase':'passed','old_image':repo+'@'+ids[1], 'secret':'must-not-export'})
+        put(work/'unrelated.json',{'image':ids[2]})
+        report=direct_evidence_report(base,'web',rows)
+        assert report==[{'file':'fixture/journal.json','status':'passed','local_image_ids':[ids[1]],'reference_count':1}]
+        assert 'must-not-export' not in json.dumps(report)
+        assert direct_evidence_report(base,'infra',rows)==[]
         put(folder/'routine-journal.json',journal);(base/'update-prepared'/(pin+'.json')).chmod(0o644)
         reject(lambda:read_routines(base,'web','host'),'RETENTION_UNSAFE_EVIDENCE')
     print('IMAGE_RETENTION_EXECUTION_SELF_TEST=PASS (accepted journal identity, matching container, cross-host proof, pending candidate, protected refs, drift and non-force refusal; no Docker access)',flush=True)
+
+
+
+def direct_preview_selftest():
+    import tempfile
+    from unittest.mock import patch
+    repo='ghcr.io/example/service';old='sha256:'+'1'*64;new='sha256:'+'2'*64;other='sha256:'+'3'*64
+    images=[{'Id':i,'RepoDigests':[repo+'@'+i],'RepoTags':[]} for i in (old,new,other)]
+    with tempfile.TemporaryDirectory() as td, patch(__name__+'.EVIDENCE_UID',os.getuid()):
+        base=Path(td).resolve();parent=base/'direct-rollouts';parent.mkdir(mode=0o700);work=parent/'fixture';work.mkdir(mode=0o700)
+        def put(path,value):path.write_text(json.dumps(value));path.chmod(0o600)
+        b={'svc':{'image':old,'candidate':new,'container':'a'*64}}
+        put(work/'baseline.json',b)
+        pin=hashlib.sha256((work/'baseline.json').read_bytes()).hexdigest()
+        for suffix,i in (('.json',new),('-rollback.json',old)):
+            put(work/('svc'+suffix),{'services':{'svc':{'image':repo+'@'+i,'pull_policy':'never'}}})
+        put(work/'journal.json',{'old_image':other})
+        name='p-svc-1';live={name:{'Image':new,'Id':'b'*64,'Config':{'Image':repo+'@'+new,'Labels':{'com.docker.compose.project':'p','com.docker.compose.service':'svc','com.docker.compose.project.config_files':str(work/'svc.json')}}}}
+        with patch(__name__+'.DIRECT_REVIEWED',{'web':('fixture',pin,'p',repo,('svc',))}), patch(__name__+'.inventory',return_value=(images,{new})), patch(__name__+'.service_rows',return_value=live), patch(__name__+'.read_routines',return_value=[]), patch(__name__+'.pending_pins',return_value=set()), patch(__name__+'.output',return_value=''):
+            backup=parent/'platform-before-v154-39hc8hzw.dump'
+            backup.write_bytes(b'opaque database backup');backup.chmod(0o600)
+            r=reviewed_direct_preview(base,'web','host',repo,[name],{})
+            assert backup.read_bytes()==b'opaque database backup'
+            def reject_entry(path,expected):
+                try:reviewed_direct_preview(base,'web','host',repo,[name],{})
+                except RuntimeError as e:assert str(e).startswith(expected),str(e)
+                else:raise AssertionError('unsafe entry accepted: '+path.name)
+            backup.chmod(0o666)
+            reject_entry(backup,'RETENTION_UNSAFE_BACKUP')
+            backup.chmod(0o600)
+            alias=parent/'platform-before-v154-alias.dump';os.link(backup,alias)
+            reject_entry(backup,'RETENTION_UNSAFE_BACKUP');alias.unlink()
+            alias.symlink_to(backup)
+            reject_entry(alias,'RETENTION_UNSAFE_DIRECTORY');alias.unlink()
+            unexpected=parent/'unexpected.json';put(unexpected,{'image':other})
+            reject_entry(unexpected,'RETENTION_UNSAFE_DIRECTORY');unexpected.unlink()
+            nested=work/'unsafe';nested.mkdir();nested.chmod(0o777)
+            reject_entry(nested,'RETENTION_UNSAFE_DIRECTORY');nested.rmdir()
+            assert r['current']==[new] and r['rollback']==[old] and not r['accepted_activation'] and r['eligible_count']==0
+            assert next(x for x in r['images'] if x['image_id']==other)['action']=='keep'
+            (work/'journal.json').unlink()
+            r=reviewed_direct_preview(base,'web','host',repo,[name],{})
+            assert next(x for x in r['images'] if x['image_id']==other)['action']=='unproven-obsolete-review-required'
+            put(work/'baseline.json',dict(b,extra={}))
+            try:reviewed_direct_preview(base,'web','host',repo,[name],{})
+            except RuntimeError as e:assert str(e)=='RETENTION_DIRECT_BASELINE_DRIFT'
+            else:raise AssertionError('drift accepted')
+    print('IMAGE_RETENTION_DIRECT_PREVIEW_SELF_TEST=PASS (no Docker access)',flush=True)
 
 
 def shared_consumer_selftest():
@@ -970,6 +1462,15 @@ def retention_receipt_selftest():
         except SystemExit as exc:assert exc.code==75
         else:raise AssertionError('busy lock was accepted')
         assert prefix not in output.getvalue()
+        lock.side_effect=None
+        output.seek(0);output.truncate(0)
+        with patch(__name__+'.read_routines',return_value=[(rid,{}, {'status':'blocked','events':[]})]),patch(__name__+'.inventory') as inv,patch(__name__+'.subprocess.run') as mutate,patch(__name__+'.free_bytes') as free:
+            for mode in ('apply','proof'):
+                try:cleanup('web',manifest,mode,extra)
+                except RuntimeError as exc:assert str(exc)=='RETENTION_DIRECT_ROLLOUT_IMAGE_PROOF_REQUIRED'
+                else:raise AssertionError('historical supersession accepted as deletion authority')
+            assert not inv.called and not mutate.called and not free.called
+            assert prefix not in output.getvalue()
     print('IMAGE_RETENTION_RECEIPT_SELF_TEST=PASS (fresh proof and bounded lock recovery; no Docker access)',flush=True)
 
 
@@ -977,6 +1478,8 @@ if __name__ == '__main__':
     if sys.argv[1:] == ['--self-test']:
         selftest()
         execution_selftest()
+        direct_preview_selftest()
+        strict_platform_selftest()
         shared_consumer_selftest()
         hosted_retention_selftest()
         retention_receipt_selftest()

@@ -66,7 +66,7 @@ describe("private thumbnail worker boundary",()=>{
     expect(remove).not.toHaveBeenCalled();
   });
   it("waits through an AutoRemove conflict, then requires 404",async()=>{
-    vi.useFakeTimers();
+    vi.useFakeTimers({toFake:["setTimeout","clearTimeout","performance"]});
     try{
       const inspect=vi.fn().mockResolvedValue({});
       const remove=vi.fn().mockImplementation(async()=>{inspect.mockRejectedValue({statusCode:404});throw {statusCode:409};});

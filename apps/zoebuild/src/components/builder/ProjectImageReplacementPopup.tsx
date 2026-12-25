@@ -1,5 +1,7 @@
 "use client";
 import {useEffect,useRef,useState} from "react";
+import { ZOEBUILD_TIMING as timing } from "@zoeskoul/build-executor-contracts";
+import {createReplacementReadPoll} from "@/lib/build/projectImageReplacementPolling";
 import ZoeProjectPopup from "./ZoeProjectPopup";
 import {BOUNDED_ORIGINAL_BYTES} from "@/lib/build/originalMultipartPolicy";
 import {privateMediaPath,uploadPrivateProjectAsset,projectImageUploadMime,projectUploadKind,ZOE_IMAGE_ATTACHMENT_TYPES,type PrivateProjectMedia} from "./projectMediaClient";
@@ -23,6 +25,7 @@ export default function ProjectImageReplacementPopup({projectId,selection,onDism
  const [busy,setBusy]=useState(false),[error,setError]=useState<string|null>(null),[operation,setOperation]=useState<ImageReplacementStatus|null>(null);
  const [command,setCommand]=useState<ImageReplacementCommand|null>(null);
  const [choicesEpoch,setChoicesEpoch]=useState(0);
+ const statusWake=useRef<(()=>void)|null>(null);
  const requestRef=useRef<AbortController|null>(null);
  const selectionRef=useRef(selection);
  const libraryOnly=Boolean(libraryAsset);
@@ -35,14 +38,13 @@ export default function ProjectImageReplacementPopup({projectId,selection,onDism
  },[projectId,libraryOnly,choicesEpoch]);
  useEffect(()=>{
   if(!operation||!pending(operation))return;
-  const c=new AbortController();let timer:ReturnType<typeof setTimeout>|undefined;
-  const poll=async()=>{try{
-   const next=await readImageReplacementStatus(projectId,operation.operationId,c.signal);if(c.signal.aborted)return;
-   setError(null);setOperation(next);if(!pending(next)){notify(projectId,next);return;}
-  }catch{if(!c.signal.aborted)setError("Status temporarily unavailable. The server retains the replacement request.");}
-  if(!c.signal.aborted)timer=setTimeout(()=>void poll(),5000);};
-  timer=setTimeout(()=>void poll(),3000);
-  return ()=>{c.abort();if(timer)clearTimeout(timer);};
+  const poll=createReplacementReadPoll({visible:()=>document.visibilityState==="visible",onFailure:()=>setError("Status temporarily unavailable. The server retains the replacement request."),
+   read:async signal=>{const next=await readImageReplacementStatus(projectId,operation.operationId,signal);if(signal.aborted)return null;
+    setError(null);setOperation(next);if(!pending(next)){notify(projectId,next);return null;}return timing.replacementRead.activeStatusMs;}});
+  const wake=()=>poll.wake(true),visibility=()=>poll.visibilityChanged();statusWake.current=wake;
+  document.addEventListener("visibilitychange",visibility);window.addEventListener("online",wake);window.addEventListener("focus",wake);
+  poll.start(timing.replacementRead.initialStatusMs);
+  return ()=>{poll.dispose();if(statusWake.current===wake)statusWake.current=null;document.removeEventListener("visibilitychange",visibility);window.removeEventListener("online",wake);window.removeEventListener("focus",wake);};
  // The operation ID and terminal state, not a new pending snapshot, own polling.
  },[projectId,operation?.operationId,operation?.state]);
  const more=async()=>{if(!page?.nextCursor||busy||command)return;
@@ -96,6 +98,7 @@ export default function ProjectImageReplacementPopup({projectId,selection,onDism
    {selected&&!operation?<p>Selected: <strong>{selected.name}</strong></p>:null}
    {operation?<p role="status">{operation.state==="succeeded"?`Replacement saved as source version ${operation.sourceVersion}.` : operation.state==="failed"||operation.state==="canceled"?replacementMessage(operation.code):operation.state==="queued"?"Replacement queued. You can close this dialog.":"Verifying replacement. You can close this dialog."}</p>:null}
    {error?<p role="alert" className={styles.error}>{error}</p>:null}
+   {error&&operation&&pending(operation)?<button type="button" className={styles.button} onClick={()=>statusWake.current?.()}>Refresh replacement status</button>:null}
    {libraryAsset&&operation?.state==="failed"&&operation.code==="MANAGED_REPLACEMENT_PROMOTION_BASE_CHANGED"?<button type="button" className={styles.button} disabled={busy||blocked} onClick={()=>{setOperation(null);setCommand(null);setPage(null);setSelected(null);setError(null);setChoicesEpoch(n=>n+1);}}>Refresh current replacement choices</button>:null}
    {blocked&&!operation?<p role="status">Finish or save current editor work before submitting the replacement.</p>:null}
    <div className={styles.popupFooter}><button type="button" className={styles.button} disabled={busy} onClick={onDismiss}>{operation?"Close":"Cancel"}</button>{!operation?<button type="button" className={styles.primaryButton} disabled={!selected||busy||blocked} onClick={()=>void submit()}>{busy?"Working…":command?"Retry same request":"Replace"}</button>:null}</div>
@@ -106,12 +109,19 @@ export default function ProjectImageReplacementPopup({projectId,selection,onDism
  * It observes commands, never dispatches them. */
 export function ProjectImageReplacementActivity({projectId}:{projectId:string}){
  const [rows,setRows]=useState<readonly ImageReplacementStatus[]>([]),[unavailable,setUnavailable]=useState(false);
+ const activityWake=useRef<(()=>void)|null>(null);
  useEffect(()=>{
-  const c=new AbortController();let timer:ReturnType<typeof setTimeout>|undefined;let reading=false;const notified=new Set<string>();
-  const refresh=async()=>{if(c.signal.aborted||reading)return;reading=true;try{const next=await listReplacementActivity(projectId,c.signal);if(c.signal.aborted)return;setRows(next);setUnavailable(false);const fresh=next.filter(row=>row.state==="succeeded"&&!notified.has(row.operationId));for(const row of fresh)notified.add(row.operationId);if(fresh.length)notify(projectId,fresh.reduce((a,b)=>(a.sourceVersion??0)>(b.sourceVersion??0)?a:b));}catch{if(!c.signal.aborted)setUnavailable(true);}finally{reading=false;if(!c.signal.aborted)timer=setTimeout(()=>void refresh(),10000);}};
-  const event=(e:Event)=>{if(e instanceof CustomEvent&&e.detail?.buildProjectId===projectId){if(timer)clearTimeout(timer);void refresh();}};
-  window.addEventListener(ZOE_MEDIA_UPDATED,event);void refresh();return ()=>{c.abort();if(timer)clearTimeout(timer);window.removeEventListener(ZOE_MEDIA_UPDATED,event);};
+  const notified=new Set<string>();setRows([]);setUnavailable(false);
+  const poll=createReplacementReadPoll({visible:()=>document.visibilityState==="visible",onFailure:()=>setUnavailable(true),
+   read:async signal=>{const next=await listReplacementActivity(projectId,signal);if(signal.aborted)return null;
+    setRows(next);setUnavailable(false);const fresh=next.filter(row=>row.state==="succeeded"&&!notified.has(row.operationId));
+    for(const row of fresh)notified.add(row.operationId);if(fresh.length)notify(projectId,fresh.reduce((a,b)=>(a.sourceVersion??0)>(b.sourceVersion??0)?a:b));
+    return next.some(pending)?timing.replacementRead.activityMs:timing.replacementRead.idleActivityMs;}});
+  const wake=()=>poll.wake(true),visibility=()=>poll.visibilityChanged();activityWake.current=wake;
+  const event=(e:Event)=>{if(e instanceof CustomEvent&&e.detail?.buildProjectId===projectId)poll.wake();};
+  window.addEventListener(ZOE_MEDIA_UPDATED,event);document.addEventListener("visibilitychange",visibility);window.addEventListener("online",wake);window.addEventListener("focus",wake);
+  poll.start();return ()=>{poll.dispose();if(activityWake.current===wake)activityWake.current=null;window.removeEventListener(ZOE_MEDIA_UPDATED,event);document.removeEventListener("visibilitychange",visibility);window.removeEventListener("online",wake);window.removeEventListener("focus",wake);};
  },[projectId]);
  if(!rows.length&&!unavailable)return null;
- return <div className={styles.popupBody} aria-label="Image replacement activity">{unavailable?<p className={styles.note}>Replacement activity temporarily unavailable.</p>:null}{rows.slice(0,5).map(row=><p className={styles.note} key={row.operationId}>{row.state==="succeeded"?`Image replaced · Version ${row.sourceVersion}`:row.state==="failed"||row.state==="canceled"?replacementMessage(row.code):row.state==="queued"?"Image replacement queued":"Image replacement verifying"}</p>)}</div>;
+ return <div className={styles.popupBody} aria-label="Image replacement activity">{unavailable?<p className={styles.note}>Replacement activity temporarily unavailable. <button type="button" className={styles.button} onClick={()=>activityWake.current?.()}>Refresh</button></p>:null}{rows.slice(0,5).map(row=><p className={styles.note} key={row.operationId}>{row.state==="succeeded"?`Image replaced · Version ${row.sourceVersion}`:row.state==="failed"||row.state==="canceled"?replacementMessage(row.code):row.state==="queued"?"Image replacement queued":"Image replacement verifying"}</p>)}</div>;
 }

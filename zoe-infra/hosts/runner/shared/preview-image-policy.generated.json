@@ -1,0 +1,8 @@
+{
+  "defaultPerOwner": 2,
+  "defaultActorLimit": 4,
+  "imageMultiplier": 2,
+  "inventorySeconds": 60,
+  "registrySeconds": 60,
+  "pullSeconds": 1200
+}

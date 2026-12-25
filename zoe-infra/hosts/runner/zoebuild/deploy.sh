@@ -48,19 +48,21 @@ echo 'Pulling validated main SHA images (never :latest or :prod)...'
 # Pull into the correct, separately isolated Docker daemons first. An image
 # absent from GHCR fails before any existing service is replaced.
 docker pull "$RUNNER_TAG"
-pool_docker pull "$RUNTIME_TAG"
+RUNTIME_REF="$(pool_preview_image_guard pull "$RUNTIME_TAG")"
 
 RUNNER_REV="$(docker image inspect "$RUNNER_TAG" --format '{{index .Config.Labels "org.opencontainers.image.revision"}}')"
-RUNTIME_REV="$(pool_docker image inspect "$RUNTIME_TAG" --format '{{index .Config.Labels "org.opencontainers.image.revision"}}')"
+RUNTIME_REV="$(pool_docker image inspect "$RUNTIME_REF" --format '{{index .Config.Labels "org.opencontainers.image.revision"}}')"
 [[ "$RUNNER_REV" == "$RELEASE_SHA" && "$RUNTIME_REV" == "$RELEASE_SHA" ]] || {
   echo 'ERROR: GHCR image revision labels do not match validated main SHA' >&2
   exit 1
 }
 
 RUNNER_DIGEST_JSON="$(docker image inspect "$RUNNER_TAG" --format '{{json .RepoDigests}}')"
-RUNTIME_DIGEST_JSON="$(pool_docker image inspect "$RUNTIME_TAG" --format '{{json .RepoDigests}}')"
+RUNTIME_DIGEST_JSON="$(pool_docker image inspect "$RUNTIME_REF" --format '{{json .RepoDigests}}')"
 RUNNER_REF="$(python3 "$HELPER" ref-from-digests "$RUNNER_REPO" "$RUNNER_DIGEST_JSON")"
-RUNTIME_REF="$(python3 "$HELPER" ref-from-digests "$RUNTIME_REPO" "$RUNTIME_DIGEST_JSON")"
+[ "$(python3 "$HELPER" ref-from-digests "$RUNTIME_REPO" "$RUNTIME_DIGEST_JSON")" = "$RUNTIME_REF" ] || {
+  echo 'ERROR: admitted runtime image digest drift' >&2; exit 1;
+}
 
 # If main advanced during either image pull, refuse to pin a superseded build.
 LATEST_NOW="$(python3 "$HELPER" resolve-main)"

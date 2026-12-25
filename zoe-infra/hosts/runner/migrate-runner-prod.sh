@@ -363,7 +363,20 @@ pull_verify_release() {
   [[ "$ZOEBUILD_ENABLED" = yes ]] && users+=("$ZOEBUILD_EXECUTOR_USER")
   for i in "${users[@]}"; do
     log "Pulling runtime image into $i executor"
-    rootless "$i" pull "$rimg" >/dev/null
+    if [[ "$i" = "$ZOEBUILD_EXECUTOR_USER" ]]; then
+      (
+        cd "$RUNNER_DIR/zoebuild"
+        # shellcheck disable=SC1091
+        . ../shared/pool-common.sh
+        pool_load_env "$(pwd -P)"
+        [[ "${RUNNER_CONTAINER_USER%%:*}" = "$(id -u "$i")" ]] || fail 'ZoeBuild executor UID mismatch'
+        pool_check_not_shared ../zoeskoul-learning/.env
+        pool_require_isolated_executor
+        [[ "$(pool_preview_image_guard pull "$rimg")" = "$rimg" ]] || fail 'ZoeBuild runtime image admission failed'
+      )
+    else
+      rootless "$i" pull "$rimg" >/dev/null
+    fi
     local actual
     actual="$(rootless "$i" image inspect "$rimg" --format '{{range .RepoDigests}}{{println .}}{{end}}')"
     grep -Fq -- "@$EXPECTED_RUNTIME_DIGEST" <<< "$actual" || fail "Runtime digest mismatch in $i executor"

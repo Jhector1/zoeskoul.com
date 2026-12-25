@@ -52,3 +52,11 @@ describe("managed source media verified streaming",()=>{
   const response=await serve(new Request(url));await response.body!.cancel();
  });
 });
+
+it("inherits the verified delivery cancellation budget without exposing bytes",async()=>{
+ const stop=new AbortController();stop.abort();const read=vi.fn(()=>chunks());
+ await expect(verifiedSourceMediaResponse(new Request(url),input,scope,asset,read,stop.signal)).rejects.toThrow();
+ expect(read).not.toHaveBeenCalled();
+ const live=new AbortController();const response=await verifiedSourceMediaResponse(new Request(url),input,scope,asset,()=>chunks(),live.signal);
+ live.abort();await expect(response.arrayBuffer()).rejects.toThrow();
+});

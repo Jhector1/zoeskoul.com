@@ -1,5 +1,5 @@
 import "server-only";
-import { PROJECT_THUMBNAIL_MAX_BYTES, assertProjectThumbnailJpeg } from "@zoeskoul/build-executor-contracts";
+import { PROJECT_THUMBNAIL_MAX_BYTES, assertProjectThumbnailJpeg, ZOEBUILD_TIMING as timing } from "@zoeskoul/build-executor-contracts";
 import { createHash } from "node:crypto";
 import { runnerPost } from "@zoeskoul/platform-server/server/runnerClient";
 import { requireRunnerActorKey } from "@/lib/server/runnerActorKey";
@@ -53,12 +53,20 @@ export async function readProjectThumbnailDisplay(req:Request,buildProjectId:str
   return {bytes:null,version:null,capturing:pending.has(thumbnailKey(scope))};
 }
 /** Automatic capture is immutable; explicit refresh replaces only a validated current-revision JPEG. */
-export async function captureProjectThumbnail(req:Request,buildProjectId:string,previewId:string,sourceVersion:number,refresh=false){
+export async function captureProjectThumbnail(req:Request,buildProjectId:string,previewId:string,sourceVersion:number,refresh=false,requestId?:string){
   let stage="authorize";
-  const started=Date.now();
+  const started=performance.now();
+  const webDeadline=started+timing.thumbnail.webRequestMs;
+  const signal=AbortSignal.any([req.signal,AbortSignal.timeout(timing.thumbnail.webRequestMs)]);
+  const assertLive=()=>{
+    if(req.signal.aborted)throw new ReactPreviewRequestError("BUILD_THUMBNAIL_CANCELLED","Thumbnail capture cancelled.",408);
+    if(signal.aborted||performance.now()>=webDeadline)throw new ReactPreviewRequestError("BUILD_THUMBNAIL_DEADLINE","Thumbnail capture deadline exceeded.",504);
+  };
   try {
     stage="authorize";
+    assertLive();
     const scope=await authorize(req,buildProjectId,sourceVersion);
+    assertLive();
     const key=thumbnailKey(scope);
     stage="single-flight";
     if(pending.size>0)throw new ReactPreviewRequestError("BUILD_THUMBNAIL_BUSY","Thumbnail capture busy.",503);
@@ -68,12 +76,30 @@ export async function captureProjectThumbnail(req:Request,buildProjectId:string,
       const store=createZoeBuildPrivateR2ThumbnailStore();
       stage="r2-read";
       const existing=await store.read(key);
-      if(existing&&!refresh){stage="cache-validation";assertProjectThumbnailJpeg(existing);return;}
+      assertLive();
+      if(existing&&!refresh){
+        stage="cache-validation";assertProjectThumbnailJpeg(existing);
+        const after=await authorize(req,buildProjectId,sourceVersion);
+        assertLive();
+        if(after.userId!==scope.userId)throw new Error("Thumbnail unavailable.");
+        return;
+      }
       stage="actor-key";
       const actorKey=await requireRunnerActorKey(scope.userId);
       stage="runner-capture";
+      assertLive();
+      // Time already spent in authorization and R2 cannot be granted again to Runner.
+      const remaining=Math.floor(Math.min(timing.thumbnail.runnerRequestMs,webDeadline-performance.now()-timing.thumbnail.webFinalizeGraceMs));
+      if(remaining<=0)throw new ReactPreviewRequestError("BUILD_THUMBNAIL_DEADLINE","Thumbnail capture deadline exceeded.",504);
+      const runnerSignal=AbortSignal.any([signal,AbortSignal.timeout(remaining)]);
       const result=await runnerPost<{ok:true;sourceVersion:number;bodyBase64:string}>(
-        `/build/previews/${encodeURIComponent(previewId)}/thumbnail`,actorKey,{buildProjectId,sourceVersion});
+        `/build/previews/${encodeURIComponent(previewId)}/thumbnail`,actorKey,{buildProjectId,sourceVersion},{signal:runnerSignal,...(requestId?{requestId}:{})}).catch(error=>{
+          assertLive();
+          if(runnerSignal.aborted)throw new ReactPreviewRequestError("BUILD_THUMBNAIL_DEADLINE","Thumbnail capture deadline exceeded.",504);
+          throw error;
+        });
+      assertLive();
+      if(runnerSignal.aborted)throw new ReactPreviewRequestError("BUILD_THUMBNAIL_DEADLINE","Thumbnail capture deadline exceeded.",504);
       stage="jpeg-validation";
       if(result?.ok!==true||result.sourceVersion!==sourceVersion||typeof result.bodyBase64!=="string"||result.bodyBase64.length>Math.ceil(MAX_BYTES/3)*4)throw new Error("Invalid capture.");
       const bytes=Buffer.from(result.bodyBase64,"base64");
@@ -82,6 +108,7 @@ export async function captureProjectThumbnail(req:Request,buildProjectId:string,
       stage="revision-recheck";
       const after=await authorize(req,buildProjectId,sourceVersion);
       if(after.userId!==scope.userId)throw new Error("Thumbnail unavailable.");
+      assertLive();
       stage="r2-write";
       const upload={key,bytes,mimeType:"image/jpeg",sha256:createHash("sha256").update(bytes).digest("hex")};
       await withOwnedThumbnailWrite(prisma,scope,upload.sha256,async()=>{
@@ -108,12 +135,12 @@ export async function captureProjectThumbnail(req:Request,buildProjectId:string,
         "BUILD_MEDIA_R2_UPLOAD_DIGEST_MISMATCH","BUILD_MEDIA_R2_WRITE_FAILED","BUILD_MEDIA_R2_READ_FAILED",
         "BUILD_MEDIA_R2_READ_TOO_LARGE","BUILD_MEDIA_R2_READ_EMPTY","BUILD_THUMBNAIL_BUSY",
         "BUILD_THUMBNAIL_WRITE_DENIED","BUILD_THUMBNAIL_WRITE_UNCERTAIN","BUILDER_SESSION_AUTHORITY_UNAVAILABLE",
-        "BUILD_AUTH_REQUIRED","BUILD_PROJECT_NOT_FOUND","BUILD_PREVIEW_SOURCE_CONFLICT",
+        "BUILD_AUTH_REQUIRED","BUILD_PROJECT_NOT_FOUND","BUILD_PREVIEW_SOURCE_CONFLICT","BUILD_THUMBNAIL_DEADLINE","BUILD_THUMBNAIL_CANCELLED",
       ]);
       const code=typeof e.code==="string"&&allowed.has(e.code)?e.code:
         typeof e.message==="string"&&allowed.has(e.message)?e.message:"UNCLASSIFIED";
       const status=typeof e.status==="number"&&Number.isInteger(e.status)&&e.status>=100&&e.status<=599?e.status:null;
-      console.warn("[ZOE-THUMBNAIL-DIAG]",JSON.stringify({stage,code,status,elapsedMs:Date.now()-started}));
+      console.warn("[ZOE-THUMBNAIL-DIAG]",JSON.stringify({requestId:requestId??null,stage,code,status,elapsedMs:Math.round(performance.now()-started)}));
     }
     throw error;
   }

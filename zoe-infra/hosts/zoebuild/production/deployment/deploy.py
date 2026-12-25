@@ -1082,16 +1082,25 @@ def review_custom_domain_secret(raw,request=None):
     require(fallback=={'origin':canary.SAAS_CONNECT,'status':'active'},'CUSTOM_DOMAIN_FALLBACK_NOT_ACTIVE')
     print('CUSTOM_DOMAIN_PROVIDER_READ_REVIEW=PASS WRITE_PERMISSION_VERIFIED=NO NO_PROVIDER_WRITES=YES',flush=True)
 
+def bounded_source_command(bootstrap,raw,args,scope):
+    """Digest-bound compressed source over the canonical privileged SSH path."""
+    import base64,zlib
+    require(0<len(raw)<=1048576,scope+'_SOURCE_SIZE')
+    payload=base64.b64encode(zlib.compress(raw)).decode('ascii')
+    cmd='sudo /usr/bin/python3 -I -B -c '+' '.join(shlex.quote(v) for v in (bootstrap,payload,sha(raw),*args))
+    # Linux execve limits each argument to ~128 KiB, independently of ARG_MAX.
+    # Bound the entire remote shell command, including manifest and receipt args.
+    require(len(cmd.encode('utf-8'))<=96*1024,scope+'_SOURCE_COMMAND_LIMIT')
+    return cmd
+
+
 def activation_source_command(entry,args):
     """Bounded, digest-bound canonical activation dispatch (no secret payload)."""
-    import base64,zlib
     allowed={'install_media_secret':'MEDIA_PROVISION_BLOCKED',
              'enroll_database_browser':'DATABASE_BROWSER_ENROLLMENT_BLOCKED',
              'ingress_status_host':'INGRESS_STATUS_BLOCKED'}
     require(entry in allowed,'ACTIVATION_SOURCE_ENTRY_SCOPE')
     raw=(HERE/'activation.py').read_bytes()
-    require(0<len(raw)<=1048576,'ACTIVATION_SOURCE_SIZE')
-    payload=base64.b64encode(zlib.compress(raw)).decode('ascii')
     bootstrap=("import base64,zlib,hashlib,sys\n"
                "try:\n"
                " raw=zlib.decompress(base64.b64decode(sys.argv[1],validate=True))\n"
@@ -1102,11 +1111,7 @@ def activation_source_command(entry,args):
                "except Exception as e:\n"
                " print("+repr(allowed[entry]+'=')+"+(str(e) if isinstance(e,RuntimeError) else type(e).__name__),file=sys.stderr,flush=True)\n"
                " sys.exit(1)")
-    cmd='sudo /usr/bin/python3 -I -B -c '+' '.join(shlex.quote(v) for v in (bootstrap,payload,sha(raw),*args))
-    # Linux execve limits each argument to ~128 KiB even if ARG_MAX is larger.
-    # Keep margin for SSH and sudo wrappers; fail before any credential transfer.
-    require(len(cmd.encode('utf-8'))<=96*1024,'ACTIVATION_SOURCE_COMMAND_LIMIT')
-    return cmd
+    return bounded_source_command(bootstrap,raw,args,'ACTIVATION')
 
 
 def media_provision_local(m,path,kind="r2"):
@@ -1910,13 +1915,35 @@ def retention_receipt(raw, nonce, role, mode, expected):
 RETENTION_RETRY_DELAYS=(2,5)
 
 
+def retention_command_source():
+    # The remote cleanup is executed with Python -I -c, so sibling imports
+    # are not available. Bind the existing canonical validator from the same
+    # reviewed checkout, without running its CLI or copying production files.
+    policy=(HERE/'release_retained_policy.py').read_text()
+    return ("import types as _retention_types\n"
+            "_retained_policy = _retention_types.ModuleType('release_retained_policy')\n"
+            "exec(compile("+repr(policy)+",'release_retained_policy.py','exec'), _retained_policy.__dict__)\n"
+            +retention_source().read_text())
+
+
+def retention_source_command(source,args):
+    # Keep the original image_retention.py CLI argv and __main__ semantics.
+    # Verify source identity before executing the bundled validator or planner.
+    bootstrap=("import base64,zlib,hashlib,sys\n"
+               "raw=zlib.decompress(base64.b64decode(sys.argv[1],validate=True))\n"
+               "if hashlib.sha256(raw).hexdigest()!=sys.argv[2]:raise RuntimeError('RETENTION_SOURCE_DIGEST')\n"
+               "sys.argv=sys.argv[:1]+sys.argv[3:]\n"
+               "exec(compile(raw,'image_retention.py','exec'),globals())")
+    return bounded_source_command(bootstrap,source.encode('utf-8'),args,'RETENTION')
+
+
 def retention_host(m,role,mode,extra,accepted):
-    source=retention_source().read_text()
+    source=retention_command_source()
     for attempt in range(len(RETENTION_RETRY_DELAYS)+1):
         nonce=uuid.uuid4().hex
         payload={'release':extra or {},'web_accepted':accepted,'receipt_nonce':nonce}
         args=(role,json.dumps(m,separators=(',',':')),mode,json.dumps(payload,separators=(',',':')))
-        cmd='sudo /usr/bin/python3 -I -B -c '+shlex.quote(source)+' '+' '.join(shlex.quote(x) for x in args)
+        cmd=retention_source_command(source,args)
         print(f'RETENTION_PROGRESS={role}:{mode}:attempt-{attempt+1}',flush=True)
         try:
             raw=ssh(m,role,cmd,capture=True,sealed=True)
@@ -2056,7 +2083,8 @@ def local(action,mpath,dry_run=False,replace_unsubmitted=None,plan_sha=None,web_
         receipt=read(r);require(receipt['release']==m['SHA'] and receipt['manifest_sha256']==sha(mpath.read_bytes()),'PREPARED_RECEIPT_IDENTITY')
         coordinator_peer.local(sys.modules[__name__],m,receipt,run_id(web_plan_sha or ''),run_id(infra_plan_sha or ''),action);return
     if action=='cleanup':
-        retention_local(m,'plan' if dry_run else 'apply',m['IMAGES'])
+        require(retention_local(m,'plan' if dry_run else 'apply',m['IMAGES']),
+                'IMAGE_RETENTION_RECONCILIATION_REQUIRED')
         return
     if action=='ingress-status':
         ingress_status_local(m);return
@@ -2455,7 +2483,21 @@ def main():
         require(n.confirm_shared_sudo_window==(n.operation in ('configure','remove')),'OPERATOR_POLICY_EXPLICIT_CONFIRMATION_REQUIRED')
         require(n.operation not in ('configure','remove') or operator_sudo_mode() in ('auto','interactive'),'OPERATOR_POLICY_INTERACTIVE_SUDO_REQUIRED')
         operator_auth(manifest(n.manifest.resolve()),n.operation);return
-    a=argparse.ArgumentParser();a.add_argument('action',choices=['prepare','resume','status','logs','deploy','activate','rollback','catalog-status','baseline-status','baseline-status-self-test','ingress-status','ingress-status-self-test','transport-self-test','cleanup','activation-plan','migration-rehearsal','rehearsal-status','migration-authority','repair-migration-guard-owner','coordinator-enroll','coordinator-peer-status','coordinator-revoke','cutover-retry','cutover-status','cutover-lifecycle-rehearsal','cutover-recover-unsubmitted','cutover-recover-pre-migration','cutover-recovery-status','update-stage','update-prepare','update-bind','update-peer-status','update-peer-revoke','update-activate','update-status','update-rollback','update-wait','update-executor-status','update-generation-status','update-runtime-reconcile','update-media-status','update-media-provision','application-update-prepare','application-update-activate','application-update-status','migration-key-configure','migration-key-status','initial-journal-apply','initial-journal-status','self-test','_install','_run','_status','_logs']);a.add_argument('args',nargs='*');a.add_argument('--dry-run',action='store_true');a.add_argument('--replace-unsubmitted',metavar='OLD_RUN_ID');a.add_argument('--plan-sha');a.add_argument('--web-plan-sha');a.add_argument('--infra-plan-sha');a.add_argument('--release-sha');a.add_argument('--app-image');a.add_argument('--runner-image');a.add_argument('--web-stage-sha');a.add_argument('--infra-stage-sha');a.add_argument('--web-prepare-sha');a.add_argument('--infra-prepare-sha');a.add_argument('--coordinator-sha');a.add_argument('--confirm-maintenance',action='store_true');a.add_argument('--accept-no-auto-rollback',action='store_true');a.add_argument('--detach',action='store_true',help='submit routine update without foreground monitoring');a.add_argument('--wait-timeout',type=int,help='routine monitor deadline in seconds (default 3900)');a.add_argument('--migration-plan',help='reviewed append-only platform migration JSON');a.add_argument('--runtime-policy',help='reviewed non-secret application runtime policy JSON');a.add_argument('--hosting-plan',help='reviewed admission-only hosting controller plan JSON');a.add_argument('--confirm-platform-migrations',action='store_true');a.add_argument('--confirm-live-credit-funding',action='store_true');a.add_argument('--confirm-custom-domains',action='store_true');a.add_argument('--media-secret-file');a.add_argument('--media-secret-kind',choices=('r2','gemini','publish','custom-domain','database-browser','cloudflare-preview','cloudflare-pages-token'));a.add_argument('--runtime-run-id');a.add_argument('--confirm-runtime-reconciliation',action='store_true');a.add_argument('--generation-project-id');n=a.parse_args();require(n.generation_project_id is None or n.action=='update-generation-status' and re.fullmatch('[A-Za-z0-9_-]{1,48}',n.generation_project_id),'GENERATION_PROJECT_ARGUMENT_SCOPE');require((n.runtime_run_id is not None)==n.confirm_runtime_reconciliation==(n.action=='update-runtime-reconcile') and (n.runtime_run_id is None or RUNTIME_ID.fullmatch(n.runtime_run_id)),'RUNTIME_RECOVERY_EXPLICIT_SCOPE');require((n.media_secret_file is not None)==(n.action=='update-media-provision' and n.media_secret_kind!='database-browser') and (n.action!='update-media-provision' or len(n.args)==1),'MEDIA_PROVISION_ARGUMENT_SCOPE');require(n.media_secret_kind is None or n.action=='update-media-provision','MEDIA_SECRET_KIND_SCOPE');require(not n.detach or n.action in ('update-activate','update-rollback'),'DETACH_ONLY_FOR_ROUTINE_SUBMISSION');require(n.wait_timeout is None or (n.action in ('update-activate','update-rollback','update-wait') and not n.detach and 1<=n.wait_timeout<=7200),'WAIT_TIMEOUT_SCOPE');require(n.confirm_maintenance==(n.action in ('deploy','cutover-retry','application-update-activate','migration-key-configure','initial-journal-apply','update-activate','update-rollback')) and n.accept_no_auto_rollback==(n.action in ('deploy','cutover-retry','application-update-activate','migration-key-configure','initial-journal-apply','update-activate','update-rollback')),'EXPLICIT_MAINTENANCE_AND_NO_AUTO_ROLLBACK_AUTHORIZATION_REQUIRED_FOR_DEPLOY_OR_RETRY_ONLY');require((n.web_plan_sha is not None)==(n.infra_plan_sha is not None)==(n.action in ('coordinator-enroll','coordinator-peer-status','coordinator-revoke','deploy','cutover-retry','cutover-status','cutover-lifecycle-rehearsal','cutover-recover-unsubmitted','cutover-recover-pre-migration','cutover-recovery-status','application-update-prepare','application-update-activate','application-update-status','migration-key-configure','migration-key-status','initial-journal-apply','initial-journal-status')),'COORDINATOR_PLAN_HASHES_REQUIRED');require((n.plan_sha is not None)==(n.action in ('migration-rehearsal','rehearsal-status','migration-authority','repair-migration-guard-owner','application-update-activate','application-update-status','migration-key-configure','migration-key-status','initial-journal-apply','initial-journal-status')),'PLAN_SHA_REQUIRED_FOR_REHEARSAL_OR_AUTHORITY_ONLY');require(not n.dry_run or n.action=='cleanup','DRY_RUN_ONLY_FOR_CLEANUP');require(not n.replace_unsubmitted or n.action=='prepare','REPLACE_UNSUBMITTED_ONLY_FOR_PREPARE')
+    a=argparse.ArgumentParser();a.add_argument('action',choices=['prepare','resume','status','logs','deploy','activate','rollback','catalog-status','baseline-status','baseline-status-self-test','ingress-status','ingress-status-self-test','transport-self-test','cleanup','activation-plan','migration-rehearsal','rehearsal-status','migration-authority','repair-migration-guard-owner','coordinator-enroll','coordinator-peer-status','coordinator-revoke','cutover-retry','cutover-status','cutover-lifecycle-rehearsal','cutover-recover-unsubmitted','cutover-recover-pre-migration','cutover-recovery-status','update-stage','update-prepare','update-bind','update-peer-status','update-peer-revoke','update-activate','update-status','update-rollback','update-wait','update-executor-status','update-generation-status','update-runtime-reconcile','update-media-status','update-media-provision','application-update-prepare','application-update-activate','application-update-status','migration-key-configure','migration-key-status','initial-journal-apply','initial-journal-status','self-test','_install','_run','_status','_logs']);a.add_argument('args',nargs='*');a.add_argument('--dry-run',action='store_true');a.add_argument('--replace-unsubmitted',metavar='OLD_RUN_ID');a.add_argument('--plan-sha');a.add_argument('--web-plan-sha');a.add_argument('--infra-plan-sha');a.add_argument('--release-sha');a.add_argument('--app-image');a.add_argument('--runner-image');a.add_argument('--web-stage-sha');a.add_argument('--infra-stage-sha');a.add_argument('--web-prepare-sha');a.add_argument('--infra-prepare-sha');a.add_argument('--coordinator-sha');a.add_argument('--confirm-maintenance',action='store_true');a.add_argument('--accept-no-auto-rollback',action='store_true');a.add_argument('--detach',action='store_true',help='submit routine update without foreground monitoring');a.add_argument('--wait-timeout',type=int,help='routine monitor deadline in seconds (default 3900)');a.add_argument('--migration-plan',help='reviewed append-only platform migration JSON');a.add_argument('--runtime-policy',help='reviewed non-secret application runtime policy JSON');a.add_argument('--hosting-plan',help='reviewed admission-only hosting controller plan JSON');a.add_argument('--confirm-platform-migrations',action='store_true');a.add_argument('--confirm-live-credit-funding',action='store_true');a.add_argument('--confirm-custom-domains',action='store_true');a.add_argument('--media-secret-file');a.add_argument('--media-secret-kind',choices=('r2','gemini','publish','custom-domain','database-browser','cloudflare-preview','cloudflare-pages-token'));a.add_argument('--runtime-run-id');a.add_argument('--confirm-runtime-reconciliation',action='store_true');a.add_argument('--generation-project-id');a.add_argument('--strict-platform-retention',choices=('web','infra'));a.add_argument('--platform-pairs');a.add_argument('--platform-plan-sha');n=a.parse_args();require(n.generation_project_id is None or n.action=='update-generation-status' and re.fullmatch('[A-Za-z0-9_-]{1,48}',n.generation_project_id),'GENERATION_PROJECT_ARGUMENT_SCOPE');require((n.runtime_run_id is not None)==n.confirm_runtime_reconciliation==(n.action=='update-runtime-reconcile') and (n.runtime_run_id is None or RUNTIME_ID.fullmatch(n.runtime_run_id)),'RUNTIME_RECOVERY_EXPLICIT_SCOPE');require((n.media_secret_file is not None)==(n.action=='update-media-provision' and n.media_secret_kind!='database-browser') and (n.action!='update-media-provision' or len(n.args)==1),'MEDIA_PROVISION_ARGUMENT_SCOPE');require(n.media_secret_kind is None or n.action=='update-media-provision','MEDIA_SECRET_KIND_SCOPE');require(not n.detach or n.action in ('update-activate','update-rollback'),'DETACH_ONLY_FOR_ROUTINE_SUBMISSION');require(n.wait_timeout is None or (n.action in ('update-activate','update-rollback','update-wait') and not n.detach and 1<=n.wait_timeout<=7200),'WAIT_TIMEOUT_SCOPE');require(n.confirm_maintenance==(n.action in ('deploy','cutover-retry','application-update-activate','migration-key-configure','initial-journal-apply','update-activate','update-rollback')) and n.accept_no_auto_rollback==(n.action in ('deploy','cutover-retry','application-update-activate','migration-key-configure','initial-journal-apply','update-activate','update-rollback')),'EXPLICIT_MAINTENANCE_AND_NO_AUTO_ROLLBACK_AUTHORIZATION_REQUIRED_FOR_DEPLOY_OR_RETRY_ONLY');require((n.web_plan_sha is not None)==(n.infra_plan_sha is not None)==(n.action in ('coordinator-enroll','coordinator-peer-status','coordinator-revoke','deploy','cutover-retry','cutover-status','cutover-lifecycle-rehearsal','cutover-recover-unsubmitted','cutover-recover-pre-migration','cutover-recovery-status','application-update-prepare','application-update-activate','application-update-status','migration-key-configure','migration-key-status','initial-journal-apply','initial-journal-status')),'COORDINATOR_PLAN_HASHES_REQUIRED');require((n.plan_sha is not None)==(n.action in ('migration-rehearsal','rehearsal-status','migration-authority','repair-migration-guard-owner','application-update-activate','application-update-status','migration-key-configure','migration-key-status','initial-journal-apply','initial-journal-status')),'PLAN_SHA_REQUIRED_FOR_REHEARSAL_OR_AUTHORITY_ONLY');require(not n.dry_run or n.action=='cleanup','DRY_RUN_ONLY_FOR_CLEANUP');require(not n.replace_unsubmitted or n.action=='prepare','REPLACE_UNSUBMITTED_ONLY_FOR_PREPARE')
+    require(n.strict_platform_retention is not None or (n.platform_pairs is None and n.platform_plan_sha is None),'PLATFORM_RETENTION_ARGUMENT_SCOPE')
+    if n.strict_platform_retention:
+        require(n.action=='cleanup' and len(n.args)<=1 and ((n.dry_run and n.platform_plan_sha is None) or (not n.dry_run and isinstance(n.platform_plan_sha,str) and re.fullmatch('[a-f0-9]{64}',n.platform_plan_sha))), 'PLATFORM_RETENTION_EXPLICIT_PLAN_REQUIRED')
+        require(not any((n.release_sha,n.app_image,n.runner_image,n.runtime_policy,n.hosting_plan,n.migration_plan,n.confirm_platform_migrations,n.confirm_live_credit_funding,n.confirm_custom_domains)), 'PLATFORM_RETENTION_ARGUMENT_SCOPE')
+        pairs={}
+        if n.platform_pairs:
+            path=P(n.platform_pairs);require(path.is_file() and not path.is_symlink() and path.stat().st_size<=32768,'PLATFORM_PAIR_FILE');pairs=json.loads(path.read_bytes())
+        m=manifest(P(n.args[0]).resolve() if n.args else HERE/'release-v1.json')
+        role=n.strict_platform_retention;accepted=[]
+        if role=='infra':
+            accepted,_=retention_host(m,'web','proof',{'kind':'strict-platform-v1','role':'web','plan_sha256':None,'pairs':{}},[])
+        _,status=retention_host(m,role,'plan' if n.dry_run else 'apply',{'kind':'strict-platform-v1','role':role,'plan_sha256':n.platform_plan_sha,'pairs':pairs},accepted)
+        require(status=='PASS','STRICT_PLATFORM_RETENTION_DEFERRED')
+        return
     migration_actions=('update-stage','update-prepare','update-bind','update-peer-status','update-peer-revoke','update-activate','update-status','update-rollback','update-wait','update-executor-status','update-generation-status','update-runtime-reconcile')
     require(n.migration_plan is None or n.action in migration_actions and n.app_image is not None and n.runner_image is None,'MIGRATION_PLAN_COMMAND_SCOPE')
     require(n.confirm_platform_migrations==(n.action=='update-activate' and n.migration_plan is not None),'EXPLICIT_PLATFORM_MIGRATION_CONFIRMATION_REQUIRED_FOR_ACTIVATION_ONLY')

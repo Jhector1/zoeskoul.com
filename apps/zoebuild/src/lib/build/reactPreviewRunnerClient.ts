@@ -1,7 +1,7 @@
 import "server-only";
 
-import type { ProductionBuildJobRequestV1, DetachedTanstackBuildRequest } from "@zoeskoul/build-executor-contracts";
-import { runnerPost } from "@zoeskoul/platform-server/server/runnerClient";
+import { ZOEBUILD_TIMING, type ProductionBuildJobRequestV1, type DetachedTanstackBuildRequest } from "@zoeskoul/build-executor-contracts";
+import { runnerPost, RunnerHttpError } from "@zoeskoul/platform-server/server/runnerClient";
 
 export type ReactPreviewStartResult = Readonly<{
   previewId: string;
@@ -172,12 +172,28 @@ export async function updateTrustedReactDevelopmentPreviewAtRunner(args: Readonl
 }
 
 export async function proxyNativeDevelopmentApplicationAtRunner(args:Readonly<{
-  actorKey:string;previewId:string;buildProjectId:string;sourceVersion:number;request:unknown;signal?:AbortSignal;requestId?:string;
+  actorKey:string;previewId:string;buildProjectId:string;sourceVersion:number;request:unknown;signal?:AbortSignal;requestId?:string;remainingRunnerMs?:number;
 }>):Promise<Readonly<{sourceVersion:number;response:NativeApplicationFetchResult}>> {
-  return runnerPost<{ok:true;sourceVersion:number;response:NativeApplicationFetchResult}>(
-    `/build/previews/${encodeURIComponent(args.previewId)}/development-native-fetch`,args.actorKey,
-    {buildProjectId:args.buildProjectId,sourceVersion:args.sourceVersion,request:args.request},
-    {signal:args.signal,...(args.requestId===undefined?{}:{requestId:args.requestId})});
+  const timing=ZOEBUILD_TIMING.nativeHttp;
+  const remaining=Math.floor(Math.min(timing.runnerMs,args.remainingRunnerMs??timing.runnerMs));
+  if(!Number.isSafeInteger(remaining)||remaining<=timing.replyGraceMs)
+    throw new RunnerHttpError(504,"Preview transport deadline exceeded.","PREVIEW_TRANSPORT_UNAVAILABLE");
+  const deadlineAtMs=Date.now()+remaining;
+  const timeout=AbortSignal.timeout(remaining+timing.webGraceMs);
+  const signal=args.signal?AbortSignal.any([args.signal,timeout]):timeout;
+  try {
+    signal.throwIfAborted();
+    const result=await runnerPost<{ok:true;sourceVersion:number;response:NativeApplicationFetchResult}>(
+      `/build/previews/${encodeURIComponent(args.previewId)}/development-native-fetch`,args.actorKey,
+      {buildProjectId:args.buildProjectId,sourceVersion:args.sourceVersion,request:args.request,deadlineAtMs},
+      {signal,...(args.requestId===undefined?{}:{requestId:args.requestId})});
+    signal.throwIfAborted();
+    return result;
+  } catch(error) {
+    if(timeout.aborted&&!args.signal?.aborted)
+      throw new RunnerHttpError(504,"Preview transport deadline exceeded.","PREVIEW_TRANSPORT_UNAVAILABLE");
+    throw error;
+  }
 }
 
 /** Phase 4E3C3B: server-to-server HMR ticket request.
