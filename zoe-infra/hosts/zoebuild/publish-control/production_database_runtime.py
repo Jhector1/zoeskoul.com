@@ -12,6 +12,33 @@ SOURCE=Path(__file__).resolve().parent
 SIDE_LABEL=runtime_core.LABEL+'.db-relay'
 DB_MOUNT='/run/zoe-app-db'
 FRAME_MAGIC=b'ZBDB1\n'
+CONTROLLER_ROOT='/opt/zoebuild-hosting-'
+RELAY_CODE_FILES=('hosted_database_relay.mjs','standalonePostgresRelay.ts')
+
+def _relay_dir_ok(st):return stat.S_ISDIR(st.st_mode) and st.st_uid==0 and not(st.st_mode&0o022)
+def _relay_file_ok(st):return stat.S_ISREG(st.st_mode) and st.st_uid==0 and not(st.st_mode&0o022)
+
+def relay_code_snapshot(source):
+    source=Path(source)
+    st=source.lstat()
+    require(source.is_absolute() and source.resolve()==source and _relay_dir_ok(st),'HOSTING_RELAY_CODE')
+    snapshot={}
+    for name in RELAY_CODE_FILES:
+        p=source/name;f=p.lstat()
+        require(p.resolve()==p and _relay_file_ok(f),'HOSTING_RELAY_CODE')
+        snapshot[name]=p.read_bytes()
+    return snapshot
+
+def relay_source_compatible(source,current=None):
+    """The current controller or an earlier immutable canonical controller
+    directory whose relay files are byte-identical. Arbitrary host paths,
+    writable/foreign directories and differing relay code remain rejected."""
+    source=Path(source);current=SOURCE if current is None else Path(current)
+    if source==current:return True
+    pattern=re.escape(CONTROLLER_ROOT)+r'[a-f0-9]{16}'
+    if not(re.fullmatch(pattern,str(source)) and re.fullmatch(pattern,str(current))):return False
+    try:return relay_code_snapshot(source)==relay_code_snapshot(current)
+    except (OSError,ValueError,RuntimeError):return False
 
 def name(digest):return 'zoebuild-db-relay-'+digest[:24]
 
@@ -98,7 +125,13 @@ class DatabaseRuntime:
         self.binding();info=inspect(self.d,self.name);require(info and info['State']['Running'] and info['Image']==self.image_id and info['Config']['Labels'].get(SIDE_LABEL)==self.digest and info['Config']['User']=='0:0','HOSTING_RELAY_IDENTITY')
         h=info['HostConfig'];require(h['NetworkMode']=='none' and h['ReadonlyRootfs'] and not h['Privileged'] and 'ALL' in h['CapDrop'] and any(v in ('no-new-privileges:true','no-new-privileges=true','no-new-privileges') for v in h['SecurityOpt']) and h['Memory']==128*1024**2 and h['MemorySwap']==h['Memory'] and h['NanoCpus']==500000000 and h['PidsLimit']==48 and h['RestartPolicy']['Name']=='unless-stopped' and not h.get('PortBindings') and not h.get('Devices'),'HOSTING_RELAY_ISOLATION')
         expected={'/bridge':(self.bridge,True),'/bridge/.zb-db-upstream':(Path.home()/'.zb-db-upstream',False),'/grant':(grants.runtime_directory(self.root,self.entry),False),'/code':(SOURCE,False)}
-        mounts=[m for m in info['Mounts'] if m['Type']!='tmpfs'];require(len(mounts)==len(expected) and set(m['Destination'] for m in mounts)==set(expected) and all(m['Type']=='bind' and Path(m['Source']).resolve()==expected[m['Destination']][0] and m['RW']==expected[m['Destination']][1] for m in mounts),'HOSTING_RELAY_MOUNTS')
+        mounts=[m for m in info['Mounts'] if m['Type']!='tmpfs']
+        def mount_ok(m):
+            dest=m['Destination'];want=expected.get(dest)
+            if m['Type']!='bind' or want is None or m['RW']!=want[1]:return False
+            actual=Path(m['Source']).resolve()
+            return relay_source_compatible(actual,want[0]) if dest=='/code' else actual==want[0]
+        require(len(mounts)==len(expected) and set(m['Destination'] for m in mounts)==set(expected) and all(mount_ok(m) for m in mounts),'HOSTING_RELAY_MOUNTS')
         link=self.relay/'current'
         require(link.is_symlink() and re.fullmatch(r'db-[A-Za-z0-9]{6}',os.readlink(link)) and (link/'.s.PGSQL.5432').is_socket(),'HOSTING_RELAY_SOCKET')
         return info

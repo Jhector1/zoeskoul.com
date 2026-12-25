@@ -4,6 +4,11 @@ import http.server
 from html import escape
 from html.parser import HTMLParser
 import threading
+import collections
+import contextlib
+import resource
+import socket
+import sys
 import json
 import os
 import subprocess
@@ -12,7 +17,6 @@ import time
 import publication_runtime as runtime_core
 import hosted_application_http as app_http
 
-MAX_WORKERS=4
 MAX_REQUEST=app_http.MAX_FRAME
 ORIGIN_PROBE=object()
 
@@ -87,11 +91,104 @@ class DomainRedirect:
     """Trusted result from the authenticated production hostname parser only."""
     def __init__(self,location):self.location=location
 
+class Policy:
+    """One process-wide admission budget. Only ordinary width is tunable.
+
+    Keep the isolated 512 MiB / 96 PID runtime within the original four
+    simultaneous Node relays even when every request targets one project.
+    """
+    queue = 32
+    wait = 8
+    relays = 2
+    events = 1
+    websockets = 2
+    inspections = 2
+    inspection_window = .05
+    upgrade_wait = .2
+    header_timeout = 10
+
+    def __init__(self, workers=None):
+        if workers is None:
+            raw = os.environ.get('ZOEBUILD_GATEWAY_WORKERS', '16')
+            if not raw.isascii() or not raw.isdecimal() or len(raw)>2:
+                raise ValueError('GATEWAY_WIDTH')
+            workers = int(raw)
+        if type(workers) is not int or workers not in (4, 8, 16, 32):
+            raise ValueError('GATEWAY_WIDTH')
+        self.workers = workers
+        self.connections = workers + self.queue + self.relays + self.events + self.websockets
+        # Include header parsing, file handles, pipes and controller headroom.
+        self.validate(resource.getrlimit(resource.RLIMIT_NOFILE)[0],
+                      resource.getrlimit(resource.RLIMIT_NPROC)[0],
+                      resource.getrlimit(resource.RLIMIT_AS)[0])
+        if sys.platform == 'linux':
+            # A systemd unit can be more restricted than its user limits.
+            from pathlib import Path
+            rows = Path('/proc/self/cgroup').read_text().splitlines()
+            for row in rows:
+                if not row.startswith('0::/'):
+                    continue
+                group = Path('/sys/fs/cgroup') / row[4:]
+                def limit(name):
+                    path = group / name
+                    raw = path.read_text().strip() if path.is_file() else 'max'
+                    return resource.RLIM_INFINITY if raw == 'max' else int(raw)
+                self.validate(resource.RLIM_INFINITY,limit('pids.max'),limit('memory.max'))
+
+    def validate(self, descriptors, tasks, memory):
+        required = (64 + 2*self.connections + 8*(self.inspections+self.relays+self.events+self.websockets),
+                    32 + self.connections*2,
+                    (256 + self.connections*12)*1024**2)
+        for value, minimum in zip((descriptors, tasks, memory), required):
+            if value != resource.RLIM_INFINITY and value < minimum:
+                raise ValueError('GATEWAY_RESOURCE_BUDGET')
+
+
+class QueueTimeout(Exception):
+    pass
+
+
+class Capacity:
+    """FIFO handoff. The global socket limit bounds the sum of all waiters."""
+    def __init__(self, width, queue_limit=Policy.queue):
+        self.queue_limit = queue_limit
+        self.available = width
+        self.condition = threading.Condition()
+        self.waiting = collections.deque()
+
+    @contextlib.contextmanager
+    def slot(self, deadline):
+        token = object()
+        with self.condition:
+            if len(self.waiting) >= self.queue_limit:
+                deadline = 0
+            self.waiting.append(token)
+            try:
+                while not self.available or self.waiting[0] is not token:
+                    left = deadline - time.monotonic()
+                    if left <= 0:
+                        break
+                    self.condition.wait(left)
+                acquired = time.monotonic() < deadline and self.available and self.waiting[0] is token
+                if acquired:
+                    self.available -= 1
+            finally:
+                self.waiting.remove(token)
+                self.condition.notify_all()
+        try:
+            yield acquired
+        finally:
+            if acquired:
+                with self.condition:
+                    self.available += 1
+                    self.condition.notify_all()
+
+
 class Gateway(http.server.ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
 
-    def __init__(self, address, routes, fetch, lookup=None, guard=None, application_http=False, public_domain=None, host_parser=None, stream_fetch=None, websocket_fetch=None, request_host_parser=None, document_branding=None, document_social_image=None):
+    def __init__(self, address, routes, fetch, lookup=None, guard=None, application_http=False, public_domain=None, host_parser=None, stream_fetch=None, websocket_fetch=None, request_host_parser=None, document_branding=None, document_social_image=None, asset_fetch=None, policy=None):
         runtime_core.require(not application_http or (lookup is not None and guard is not None), 'Application HTTP requires current committed authority')
         if public_domain is not None:
             runtime_core.require(application_http and address[0]=='127.0.0.1', 'HTTPS projection requires a private committed gateway')
@@ -100,7 +197,15 @@ class Gateway(http.server.ThreadingHTTPServer):
         runtime_core.require(stream_fetch is None or (public_domain is not None and application_http), "Streaming requires private production authority")
         runtime_core.require(websocket_fetch is None or stream_fetch is not None, "WebSocket requires private streaming authority")
         self.websocket_fetch=websocket_fetch
-        self.websocket_slots=threading.BoundedSemaphore(2)
+        self.policy = policy or Policy()
+        self.ordinary = Capacity(self.policy.workers)
+        self.relays = Capacity(self.policy.relays,self.policy.queue//2)
+        self.events = Capacity(self.policy.events,self.policy.events)
+        self.websockets = Capacity(self.policy.websockets,self.policy.websockets)
+        self.inspections = Capacity(self.policy.inspections)
+        self.process_capacity = Capacity(self.policy.relays + self.policy.websockets)
+        self.asset_fetch = asset_fetch
+        runtime_core.require(asset_fetch is None or (stream_fetch and callable(asset_fetch)), 'Assets require committed streaming authority')
         self.stream_fetch=stream_fetch
         runtime_core.require(request_host_parser is None or (public_domain is not None and application_http and callable(request_host_parser)), "Authenticated host parser requires private production authority")
         self.request_host_parser=request_host_parser
@@ -115,24 +220,70 @@ class Gateway(http.server.ThreadingHTTPServer):
         self.fetch = fetch
         self.lookup = lookup if lookup is not None else self.routes.get
         self.guard = guard
-        self.slots = threading.BoundedSemaphore(MAX_WORKERS)
+        self.slots = threading.BoundedSemaphore(self.policy.connections)
+        self.request_queue_size = 128
+        self.metrics_lock = threading.Lock()
+        self.metrics = collections.Counter()
+        self.report_at = 0
         super().__init__(address, Handler)
 
+    def metric(self, key, value=1):
+        # Fixed keys only. Never log URLs, exceptions, headers or identities.
+        with self.metrics_lock:
+            self.metrics[key] += value
+            now = time.monotonic()
+            if now >= self.report_at and self.stream_fetch:
+                print('GATEWAY ' + json.dumps(dict(self.metrics)), file=sys.stderr, flush=True)
+                self.report_at = now + 30
+
+    def handle_error(self, request, client_address):
+        self.metric('transport_error')
+
     def process_request(self, request, client_address):
-        if not self.slots.acquire(blocking=False):
-            self.shutdown_request(request)
-            return
+        if self.slots.acquire(blocking=False):
+            try:
+                return super().process_request(request, client_address)
+            except (RuntimeError,OSError):
+                self.slots.release()
+        self.metric('admission_full')
+        # This loopback listener must never block behind an overloaded peer.
         try:
-            super().process_request(request, client_address)
-        except BaseException:
-            self.slots.release()
-            raise
+            request.settimeout(.05)
+            request.sendall(b'HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n'
+                            b'Retry-After: 1\r\nCache-Control: no-store\r\nContent-Length: 0\r\n\r\n')
+            request.shutdown(socket.SHUT_WR)
+            request.setblocking(False)
+            request.recv(65536)
+        except OSError:
+            pass
+        finally:
+            self.close_request(request)
 
     def process_request_thread(self, request, client_address):
+        start = time.monotonic()
         try:
             super().process_request_thread(request, client_address)
         finally:
             self.slots.release()
+            self.metric('completed')
+            elapsed = round((time.monotonic()-start)*1000)
+            self.metric('elapsed_ms', elapsed)
+            self.metric('latency_le_'+next((str(x) for x in (50,250,1000,5000) if elapsed<=x),'inf'))
+
+
+class HeaderReader:
+    """Limit aggregate header memory before the standard library parses it."""
+    def __init__(self, source):
+        self.source = source
+        self.remaining = 4*app_http.MAX_HEADERS
+
+    def readline(self, size=-1):
+        line = self.source.readline(min(size, self.remaining+1) if size >= 0 else self.remaining+1)
+        self.remaining -= len(line)
+        if self.remaining < 0 or not line:
+            raise http.client.HTTPException('Header limit or truncation')
+        return line
+
 
 class Handler(http.server.BaseHTTPRequestHandler):
     protocol_version = 'HTTP/1.0'
@@ -141,7 +292,34 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def setup(self):
         super().setup()
-        self.connection.settimeout(10)
+        self.connection.settimeout(self.server.policy.header_timeout)
+
+    def handle_one_request(self):
+        # Socket timeouts alone do not stop trickled headers.
+        self.header_timer = threading.Timer(self.server.policy.header_timeout, self.expire_headers)
+        self.header_timer.daemon = True
+        self.header_timer.start()
+        try:
+            super().handle_one_request()
+        finally:
+            self.header_timer.cancel()
+
+    def expire_headers(self):
+        with contextlib.suppress(OSError):
+            self.connection.shutdown(socket.SHUT_RD)
+
+    def parse_request(self):
+        source = self.rfile
+        self.rfile = HeaderReader(source)
+        try:
+            return super().parse_request()
+        finally:
+            self.rfile = source
+            self.header_timer.cancel()
+
+    def send_response(self, code, message=None):
+        self.server.metric('status_'+str(code//100)+'xx')
+        return super().send_response(code,message)
 
     def log_message(self, *_):
         pass
@@ -166,7 +344,35 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if not self.server.application_http: self.send_error(405)
         else: self.forward(method)
 
+    def overload(self):
+        self.server.metric('queue_timeout')
+        self.close_connection = True
+        self.send_response(503)
+        self.send_header('Connection', 'close')
+        self.send_header('Content-Length', '0')
+        self.send_header('Cache-Control', 'no-store')
+        self.send_header('Retry-After', '1')
+        self.end_headers()
+
+    @contextlib.contextmanager
+    def admit(self, pool):
+        start = time.monotonic()
+        with pool.slot(self.queue_deadline) as ok:
+            self.server.metric('queue_ms', round((time.monotonic()-start)*1000))
+            if not ok:
+                self.overload()
+            yield ok
+
     def forward(self, method):
+        self.queue_deadline = time.monotonic() + self.server.policy.wait
+        # Do not tie up an ordinary slot while waiting for a long-lived relay.
+        if self.server.stream_fetch is not None:
+            return self.dispatch(method)
+        with self.admit(self.server.ordinary) as ok:
+            if ok:
+                self.dispatch(method)
+
+    def dispatch(self, method):
         try:
             values=self.headers.get_all('Host', [])
             domain=self.server.public_domain;public_origin=None
@@ -188,7 +394,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 else:host,public_origin=parsed,None
             if self.server.websocket_fetch is not None and self.headers.get_all('Upgrade'):
                 frame=app_http.websocket_request(method,self.path,host,self.headers,domain,public_origin)
-                return self.forward_websocket(host,frame)
+                self.queue_deadline = time.monotonic() + self.server.policy.upgrade_wait
+                with self.admit(self.server.websockets) as ok:
+                    if not ok:return
+                    with self.admit(self.server.process_capacity) as ready:
+                        if ready:return self.forward_websocket(host,frame)
+                        return
             if self.server.stream_fetch is not None:
                 frame=app_http.stream_request(method,self.path,host,self.headers,domain,public_origin)
                 return self.forward_stream(host,method,frame)
@@ -196,6 +407,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 frame = app_http.from_http(method, self.path, host, self.headers, self.rfile, domain,public_origin)
             else:
                 runtime_core.require(not self.headers.get_all('Transfer-Encoding') and self.headers.get_all('Content-Length', []) in ([], ['0']), 'Request body unsupported')
+        except QueueTimeout:
+            self.overload()
+            return
         except app_http.BodyLimit:
             self.send_error(413)
             return
@@ -259,7 +473,6 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def forward_websocket(self,host,frame):
         self.close_connection=True
         if self.request_version!='HTTP/1.1':self.send_error(505);return
-        if not self.server.websocket_slots.acquire(blocking=False):self.send_error(503);return
         channel=None;started=False
         try:
             project=self.server.lookup(host)
@@ -283,11 +496,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             except (BlockingIOError,OSError):initial=b''
             channel.tunnel(self.connection,initial,check)
         except Exception as e:
+            self.server.metric('websocket_failure')
             if not started:self.send_error(404 if isinstance(e,PermissionError) else 502)
         finally:
-            try:
-                if channel is not None:channel.close()
-            finally:self.server.websocket_slots.release()
+            if channel is not None:channel.close()
 
     def forward_stream(self,host,method,frame):
         # Do not read unadmitted uploads or open a subprocess before a current
@@ -303,6 +515,39 @@ class Handler(http.server.BaseHTTPRequestHandler):
         def check():
             if time.monotonic()>=deadline:raise TimeoutError('APPLICATION_STREAM_DEADLINE')
             if self.server.lookup(host)!=project or self.server.guard(host,project)!=before:raise PermissionError('APPLICATION_STREAM_REVOKED')
+        with contextlib.ExitStack() as stack:
+            if self.server.asset_fetch and method in ('GET','HEAD') and frame['path'].startswith(('/assets/','/media/')):
+                try:
+                    with self.admit(self.server.ordinary) as ok:
+                        if not ok:return
+                        asset=self.server.asset_fetch(host,project,frame,before)
+                        if asset is not None:
+                            with asset as opened:
+                                check()
+                                if not opened.authorized(self.server.inspections,self.queue_deadline):
+                                    self.send_error(404);return
+                                check()
+                                self.server.metric('asset')
+                                return opened.send(self,method,dict(frame['headers']),check)
+                except QueueTimeout:
+                    self.overload()
+                    return
+                except PermissionError:
+                    if not self.asset_started:self.send_error(404)
+                    return
+                except Exception:
+                    self.server.metric('asset_failure')
+                    if not self.asset_started:self.send_error(502)
+                    return
+            pool=self.server.events if 'text/event-stream' in dict(frame['headers']).get('accept','').lower() else self.server.relays
+            if not stack.enter_context(self.admit(pool)):return
+            if not stack.enter_context(self.admit(self.server.process_capacity)):return
+            self.server.metric('relay')
+            return self.relay_stream(host,project,method,frame,before,check)
+
+    asset_started=False
+
+    def relay_stream(self,host,project,method,frame,before,check):
         channel=None;started=False
         try:
             check();branding=bool(self.server.document_branding and self.server.document_branding(host,project,before))
@@ -343,6 +588,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if part:self.wfile.write(('%x\r\n'%len(part)).encode()+part+b'\r\n');self.wfile.flush()
             if not no_body:self.wfile.write(b'0\r\n\r\n');self.wfile.flush()
         except Exception as e:
+            self.server.metric('upstream_failure')
             # After response headers, abort without a terminal chunk: never
             # turn a revoked or truncated response into a successful response.
             if not started:self.send_error(413 if isinstance(e,app_http.BodyLimit) else 404 if isinstance(e,PermissionError) else 400 if isinstance(e,ValueError) and channel is None else 502)

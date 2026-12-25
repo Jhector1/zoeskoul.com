@@ -196,7 +196,7 @@ class ReviewTest(unittest.TestCase):
         import activation
         c=build.Commands(review.HERE.parents[4])
         result=review.controller_evidence(c,[])
-        self.assertEqual(result['pins'],activation.V154_CONTROLLER_PINS)
+        self.assertEqual(result['pins'],activation.OCCUPIED_NEXT)
         self.assertRegex(result['bundle_sha256'],r'^[0-9a-f]{64}$')
 
 

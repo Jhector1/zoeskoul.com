@@ -313,9 +313,18 @@ STATIC_REUSE_NEXT_PINS={**RPC_TRANSPORT_NEXT_PINS,
 # This is not authorization to replace the hosted runtime or bypass the
 # coordinated release/activation fences.
 V154_CONTROLLER_PINS={**STATIC_REUSE_NEXT_PINS,
+    'controller/production_database_runtime.py':'77a20649918409ca86f1bc841d35dbc2c485be6c8bae4499df02a60125597d07',
+    'controller/production_hosted_control.py':'0308bfa368893f78a7db47db214f708d76cf73e00f326bfa3715ac77f150fca4',
     'controller/production_runtime.py':'b620263903b789cae1b0062629260b457ba5d1303ee065f13295672b856a1d21',
     'controller/publication_runtime.py':'af5a570acb666b1b9eea9ed819dd6873ef126cef7430f68acbf72e3c6b42981e',
     'controller/publication_state.py':'022409c0b9fcc69e2e2466aab7fc1f016593f1256f817cbe4aa2dc7e557d889e'}
+
+OCCUPIED_PRIOR={**V154_CONTROLLER_PINS, **{
+    name:RPC_TRANSPORT_PRIOR_PINS[name] for name in (
+        'controller/production_database_runtime.py','controller/production_hosted_control.py')}}
+OCCUPIED_NEXT={**V154_CONTROLLER_PINS,
+    'controller/production_gateway.py':'e440ea28cdfeeb833d1330716f75e65cb0f9b52bd91fea28579689f3b0dfadc8',
+    'controller/publication_http.py':'34fd66fc502decdd2bca9ecb9da37097ca30222c8bfe8db1e109da7291d2711b'}
 
 RUNTIME_POLICY_KEYS={'fly_max_gateways','multipart_customer_upload','managed_replacement','runtime_dependency_export','project_thumbnails','ingress_signer_image','retained_ingress_signer_image','ingress_maintenance_progress','retained_storage_admission','custom_domains','shared_web','hosted_renewal','preview_budget','cloudflare_preview_signer','cloudflare_pages_worker','live_web_search','cloudflare_pages_preview','cloudflare_pages_runner','redirect_transition','coordinated_release','private_authority_hosting','rpc_transport_transition','database_rollout','retain_published_runtimes','renderer_image','retain_shared_web','v154_controller_transition'}
 
@@ -461,7 +470,7 @@ def renewal_handoff_policy(value):
         need(value['retained_gateway_sha256']==RECOVERED_GATEWAY_SHA256 and v['candidate']['controller/production_gateway.py']!=RECOVERED_GATEWAY_SHA256,'RENEWAL_RETAINED_GATEWAY_PIN')
     if 'retained_redirect_controller_pins' in value:
         pins=value['retained_redirect_controller_pins'];base={**v['candidate'],'controller/production_gateway.py':RECOVERED_GATEWAY_SHA256}
-        need(isinstance(pins,dict) and set(pins)==set(base) and all(isinstance(h,str) and re.fullmatch('[a-f0-9]{64}',h) for h in pins.values()) and ({k for k in base if base[k]!=pins[k]}=={'controller/production_gateway.py','controller/production_route_grants.py','controller/publication_http.py'} or pins in (RPC_TRANSPORT_NEXT_PINS,STATIC_REUSE_NEXT_PINS,V154_CONTROLLER_PINS) and {k for k in base if base[k]!=RPC_TRANSPORT_PRIOR_PINS[k]}=={'controller/production_gateway.py','controller/production_route_grants.py','controller/publication_http.py'}),'RENEWAL_RETAINED_REDIRECT_CLOSURE')
+        need(isinstance(pins,dict) and set(pins)==set(base) and all(isinstance(h,str) and re.fullmatch('[a-f0-9]{64}',h) for h in pins.values()) and ({k for k in base if base[k]!=pins[k]}=={'controller/production_gateway.py','controller/production_route_grants.py','controller/publication_http.py'} or pins in (RPC_TRANSPORT_NEXT_PINS,STATIC_REUSE_NEXT_PINS,V154_CONTROLLER_PINS,OCCUPIED_NEXT) and {k for k in base if base[k]!=RPC_TRANSPORT_PRIOR_PINS[k]}=={'controller/production_gateway.py','controller/production_route_grants.py','controller/publication_http.py'}),'RENEWAL_RETAINED_REDIRECT_CLOSURE')
     return value
 
 def renewal_handoff_settings(policy):return renewal_handoff_policy(policy['hosted_renewal']) if policy and 'hosted_renewal' in policy else None

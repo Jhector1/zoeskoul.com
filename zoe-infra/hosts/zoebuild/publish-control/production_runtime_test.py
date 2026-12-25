@@ -622,6 +622,21 @@ class ProductionRuntime(unittest.TestCase):
                 result=json.loads(subprocess.check_output(['node','-e',program,'GET','/','text/html',origin],timeout=5))
                 self.assertEqual(result['status'],200);self.assertEqual(result['body'],'b3JpZ2luLXZlcmlmaWVk')
             finally:server.shutdown();thread.join()
+    def test_controller_failure_detail_preserves_only_safe_fence_code(self):
+        import production_hosted_control as cli
+        from fenced_state import FenceError
+        for code in ('HOSTING_RESOURCE_BUDGET_EXHAUSTED','HOSTING_RESOURCE_MEMORY_HEADROOM',
+                     'HOSTING_RESOURCE_BUDGET_EXCEEDS_HOST','HOSTING_RESOURCE_DISK_HEADROOM',
+                     'HOSTING_RESOURCE_CONTAINER_DRIFT','HOSTING_ADMISSION_CONFLICT',
+                     'HOSTING_PUBLICATION_FENCE_CHANGED','HOSTING_OPERATION_NOT_ADMITTED',
+                     'HOSTING_SUPERSESSION_ALREADY_ACTIVATED','HOSTING_RETAINED_IDENTITY'):
+            self.assertEqual(cli.control_failure_detail(FenceError(code)),
+                             ['PRODUCTION_CONTROL_FAILED=FenceError','PRODUCTION_CONTROL_FENCE_CODE='+code])
+        self.assertEqual(cli.control_failure_detail(FenceError('private value with spaces')),
+                         ['PRODUCTION_CONTROL_FAILED=FenceError'])
+        self.assertEqual(cli.control_failure_detail(ValueError('HOSTING_RESOURCE_BUDGET_EXHAUSTED')),
+                         ['PRODUCTION_CONTROL_FAILED=ValueError'])
+
     def test_public_commands_denied_before_config(self):
         import production_hosted_control as cli
         for op in ('serve','worker','install-grants'):
@@ -742,6 +757,59 @@ class ProductionRuntime(unittest.TestCase):
             self.assertEqual(runtime.read_lifecycle(self.root/self.digest)['sequence'],4)
             self.assertEqual(smoke.call_count,2)
         self.assertEqual(sum(x[1]=='run' for x in self.commands),2)
+
+    def test_relay_mount_accepts_exact_previous_controller_only(self):
+        import production_database_runtime as db
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp:
+            base=Path(tmp).resolve();home=base/'home';home.mkdir(mode=0o700)
+            (home/'.zb-db-upstream').mkdir(mode=0o700)
+            root=base/'root';root.mkdir(mode=0o700)
+            current=Path(str(base/'zoebuild-hosting-')+'a'*16);legacy=Path(str(base/'zoebuild-hosting-')+'b'*16)
+            for directory in (current,legacy):
+                directory.mkdir(mode=0o755)
+                for name in db.RELAY_CODE_FILES:(directory/name).write_bytes(b'relay-'+name.encode())
+            digest='a'*64
+            entry={'operation':{'projectId':'project-fixture','operationId':'operation-fixture','target':{'objectSha256':digest},'action':'publish'}}
+            handoff={'resourceId':'resource-fixture','allocationId':'1'*32,'clusterSystemId':'123','database':'zb_'+'b'*40,
+                'username':'zb_'+'b'*40+'_r','password':'8'*64,'host':'127.0.0.1','port':5432,'caPem':'-----BEGIN CERTIFICATE-----'}
+            image='fixture-image';image_id='sha256:'+'c'*64
+            instance=db.DatabaseRuntime(root,entry,handoff,['docker'],image,image_id)
+            instance.binding=lambda:None
+            instance.bridge.mkdir(parents=True,mode=0o700);instance.relay.mkdir(mode=0o750)
+            (instance.relay/'db-AbC123').mkdir(mode=0o750);(instance.relay/'db-AbC123'/'.s.PGSQL.5432').write_bytes(b'')
+            (instance.relay/'current').symlink_to('db-AbC123')
+            grant_dir=base/'grant';grant_dir.mkdir(mode=0o700)
+            def info_for(source,rw=False):
+                return {'State':{'Running':True},'Image':image_id,'Config':{'Labels':{db.SIDE_LABEL:digest},'User':'0:0'},
+                    'HostConfig':{'NetworkMode':'none','ReadonlyRootfs':True,'Privileged':False,'CapDrop':['ALL'],
+                        'SecurityOpt':['no-new-privileges=true'],'Memory':128*1024**2,'MemorySwap':128*1024**2,
+                        'NanoCpus':500000000,'PidsLimit':48,'RestartPolicy':{'Name':'unless-stopped'},'Devices':[]},
+                    'Mounts':[{'Type':'bind','Source':str(instance.bridge),'Destination':'/bridge','RW':True},
+                        {'Type':'bind','Source':str(home/'.zb-db-upstream'),'Destination':'/bridge/.zb-db-upstream','RW':False},
+                        {'Type':'bind','Source':str(grant_dir),'Destination':'/grant','RW':False},
+                        {'Type':'bind','Source':str(source),'Destination':'/code','RW':rw}]}
+            with (
+                patch.object(db,'SOURCE',current),patch.object(db,'CONTROLLER_ROOT',str(base/'zoebuild-hosting-')),
+                patch.object(db,'_relay_dir_ok',lambda st:True),patch.object(db,'_relay_file_ok',lambda st:True),
+                patch.object(db.Path,'home',return_value=home),patch.object(db.Path,'is_socket',return_value=True),
+                patch.object(db.grants,'runtime_directory',return_value=grant_dir),
+            ):
+                for source in (legacy,current):
+                    with patch.object(db,'inspect',return_value=info_for(source)):
+                        self.assertEqual(instance.verify()['Image'],image_id)
+                # A different byte in either relay file is never accepted.
+                (legacy/'hosted_database_relay.mjs').write_bytes(b'different')
+                with patch.object(db,'inspect',return_value=info_for(legacy)),self.assertRaisesRegex(Exception,'HOSTING_RELAY_MOUNTS'):
+                    instance.verify()
+                (legacy/'hosted_database_relay.mjs').write_bytes(b'relay-hosted_database_relay.mjs')
+                # Arbitrary/noncanonical host paths and writable mounts remain denied.
+                other=base/'other';other.mkdir();(other/'hosted_database_relay.mjs').write_bytes(b'relay-hosted_database_relay.mjs')
+                (other/'standalonePostgresRelay.ts').write_bytes(b'relay-standalonePostgresRelay.ts')
+                with patch.object(db,'inspect',return_value=info_for(other)),self.assertRaisesRegex(Exception,'HOSTING_RELAY_MOUNTS'):
+                    instance.verify()
+                with patch.object(db,'inspect',return_value=info_for(legacy,True)),self.assertRaisesRegex(Exception,'HOSTING_RELAY_MOUNTS'):
+                    instance.verify()
 
     def test_reclamation_replay_finishes_after_container_removal_interruption(self):
         self.run_prepare();original=runtime.write_lifecycle

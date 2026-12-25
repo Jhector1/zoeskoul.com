@@ -17,7 +17,7 @@ import publication_runtime as runtime_core
 import production_runtime as runtime
 import production_runtime_grants as grants
 import production_route_grants as route_grants
-from fenced_state import require, private_file
+from fenced_state import FenceError, require, private_file
 
 RENEWAL_OPERATIONS=('renew-runtime-grant','renew-route-grant')
 RENEWAL_STATUS='renewal-owner-status'
@@ -118,6 +118,18 @@ def main():
         else:result=runtime.prepare(cfg,project,base,parent,root,runtime.docker(p.pw_uid),sys.stdin.buffer)
     print(json.dumps(result,separators=(',',':')),flush=True)
 
+def control_failure_detail(error):
+    """Emit only the fixed exception class and a closed FenceError code shape.
+    Never print raw messages, tokens, paths or request/source bytes."""
+    lines=['PRODUCTION_CONTROL_FAILED='+type(error).__name__]
+    if isinstance(error,FenceError):
+        args=error.args
+        if len(args)==1 and isinstance(args[0],str) and re.fullmatch(r'[A-Z][A-Z0-9_]{2,95}',args[0]):
+            lines.append('PRODUCTION_CONTROL_FENCE_CODE='+args[0])
+    return lines
+
 if __name__=='__main__':
     try:main()
-    except Exception as e:print('PRODUCTION_CONTROL_FAILED='+type(e).__name__,file=sys.stderr);raise SystemExit(1)
+    except Exception as e:
+        for line in control_failure_detail(e):print(line,file=sys.stderr)
+        raise SystemExit(1)

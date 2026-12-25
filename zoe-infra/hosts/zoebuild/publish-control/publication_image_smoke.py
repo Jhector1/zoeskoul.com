@@ -60,6 +60,8 @@ def image_smoke(image):
     # Extend only the synthetic CI fixture, never a real customer bundle.
     files["server/server.js"]=files["server/server.js"].replace(
         b"fetch(request){",b"async fetch(request){if(new URL(request.url).pathname==='/api/origin')return Response.json({url:request.url,method:request.method,body:await request.text(),forwarded:request.headers.get('x-zoebuild-application-origin')},{headers:{'set-cookie':'sid=fixture; Secure; HttpOnly; Path=/'}});",1)
+    files["client/media/pilot.m4a"]=b"fixture-m4a-audio-bytes"
+    files["client/media/pilot.pdf"]=b"%PDF-1.4\nfixture-pdf\n"
     raw=encode_fixture(files);digest=sha(raw);validate_bundle(raw,digest)
     canonical="https://alpha.zoebuild.site"
     custom="https://www.customer.com"
@@ -71,6 +73,9 @@ def image_smoke(image):
         command(d+container_options(name,image,dist,digest,hosted_origin=canonical),timeout=60)
         verify_container(inspect(d,name),dist,digest,image_id,False,hosted_origin=canonical)
         smoke(d,name,files,fixture_diagnostics=True,hosted_origin=canonical)
+        for path,mime in (("/media/pilot.m4a","audio/mp4"),("/media/pilot.pdf","application/pdf")):
+            status,content_type,location,body=fetch(d,name,path,hosted_origin=canonical)
+            require(status==200 and not location and content_type.split(';',1)[0].lower()==mime and body==files["client"+path],"Native media static serving failed: "+path)
         status,mime,_,body=fetch(d,name,"/api/health",hosted_origin=canonical)
         require(status==200 and mime.startswith("application/json") and json.loads(body)=={"ok":True},"Dynamic Node health failed")
         for origin in (canonical,custom):

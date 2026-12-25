@@ -391,8 +391,12 @@ def _db_verify_relay(info,directory,receipt,image_id):
         'HOSTING_DB_ROLLOUT_RELAY_ISOLATION')
     expected=_db_relay_mounts(directory,receipt)
     mounts=[m for m in info['Mounts'] if m['Type']!='tmpfs']
-    require(len(mounts)==len(expected) and set(m['Destination'] for m in mounts)==set(expected) and
-        all(m['Type']=='bind' and runtime_core.Path(m['Source']).resolve()==expected[m['Destination']][0] and m['RW']==expected[m['Destination']][1] for m in mounts),'HOSTING_DB_ROLLOUT_RELAY_MOUNTS')
+    def mount_ok(m):
+        dest=m['Destination'];want=expected.get(dest)
+        if m['Type']!='bind' or want is None or m['RW']!=want[1]:return False
+        actual=runtime_core.Path(m['Source']).resolve()
+        return runtime.database_runtime.relay_source_compatible(actual,want[0]) if dest=='/code' else actual==want[0]
+    require(len(mounts)==len(expected) and set(m['Destination'] for m in mounts)==set(expected) and all(mount_ok(m) for m in mounts),'HOSTING_DB_ROLLOUT_RELAY_MOUNTS')
     return restart
 
 

@@ -1,5 +1,5 @@
 """Recovery regressions; fixture files, real payload import, mocked host mutations."""
-import base64,contextlib,copy,hashlib,io,json,os,pathlib,socket,subprocess,sys,tempfile,types,unittest,zipfile
+import secrets,contextlib,copy,hashlib,io,json,os,pathlib,socket,subprocess,sys,tempfile,types,unittest,zipfile
 from unittest.mock import Mock,patch
 import routine_forward_recovery as fr
 import forward_gateway_reconcile as r
@@ -113,9 +113,18 @@ class Reconcile(unittest.TestCase):
             originalraw=buf.getvalue();original=r.sha(originalraw);code=d/('routine-code-'+original);code.mkdir(mode=0o700);(code/'package.zip').write_bytes(originalraw);(code/'package.zip').chmod(0o600)
             with zipfile.ZipFile(io.BytesIO(originalraw)) as z:
                 for name in dependencies:(code/name).write_bytes(z.read(name));(code/name).chmod(0o600)
-            payload=fr.READONLY.split('\nctx=tx.routine_context()',1)[0].replace('/var/lib/zoebuild-deploy',str(base))+"\nassert fr.PACKAGE_PIN==pin and fr.ORIGINAL_TOOL==original and renewal.RECOVERY_GATEWAY_SHA256==hashlib.sha256(z.read('production_gateway.py')).hexdigest();print('ASSEMBLED_REMOTE_PAYLOAD_IMPORT=PASS')"
-            result=subprocess.run([sys.executable,'-I','-B','-c',payload,RID,original,pin,'infra',base64.b64encode(raw).decode()],capture_output=True,text=True,timeout=10)
+            # Match the SCP transport. Passing the ZIP as a base64 argv entry
+            # exceeded Linux MAX_ARG_STRLEN and never tested read_package.
+            folder=P('/tmp')/('zb-forward.'+secrets.token_hex(4))
+            folder.mkdir(mode=0o700)
+            self.addCleanup(folder.rmdir)
+            package=folder/'package.zip'
+            package.write_bytes(raw)
+            package.chmod(0o600)
+            self.addCleanup(package.unlink)
+            payload=fr.READONLY.replace("pwd.getpwnam('deploy').pw_uid","os.getuid()").split('\nctx=tx.routine_context()',1)[0].replace('/var/lib/zoebuild-deploy',str(base))+"\nassert fr.PACKAGE_PIN==pin and fr.ORIGINAL_TOOL==original and renewal.RECOVERY_GATEWAY_SHA256==hashlib.sha256(z.read('production_gateway.py')).hexdigest();print('ASSEMBLED_REMOTE_PAYLOAD_IMPORT=PASS')"
+            result=subprocess.run([sys.executable,'-I','-B','-c',payload,RID,original,pin,'infra',str(package)],capture_output=True,text=True,timeout=10)
             self.assertEqual(result.returncode,0,result.stderr);self.assertIn('ASSEMBLED_REMOTE_PAYLOAD_IMPORT=PASS',result.stdout)
-            (code/dependencies[0]).write_bytes(b'drift');result=subprocess.run([sys.executable,'-I','-B','-c',payload,RID,original,pin,'infra',base64.b64encode(raw).decode()],capture_output=True,text=True,timeout=10);self.assertNotEqual(result.returncode,0)
+            (code/dependencies[0]).write_bytes(b'drift');result=subprocess.run([sys.executable,'-I','-B','-c',payload,RID,original,pin,'infra',str(package)],capture_output=True,text=True,timeout=10);self.assertNotEqual(result.returncode,0)
 
 if __name__=='__main__':unittest.main(verbosity=2)

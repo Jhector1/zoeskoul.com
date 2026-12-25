@@ -25,10 +25,11 @@ const bindings = [
   ['cloudflare-edge/preview-worker.mjs', /^const PUBLISHED_STREAM_BODY\s*=\s*([^;\n]+);/gmd, 'streamRequestBytes','mib'],
   ['cloudflare-edge/preview-worker.mjs', /await boundedBody\(request,\s*([^()]+)\)/gd, 'bufferedRequestBytes','kib'],
   ['publish-control/publication_runtime.py', /^MAX_OBJECT = ([^\n]+)$/gmd, 'publicationObjectBytes','spacedMib'],
-  ['publish-control/publication_runtime.py', /^MAX_FILE = ([^\n]+)$/gmd, 'publicationArtifactFileBytes','spacedMib'],
+  ['publish-control/publication_runtime.py', /^MAX_FILE = ([^\n]+)$/gmd, 'publicationArtifactFileBytes','decimal'],
   ['publish-control/publication_runtime.py', /^MAX_TOTAL = ([^\n]+)$/gmd, 'publicationArtifactTotalBytes','spacedMib'],
   ['publish-control/publication_runtime.py', /len\(a\["files"\]\) <= (\d+), "Artifact file limit"/gd, 'publicationArtifactFiles','decimal'],
-  ['publish-control/publication_runtime.py', /const max=([^;]+);const req=http\.request/gd, 'publicationArtifactFileBytes','mib'],
+  ['publish-control/publication_runtime.py', /^MAX_PROBE_BODY = ([^\n]+)$/gmd, 'bufferedResponseBytes','spacedMib'],
+  ['publish-control/publication_runtime.py', /const bufferedMax=([^;]+);/gd, 'bufferedResponseBytes','mib'],
   ['publish-control/production_runtime.py', /len\(files\)<(\d+),'HOSTING_RETAINED_ARTIFACT_INVALID'/gd, 'publicationArtifactFiles','decimal'],
   ...Object.entries(python).map(([name,[key,style]]) => ['publish-control/hosted_application_http.py', new RegExp(`^${name}\\s*=\\s*([^\\n]+)$`, 'gmd'), key,style]),
 ];
@@ -78,7 +79,7 @@ export function verifyHostingReleasePins(read) {
   const sha = path => createHash('sha256').update(read(path)).digest('hex');
   const pins = [
     ...['cloudflare-edge/preview-worker.mjs','ingress-signer/preview-edge-contract.mjs'].map(path => [path, [...expected.matchAll(new RegExp(`^\\s*'${path.replaceAll('.', '\\.')}': '([a-f0-9]{64})',\\s*$`,'gm'))]]),
-    ...['hosted_application_http.py','publication_runtime.py','production_runtime.py'].map(name => [`publish-control/${name}`, [...manifest.matchAll(new RegExp(`^([a-f0-9]{64})  controller/${name.replaceAll('.', '\\.')}$`,'gm'))]]),
+    ...['hosted_application_http.py','publication_runtime.py','production_runtime.py','publication_http.py','production_gateway.py'].map(name => [`publish-control/${name}`, [...manifest.matchAll(new RegExp(`^([a-f0-9]{64})  controller/${name.replaceAll('.', '\\.')}$`,'gm'))]]),
   ];
   const stale = pins.filter(([path,matches]) => matches.length !== 1 || matches[0][1] !== sha(path));
   if (stale.length) throw Error('Hosting release pins require explicit review: '+stale.map(([path])=>path).join(', '));

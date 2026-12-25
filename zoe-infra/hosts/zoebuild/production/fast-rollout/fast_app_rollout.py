@@ -17,7 +17,8 @@ DEPLOYMENT = Path('zoe-infra/hosts/zoebuild/production/deployment')
 FAST_ROLLOUT = DEPLOYMENT.parent / 'fast-rollout'
 # Exact operator-only files; never exempt the entire infrastructure directory.
 OPERATOR_ONLY_PATHS = frozenset(str(FAST_ROLLOUT / name) for name in (
-    'fast_app_rollout.py', 'fast_app_rollout_test.py', 'README.md',
+    'fast_app_rollout.py', 'fast_app_rollout_test.py',
+    'fast_hosting_upgrade.py', 'fast_hosting_upgrade_test.py', 'README.md',
 ))
 
 

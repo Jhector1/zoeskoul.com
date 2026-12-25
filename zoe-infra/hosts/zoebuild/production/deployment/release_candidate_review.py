@@ -161,13 +161,12 @@ def verify_registry(c, image):
 
 
 def controller_evidence(c, changed):
-    # Only the already reviewed V15.4 controller manifest is an exception
-    # to the existing tooling-only path policy. Validate actual package bytes.
+    # Exact manifest evidence only. Transition eligibility is checked separately.
     import activation
     package = runpy.run_path(str((c.root / CONTROLLER).with_name('package-hosting.py')))
     files = package['contents']()
     pins = {n: build.sha(raw) for n, raw in files.items() if n.startswith('controller/')}
-    need(pins == activation.V154_CONTROLLER_PINS, 'MULTI_RUN_CONTROLLER_NOT_REVIEWED')
+    need(pins in (activation.V154_CONTROLLER_PINS,activation.OCCUPIED_NEXT), 'MULTI_RUN_CONTROLLER_NOT_REVIEWED')
     return {'manifest_sha256': build.sha(files['CONTROLLER.sha256']),
             'bundle_sha256': build.sha(package['archive'](files)), 'pins': pins}
 

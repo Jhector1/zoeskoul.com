@@ -99,15 +99,20 @@ def database_coverage(grants):
 
 # Read the *actual* canonical route grant with the retained gateway's parser.
 # No Docker operation, no writes, no lease extension, no credential output.
-GRANT_READ=r'''import json,sys,time
+GRANT_READ=h.DORMANT_ADMISSION_READER+r'''import json,sys,time
 sys.path.insert(0,sys.argv[1])
-import production_runtime as r, production_route_grants as g
+import production_runtime as r, production_route_grants as g, publication_state as state
 from fenced_state import require
 cfg,p=r.guard();expected=json.loads(sys.argv[2]);now=time.time_ns()//1000000
-database_projects=json.loads(sys.argv[3]) if len(sys.argv)==4 else []
+database_projects=json.loads(sys.argv[3]) if len(sys.argv)>=4 else []
+review=json.loads(sys.argv[4]) if len(sys.argv)==5 else {}
+require(not review or database_projects,'RENEWAL_DORMANT_DATABASE_PROOF_REQUIRED')
 require(isinstance(database_projects,list) and database_projects==sorted(set(database_projects)) and set(database_projects)<=set(expected),'RENEWAL_CONTROL_DATABASE_SCOPE')
 if database_projects:
- require(set(expected)==set(cfg['projects']) and set(database_projects)=={k for k,e in cfg['projects'].items() if e['databaseRequired']},'RENEWAL_CONTROL_DATABASE_SCOPE')
+ require(not set(expected)&set(review) and set(expected)|set(review)==set(cfg['projects']) and set(database_projects)=={k for k,e in cfg['projects'].items() if e['databaseRequired']},'RENEWAL_CONTROL_DATABASE_SCOPE')
+ for project in sorted(review):
+  entry=cfg['projects'][project];_,_,root=r.roots(p.pw_dir,project)
+  reviewed_dormant(r,state,project,entry,root,state.read_runtime(root,project),review)
 result={}
 for project,identity in sorted(expected.items()):
  entry=cfg['projects'][project];require(entry['databaseRequired'] is (project in database_projects),'RENEWAL_CONTROL_DATABASE_SCOPE')
@@ -149,7 +154,10 @@ def grant_times(p,code,expected,*,database_projects=()):
     for identity in expected.values():route_identity_fields(identity)
     need(isinstance(database_projects,(tuple,list)) and all(isinstance(k,str) for k in database_projects) and list(database_projects)==sorted(set(database_projects)) and set(database_projects)<=set(expected),'RENEWAL_CONTROL_DATABASE_SCOPE')
     args=['/usr/sbin/runuser','-u',p.pw_name,'--','env','-u','DOCKER_HOST','-u','DOCKER_CONTEXT','HOME='+p.pw_dir,'XDG_RUNTIME_DIR=/run/user/'+str(p.pw_uid),'/usr/bin/python3','-I','-B','-c',GRANT_READ,str(code),json.dumps(expected,separators=(',',':'))]
+    reviewed=h.reviewed_dormant_scope()
+    need(reviewed is None or database_projects,'RENEWAL_DORMANT_DATABASE_PROOF_REQUIRED')
     if database_projects:args.append(json.dumps(list(database_projects),separators=(',',':')))
+    if reviewed is not None:args.append(json.dumps(reviewed,separators=(',',':')))
     raw=subprocess.check_output(args,stdin=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=3)
     value=json.loads(raw);need(set(value)==set(expected),'RENEWAL_CONTROL_GRANT_SET')
     need(all(set(v)=={'issuedAtMs','expiresAtMs'} and type(v['issuedAtMs']) is int and type(v['expiresAtMs']) is int and v['expiresAtMs']-v['issuedAtMs']==10000 for v in value.values()),'RENEWAL_CONTROL_GRANT_TIME')

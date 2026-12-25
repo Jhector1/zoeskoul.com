@@ -174,6 +174,40 @@ class DatabaseTransition(unittest.TestCase):
         self.assertFalse(engine.ops)
 
 class DatabaseConfiguration(unittest.TestCase):
+    def test_database_relay_rollout_accepts_only_exact_previous_controller_source(self):
+        import production_database_runtime as db
+        with tempfile.TemporaryDirectory() as tmp:
+            base=Path(tmp).resolve()
+            current=Path(str(base/'zoebuild-hosting-')+'a'*16);legacy=Path(str(base/'zoebuild-hosting-')+'b'*16)
+            for directory in (current,legacy):
+                directory.mkdir(mode=0o755)
+                for name in db.RELAY_CODE_FILES:(directory/name).write_bytes(b'relay-'+name.encode())
+            grant=base/'grant';grant.mkdir();bridge=base/'bridge'
+            directory=base/DIGEST;directory.mkdir()
+            image_id='sha256:'+'c'*64
+            def info_for(source):
+                return {'Id':'f'*64,'Image':image_id,'State':{'Running':True},
+                    'Config':{'Labels':{db.SIDE_LABEL:DIGEST},'User':'0:0','Entrypoint':['node'],'Cmd':['--experimental-transform-types','/code/hosted_database_relay.mjs']},
+                    'HostConfig':{'NetworkMode':'none','ReadonlyRootfs':True,'Privileged':False,'CapDrop':['ALL'],
+                        'SecurityOpt':['no-new-privileges=true'],'Memory':128*1024**2,'MemorySwap':128*1024**2,
+                        'NanoCpus':500000000,'PidsLimit':48,'Init':True,'RestartPolicy':{'Name':'unless-stopped','MaximumRetryCount':0},
+                        'Tmpfs':{'/tmp':'rw,noexec,nosuid,nodev,size=32m,mode=1777'}},
+                    'Mounts':[{'Type':'bind','Source':str(bridge),'Destination':'/bridge','RW':True},
+                        {'Type':'bind','Source':str(base/'upstream'),'Destination':'/bridge/.zb-db-upstream','RW':False},
+                        {'Type':'bind','Source':str(grant),'Destination':'/grant','RW':False},
+                        {'Type':'bind','Source':str(source),'Destination':'/code','RW':False}]}
+            expected={'/bridge':(bridge,True),'/bridge/.zb-db-upstream':(base/'upstream',False),'/grant':(grant,False),'/code':(current,False)}
+            with (
+                patch.object(rollout,'_db_target',return_value=({},grant)),
+                patch.object(rollout,'_db_relay_mounts',return_value=expected),
+                patch.object(db,'SOURCE',current),patch.object(db,'CONTROLLER_ROOT',str(base/'zoebuild-hosting-')),
+                patch.object(db,'_relay_dir_ok',lambda st:True),patch.object(db,'_relay_file_ok',lambda st:True),
+            ):
+                self.assertEqual(rollout._db_verify_relay(info_for(legacy),directory,{},image_id),'unless-stopped')
+                (legacy/'hosted_database_relay.mjs').write_bytes(b'different')
+                with self.assertRaisesRegex(Exception,'HOSTING_DB_ROLLOUT_RELAY_MOUNTS'):
+                    rollout._db_verify_relay(info_for(legacy),directory,{},image_id)
+
     def test_canonical_database_handoff_and_mounts(self):
         from production_database_runtime import DatabaseRuntime, private_write
         with tempfile.TemporaryDirectory() as tmp:

@@ -33,6 +33,7 @@ test('every hosting policy field propagates to its enrolled runtime consumers', 
     assert.equal(files.size,0);
     const expected = key === 'previewRequestBytes' ? [signer] :
       ['streamRequestBytes','bufferedRequestBytes'].includes(key) ? [worker,controller] :
+      key === 'bufferedResponseBytes' ? [publication,controller] :
       key === 'publicationArtifactFiles' ? [publication,production] :
       key.startsWith('publication') ? [publication] : [controller];
     assert.deepEqual(new Set(runHostingPolicy('--generate',read,write,changed)),new Set([...expected,artifact]),key);
@@ -68,4 +69,13 @@ test('stale JSON and manual literal edits fail check and regenerate from policy'
   assert.equal(read(signer),actual(signer));
   assert.equal(read(artifact),actual(artifact));
   verifyHostingReleasePins(read);
+});
+
+test('gateway transport and delivery changes require reviewed controller pins', () => {
+  for (const name of ['publication_http.py','production_gateway.py']) {
+    const {read,files}=fixture();
+    const path='publish-control/'+name;
+    files.set(path,actual(path)+'\n');
+    assert.throws(()=>verifyHostingReleasePins(read),/release pins require explicit review/);
+  }
 });

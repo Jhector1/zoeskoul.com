@@ -68,7 +68,14 @@ def contents():
 RECOVERED_MANIFEST_SHA = '7bcea012fa2874d6ae74e371f6081629f34e7e8f2a22a1709b5bb6febcee2d82'
 STATIC_REUSE_PREDECESSOR_MANIFEST_SHA = 'f3274e45073629ca1b996814a8e165eecd683bb8d94c9c07e47abf1ffcfe22f7'
 STAGED_RECEIVER_PREDECESSOR_MANIFEST_SHA = 'bcdba81d5c6cee2ab16793c007f5e1e4020d25407a8a5310082b6289998a5284'
+OCCUPIED_PREDECESSOR_OVERRIDES = {
+    'controller/publication_http.py': 'publication_http.5afd02df.py',
+    'controller/production_gateway.py': 'production_gateway.c603f2b4.py',
+    'controller/production_database_runtime.py': 'production_database_runtime.5d20f4a1.py',
+    'controller/production_hosted_control.py': 'production_hosted_control.a02d14c1.py',
+}
 STAGED_RECEIVER_PREDECESSOR_OVERRIDES = {
+    **OCCUPIED_PREDECESSOR_OVERRIDES,
     'controller/publication_runtime.py': 'publication_runtime.7c1e217e.py',
     'controller/publication_state.py': 'publication_state.096190ab.py',
     'controller/production_runtime.py': 'production_runtime.3c231750.py',
@@ -236,6 +243,11 @@ def main():
             # Verify exact historical closure independently of candidate pins.
             self_test(recovered, archive(recovered))
             print('HISTORICAL_RECOVERED_CLOSURE=PASS OFFLINE_ONLY=YES')
+            occupied = historical_contents(files, 'CONTROLLER.cf8405dd.sha256',
+                'cf8405dd941289ae447deba7ab1ef1c5418fa3f03ab37a64b490226598ac05a7',
+                OCCUPIED_PREDECESSOR_OVERRIDES)
+            self_test(occupied, archive(occupied))
+            print('OCCUPIED_PREDECESSOR_CLOSURE=PASS OFFLINE_ONLY=YES')
             predecessor = static_reuse_predecessor_contents(files)
             self_test(predecessor, archive(predecessor))
             print('STATIC_REUSE_PREDECESSOR_CLOSURE=PASS OFFLINE_ONLY=YES')

@@ -50,11 +50,14 @@ class Gateway(unittest.TestCase):
         with patch.object(g.time,'monotonic',side_effect=[0,1]):
             with self.assertRaisesRegex(RuntimeError,'DRAIN_TIMEOUT'):g.wait_drain(c,old,new,'zoebuild.site',guard,timeout=0.5)
 
-    def transaction(self,fault,resume=False,split=False,rpc=False,database=False):
+    def transaction(self,fault,resume=False,split=False,rpc=False,database=False,occupied=False):
         with tempfile.TemporaryDirectory() as raw,contextlib.ExitStack() as stack:
             root=P(raw).resolve();unit=root/'gateway.service';temp=root/g.TEMP_SERVICE;policy=root/'runtime.json';home=root/'home';home.mkdir();(home/'.ssh').mkdir();auth=home/'.ssh/authorized_keys';auth.write_bytes(b'new-keys');policy.write_bytes(b'policy');unit.write_bytes(UNIT);work=root/'run';work.mkdir(mode=0o700)
             stack.enter_context(patch.object(g.h,'UNIT',unit));stack.enter_context(patch.object(g.h,'POLICY',policy));stack.enter_context(patch.object(g,'TEMP_UNIT',temp))
             oldpins={'old':'pin'};newpins={'new':'pin'};enrolled=P('/opt/zoebuild-hosting-'+'c'*16);enrolled_pins={'enrolled':'pin'};auth_sha=g.h.sha(auth.read_bytes());candidate,_=g.unit_bytes(UNIT,OLD,NEW)
+            if occupied:
+                oldpins=g.OCCUPIED_PRIOR;newpins=g.OCCUPIED_NEXT;enrolled=OLD;enrolled_pins=oldpins
+                stack.enter_context(patch.object(g,'occupied_successor',return_value=NEW))
             if rpc:oldpins=g.a.RPC_TRANSPORT_PRIOR_PINS;newpins=g.a.RPC_TRANSPORT_NEXT_PINS;enrolled=OLD;enrolled_pins=oldpins
             expected={'active':{'project':{}},'projectsSha256':'p','containers':{'container':['old',1,True,0,{}]},'controller':str(OLD),'controllerPins':oldpins,'configSha256':{str(unit):g.h.sha(UNIT),str(auth):'old-key',str(policy):g.h.sha(policy.read_bytes())}}
             if database:
@@ -66,7 +69,7 @@ class Gateway(unittest.TestCase):
             c=Mock();c.snapshot.return_value={'container':('old',1,True,0)};events=[];commands=[];old={'pid':1};temporary={'pid':2};final={'pid':3};sock=Mock();sock.getsockopt.return_value=1;selector_marks=[];selector=Mock(side_effect=lambda *x:selector_marks.append(tuple(events)))
             def replace(path,orig,new,owners):self.assertEqual(path.read_bytes(),orig);path.write_bytes(new)
             for obj,name,kw in [(g.a,'safe_root',{}),(g.a,'rootless',{'return_value':(NS(pw_dir=str(home),pw_uid=123),[])}),(g.owner,'marker',{'return_value':b'independent\n'}),(g.h,'old_controller_pins',{'side_effect':lambda p:oldpins if p==OLD else enrolled_pins if p==enrolled else newpins}),(g.h,'safe_file',{'side_effect':lambda p,*args:NS(st_mode=0o644 if p==enrolled/g.control.CONTROL else 0o600)}),(g.h,'no_publication_mutation_inflight',{}),(g.h,'retained_platform_snapshot',{'side_effect':[after] if split else [before,after]}),(g.h,'replace_exact',{'side_effect':replace}),(g.control,'fresh_grants',{}),(g,'preflight',{'return_value':{'process':old}}),(g,'listener',{'side_effect':lambda *x:contextlib.nullcontext(sock)}),(g,'select_index',{'side_effect':selector}),(g,'probe',{}),(g,'wait_process',{'side_effect':[temporary,final]}),(g,'wait_drain',{'side_effect':RuntimeError('DRAIN_TIMEOUT') if fault else None}),(g,'draining',{'return_value':True}),(g,'same',{}),(g,'command',{'side_effect':lambda *args,**kw:commands.append((len(events),args))})]:stack.enter_context(patch.object(obj,name,**kw))
-            if rpc or database:
+            if rpc or database or occupied:
                 # Same immutable closure owns both the old listener and renewal keys.
                 g.h.retained_platform_snapshot.side_effect=[before,after]
                 expected=before
@@ -85,7 +88,7 @@ class Gateway(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError,'DRAIN_TIMEOUT'):call()
                 self.assertEqual(unit.read_bytes(),UNIT);self.assertTrue(temp.exists());self.assertFalse(any('stop' in args for _,args in commands));self.assertEqual(json.loads((work/'occupied-gateway-transition/journal.json').read_text())['phase'],'temporary-selected');return
             result=call();self.assertEqual(result['after'],after);self.assertEqual(unit.read_bytes(),candidate);self.assertFalse(temp.exists());self.assertEqual(events[-1],'passed');self.assertFalse(result['customer_containers_replaced']);self.assertEqual(selector.call_count,4);self.assertIn('temporary-started',selector_marks[0])
-            if rpc or database:
+            if rpc or database or occupied:
                 self.assertTrue(all(x.args[1]==OLD for x in g.control.fresh_grants.call_args_list));self.assertIsNone(g.h.retained_platform_snapshot.call_args_list[0].kwargs['additional_control']);self.assertEqual(g.h.retained_platform_snapshot.call_args.kwargs['additional_control'],OLD)
             if database:
                 self.assertTrue(all(x.kwargs['database_coverage']==proof['databaseCoverage'] for x in g.control.fresh_grants.call_args_list))
@@ -95,6 +98,8 @@ class Gateway(unittest.TestCase):
                 self.assertTrue(all(x.args[1]==enrolled for x in g.control.fresh_grants.call_args_list));self.assertTrue(all(x.args[-1]==enrolled for x in g.h.no_publication_mutation_inflight.call_args_list));self.assertEqual(g.h.retained_platform_snapshot.call_args.kwargs['additional_control'],enrolled)
             stops=[(events[i-1],args[-1]) for i,args in commands if 'stop' in args];self.assertEqual(stops,[('original-stop-intent',g.h.SERVICE),('temporary-stop-intent',g.TEMP_SERVICE)])
             self.assertLess(events.index('temporary-selected'),events.index('original-stop-intent'));self.assertLess(events.index('canonical-selected'),events.index('temporary-stop-intent'))
+    def test_occupied_gateway_transaction(self):self.transaction(False,occupied=True)
+    def test_occupied_gateway_drain_failure(self):self.transaction(True,occupied=True)
     def test_database_gateway_transaction(self):self.transaction(False,database=True)
     def test_database_gateway_drain_failure(self):self.transaction(True,database=True)
     def test_rpc_gateway_transaction(self):self.transaction(False,rpc=True)
@@ -126,14 +131,15 @@ class RedirectProtocol(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError,'GATEWAY_REDIRECT_LEGACY_ROUTE_SCOPE'):
             g.redirect_successor_pins({**expected,'active':{'p':{'domainRedirects':[]}}},prior,candidate)
 
-    def run_transition(self,fail_fresh=False,rpc=False,database=False):
+    def run_transition(self,fail_fresh=False,rpc=False,database=False,occupied=False):
         oldpins,priorpins,newpins=self.pins()
+        if occupied:oldpins=priorpins=g.OCCUPIED_PRIOR;newpins=g.OCCUPIED_NEXT
         if rpc:oldpins=priorpins=g.a.RPC_TRANSPORT_PRIOR_PINS;newpins=g.a.RPC_TRANSPORT_NEXT_PINS
         if database:oldpins=priorpins=g.a.RPC_TRANSPORT_PRIOR_PINS;newpins=g.STATIC_REUSE_NEXT_PINS
         with tempfile.TemporaryDirectory() as tmp,contextlib.ExitStack() as stack:
             root=P(tmp);home=root/'home';home.mkdir();(home/'.ssh').mkdir()
             auth=home/'.ssh/authorized_keys';old=root/'listener';prior=root/'prior';new=root/'new'
-            if rpc or database:prior=old
+            if rpc or database or occupied:prior=old
             for d in {old,prior}:d.mkdir()
             original=(f'restrict,command="/usr/bin/python3 -B {prior}/{g.control.CONTROL} --ssh" ssh-ed25519 oldkey worker\n'
                       f'restrict,command="/usr/bin/python3 -B {prior}/{g.control.CONTROL} --ssh-renewal" ssh-ed25519 newkey renewal\n').encode()
@@ -171,6 +177,7 @@ class RedirectProtocol(unittest.TestCase):
                 calls.append(('fresh',path))
             def rewrite(raw,a,b):return raw.replace(a.encode(),b.encode())
             mocks=[
+                (g,'occupied_successor',Mock(return_value=new)),
                 (g,'redirect_successor_pins',Mock(return_value=new)),
                 (g,'static_reuse_successor',Mock(return_value=new)),
                 (g,'rpc_successor_files',Mock(return_value=(new,{},'d'*64))),
@@ -216,16 +223,38 @@ class RedirectProtocol(unittest.TestCase):
                 with self.assertRaises(RuntimeError):g.static_reuse_successor(expected,{**actual,'controller/production_runtime.py':'0'*64},proof)
                 with self.assertRaises(RuntimeError):g.static_reuse_successor({**expected,'controller':str(NEW)},actual,proof)
 
+    def test_occupied_gateway_release(self):
+        self.run_transition(occupied=True)
+        self.run_transition(fail_fresh=True,occupied=True)
+        from renewal_coordinator import controller_path
+        manifest=P(__file__).resolve().parent/'recovery-evidence/CONTROLLER.cf8405dd.sha256'
+        prior={n:h for h,n in (line.split() for line in manifest.read_text().splitlines())}
+        self.assertEqual(prior,g.OCCUPIED_PRIOR)
+        expected={'controller':str(controller_path(prior)), 'controllerPins':prior,
+                  'configSha256':{str(g.h.POLICY):'c992ceac75efdf9b818b18b184ee800446ce1ef4c1b0ca3ccf73eb934d5cdacb'},
+                  'containers':{'test':[]}}
+        database_fixture(expected)
+        with self.assertRaises(RuntimeError):g.occupied_successor(expected,g.OCCUPIED_NEXT)
+        with patch.object(g,'OCCUPIED_ROUTES',g.owner.route_coverage(expected['active'])):
+            self.assertEqual(g.occupied_successor(expected,g.OCCUPIED_NEXT),controller_path(g.OCCUPIED_NEXT))
+            for key in prior:
+                with self.assertRaises(RuntimeError):g.occupied_successor(expected,{**g.OCCUPIED_NEXT,key:'0'*64})
+            for field in ('containers','controllerPins','controller'):
+                with self.assertRaises(RuntimeError):g.occupied_successor({**expected,field:{}},g.OCCUPIED_NEXT)
+
     def test_v154_exact_observed_predecessor_and_candidate(self):
         manifest=P(__file__).resolve().parent.parent/'CONTROLLER.sha256'
         pins={n:h for h,n in (line.split() for line in manifest.read_text().splitlines())}
-        self.assertEqual(pins,g.a.V154_CONTROLLER_PINS)
+        self.assertEqual(pins,g.OCCUPIED_NEXT)
+        self.assertEqual({k for k in pins if pins[k]!=g.a.V154_CONTROLLER_PINS[k]},
+                         {'controller/production_gateway.py','controller/publication_http.py'})
+        pins=g.a.V154_CONTROLLER_PINS
         prior=g.a.RPC_TRANSPORT_PRIOR_PINS
-        self.assertEqual({k for k in prior if prior[k]!=pins[k]}, {'controller/dependency_transfer.py','controller/hosted_application_http.py','controller/production_runtime.py','controller/publication_runtime.py','controller/publication_state.py'})
+        self.assertEqual({k for k in prior if prior[k]!=pins[k]}, {'controller/dependency_transfer.py','controller/hosted_application_http.py','controller/production_database_runtime.py','controller/production_hosted_control.py','controller/production_runtime.py','controller/publication_runtime.py','controller/publication_state.py'})
         expected={'controller':'/opt/zoebuild-hosting-28409c079363235a','controllerPins':prior}
         proof=database_fixture(expected)
         with patch.object(g.h,'old_controller_pins',return_value=prior):
-            self.assertEqual(str(g.static_reuse_successor(expected,pins,proof)),'/opt/zoebuild-hosting-cf8405dd941289ae')
+            self.assertEqual(str(g.static_reuse_successor(expected,pins,proof)),'/opt/zoebuild-hosting-50a6f06ea22b5c44')
             for bad in (None,{**proof,'activationAuthorized':True},{**proof,'routeCoverage':'0'*64}):
                 with self.assertRaises(RuntimeError):g.static_reuse_successor(expected,pins,bad)
             for key in pins:

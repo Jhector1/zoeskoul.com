@@ -141,6 +141,33 @@ class StagedBundleTests(unittest.TestCase):
         self.assertTrue(staged.spool.closed)
         self.assertFalse(list(self.root.iterdir()))
 
+    def test_retained_large_video_within_canonical_limits(self):
+        # Production evidence: a 19,943,427-byte video exceeded the retained
+        # legacy controller's 12 MiB per-file limit but fits the canonical
+        # 64 MiB per-file / 64 MiB total / 96 MiB object policy.
+        _, files = fixture()
+        files["client/assets/video.mp4"] = b"v" * 19_943_427
+        raw = encode_fixture(files)
+        with runtime.staged_bundle(self.root, BoundedStream(raw), sha(raw)) as (identity, staged):
+            self.assertEqual(runtime.file_size(staged, "client/assets/video.mp4"), 19_943_427)
+            self.assertLessEqual(sum(runtime.file_size(staged, p) for p in staged), runtime.MAX_TOTAL)
+        self.assertFalse(list(self.root.iterdir()))
+
+    def test_legacy_limits_reject_retained_large_video(self):
+        # The retained legacy controller (12 MiB file / 32 MiB total / 56 MiB
+        # object) rejects the same video with "Artifact byte limit". This is the
+        # observed production failure; the canonical controller must be deployed
+        # instead of raising these constants by hand.
+        _, files = fixture()
+        files["client/assets/video.mp4"] = b"v" * 19_943_427
+        raw = encode_fixture(files)
+        with patch.object(runtime, "MAX_FILE", 12 * 1024 * 1024), \
+             patch.object(runtime, "MAX_TOTAL", 32 * 1024 * 1024), \
+             patch.object(runtime, "MAX_OBJECT", 56 * 1024 * 1024), \
+             self.assertRaisesRegex(ValueError, "Artifact byte limit"):
+            self.read(raw)
+        self.assertFalse(list(self.root.iterdir()))
+
 
 @unittest.skipUnless(shutil.which("node"),"Node required for real HTTP probe")
 class ServedAssetProbeTests(unittest.TestCase):

@@ -3,7 +3,7 @@ The old controller and original config are retained. No customer resources,
 application databases, or Docker volumes are modified. A failed or interrupted
 switch preserves its journal and requires the coordinator to reconcile it.
 """
-import hashlib, json, os, pathlib, pwd, re, shutil, stat, subprocess, tarfile, tempfile, time
+import contextlib, contextvars, hashlib, json, os, pathlib, pwd, re, shutil, stat, subprocess, tarfile, tempfile, time
 import activation
 P=pathlib.Path
 POLICY=P('/etc/zoebuild-hosting/runtime.json')
@@ -82,10 +82,60 @@ def assert_empty(c,m):
     return p,d
 
 
+# Explicitly reviewed first-publication admissions may coexist with retained
+# committed runtimes. Default coordinated releases still reject all fence-0
+# namespaces. The scope is process-local and never inferred from live state.
+_REVIEWED_DORMANT = contextvars.ContextVar('reviewed_dormant_admissions', default=None)
+
+@contextlib.contextmanager
+def reviewed_dormant_admissions(operations):
+    need(isinstance(operations,dict) and 0<len(operations)<=16 and all(
+        isinstance(k,str) and re.fullmatch(r'[A-Za-z0-9_-]{4,128}',k) and
+        isinstance(v,str) and re.fullmatch(r'[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}',v)
+        for k,v in operations.items()),'HOSTING_REVIEWED_DORMANT_SCOPE')
+    need(_REVIEWED_DORMANT.get() is None,'HOSTING_REVIEWED_DORMANT_NESTED')
+    token=_REVIEWED_DORMANT.set(dict(operations))
+    try:yield
+    finally:_REVIEWED_DORMANT.reset(token)
+
+
+def reviewed_dormant_scope():
+    return _REVIEWED_DORMANT.get()
+
+
+# Executed under the retained publisher identity using its own state reader.
+# Both snapshot and grant checks share this helper. No directory is created,
+# no lock is acquired or file rewritten, and every retained byte is pinned.
+DORMANT_ADMISSION_READER = r"""
+def reviewed_dormant(r,state,project,entry,root,selected,review):
+    import hashlib,os,stat
+    from fenced_state import require,private_file
+    require(project in review,'RETAINED_UNREVIEWED_ADMISSION')
+    op=entry['operation']
+    require(op['operationId']==review[project] and op['projectId']==project and
+        op['expectedGeneration']=='0' and op['action']=='publish' and
+        entry['databaseRequired'] is False,'RETAINED_DORMANT_OPERATION')
+    require(selected=={'version':1,'projectId':project,'fence':'0','intent':None,'activation':None},'RETAINED_DORMANT_FENCE')
+    r.private_dir(root)
+    required={'admission.json',state.FENCED_MARKER,state.FENCED_STATE}
+    names={p.name for p in root.iterdir()}
+    require(required<=names<=required|{'activation.lock'},'RETAINED_DORMANT_FILES')
+    hashes={}
+    for name in sorted(names):
+        fd=os.open(root/name,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK|os.O_CLOEXEC)
+        with os.fdopen(fd,'rb') as f:
+            private_file(f.fileno());st=os.fstat(f.fileno());raw=f.read(65537)
+            require(len(raw)==st.st_size<=65536,'RETAINED_DORMANT_FILE_SIZE')
+        hashes[name]=hashlib.sha256(raw).hexdigest()
+    require(state.read_private(root/'admission.json')==entry and state.read_runtime(root,project)==selected,'RETAINED_DORMANT_STATE_DRIFT')
+    return hashes
+"""
+
+
 # A routine platform update does not replace the hosting controller or its
 # runtime. Reuse the installed canonical parser, resource inventory and fenced
 # state reader. Renewable grants are deliberately NOT part of the stable pin.
-RETAINED_SNAPSHOT_SOURCE = r"""import sys,json,hashlib,os
+RETAINED_SNAPSHOT_SOURCE = DORMANT_ADMISSION_READER + r"""import sys,json,hashlib,os
 sys.path.insert(0,sys.argv[1])
 import production_runtime as r, publication_runtime as core, publication_state as state, production_route_grants as routes
 from fenced_state import require
@@ -97,18 +147,24 @@ count,candidates=r.capacity_inventory(cfg,parent,d);r.resource_usage(d,candidate
 # The database-aware reader is opt-in and release scoped. Legacy snapshot
 # callers still deny any database runtime. Never infer authorization from
 # the existence of a relay or an active project.
-coverage=json.loads(sys.argv[3]) if len(sys.argv)==4 else None
+coverage=json.loads(sys.argv[3]) if len(sys.argv)>=4 else None
+review=json.loads(sys.argv[4]) if len(sys.argv)==5 else {}
+require(not review or coverage is not None,'RETAINED_DORMANT_DATABASE_PROOF_REQUIRED')
 db_projects=sorted(k for k,e in cfg['projects'].items() if e['databaseRequired'])
 if coverage is None:
     if any(allocation!=r.APP_RESOURCES for digest,allocation in candidates.values()) or db_projects:
         print(json.dumps({'blocked':'HOSTING_RETAINED_DATABASE_LEASE_MAINTENANCE_REQUIRED'}));sys.exit(0)
 else:
     require(coverage['projects']==db_projects,'RETAINED_DATABASE_PROJECT_DRIFT')
-projects={};active={};containers={};expected_names=set();db_seen=False
+projects={};active={};containers={};expected_names=set();db_seen=False;dormant=set()
 for project,entry in sorted(cfg['projects'].items()):
     _,_,root=r.roots(home,project);r.private_dir(root)
     require(not os.path.lexists(root/'pending-admission.json'),'RETAINED_PENDING_ADMISSION')
     selected=state.read_runtime(root,project)
+    if selected['fence']=='0' and project in review:
+        hashes=reviewed_dormant(r,state,project,entry,root,selected,review)
+        projects[project]={'admission':entry,'state':selected,'dormantSha256':hashes}
+        dormant.add(project);continue
     require(selected['fence']!='0' and selected['intent']==entry['operation'],'RETAINED_UNCOMMITTED_ADMISSION')
     releases={}
     for path in sorted(root.iterdir()):
@@ -154,8 +210,9 @@ for project,entry in sorted(cfg['projects'].items()):
                     active[project].update(customHostnames=sorted(g['customHostnames']),redirectCustomHostname=g.get('redirectCustomHostname'))
                 else:require('domainRedirects' in g,'RETAINED_CUSTOM_ROUTE_SCOPE')
                 if 'domainRedirects' in g:active[project]['domainRedirects']=g['domainRedirects']
+require(dormant==set(review),'RETAINED_DORMANT_SCOPE_DRIFT')
 if coverage is not None:
-    require(db_seen and set(candidates)==expected_names and set(active)==set(cfg['projects']),'RETAINED_DATABASE_INVENTORY_DRIFT')
+    require(db_seen and set(candidates)==expected_names and set(active)|dormant==set(cfg['projects']),'RETAINED_DATABASE_INVENTORY_DRIFT')
     image_id=core.verify_image(d,cfg['image'],cfg['revision'],production=True)
 for name,(digest,allocation) in sorted(candidates.items()):
     row=r.inspect_exact(d,name) if allocation==r.APP_RESOURCES else r.database_runtime.inspect(d,name)
@@ -228,6 +285,8 @@ def retained_platform_snapshot(c,m,verify=False,additional_control=None,*,databa
              database_coverage['projects']==sorted(set(database_coverage['projects'])) and len(database_coverage['projects'])<=16 and
              isinstance(database_coverage['sha256'],str) and re.fullmatch('[a-f0-9]{64}',database_coverage['sha256']) and marker()==b'independent\n',
              'HOSTING_RETAINED_DATABASE_AUTHORITY')
+    reviewed=reviewed_dormant_scope()
+    need(reviewed is None or database_coverage is not None,'HOSTING_REVIEWED_DORMANT_DATABASE_PROOF_REQUIRED')
     before=c.snapshot(d);parent=P(p.pw_dir)/'.zoeskoul/production-publish-v1/projects'
     if not before and not parent.is_symlink() and (not parent.exists() or parent.is_dir() and not any(parent.iterdir())):
         need(database_coverage is None,'HOSTING_RETAINED_DATABASE_EMPTY');assert_empty(c,m);no_control_inflight(p.pw_uid);return {'active':{},'empty':True}
@@ -250,6 +309,7 @@ def retained_platform_snapshot(c,m,verify=False,additional_control=None,*,databa
     no_publication_mutation_inflight(p.pw_uid,code,additional_control)
     args=['/usr/sbin/runuser','-u',p.pw_name,'--','env','-u','DOCKER_HOST','-u','DOCKER_CONTEXT','HOME='+p.pw_dir,'XDG_RUNTIME_DIR=/run/user/'+str(p.pw_uid),'/usr/bin/python3','-I','-B','-c',RETAINED_SNAPSHOT_SOURCE,str(code),'verify' if verify else 'retain']
     if database_coverage is not None:args.append(json.dumps(database_coverage,separators=(',',':')))
+    if reviewed is not None:args.append(json.dumps(reviewed,separators=(',',':')))
     try:raw=subprocess.check_output(args,stdin=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=120)
     except subprocess.CalledProcessError:raise RuntimeError('HOSTING_RETAINED_SNAPSHOT_BLOCKED') from None
     need(len(raw)<=1048576,'HOSTING_RETAINED_SNAPSHOT_SIZE');value=json.loads(raw)

@@ -223,6 +223,24 @@ def wait_process(c,service,path,uid,unit,other):
 STATIC_REUSE_NEXT_PINS=a.STATIC_REUSE_NEXT_PINS
 
 
+# One occupied, non-database V15.5 baseline. No first-publication admissions,
+# policy changes, replacement images or inferred grant membership.
+OCCUPIED_PRIOR=a.OCCUPIED_PRIOR
+OCCUPIED_NEXT=a.OCCUPIED_NEXT
+OCCUPIED_ROUTES='97e59eb11a5ce3c93d72dc4ed7b3836bb71784556fef98da979f85e907b80af7'
+
+
+def occupied_successor(expected,pins):
+    need(expected['controllerPins']==OCCUPIED_PRIOR and pins==OCCUPIED_NEXT and
+         expected['controller']=='/opt/zoebuild-hosting-cf8405dd941289ae' and
+         expected['configSha256'][str(h.POLICY)]=='c992ceac75efdf9b818b18b184ee800446ce1ef4c1b0ca3ccf73eb934d5cdacb' and
+         len(expected['containers'])==len(expected['active'])==1 and
+         owner.route_coverage(expected['active'])==OCCUPIED_ROUTES,
+         'GATEWAY_OCCUPIED_RELEASE_DRIFT')
+    manifest=''.join(f'{v}  {k}\n' for k,v in sorted(pins.items())).encode()
+    return P('/opt/zoebuild-hosting-'+h.sha(manifest)[:16])
+
+
 def static_reuse_scope(expected,pins,database_rollout):
     """Exact reviewed successor with a two-host renewal baseline.
 
@@ -299,8 +317,12 @@ def switch(c,m,expected,selected,pins,auth_sha,run_dir,assert_fenced,record,*,re
     if coverage is not None:need(new==static_reuse_successor(expected,pins,database_rollout) and renewal_control==old,'STATIC_REUSE_SPLIT_SCOPE')
     scope={'database_coverage':coverage} if coverage is not None else {}
     need((renewal_control is None)==(renewal_control_pins is None),'GATEWAY_SPLIT_CONTROL_SCOPE')
+    occupied = pins==OCCUPIED_NEXT
+    if occupied:
+        need(new==occupied_successor(expected,pins) and renewal_control==old and
+             renewal_control_pins==OCCUPIED_PRIOR and database_rollout is None,'GATEWAY_OCCUPIED_SPLIT_SCOPE')
     if renewal_control is not None:
-        need(renewal_control!=new and (renewal_control!=old or (renewal_control_pins==expected['controllerPins']==a.RPC_TRANSPORT_PRIOR_PINS and pins==a.RPC_TRANSPORT_NEXT_PINS) or (coverage is not None and renewal_control_pins==expected['controllerPins'])) and h.old_controller_pins(renewal_control)==renewal_control_pins and
+        need(renewal_control!=new and (renewal_control!=old or occupied or (renewal_control_pins==expected['controllerPins']==a.RPC_TRANSPORT_PRIOR_PINS and pins==a.RPC_TRANSPORT_NEXT_PINS) or (coverage is not None and renewal_control_pins==expected['controllerPins'])) and h.old_controller_pins(renewal_control)==renewal_control_pins and
              h.safe_file(renewal_control/control.CONTROL,(0,)).st_mode&0o777==0o644 and
              h.safe_file(new/control.CONTROL,(0,)).st_mode&0o777==0o600,'GATEWAY_SPLIT_CONTROL_SCOPE')
     before=h.retained_platform_snapshot(c,m,additional_control=None if renewal_control==old else renewal_control or new,**scope);control.retained_equal(expected,before,auth,auth_sha)
@@ -377,16 +399,22 @@ def switch_redirect_protocol(c,m,expected,prior_control,prior_pins,pins,bundle,b
     # DB-bearing handoff is restricted to the exact static-reuse successor.
     # The legacy RPC and redirect transitions retain their original guards.
     database=database_rollout is not None
+    occupied=pins==OCCUPIED_NEXT
+    shared=rpc_transport or database or occupied
     coverage=static_reuse_scope(expected,pins,database_rollout) if database else None
     scope={'database_coverage':coverage} if database else {}
-    if database:
+    if occupied:
+        need(not rpc_transport and not database and prior_control==old and
+             prior_pins==OCCUPIED_PRIOR and bundle is not None,'GATEWAY_OCCUPIED_SCOPE')
+        new=occupied_successor(expected,pins)
+    elif database:
         need(not rpc_transport and prior_control==old and prior_pins==expected['controllerPins'] and bundle is not None,'STATIC_REUSE_SWITCH_SCOPE')
         new=static_reuse_successor(expected,pins,database_rollout)
     elif rpc_transport:
         new,files,manifest_sha=rpc_successor_files(expected)
         need(prior_pins==a.RPC_TRANSPORT_PRIOR_PINS and pins==a.RPC_TRANSPORT_NEXT_PINS and bundle is None and bundle_sha==manifest_sha and prior_control==old,'RPC_TRANSPORT_SWITCH_SCOPE')
     else:new=redirect_successor_pins(expected,prior_pins,pins)
-    need(new not in (old,prior_control) and (rpc_transport or database or old!=prior_control) and
+    need(new not in (old,prior_control) and (shared or old!=prior_control) and
          owner.marker()==b'independent\n' and h.old_controller_pins(prior_control)==prior_pins and
          h.old_controller_pins(old)==expected['controllerPins'],'GATEWAY_REDIRECT_PRIOR_SCOPE')
     p,_=a.rootless(c,'zoebuild-publish');need(p.pw_uid==m['HOSTING_UID'],'GATEWAY_REDIRECT_PUBLISHER')
@@ -397,8 +425,8 @@ def switch_redirect_protocol(c,m,expected,prior_control,prior_pins,pins,bundle,b
     need(len(entries)==2 and sum('--ssh-renewal"' in x for x in entries)==1 and
          h.rewrite_control_keys(replacement,str(new),str(prior_control))==original,'GATEWAY_REDIRECT_KEYS_SCOPE')
     need(h.safe_file(prior_control/control.CONTROL,(0,)).st_mode&0o777==0o644 and
-         h.safe_file(old/control.CONTROL,(0,)).st_mode&0o777==(0o644 if rpc_transport or database else 0o600),'GATEWAY_REDIRECT_PRIOR_MODE')
-    need(h.retained_platform_snapshot(c,m,verify=True,additional_control=None if rpc_transport or database else prior_control,**scope)==expected,'GATEWAY_REDIRECT_RETAINED_DRIFT')
+         h.safe_file(old/control.CONTROL,(0,)).st_mode&0o777==(0o644 if shared else 0o600),'GATEWAY_REDIRECT_PRIOR_MODE')
+    need(h.retained_platform_snapshot(c,m,verify=True,additional_control=None if shared else prior_control,**scope)==expected,'GATEWAY_REDIRECT_RETAINED_DRIFT')
     if not rpc_transport:files=h.bundle_files(bundle,{**m,'BUNDLE_SHA':bundle_sha},{'controller_pins':pins,'new_controller':str(new)})
     work=run_dir/'occupied-redirect-protocol';need(not os.path.lexists(work),'GATEWAY_REDIRECT_PRIOR_ATTEMPT_REVIEW')
     work.mkdir(mode=0o700);h.sync_dir(run_dir)
