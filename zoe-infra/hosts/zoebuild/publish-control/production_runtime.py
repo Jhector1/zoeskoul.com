@@ -674,6 +674,73 @@ def read_management_intent(project,stream):
     return op
 
 
+def retained_english_order(paths):
+    """Recover the historical v1 Runner's English ICU collation for ASCII paths.
+
+    The publication bundle parser admits ASCII paths only, with unique
+    case-insensitive names. Its original ordered file list is not retained.
+    Native ICU supplies a candidate order, not proof of artifact identity:
+    the caller MUST reproduce the original committed SHA-256 before use.
+    A host ICU version difference or ambiguous order fails closed. No Node
+    process, Docker exec, locale mutation, or per-request network dependency.
+    """
+    import ctypes as C
+    import ctypes.util
+    paths=list(paths)
+    require(0<len(paths)<=1000 and all(isinstance(path,str) and path.isascii() and
+            0<len(path)<=1024 and all(runtime_core.PART.fullmatch(part) for part in path.split('/'))
+            for path in paths) and len({path.casefold() for path in paths})==len(paths),
+            'HOSTING_RETAINED_ARTIFACT_ORDER_PATH')
+    # Linux uses its existing system ICU library. The additional Darwin
+    # lookup supports developer/CI Python distributions without assuming brew.
+    names=[ctypes.util.find_library('icui18n')]
+    if sys.platform=='darwin':
+        names += [str(Path(sys.prefix)/'lib'/'libicui18n.dylib'),ctypes.util.find_library('icucore')]
+    collator=None;close=None
+    for name in filter(None,names):
+        try:
+            lib=C.CDLL(name)
+            actual=str(Path(name).resolve()) if os.path.isabs(name) else name
+            major=re.search(r'(?:\.so\.|\.)([0-9]+)(?:\.dylib)?$',actual)
+            def symbol(key):
+                fn=getattr(lib,key,None)
+                if fn is None and major:fn=getattr(lib,key+'_'+major.group(1),None)
+                if fn is None:raise AttributeError(key)
+                return fn
+            open_collator=symbol('ucol_open');open_collator.argtypes=[C.c_char_p,C.POINTER(C.c_int32)];open_collator.restype=C.c_void_p
+            close=symbol('ucol_close');close.argtypes=[C.c_void_p];close.restype=None
+            sort_key=symbol('ucol_getSortKey');sort_key.argtypes=[C.c_void_p,C.POINTER(C.c_uint16),C.c_int32,C.POINTER(C.c_uint8),C.c_int32];sort_key.restype=C.c_int32
+            error=C.c_int32(0);collator=open_collator(b'en',C.byref(error))
+            if not collator or error.value>0:
+                if collator:close(collator)
+                collator=None;continue
+            break
+        except (OSError,AttributeError):continue
+    require(collator is not None,'HOSTING_RETAINED_ARTIFACT_ICU_UNAVAILABLE')
+    try:
+        ordered=[]
+        for path in paths:
+            text=(C.c_uint16*len(path))(*path.encode('ascii'))
+            length=sort_key(collator,text,len(path),None,0)
+            require(0<length<=32*len(path)+128,'HOSTING_RETAINED_ARTIFACT_ORDER_KEY')
+            key=(C.c_uint8*length)()
+            require(sort_key(collator,text,len(path),key,length)==length,'HOSTING_RETAINED_ARTIFACT_ORDER_KEY')
+            ordered.append((bytes(key),path))
+        ordered.sort()
+        require(len({key for key,_ in ordered})==len(paths),'HOSTING_RETAINED_ARTIFACT_ORDER_AMBIGUOUS')
+        return [path for _,path in ordered]
+    finally:close(collator)
+
+
+def retained_artifact_digest(files,order):
+    # Same framing as the verified incoming V1 bundle. Do not replace the
+    # historical contract or update a stored digest to fit reconstructed bytes.
+    sha=hashlib.sha256()
+    for rel in order:
+        sha.update(rel.encode());sha.update(b'\0');sha.update(files[rel]);sha.update(b'\0')
+    return sha.hexdigest()
+
+
 def retained_artifact_files(directory,digest):
     dist=directory/'dist';files={};total=0
     for current,dirs,names in os.walk(dist,followlinks=False):
@@ -690,9 +757,13 @@ def retained_artifact_files(directory,digest):
                 data=f.read(st.st_size+1)
                 require(len(data)==st.st_size and runtime_core.file_identity(os.fstat(f.fileno()))==runtime_core.file_identity(st),'HOSTING_RETAINED_ARTIFACT_CHANGED')
                 files[rel]=data
-    sha=hashlib.sha256()
-    for rel,data in sorted(files.items()):sha.update(rel.encode());sha.update(b'\0');sha.update(data);sha.update(b'\0')
-    require(files and sha.hexdigest()==digest,'HOSTING_RETAINED_ARTIFACT_DIGEST')
+    require(files and isinstance(digest,str) and runtime_core.HEX.fullmatch(digest),'HOSTING_RETAINED_ARTIFACT_DIGEST')
+    # Retain exact compatibility with earlier codepoint-ordered receipts.
+    # If that order disagrees, reconstruct the historical Runner order and
+    # require the SAME committed digest, never a newly accepted identity.
+    if retained_artifact_digest(files,sorted(files))!=digest:
+        require(retained_artifact_digest(files,retained_english_order(files))==digest,
+                'HOSTING_RETAINED_ARTIFACT_DIGEST')
     return files
 
 

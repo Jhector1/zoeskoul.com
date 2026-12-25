@@ -131,15 +131,16 @@ class RedirectProtocol(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError,'GATEWAY_REDIRECT_LEGACY_ROUTE_SCOPE'):
             g.redirect_successor_pins({**expected,'active':{'p':{'domainRedirects':[]}}},prior,candidate)
 
-    def run_transition(self,fail_fresh=False,rpc=False,database=False,occupied=False):
+    def run_transition(self,fail_fresh=False,rpc=False,database=False,occupied=False,hotfix=False):
         oldpins,priorpins,newpins=self.pins()
         if occupied:oldpins=priorpins=g.OCCUPIED_PRIOR;newpins=g.OCCUPIED_NEXT
+        if hotfix:oldpins=priorpins=g.OCCUPIED_NEXT;newpins=g.ARTIFACT_HOTFIX_NEXT
         if rpc:oldpins=priorpins=g.a.RPC_TRANSPORT_PRIOR_PINS;newpins=g.a.RPC_TRANSPORT_NEXT_PINS
         if database:oldpins=priorpins=g.a.RPC_TRANSPORT_PRIOR_PINS;newpins=g.STATIC_REUSE_NEXT_PINS
         with tempfile.TemporaryDirectory() as tmp,contextlib.ExitStack() as stack:
             root=P(tmp);home=root/'home';home.mkdir();(home/'.ssh').mkdir()
             auth=home/'.ssh/authorized_keys';old=root/'listener';prior=root/'prior';new=root/'new'
-            if rpc or database or occupied:prior=old
+            if rpc or database or occupied or hotfix:prior=old
             for d in {old,prior}:d.mkdir()
             original=(f'restrict,command="/usr/bin/python3 -B {prior}/{g.control.CONTROL} --ssh" ssh-ed25519 oldkey worker\n'
                       f'restrict,command="/usr/bin/python3 -B {prior}/{g.control.CONTROL} --ssh-renewal" ssh-ed25519 newkey renewal\n').encode()
@@ -242,10 +243,87 @@ class RedirectProtocol(unittest.TestCase):
             for field in ('containers','controllerPins','controller'):
                 with self.assertRaises(RuntimeError):g.occupied_successor({**expected,field:{}},g.OCCUPIED_NEXT)
 
+    def test_artifact_hotfix_exact_successor(self):
+        self.run_transition(hotfix=True)
+        self.run_transition(fail_fresh=True,hotfix=True)
+        from renewal_coordinator import controller_path
+        expected={'controller':str(controller_path(g.OCCUPIED_NEXT)),
+                  'controllerPins':g.OCCUPIED_NEXT,
+                  'configSha256':{str(g.h.POLICY):'c992ceac75efdf9b818b18b184ee800446ce1ef4c1b0ca3ccf73eb934d5cdacb'},
+                  'containers':{'test':[]}}
+        database_fixture(expected)
+        with patch.object(g,'OCCUPIED_ROUTES',g.owner.route_coverage(expected['active'])):
+            self.assertEqual(g.occupied_successor(expected,g.ARTIFACT_HOTFIX_NEXT),controller_path(g.ARTIFACT_HOTFIX_NEXT))
+            with self.assertRaisesRegex(RuntimeError,'OCCUPIED_RELEASE_DRIFT'):
+                g.occupied_successor({**expected,'controllerPins':g.OCCUPIED_PRIOR},g.ARTIFACT_HOTFIX_NEXT)
+            with self.assertRaisesRegex(RuntimeError,'OCCUPIED_RELEASE_DRIFT'):
+                g.occupied_successor(expected,{**g.ARTIFACT_HOTFIX_NEXT,'controller/production_runtime.py':'0'*64})
+            with self.assertRaisesRegex(RuntimeError,'OCCUPIED_RELEASE_DRIFT'):
+                g.occupied_successor(expected,g.OCCUPIED_NEXT)
+
+    def test_artifact_hotfix_candidate_probe_is_mandatory(self):
+        compile(g.ARTIFACT_HOTFIX_PROBE,'<hotfix-probe>','exec')
+        publisher=NS(pw_name='fixture',pw_dir='/home/fixture',pw_uid=123)
+        files={'production_runtime.py':b'fixture'};expected={'active':{'test':{}}}
+        result=NS(returncode=0,stdout=b'{"files":75,"assetChecks":6,"mediaChecks":4}')
+        with patch.object(g.subprocess,'run',return_value=result):
+            self.assertEqual(g.verify_artifact_hotfix_candidate(publisher,files,expected)['files'],75)
+        for result,code in [(NS(returncode=1,stdout=b'{"failure":"HOSTING_RETAINED_ARTIFACT_DIGEST"}'),'HOSTING_RETAINED_ARTIFACT_DIGEST'),
+                            (NS(returncode=0,stdout=b'{"files":75,"assetChecks":1,"mediaChecks":0}'),'HOTFIX_CANDIDATE_PROBE_INCOMPLETE')]:
+            with patch.object(g.subprocess,'run',return_value=result),self.assertRaisesRegex(RuntimeError,code):
+                g.verify_artifact_hotfix_candidate(publisher,files,expected)
+
+    def test_artifact_hotfix_probe_uses_public_origin_and_reports_safe_failure(self):
+        import hashlib,importlib.util,io
+        source=P(__file__).resolve().parents[2]/'publish-control'
+        spec=importlib.util.spec_from_file_location('hotfix_http_fixture',source/'hosted_application_http.py')
+        app=importlib.util.module_from_spec(spec);spec.loader.exec_module(app)
+        project='fixture';host='fixture.sites.zoebuild.test';canonical='https://fixture.zoebuild.site'
+        custom='https://example.com';cfg={'publicDomain':'zoebuild.site','projects':{project:{}}}
+        grant={'objectSha256':'a'*64,'artifactHash':'b'*64,'fence':'1','sourceVersion':1,'customHostnames':['example.com']}
+        expected={project:{**grant,'hostname':host}}
+        files={f'client/assets/a.{ext}':b'x'*64 for ext in ('js','css')}
+        for ext in ('m4a','pdf'):
+            raw=ext.encode()*32;files['client/media/'+hashlib.sha256(raw).hexdigest()[:24]+'.'+ext]=raw
+        mime={'js':'text/javascript','css':'text/css','m4a':'audio/mp4','pdf':'application/pdf'}
+        seen=[]
+        class Asset:
+            def __init__(self,frame):self.frame=frame
+            def __enter__(self):return self
+            def __exit__(self,*args):pass
+            def authorized(self,*args):return True
+            def send(self,sink,method,headers,check):
+                check();raw=files['client'+self.frame['path']]
+                sink.send_response(206);sink.send_header('Content-Type',mime[self.frame['path'].rsplit('.',1)[1]])
+                sink.send_header('Content-Range',f'bytes 0-31/{len(raw)}');sink.wfile.write(raw[:32])
+        def asset_fetch(h,p,frame,before):
+            if frame['origin'] not in (canonical,custom):raise PermissionError('private path must not escape')
+            seen.append(frame['origin']);return Asset(frame)
+        routes=NS(guard=lambda *args:'stable',lookup=lambda h:project,selected=lambda *args:(cfg,P('/fixture'),grant),asset_fetch=asset_fetch)
+        runtime=NS(guard=lambda:(cfg,NS(pw_dir='/fixture',pw_uid=1)),private_dir=lambda p:p,retained_artifact_files=lambda *args:files,read_config=lambda:cfg)
+        gateway=NS(Routes=lambda *args:routes,app_http=app,asset_path=lambda f:('client'+f['path'],None,mime[f['path'].rsplit('.',1)[1]]))
+        http=NS(Capacity=lambda n:None,Policy=NS(wait=8))
+        modules={'production_gateway':gateway,'production_runtime':runtime,'publication_http':http}
+        def probe():
+            out=io.StringIO()
+            with patch.dict(sys.modules,modules),patch.object(sys,'path',list(sys.path)),patch.object(sys,'argv',['probe',str(source),json.dumps(expected)]),contextlib.redirect_stdout(out):
+                try:exec(compile(g.ARTIFACT_HOTFIX_PROBE,'<string>','exec'),{})
+                except SystemExit as exc:self.assertEqual(exc.code,1)
+            return json.loads(out.getvalue())
+        self.assertEqual(probe(),{'files':4,'assetChecks':8,'mediaChecks':4})
+        self.assertEqual(seen.count(canonical),4);self.assertEqual(seen.count(custom),4)
+        def fail(*args):raise PermissionError('secret /customer/path')
+        routes.asset_fetch=fail
+        proof=probe();self.assertEqual(proof['stage'],'asset-open');self.assertEqual(proof['exception'],'PermissionError')
+        self.assertNotIn('secret',json.dumps(proof));self.assertNotIn('/customer/path',json.dumps(proof))
+
     def test_v154_exact_observed_predecessor_and_candidate(self):
         manifest=P(__file__).resolve().parent.parent/'CONTROLLER.sha256'
         pins={n:h for h,n in (line.split() for line in manifest.read_text().splitlines())}
-        self.assertEqual(pins,g.OCCUPIED_NEXT)
+        self.assertEqual(pins,g.ARTIFACT_HOTFIX_NEXT)
+        self.assertEqual({k for k in pins if pins[k]!=g.OCCUPIED_NEXT[k]},
+                         {'controller/production_runtime.py','controller/publication_http.py'})
+        pins=g.OCCUPIED_NEXT
         self.assertEqual({k for k in pins if pins[k]!=g.a.V154_CONTROLLER_PINS[k]},
                          {'controller/production_gateway.py','controller/publication_http.py'})
         pins=g.a.V154_CONTROLLER_PINS

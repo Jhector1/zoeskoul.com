@@ -69,6 +69,7 @@ RECOVERED_MANIFEST_SHA = '7bcea012fa2874d6ae74e371f6081629f34e7e8f2a22a1709b5bb6
 STATIC_REUSE_PREDECESSOR_MANIFEST_SHA = 'f3274e45073629ca1b996814a8e165eecd683bb8d94c9c07e47abf1ffcfe22f7'
 STAGED_RECEIVER_PREDECESSOR_MANIFEST_SHA = 'bcdba81d5c6cee2ab16793c007f5e1e4020d25407a8a5310082b6289998a5284'
 OCCUPIED_PREDECESSOR_OVERRIDES = {
+    'controller/production_runtime.py': 'production_runtime.b6202639.py',
     'controller/publication_http.py': 'publication_http.5afd02df.py',
     'controller/production_gateway.py': 'production_gateway.c603f2b4.py',
     'controller/production_database_runtime.py': 'production_database_runtime.5d20f4a1.py',
@@ -248,6 +249,13 @@ def main():
                 OCCUPIED_PREDECESSOR_OVERRIDES)
             self_test(occupied, archive(occupied))
             print('OCCUPIED_PREDECESSOR_CLOSURE=PASS OFFLINE_ONLY=YES')
+            gateway_v155 = historical_contents(files, 'CONTROLLER.180392f6.sha256',
+                '180392f65a801614eb7e951d0eef5b22cef511223528cca61fab621f99cad987', {
+                    'controller/production_runtime.py': 'production_runtime.b6202639.py',
+                    'controller/publication_http.py': 'publication_http.34fd66fc.py',
+                })
+            self_test(gateway_v155, archive(gateway_v155))
+            print('GATEWAY_V155_PREDECESSOR_CLOSURE=PASS OFFLINE_ONLY=YES')
             predecessor = static_reuse_predecessor_contents(files)
             self_test(predecessor, archive(predecessor))
             print('STATIC_REUSE_PREDECESSOR_CLOSURE=PASS OFFLINE_ONLY=YES')

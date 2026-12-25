@@ -16,6 +16,7 @@ import selectors
 import time
 import publication_runtime as runtime_core
 import hosted_application_http as app_http
+from fenced_state import FenceError
 
 MAX_REQUEST=app_http.MAX_FRAME
 ORIGIN_PROBE=object()
@@ -535,8 +536,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 except PermissionError:
                     if not self.asset_started:self.send_error(404)
                     return
-                except Exception:
+                except Exception as exc:
                     self.server.metric('asset_failure')
+                    # Fixed, bounded keys only: no paths or raw exception text.
+                    if isinstance(exc,FenceError) and len(exc.args)==1 and exc.args[0] in (
+                        'HOSTING_RETAINED_ARTIFACT_DIGEST','HOSTING_RETAINED_ARTIFACT_ICU_UNAVAILABLE',
+                        'HOSTING_RETAINED_ARTIFACT_ORDER_PATH','HOSTING_RETAINED_ARTIFACT_ORDER_KEY',
+                        'HOSTING_RETAINED_ARTIFACT_ORDER_AMBIGUOUS','HOSTING_ASSET_DIGEST',
+                        'HOSTING_ASSET_FILE','HOSTING_ASSET_CHANGED'):
+                        self.server.metric('asset_failure_'+exc.args[0])
                     if not self.asset_started:self.send_error(502)
                     return
             pool=self.server.events if 'text/event-stream' in dict(frame['headers']).get('accept','').lower() else self.server.relays

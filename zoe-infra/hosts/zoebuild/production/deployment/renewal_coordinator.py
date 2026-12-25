@@ -289,6 +289,13 @@ def retained_gateway_control(policy):
 def verify_retired_rpc_controls(retained):
     # A direct static-reuse transition need not install the intermediate RPC
     # closure. If it exists, however, it must be exact and revoked as well.
+    if retained==a.ARTIFACT_HOTFIX_NEXT:
+        path=controller_path(a.OCCUPIED_NEXT)
+        need(hosting.old_controller_pins(path)==a.OCCUPIED_NEXT and
+             stat.S_IMODE(hosting.safe_file(path/control.CONTROL,(0,)).st_mode)==0o600,
+             'GATEWAY_ARTIFACT_HOTFIX_PRIOR_CONTROL_REVOKED')
+        verify_retired_rpc_controls(a.OCCUPIED_NEXT)
+        return
     if retained==a.OCCUPIED_NEXT:
         path=controller_path(a.OCCUPIED_PRIOR)
         need(hosting.old_controller_pins(path)==a.OCCUPIED_PRIOR and

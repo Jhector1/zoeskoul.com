@@ -7,7 +7,7 @@ listener; the old process keeps its accepted sockets until they drain.
 The temporary systemd service is never enabled. A failed/unknown mutation
 retains both services where possible and requires journal reconciliation.
 """
-import contextlib,ctypes as C,errno,os,pathlib,platform,re,secrets,socket,subprocess,sys,time
+import contextlib,ctypes as C,errno,json,os,pathlib,platform,re,secrets,socket,subprocess,sys,tempfile,time
 import activation as a
 import deploy as engine
 import hosting_upgrade as h
@@ -227,18 +227,148 @@ STATIC_REUSE_NEXT_PINS=a.STATIC_REUSE_NEXT_PINS
 # policy changes, replacement images or inferred grant membership.
 OCCUPIED_PRIOR=a.OCCUPIED_PRIOR
 OCCUPIED_NEXT=a.OCCUPIED_NEXT
+ARTIFACT_HOTFIX_NEXT=a.ARTIFACT_HOTFIX_NEXT
 OCCUPIED_ROUTES='97e59eb11a5ce3c93d72dc4ed7b3836bb71784556fef98da979f85e907b80af7'
 
 
+def occupied_predecessor(pins):
+    if pins==OCCUPIED_NEXT:return OCCUPIED_PRIOR
+    if pins==ARTIFACT_HOTFIX_NEXT:return OCCUPIED_NEXT
+    return None
+
+
 def occupied_successor(expected,pins):
-    need(expected['controllerPins']==OCCUPIED_PRIOR and pins==OCCUPIED_NEXT and
-         expected['controller']=='/opt/zoebuild-hosting-cf8405dd941289ae' and
+    prior=occupied_predecessor(pins)
+    need(prior is not None,'GATEWAY_OCCUPIED_RELEASE_DRIFT')
+    manifest=lambda values: ''.join(f'{v}  {k}\n' for k,v in sorted(values.items())).encode()
+    need(expected['controllerPins']==prior and
+         expected['controller']=='/opt/zoebuild-hosting-'+h.sha(manifest(prior))[:16] and
          expected['configSha256'][str(h.POLICY)]=='c992ceac75efdf9b818b18b184ee800446ce1ef4c1b0ca3ccf73eb934d5cdacb' and
          len(expected['containers'])==len(expected['active'])==1 and
          owner.route_coverage(expected['active'])==OCCUPIED_ROUTES,
          'GATEWAY_OCCUPIED_RELEASE_DRIFT')
-    manifest=''.join(f'{v}  {k}\n' for k,v in sorted(pins.items())).encode()
-    return P('/opt/zoebuild-hosting-'+h.sha(manifest)[:16])
+    return P('/opt/zoebuild-hosting-'+h.sha(manifest(pins))[:16])
+
+
+# Candidate-only read path under the existing publisher account. No listener,
+# forced command, grant or customer container is changed by this preflight.
+ARTIFACT_HOTFIX_PROBE = r'''import hashlib,io,json,os,sys,time,traceback
+sys.path.insert(0,sys.argv[1])
+import production_gateway as g,production_runtime as r,publication_http as http
+from fenced_state import FenceError,require
+from pathlib import Path
+stage='configuration'
+try:
+    expected=json.loads(sys.argv[2]);cfg,user=r.guard()
+    require(set(expected)==set(cfg['projects']),'HOTFIX_PROJECT_SCOPE')
+    routes=g.Routes(cfg['publicDomain'],user.pw_dir,user.pw_uid)
+    checked=0;media=0;verified=0
+    class Sink:
+        def __init__(self):self.wfile=io.BytesIO();self.headers={};self.status=None
+        def send_response(self,status):self.status=status
+        def send_header(self,k,v):self.headers[k.lower()]=v
+        def end_headers(self):pass
+    for project,target in expected.items():
+        stage='grant'
+        host=target['hostname'];before=routes.guard(host,project)
+        canonical=g.app_http.application_origin(host,cfg['publicDomain'])
+        require(before is not None and routes.lookup(host)==project,'HOTFIX_GRANT_SCOPE')
+        _,root,grant=routes.selected(host,project)
+        require(all(grant[k]==target[k] for k in ('objectSha256','artifactHash','fence','sourceVersion')),'HOTFIX_COMMITTED_IDENTITY')
+        release=r.private_dir(root/grant['objectSha256'])
+        stage='retained-digest'
+        files=r.retained_artifact_files(release,grant['artifactHash']);verified+=len(files)
+        # Sample one of each eligible extension, including M4A and PDF when
+        # present. Only canonical paths from the verified artifact are used.
+        stage='asset-selection'
+        samples={}
+        for name,raw in files.items():
+            if not name.startswith('client/'):continue
+            path=name[len('client'):];frame={'method':'GET','path':path,'length':0,'headers':[],
+                'origin':canonical}
+            candidate=g.asset_path(frame)
+            if candidate is None or len(raw)<32:continue
+            _,prefix,mime=candidate
+            if prefix and not hashlib.sha256(raw).hexdigest().startswith(prefix):continue
+            ext=Path(path).suffix.lower();samples.setdefault(ext,(frame,mime,raw[:32],len(raw)))
+        require('.js' in samples,'HOTFIX_JS_PROBE_MISSING')
+        require({'.m4a','.pdf'}<=set(samples),'HOTFIX_MEDIA_PROBE_MISSING')
+        # Require both routes where grants allow; skip redirects rather than
+        # emulate a direct delivery for an origin which is not served.
+        redirects={row[0] for row in grant.get('domainRedirects',[])}
+        legacy_target=grant.get('redirectCustomHostname')
+        if legacy_target:redirects.update(x for x in grant['customHostnames'] if x!=legacy_target)
+        origins=[origin for key,origin in [(host,canonical)]+[(x,'https://'+x) for x in grant['customHostnames']]
+                 if key not in redirects]
+        require(origins,'HOTFIX_GRANT_SCOPE')
+        for ext,(frame,mime,raw,size) in samples.items():
+            if ext not in ('.js','.css','.m4a','.pdf'):continue
+            for origin in origins:
+                frame={**frame,'origin':origin}
+                stage='asset-open'
+                opened=routes.asset_fetch(host,project,frame,before)
+                require(opened is not None,'HOTFIX_ASSET_NOT_SELECTED')
+                with opened:
+                    stage='runtime-binding'
+                    require(opened.authorized(http.Capacity(2),time.monotonic()+http.Policy.wait),'HOTFIX_RUNTIME_BINDING')
+                    sink=Sink()
+                    def check():require(routes.guard(host,project)==before,'HOTFIX_GRANT_CHANGED')
+                    stage='range-response'
+                    opened.send(sink,'GET',{'range':'bytes=0-31'},check)
+                    require(sink.status==206 and sink.headers.get('content-type')==mime and
+                        sink.headers.get('content-range')==f'bytes 0-31/{size}' and sink.wfile.getvalue()==raw,'HOTFIX_RANGE_BYTES')
+                checked+=1;media+=int(ext in ('.m4a','.pdf'))
+        stage='final-grant'
+        require(routes.guard(host,project)==before,'HOTFIX_GRANT_CHANGED')
+    stage='final-configuration'
+    require(r.read_config()==cfg,'HOTFIX_CONFIGURATION_DRIFT')
+    print(json.dumps({'files':verified,'assetChecks':checked,'mediaChecks':media}))
+except Exception as exc:
+    allowed={'HOSTING_RETAINED_ARTIFACT_DIGEST','HOSTING_RETAINED_ARTIFACT_ICU_UNAVAILABLE',
+             'HOSTING_RETAINED_ARTIFACT_ORDER_PATH','HOSTING_RETAINED_ARTIFACT_ORDER_KEY',
+             'HOSTING_RETAINED_ARTIFACT_ORDER_AMBIGUOUS','HOTFIX_PROJECT_SCOPE','HOTFIX_GRANT_SCOPE',
+             'HOTFIX_COMMITTED_IDENTITY','HOTFIX_JS_PROBE_MISSING','HOTFIX_MEDIA_PROBE_MISSING','HOTFIX_ASSET_NOT_SELECTED',
+             'HOTFIX_RUNTIME_BINDING','HOTFIX_GRANT_CHANGED','HOTFIX_RANGE_BYTES','HOTFIX_CONFIGURATION_DRIFT'}
+    code=exc.args[0] if isinstance(exc,FenceError) and len(exc.args)==1 and isinstance(exc.args[0],str) and exc.args[0] in allowed else 'HOTFIX_PROBE_EXCEPTION'
+    # No raw exception messages, source lines, customer paths or data.
+    frames=[{'module':Path(f.filename).name,'line':f.lineno} for f in traceback.extract_tb(exc.__traceback__)
+            if Path(f.filename).name in {'production_gateway.py','production_runtime.py','publication_http.py',
+                'production_route_grants.py','publication_runtime.py','hosted_application_http.py','fenced_state.py','<string>'}]
+    print(json.dumps({'failure':code,'stage':stage,'exception':type(exc).__name__,'frames':frames[-5:]}));sys.exit(1)
+'''
+
+
+def verify_artifact_hotfix_candidate(publisher,files,expected):
+    # Only already pinned bundle bytes, in an ephemeral root-owned directory.
+    # The publisher may read/execute but cannot modify the staged code.
+    with tempfile.TemporaryDirectory(prefix='zb-artifact-hotfix-probe-') as temp:
+        root=P(temp);root.chmod(0o755)
+        for name,raw in files.items():
+            need(re.fullmatch(r'[A-Za-z0-9_]+\.(?:py|mjs|ts)',name),'HOTFIX_PROBE_FILE_SCOPE')
+            target=root/name;write_exclusive(target,raw,0o644)
+        result=subprocess.run(['/usr/sbin/runuser','-u',publisher.pw_name,'--','env','-u','DOCKER_HOST','-u','DOCKER_CONTEXT',
+            'HOME='+publisher.pw_dir,'XDG_RUNTIME_DIR=/run/user/'+str(publisher.pw_uid),'/usr/bin/python3','-I','-B','-c',
+            ARTIFACT_HOTFIX_PROBE,str(root),json.dumps(expected['active'],separators=(',',':'))],
+            stdin=subprocess.DEVNULL,capture_output=True,timeout=120)
+        try:proof=json.loads(result.stdout)
+        except (ValueError,UnicodeError):raise RuntimeError('HOTFIX_CANDIDATE_PROBE_PROTOCOL') from None
+        if result.returncode!=0:
+            code=proof.get('failure') if isinstance(proof,dict) else None
+            need(isinstance(code,str) and re.fullmatch(r'(?:HOTFIX|HOSTING_RETAINED_ARTIFACT)_[A-Z0-9_]{1,90}',code),'HOTFIX_CANDIDATE_PROBE_FAILED')
+            stages={'configuration','grant','retained-digest','asset-selection','asset-open','runtime-binding','range-response','final-grant','final-configuration'}
+            modules={'production_gateway.py','production_runtime.py','publication_http.py','production_route_grants.py',
+                     'publication_runtime.py','hosted_application_http.py','fenced_state.py','<string>'}
+            stage=proof.get('stage');kind=proof.get('exception');frames=proof.get('frames')
+            if (isinstance(stage,str) and stage in stages and isinstance(kind,str) and re.fullmatch(r'[A-Za-z][A-Za-z0-9_]{0,63}',kind) and
+                isinstance(frames,list) and len(frames)<=5 and all(isinstance(f,dict) and set(f)=={'module','line'} and
+                isinstance(f['module'],str) and f['module'] in modules and type(f['line']) is int and 0<f['line']<100000 for f in frames)):
+                print('HOSTING_ARTIFACT_HOTFIX_PREFLIGHT_FAILURE='+json.dumps({'code':code,'stage':stage,'exception':kind,'frames':frames},sort_keys=True),file=sys.stderr,flush=True)
+            raise RuntimeError(code)
+        need(isinstance(proof,dict) and set(proof)=={'files','assetChecks','mediaChecks'} and
+             all(type(v) is int and v>=0 for v in proof.values()) and proof['files']>0 and proof['assetChecks']>=3 and proof['mediaChecks']>=2,
+             'HOTFIX_CANDIDATE_PROBE_INCOMPLETE')
+        print('HOSTING_ARTIFACT_HOTFIX_PREFLIGHT=PASS '+json.dumps(proof,sort_keys=True),flush=True)
+        return proof
 
 
 def static_reuse_scope(expected,pins,database_rollout):
@@ -317,10 +447,10 @@ def switch(c,m,expected,selected,pins,auth_sha,run_dir,assert_fenced,record,*,re
     if coverage is not None:need(new==static_reuse_successor(expected,pins,database_rollout) and renewal_control==old,'STATIC_REUSE_SPLIT_SCOPE')
     scope={'database_coverage':coverage} if coverage is not None else {}
     need((renewal_control is None)==(renewal_control_pins is None),'GATEWAY_SPLIT_CONTROL_SCOPE')
-    occupied = pins==OCCUPIED_NEXT
+    occupied = occupied_predecessor(pins) is not None
     if occupied:
         need(new==occupied_successor(expected,pins) and renewal_control==old and
-             renewal_control_pins==OCCUPIED_PRIOR and database_rollout is None,'GATEWAY_OCCUPIED_SPLIT_SCOPE')
+             renewal_control_pins==occupied_predecessor(pins) and database_rollout is None,'GATEWAY_OCCUPIED_SPLIT_SCOPE')
     if renewal_control is not None:
         need(renewal_control!=new and (renewal_control!=old or occupied or (renewal_control_pins==expected['controllerPins']==a.RPC_TRANSPORT_PRIOR_PINS and pins==a.RPC_TRANSPORT_NEXT_PINS) or (coverage is not None and renewal_control_pins==expected['controllerPins'])) and h.old_controller_pins(renewal_control)==renewal_control_pins and
              h.safe_file(renewal_control/control.CONTROL,(0,)).st_mode&0o777==0o644 and
@@ -399,13 +529,13 @@ def switch_redirect_protocol(c,m,expected,prior_control,prior_pins,pins,bundle,b
     # DB-bearing handoff is restricted to the exact static-reuse successor.
     # The legacy RPC and redirect transitions retain their original guards.
     database=database_rollout is not None
-    occupied=pins==OCCUPIED_NEXT
+    occupied=occupied_predecessor(pins) is not None
     shared=rpc_transport or database or occupied
     coverage=static_reuse_scope(expected,pins,database_rollout) if database else None
     scope={'database_coverage':coverage} if database else {}
     if occupied:
         need(not rpc_transport and not database and prior_control==old and
-             prior_pins==OCCUPIED_PRIOR and bundle is not None,'GATEWAY_OCCUPIED_SCOPE')
+             prior_pins==occupied_predecessor(pins) and bundle is not None,'GATEWAY_OCCUPIED_SCOPE')
         new=occupied_successor(expected,pins)
     elif database:
         need(not rpc_transport and prior_control==old and prior_pins==expected['controllerPins'] and bundle is not None,'STATIC_REUSE_SWITCH_SCOPE')

@@ -326,6 +326,12 @@ OCCUPIED_NEXT={**V154_CONTROLLER_PINS,
     'controller/production_gateway.py':'e440ea28cdfeeb833d1330716f75e65cb0f9b52bd91fea28579689f3b0dfadc8',
     'controller/publication_http.py':'34fd66fc502decdd2bca9ecb9da37097ca30222c8bfe8db1e109da7291d2711b'}
 
+# Exact controller-only artifact-order restoration. Prior V15.5 closure remains immutable.
+ARTIFACT_HOTFIX_NEXT={**OCCUPIED_NEXT,
+    'controller/production_runtime.py':'a7eb25ee3a8d3f478db1754ab0e5d5602b761545dc212a1042fae68fc44f59ca',
+    'controller/publication_http.py':'ac83a4744f5d5f800cca33eeb30377c2c32fe2c78c03b8b928d0f23c239034e8',
+}
+
 RUNTIME_POLICY_KEYS={'fly_max_gateways','multipart_customer_upload','managed_replacement','runtime_dependency_export','project_thumbnails','ingress_signer_image','retained_ingress_signer_image','ingress_maintenance_progress','retained_storage_admission','custom_domains','shared_web','hosted_renewal','preview_budget','cloudflare_preview_signer','cloudflare_pages_worker','live_web_search','cloudflare_pages_preview','cloudflare_pages_runner','redirect_transition','coordinated_release','private_authority_hosting','rpc_transport_transition','database_rollout','retain_published_runtimes','renderer_image','retain_shared_web','v154_controller_transition'}
 
 PRIVATE_AUTHORITY_HOSTING_ENV={
@@ -470,7 +476,7 @@ def renewal_handoff_policy(value):
         need(value['retained_gateway_sha256']==RECOVERED_GATEWAY_SHA256 and v['candidate']['controller/production_gateway.py']!=RECOVERED_GATEWAY_SHA256,'RENEWAL_RETAINED_GATEWAY_PIN')
     if 'retained_redirect_controller_pins' in value:
         pins=value['retained_redirect_controller_pins'];base={**v['candidate'],'controller/production_gateway.py':RECOVERED_GATEWAY_SHA256}
-        need(isinstance(pins,dict) and set(pins)==set(base) and all(isinstance(h,str) and re.fullmatch('[a-f0-9]{64}',h) for h in pins.values()) and ({k for k in base if base[k]!=pins[k]}=={'controller/production_gateway.py','controller/production_route_grants.py','controller/publication_http.py'} or pins in (RPC_TRANSPORT_NEXT_PINS,STATIC_REUSE_NEXT_PINS,V154_CONTROLLER_PINS,OCCUPIED_NEXT) and {k for k in base if base[k]!=RPC_TRANSPORT_PRIOR_PINS[k]}=={'controller/production_gateway.py','controller/production_route_grants.py','controller/publication_http.py'}),'RENEWAL_RETAINED_REDIRECT_CLOSURE')
+        need(isinstance(pins,dict) and set(pins)==set(base) and all(isinstance(h,str) and re.fullmatch('[a-f0-9]{64}',h) for h in pins.values()) and ({k for k in base if base[k]!=pins[k]}=={'controller/production_gateway.py','controller/production_route_grants.py','controller/publication_http.py'} or pins in (RPC_TRANSPORT_NEXT_PINS,STATIC_REUSE_NEXT_PINS,V154_CONTROLLER_PINS,OCCUPIED_NEXT,ARTIFACT_HOTFIX_NEXT) and {k for k in base if base[k]!=RPC_TRANSPORT_PRIOR_PINS[k]}=={'controller/production_gateway.py','controller/production_route_grants.py','controller/publication_http.py'}),'RENEWAL_RETAINED_REDIRECT_CLOSURE')
     return value
 
 def renewal_handoff_settings(policy):return renewal_handoff_policy(policy['hosted_renewal']) if policy and 'hosted_renewal' in policy else None

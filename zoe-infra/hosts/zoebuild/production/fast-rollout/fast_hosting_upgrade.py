@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Operator for the exact occupied V15.4 and V15.5 controller transitions.
+"""Operator for the exact occupied V15.4, V15.5 and V15.6 controller transitions.
 
 No app/Runner/image/DB change. Both host deployment locks, independent renewal,
 exact admitted and committed state, and the canonical occupied gateway switch
@@ -227,7 +227,8 @@ def remote_main(package_sha, role, mode, request_raw, approved):
 
     request = json.loads(request_raw)
     need(role in ('web', 'infra') and mode in ('plan', 'deploy') and
-         set(request) == {'web_prepared', 'infra_prepared', 'revision', 'image', 'admissions'},
+         set(request) in ({'web_prepared', 'infra_prepared', 'revision', 'image', 'admissions'},
+                          {'web_prepared', 'infra_prepared', 'revision', 'image', 'admissions', 'gateway'}),
          'HOSTING_FAST_REQUEST_SCOPE')
     need((mode == 'plan' and not approved) or (mode == 'deploy' and HEX.fullmatch(approved)),
          'HOSTING_FAST_PLAN_APPROVAL_REQUIRED')
@@ -284,12 +285,14 @@ def remote_main(package_sha, role, mode, request_raw, approved):
     try:
         bundle = HERE / 'v154-hosting.tar.gz'
         manual = request['web_prepared'] is None
+        artifact_hotfix = request.get('gateway')=='v156'
+        need('gateway' not in request or (manual and artifact_hotfix),'HOSTING_ARTIFACT_HOTFIX_SCOPE')
         if manual:
             need(request == dict(revision=LIVE_REVISION,image=LIVE_APP,web_prepared=None,
-                                 infra_prepared=None,admissions={}), 'HOSTING_MANUAL_SCOPE')
+                                 infra_prepared=None,admissions={},**({'gateway':'v156'} if artifact_hotfix else {})), 'HOSTING_MANUAL_SCOPE')
             cfg = {'manualRevision':LIVE_REVISION,'retainedRunner':LIVE_RUNNER,'renewal':live_renewal(gw)}
             db = cfg['renewal']
-            target = {'bundle_sha256':sha(bundle.read_bytes()), 'controller_pins':gw.OCCUPIED_NEXT}
+            target = {'bundle_sha256':sha(bundle.read_bytes()), 'controller_pins':gw.ARTIFACT_HOTFIX_NEXT if artifact_hotfix else gw.OCCUPIED_NEXT}
             if role == 'infra':
                 runner = runner_baseline(c,wp)
         else:
@@ -422,8 +425,10 @@ def remote_main(package_sha, role, mode, request_raw, approved):
                          expected['active'] == doc['evidence']['retained_hosting']['active'], 'HOSTING_FAST_RETAINED_SELECTION_DRIFT')
                     selected = gw.static_reuse_successor(expected, target['controller_pins'], db)
                 need(owner.marker() == b'independent\n', 'HOSTING_FAST_RENEWAL_OWNER')
-                h.bundle_files(bundle, {**m, 'BUNDLE_SHA': target['bundle_sha256']},
+                files=h.bundle_files(bundle, {**m, 'BUNDLE_SHA': target['bundle_sha256']},
                                {'controller_pins': target['controller_pins'], 'new_controller': str(selected)})
+                if artifact_hotfix:
+                    gw.verify_artifact_hotfix_candidate(publisher,files,expected)
                 if os.path.lexists(selected):
                     need(h.old_controller_pins(selected) == target['controller_pins'] and
                          h.safe_file(selected / 'production_hosted_control.py', (0,)).st_mode & 0o777 == 0o600,
@@ -556,7 +561,9 @@ def main():
     mode.add_argument('--rollback', action='store_true', help='Report occupied-transition recovery limitation; no mutation')
     parser.add_argument('--repo', type=Path, default=default_repo())
     parser.add_argument('--revision', default='HEAD', help='Current deployed application-only build receipt')
-    parser.add_argument('--gateway-v155', action='store_true', help='Exact occupied static gateway and manual V15.5 image baseline')
+    gateway_mode=parser.add_mutually_exclusive_group()
+    gateway_mode.add_argument('--gateway-v155', action='store_true', help='Exact occupied static gateway and manual V15.5 image baseline')
+    gateway_mode.add_argument('--gateway-v156', action='store_true', help='Exact artifact integrity hotfix from the deployed V15.5 gateway')
     parser.add_argument('--web-prepared', help='Exact existing reviewed V15.4 Web preparation receipt')
     parser.add_argument('--infra-prepared', help='Exact existing reviewed V15.4 Infra preparation receipt')
     parser.add_argument('--admission', action='append', default=[], metavar='PROJECT=OPERATION')
@@ -566,7 +573,7 @@ def main():
     args = parser.parse_args()
     if args.rollback:
         parser.error('Occupied controller rollback is not authorized by the canonical forward transition. Review the retained root-only journals using the coordinated recovery path; no mutation dispatched.')
-    if args.gateway_v155:
+    if args.gateway_v155 or args.gateway_v156:
         need(not args.admission and args.web_prepared is None and args.infra_prepared is None and
              args.revision==LIVE_REVISION and args.bundle is None,'HOSTING_MANUAL_SCOPE')
     else:
@@ -574,7 +581,7 @@ def main():
     need((args.deploy and isinstance(args.plan_sha, str) and HEX.fullmatch(args.plan_sha)) or
          (not args.deploy and args.plan_sha is None), 'HOSTING_FAST_PLAN_APPROVAL_REQUIRED')
     need(not args.deploy or args.accept_forward_recovery, 'HOSTING_FAST_FORWARD_RECOVERY_ACK_REQUIRED')
-    reviewed = {} if args.gateway_v155 else admissions(args.admission)
+    reviewed = {} if args.gateway_v155 or args.gateway_v156 else admissions(args.admission)
     root = Path(git(args.repo.resolve(), 'rev-parse', '--show-toplevel'))
     d = root / DEPLOYMENT
     sys.path.insert(0, str(d))
@@ -593,15 +600,16 @@ def main():
     common = Path(git(root, 'rev-parse', '--git-common-dir'))
     if not common.is_absolute():common = root / common
     state = common / 'zoebuild-release-build'
-    if args.gateway_v155:
+    if args.gateway_v155 or args.gateway_v156:
         state.mkdir(mode=0o700,exist_ok=True)
     need(state.is_dir() and not state.is_symlink(), 'BUILD_RECEIPT_DIRECTORY_MISSING')
     m = engine.manifest(d / 'release-v1.json')
     with (state / 'automation.lock').open('a') as lock, tempfile.TemporaryDirectory(prefix='zb-fast-hosting-') as tmp:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        ref = LIVE_APP if args.gateway_v155 else build_receipt(state, revision, release)
+        ref = LIVE_APP if args.gateway_v155 or args.gateway_v156 else build_receipt(state, revision, release)
         request = {'revision': revision, 'image': ref, 'web_prepared': args.web_prepared,
                    'infra_prepared': args.infra_prepared, 'admissions': reviewed}
+        if args.gateway_v156:request['gateway']='v156'
         folder = Path(tmp)
         bundle = args.bundle.resolve() if args.bundle else folder / 'hosting.tar.gz'
         if not args.bundle:
