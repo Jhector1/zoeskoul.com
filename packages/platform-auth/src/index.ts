@@ -1,7 +1,17 @@
 import NextAuth, { customFetch } from "next-auth";
 import Keycloak from "next-auth/providers/keycloak";
 import Google from "next-auth/providers/google";
+import Credentials from "next-auth/providers/credentials";
 import { PrismaAdapter } from "@auth/prisma-adapter";
+
+export const ACCOUNTS_EXCHANGE_PROVIDER = "zoe-accounts-exchange";
+export type AccountsSessionProof = Readonly<{epoch:string;expiresAt:number}>;
+export type VerifiedAccountsIdentity = Readonly<{id:string; name:string|null; email:string|null; image:string|null; provider:"google"|"keycloak"; keycloakIdToken?:string; authority:AccountsSessionProof}>;
+export type AccountsSessionAuthority = Readonly<{
+  audience: "accounts"|"website";
+  issue?: (userId:string)=>Promise<AccountsSessionProof|null>;
+  verify: (userId:unknown,proof:unknown)=>Promise<boolean>;
+}>;
 
 type SessionProfileToken = {
   uid?: unknown;
@@ -11,6 +21,9 @@ type SessionProfileToken = {
   picture?: string | null;
   provider?: unknown;
   kc_id_token?: unknown;
+  accounts_flow?: unknown;
+  accounts_authority?: unknown;
+  accounts_audience?: unknown;
 };
 
 type SessionProfileUser = {
@@ -27,10 +40,21 @@ export type PlatformAuthCreatedUser = Readonly<{
   image?: string | null;
 }>;
 
+export type PlatformAuthCreateUser = NonNullable<ReturnType<typeof PrismaAdapter>["createUser"]>;
+export function createPlatformAdapter(prisma:Parameters<typeof PrismaAdapter>[0]) { return PrismaAdapter(prisma); }
+
 export type PlatformAuthFactoryOptions = Readonly<{
   prisma: Parameters<typeof PrismaAdapter>[0];
   signInPath?: string;
+  /** Server-only, request-local verified exchange. Never authorize from client fields. */
+  verifiedAccountsIdentity?: () => VerifiedAccountsIdentity | null;
+  /** Restrict central OAuth JWTs to the actual verified flow. */
+  accountsOAuthFlow?: () => string | undefined;
+  accountsSessionAuthority?: AccountsSessionAuthority;
   onCreateUser?: (user: PlatformAuthCreatedUser) => void | Promise<void>;
+  onSignIn?: (user: PlatformAuthCreatedUser) => void | Promise<void>;
+  /** Optional canonical adapter override for atomic account-creation metadata. */
+  createUser?: PlatformAuthCreateUser;
   resolveRedirect?: (args: Readonly<{
     url: string;
     baseUrl: string;
@@ -154,8 +178,10 @@ const keycloakFetch: typeof fetch = async (input, init) => {
 export function createPlatformAuth(options: PlatformAuthFactoryOptions) {
   const signInPath = options.signInPath ?? "/authenticate";
 
+  const adapter = createPlatformAdapter(options.prisma);
+  if (options.createUser) adapter.createUser = options.createUser;
   return NextAuth({
-    adapter: PrismaAdapter(options.prisma as any),
+    adapter,
     session: { strategy: "jwt" },
 
     pages: {
@@ -163,21 +189,24 @@ export function createPlatformAuth(options: PlatformAuthFactoryOptions) {
       error: signInPath,
     },
 
-    events: options.onCreateUser
-      ? {
-          async createUser({ user }) {
-            await options.onCreateUser?.({
-              id: user.id,
-              name: user.name,
-              email: user.email,
-              image: user.image,
-            });
-          },
-        }
-      : undefined,
+    events: {
+      async createUser({ user }) {
+        await options.onCreateUser?.({ id: user.id, name: user.name, email: user.email, image: user.image });
+      },
+      async signIn({ user }) {
+        await options.onSignIn?.({ id: user.id, name: user.name, email: user.email, image: user.image });
+      },
+    },
 
     providers: [
-      Keycloak({
+      ...(options.verifiedAccountsIdentity ? [Credentials({
+        id: ACCOUNTS_EXCHANGE_PROVIDER, name: "Accounts session exchange", credentials: {},
+        async authorize() {
+          const user = options.verifiedAccountsIdentity?.();
+          return user ? {id:user.id,name:user.name,email:user.email,image:user.image} : null;
+        },
+      })] : []),
+      ...(options.accountsSessionAuthority?.audience!=="website" ? [Keycloak({
         [customFetch]: keycloakFetch,
         issuer: process.env.KEYCLOAK_ISSUER!,
         clientId: process.env.KEYCLOAK_CLIENT_ID!,
@@ -192,10 +221,17 @@ export function createPlatformAuth(options: PlatformAuthFactoryOptions) {
         clientId: process.env.ZOESKOUL_GOOGLE_CLIENT_ID!,
         clientSecret: process.env.ZOESKOUL_GOOGLE_CLIENT_SECRET!,
         allowDangerousEmailAccountLinking: true,
-      }),
+      })] : []),
     ],
 
     callbacks: {
+      async signIn({account}) {
+        // An expired or unverified central OAuth flow must not create a user.
+        if(options.accountsOAuthFlow)return (account?.provider === "google" || account?.provider === "keycloak") && !!options.accountsOAuthFlow();
+        // In central mode Web is a consumer, not a second OAuth issuer.
+        if(options.accountsSessionAuthority)return account?.provider===ACCOUNTS_EXCHANGE_PROVIDER && !!options.verifiedAccountsIdentity?.();
+        return true;
+      },
       async redirect({ url, baseUrl }) {
         if (options.resolveRedirect) {
           return options.resolveRedirect({ url, baseUrl });
@@ -216,6 +252,28 @@ export function createPlatformAuth(options: PlatformAuthFactoryOptions) {
       },
 
       async jwt({ token, user, account, trigger, session }) {
+        const authority = options.accountsSessionAuthority;
+        const profile = token as SessionProfileToken;
+        // A pilot token must never degrade into an unrestricted legacy JWT
+        // when the pilot is disabled. Existing production JWTs are untouched.
+        if(!authority && profile.accounts_authority!==undefined)return null;
+        if(authority){
+          try {
+            if(account?.provider===ACCOUNTS_EXCHANGE_PROVIDER){
+              const verified=options.verifiedAccountsIdentity?.();
+              if(!verified || user?.id!==verified.id || !await authority.verify(verified.id,verified.authority))return null;
+              profile.accounts_authority=verified.authority;
+              profile.accounts_audience=authority.audience;
+            } else if(account){
+              if(!authority.issue || !options.accountsOAuthFlow?.() || !user?.id || (account.provider!=="google" && account.provider!=="keycloak"))return null;
+              const proof=await authority.issue(user.id);
+              if(!proof || !await authority.verify(user.id,proof))return null;
+              profile.accounts_authority=proof;
+              profile.accounts_audience=authority.audience;
+            } else if(profile.accounts_audience!==authority.audience || !await authority.verify(profile.uid,profile.accounts_authority))return null;
+          } catch {return null;}
+        }
+        const originalUserId=profile.uid;
         if (user) applyUserProfileToToken(token, user);
 
         const profileRefreshRequested =
@@ -232,6 +290,24 @@ export function createPlatformAuth(options: PlatformAuthFactoryOptions) {
           );
         }
 
+        if(authority){
+          // Profile refresh may never switch a central session to another UID.
+          if(!account && profile.uid!==originalUserId)return null;
+          try {if(!await authority.verify(profile.uid,profile.accounts_authority))return null;}catch{return null;}
+        }
+        if (account?.provider === ACCOUNTS_EXCHANGE_PROVIDER) {
+          const verified = options.verifiedAccountsIdentity?.();
+          if (!verified || !user || user.id !== verified.id) return null;
+          (token as SessionProfileToken).provider = verified.provider;
+          if (verified.provider === "keycloak" && verified.keycloakIdToken) (token as SessionProfileToken).kc_id_token = verified.keycloakIdToken;
+          else delete (token as SessionProfileToken).kc_id_token;
+          return token;
+        }
+        if (options.accountsOAuthFlow && account && (account.provider === "google" || account.provider === "keycloak")) {
+          const flow = options.accountsOAuthFlow();
+          if (!flow) return null;
+          (token as SessionProfileToken).accounts_flow = flow;
+        }
         if (account?.provider) {
           (token as SessionProfileToken).provider = account.provider;
         }

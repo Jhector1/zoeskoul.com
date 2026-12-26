@@ -9,7 +9,7 @@ export async function GET(request: NextRequest) {
   catch { return new Response("Logout authority unavailable", { status: 503 }); }
   const session = request.cookies.get(SESSION_COOKIE)?.value;
   // Do not indicate global sign-out if central revocation failed.
-  if (!(await revokeBuilderSession(session))) return new Response("Logout temporarily unavailable", { status: 503 });
+  if (!(await revokeBuilderSession(session,"account"))) return new Response("Logout temporarily unavailable", { status: 503 });
   const locale = request.nextUrl.searchParams.get("locale") || "en";
   const response = NextResponse.redirect(buildLogoutUrl({ websiteOrigin, locale }), 303);
   response.cookies.set(SESSION_COOKIE, "", { httpOnly: true, secure: true, sameSite: "lax", path: "/", maxAge: 0 });

@@ -5,7 +5,7 @@ describe("V1 compact ZoeBuild UI", () => {
   it("uses compact controls and softer project card corners", () => {
     const global = read("../../app/globals.css");
     expect(global).toContain("--zb-radius: 6px");
-    expect(read("./ZoeBuildPromptComposer.module.css")).toContain("border-radius: 16px");
+    expect(read("./ZoeBuildPromptComposer.module.css")).toContain("border-radius: 14px");
     const dashboard = read("../../app/[locale]/projects/ProjectsPage.module.css");
     expect(dashboard).toContain("--zb-project-card-radius: 7px");
     expect(dashboard).toContain("border-radius: var(--zb-project-card-radius)");

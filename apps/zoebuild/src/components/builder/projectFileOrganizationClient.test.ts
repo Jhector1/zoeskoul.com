@@ -57,3 +57,16 @@ it("validates all restored IDs in the atomic selection receipt",async()=>{
  expect(send).toHaveBeenCalledOnce();
  for(const bad of [{...receipt,assetIds:[]},{...receipt,folderIds:[]},{...receipt,trashedAt:stamp}])await expect(changeProjectFileOrganization(project,command,undefined,async()=>Response.json(bad))).rejects.toThrow();
 });
+
+it("retries an interrupted mutation with the same operation identity and returns the committed head",async()=>{
+ const command={action:"trashAsset",assetId:id,expected:organization} as const;
+ const keys:string[]=[];
+ const version=await changeProjectFileOrganization(project,command,undefined,async(_,init)=>{
+  keys.push(new Headers(init?.headers).get("Idempotency-Key")!);
+  if(keys.length===1)throw Error("response lost");
+  return Response.json({ok:true,action:command.action,assetId:id,trashedAt:"2026-12-14T00:00:00.000Z",sourceVersion:4});
+ });
+ expect(keys[0]).toMatch(/^[a-f0-9-]{36}$/);
+ expect(keys).toEqual([keys[0],keys[0]]);
+ expect(version).toBe(4);
+});

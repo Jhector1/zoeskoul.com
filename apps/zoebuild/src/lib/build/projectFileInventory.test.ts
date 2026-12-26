@@ -59,6 +59,7 @@ it("projects native source files on the root page for Manage and Zoe AI without 
  f.head.mockResolvedValue({kind:"managed",snapshot:{workspace:{nodes:[{id:"folder_public",kind:"folder",name:"public",parentId:null},{id:"node_pdf",kind:"file",name:"legacy.pdf",parentId:"folder_public",content:"",binary:{mimeType:"application/pdf",sizeBytes:42,data:"private-inline"}}]}},nativeAssetIds:[native.assetId],revision:{sourceVersion:4,bindings:[native,{...native,nodeId:"node_variant",path:"public/hero.webp",mimeType:"image/webp",variant:{sourceAssetId:asset.id}},{...native,nodeId:"node_original",assetId:asset.id,path:"public/catalog.png"}]}});
  f.metadata.mockResolvedValue([{...row,folderId:null}]);
  const page=await listOwnedProjectFilePage(scope,{cursor:null,folderId:null});
+ expect(page.items[0]?.sourceLinkCount).toBe(2);
  expect(page.sourceFiles).toEqual({sourceVersion:4,files:[{nodeId:"node_original",path:"public/catalog.png",mimeType:"image/jpeg",byteLength:123},{nodeId:"node_variant",path:"public/hero.webp",mimeType:"image/webp",byteLength:123},{nodeId:"node_pdf",path:"public/legacy.pdf",mimeType:"application/pdf",byteLength:42},{nodeId:"node_logo",path:"public/logo.jpg",mimeType:"image/jpeg",byteLength:123}]});
  expect(JSON.stringify(page.sourceFiles)).not.toContain("private-");
  expect((await listOwnedProjectFilePage(scope,{cursor:null})).sourceFiles).toEqual(page.sourceFiles);

@@ -1,0 +1,38 @@
+# Opt-in candidate, not an authentication cutover. Preserve the pinned base Compose.
+services:
+  accounts:
+    profiles: [accounts]
+    image: ${ACCOUNTS_IMAGE:?reviewed immutable Accounts digest required}
+    container_name: zoeskoul-accounts
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      ZOESKOUL_ACCOUNTS_ENTRY_ENABLED: "false"
+      ZOESKOUL_ACCOUNTS_CENTRAL_DEV: "false"
+      ZOESKOUL_ACCOUNTS_CENTRAL_PROD: "false"
+      ZOESKOUL_ACCOUNTS_ORIGIN: https://accounts.zoeskoul.com
+    expose: ["3005"]
+    networks: [public]
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    pids_limit: 256
+    mem_limit: ${ACCOUNTS_MEM_LIMIT:-512m}
+    cpus: ${ACCOUNTS_CPUS:-0.5}
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - >-
+          fetch('http://127.0.0.1:3005/api/health',{signal:AbortSignal.timeout(5000)})
+          .then(async r=>{const j=await r.json();if(!r.ok||j.ok!==true||j.service!=='accounts'||j.oauthAuthority!==false||j.mode!=='web-authority-compatibility')process.exit(1)})
+          .catch(()=>process.exit(1))
+      interval: 20s
+      timeout: 8s
+      retries: 10
+      start_period: 45s

@@ -2,13 +2,10 @@ import "server-only";
 
 import { prisma } from "@/lib/prisma";
 import { isValidTutoringMinutes } from "@/lib/tutoring/tutoringPricing";
-import {projectTutoringMinuteBalance,sameCreditEventFields} from "@zoeskoul/platform-server/credits/core";
+import {grantTutoringMinutes as grantCanonicalTutoringMinutes, balanceWith, assertIdempotencyMatch, assertPositiveWholeMinutes, TutoringCommercialInvariantError, type LedgerRecord, type TutoringCreditBalance, type TutoringGrantTx} from "@zoeskoul/platform-server/credits/tutoringGrant";
+export {TutoringCommercialInvariantError} from "@zoeskoul/platform-server/credits/tutoringGrant";
+export type {TutoringCreditGrantKind, TutoringCreditBalance} from "@zoeskoul/platform-server/credits/tutoringGrant";
 import {runSerializableCreditTransaction,classifyCreditReservation} from "@zoeskoul/platform-server/credits/transactions";
-
-export type TutoringCreditGrantKind =
-  | "purchase_grant"
-  | "admin_grant"
-  | "plan_grant";
 
 type TutoringCreditPurchaseRecord = {
   id: string;
@@ -24,18 +21,6 @@ type TutoringCreditPurchaseRecord = {
   paidAt: Date | null;
   failedAt: Date | null;
   canceledAt: Date | null;
-};
-
-type LedgerRecord = {
-  id: string;
-  userId: string;
-  kind: string;
-  availableMinutesDelta: number;
-  reservedMinutesDelta: number;
-  purchaseId: string | null;
-  requestId: string | null;
-  bookingId: string | null;
-  idempotencyKey: string;
 };
 
 type TutoringRequestRecord = {
@@ -85,27 +70,10 @@ type ExistingTeacherBooking = {
   durationMinutes: number;
 };
 
-export type TutoringCommercialTx = {
+export type TutoringCommercialTx = TutoringGrantTx & {
   tutoringCreditPurchase: {
     findUnique(args: unknown): Promise<TutoringCreditPurchaseRecord | null>;
     update(args: unknown): Promise<TutoringCreditPurchaseRecord>;
-  };
-  tutoringCreditLedgerEntry: {
-    findUnique(args: unknown): Promise<LedgerRecord | null>;
-    aggregate(args: unknown): Promise<{
-      _sum: {
-        availableMinutesDelta: number | null;
-        reservedMinutesDelta: number | null;
-      };
-    }>;
-    create(args: unknown): Promise<LedgerRecord>;
-  };
-  tutoringCreditRefund?: {
-    aggregate(args: unknown): Promise<{
-      _sum: {
-        minutes: number | null;
-      };
-    }>;
   };
   tutoringRequest: {
     findUnique(args: unknown): Promise<TutoringRequestRecord | null>;
@@ -135,12 +103,6 @@ export type TutoringCommercialDb = TutoringCommercialTx & {
   ): Promise<T>;
 };
 
-export type TutoringCreditBalance = {
-  availableMinutes: number;
-  reservedMinutes: number;
-  totalMinutes: number;
-};
-
 export class InsufficientTutoringCreditsError extends Error {
   readonly availableMinutes: number;
   readonly requiredMinutes: number;
@@ -159,13 +121,6 @@ export class NoTutoringTeacherAvailableError extends Error {
   constructor() {
     super("No tutoring teacher is available for this requested time.");
     this.name = "NoTutoringTeacherAvailableError";
-  }
-}
-
-export class TutoringCommercialInvariantError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "TutoringCommercialInvariantError";
   }
 }
 
@@ -202,14 +157,6 @@ function commercialDb(): TutoringCommercialDb {
   return prisma as unknown as TutoringCommercialDb;
 }
 
-function assertPositiveWholeMinutes(minutes: number): void {
-  if (!Number.isInteger(minutes) || minutes <= 0) {
-    throw new TutoringCommercialInvariantError(
-      "Tutoring minutes must be a positive whole number.",
-    );
-  }
-}
-
 function assertBookingMinutes(
   minutes: number,
 ): void {
@@ -228,57 +175,6 @@ async function serializable<T>(
   return runSerializableCreditTransaction<TutoringCommercialTx,T>(db,operation);
 }
 
-async function balanceWith(
-  tx: TutoringCommercialTx,
-  userId: string,
-): Promise<TutoringCreditBalance> {
-  const [
-    result,
-    pendingRefunds,
-  ] = await Promise.all([
-    tx.tutoringCreditLedgerEntry.aggregate({
-      where: { userId },
-      _sum: {
-        availableMinutesDelta: true,
-        reservedMinutesDelta: true,
-      },
-    }),
-    tx.tutoringCreditRefund
-      ? tx.tutoringCreditRefund.aggregate({
-          where: {
-            userId,
-            status: {
-              in: [
-                "pending",
-                "requires_action",
-              ],
-            },
-          },
-          _sum: {
-            minutes: true,
-          },
-        })
-      : Promise.resolve({
-          _sum: {
-            minutes: 0,
-          },
-        }),
-  ]);
-
-  try {
-    return projectTutoringMinuteBalance({
-      availableMinutesDelta: result._sum.availableMinutesDelta,
-      reservedMinutesDelta: result._sum.reservedMinutesDelta,
-      heldRefundMinutes: pendingRefunds._sum.minutes,
-    });
-  } catch {
-    // Preserve this domain's existing error type for application callers.
-    throw new TutoringCommercialInvariantError(
-      "Invalid tutoring credit balance or pending tutoring refunds.",
-    );
-  }
-}
-
 export async function getTutoringCreditBalance(
   userId: string,
   options: { db?: TutoringCommercialDb } = {},
@@ -286,83 +182,12 @@ export async function getTutoringCreditBalance(
   return balanceWith(options.db ?? commercialDb(), userId);
 }
 
-function assertIdempotencyMatch(
-  existing: LedgerRecord,
-  expected: {
-    userId: string;
-    kind: string;
-    availableMinutesDelta: number;
-    reservedMinutesDelta: number;
-    purchaseId?: string | null;
-    requestId?: string | null;
-    bookingId?: string | null;
-  },
-): void {
-  const keys = ["userId", "kind", "availableMinutesDelta", "reservedMinutesDelta",
-    "purchaseId", "requestId", "bookingId"] as const;
-  if (!sameCreditEventFields(existing, expected, keys)) {
-    throw new TutoringCommercialInvariantError(
-      `Tutoring ledger idempotency key ${existing.idempotencyKey} was reused for a different operation.`,
-    );
-  }
-}
-
+/** Compatibility wrapper; all grants use the shared canonical ledger writer. */
 export async function grantTutoringMinutes(
-  args: {
-    userId: string;
-    minutes: number;
-    kind: TutoringCreditGrantKind;
-    idempotencyKey: string;
-    purchaseId?: string | null;
-    meta?: unknown;
-  },
+  args: Parameters<typeof grantCanonicalTutoringMinutes>[0],
   options: { db?: TutoringCommercialDb } = {},
-): Promise<{ entry: LedgerRecord; balance: TutoringCreditBalance }> {
-  assertPositiveWholeMinutes(args.minutes);
-  if (!args.idempotencyKey.trim()) {
-    throw new TutoringCommercialInvariantError(
-      "Tutoring credit grants require an idempotency key.",
-    );
-  }
-
-  const db = options.db ?? commercialDb();
-
-  return serializable(db, async (tx) => {
-    const existing = await tx.tutoringCreditLedgerEntry.findUnique({
-      where: { idempotencyKey: args.idempotencyKey },
-    });
-
-    if (existing) {
-      assertIdempotencyMatch(existing, {
-        userId: args.userId,
-        kind: args.kind,
-        availableMinutesDelta: args.minutes,
-        reservedMinutesDelta: 0,
-        purchaseId: args.purchaseId,
-      });
-      return {
-        entry: existing,
-        balance: await balanceWith(tx, args.userId),
-      };
-    }
-
-    const entry = await tx.tutoringCreditLedgerEntry.create({
-      data: {
-        userId: args.userId,
-        kind: args.kind,
-        availableMinutesDelta: args.minutes,
-        reservedMinutesDelta: 0,
-        purchaseId: args.purchaseId ?? null,
-        idempotencyKey: args.idempotencyKey,
-        meta: args.meta ?? undefined,
-      },
-    });
-
-    return {
-      entry,
-      balance: await balanceWith(tx, args.userId),
-    };
-  });
+): ReturnType<typeof grantCanonicalTutoringMinutes> {
+  return grantCanonicalTutoringMinutes(args, options.db ?? commercialDb());
 }
 
 function bookingEnd(startsAt: Date, durationMinutes: number): Date {

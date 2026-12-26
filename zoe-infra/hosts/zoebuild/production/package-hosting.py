@@ -110,6 +110,8 @@ def historical_contents(files, manifest_name, manifest_sha, overrides):
         expected, name = line.split('  ')
         if name in overrides:
             result[name] = read(overrides[name])
+        elif name == 'controller/production_route_grants.py' and expected == '5848688e97e703840baee91423b3dc24a4d49a929a63a5ba5b486d6bc294b961':
+            result[name] = read('production_route_grants.5848688e.py')
         if hashlib.sha256(result[name]).hexdigest() != expected:
             raise ValueError('Historical recovered source mismatch: ' + name)
     return result
@@ -253,15 +255,27 @@ def main():
                 '180392f65a801614eb7e951d0eef5b22cef511223528cca61fab621f99cad987', {
                     'controller/production_runtime.py': 'production_runtime.b6202639.py',
                     'controller/publication_http.py': 'publication_http.34fd66fc.py',
+                    'controller/production_gateway.py': 'production_gateway.e440ea28.py',
                 })
             self_test(gateway_v155, archive(gateway_v155))
             print('GATEWAY_V155_PREDECESSOR_CLOSURE=PASS OFFLINE_ONLY=YES')
             artifact_hotfix = historical_contents(files, 'CONTROLLER.fff84ef3.sha256',
                 'fff84ef3ea579e1060905daea4deea8ab19e15e7184ed4f209106742761ad6e6', {
                     'controller/publication_http.py': 'publication_http.ac83a474.py',
+                    'controller/production_gateway.py': 'production_gateway.e440ea28.py',
                 })
             self_test(artifact_hotfix, archive(artifact_hotfix))
             print('ARTIFACT_HOTFIX_PREDECESSOR_CLOSURE=PASS OFFLINE_ONLY=YES')
+            branding = historical_contents(files, 'CONTROLLER.d9d75172.sha256',
+                'd9d751727d627acf2156e06c280202926a386c911bbe8478854451ee58ec2546', {
+                    'controller/production_gateway.py': 'production_gateway.e440ea28.py',
+                })
+            self_test(branding, archive(branding))
+            print('BRANDING_PREDECESSOR_CLOSURE=PASS OFFLINE_ONLY=YES')
+            redirect = historical_contents(files, 'CONTROLLER.2e9ed331.sha256',
+                '2e9ed33174483db55c5b75df26bdc60265fc67b9bb8f54df9cc9cd7295b88921', {})
+            self_test(redirect, archive(redirect))
+            print('PLATFORM_REDIRECT_PREDECESSOR_CLOSURE=PASS OFFLINE_ONLY=YES')
             predecessor = static_reuse_predecessor_contents(files)
             self_test(predecessor, archive(predecessor))
             print('STATIC_REUSE_PREDECESSOR_CLOSURE=PASS OFFLINE_ONLY=YES')

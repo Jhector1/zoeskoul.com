@@ -37,6 +37,14 @@ export function groupSavedGenerationTasks(tasks:readonly SavedGenerationTask[],s
   return {current:tasks.filter(task=>task.sourceVersion===sourceVersion),older:tasks.filter(task=>task.sourceVersion!==sourceVersion)};
 }
 
+/** Show recovery only when the canonical execution is idle. An authorization
+ * prompt for an active execution remains a separate control. */
+export function savedDraftPresentation(input:Readonly<{executionState?:"idle"|"running"|"stopping";busy:boolean;admin:boolean;current:readonly SavedGenerationTask[];older:readonly SavedGenerationTask[];selected?:SavedGenerationTask}>){
+ const idle=input.executionState==="idle"&&!input.busy;
+ const older=idle&&input.admin?input.older:[];
+ return {show:idle&&(input.current.length>0||older.length>0),older,showResume:idle&&input.selected?.resumable===true};
+}
+
 /** Refresh selects the newest resumable task for this revision, never an older draft. */
 export function preferredSavedGenerationTaskId(tasks:readonly SavedGenerationTask[],sourceVersion:number):string{
   const {current}=groupSavedGenerationTasks(tasks,sourceVersion);

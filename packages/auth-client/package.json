@@ -8,7 +8,9 @@
     ".": "./src/index.ts",
     "./react": "./src/react.ts",
     "./auth-href": "./src/auth-href.ts",
-    "./callback-url": "./src/callback-url.ts"
+    "./callback-url": "./src/callback-url.ts",
+    "./authenticate-ui": "./src/AuthenticateUI.tsx",
+    "./authenticate-messages": "./src/authenticateMessages.ts"
   },
   "scripts": {
     "lint": "eslint src",

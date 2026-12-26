@@ -5,6 +5,8 @@ import MathMarkdown from "@zoeskoul/learner-workspace/ui/markdown/MathMarkdown";
 import { DATABASE_QUERY_REPLY_PREFIX } from "@/lib/build/zoeDatabaseRecordQuery";
 import { presentZoeSearchMarkdown } from "@/lib/build/zoeSearchMarkdownPresentation";
 import { nextZoeResponseTypingLength } from "@/lib/build/zoeResponseTyping";
+import {readZoeSearchSourceCards} from "@/lib/build/zoeSearchSourceCards";
+import ZoeSearchSourceCards from "./ZoeSearchSourceCards";
 import styles from "./ZoeAssistantMessage.module.css";
 import ZoeChatMessageActions from "./ZoeChatMessageActions";
 import { zoeAiBillingAction } from "@/lib/build/zoeAiBillingAction";
@@ -15,16 +17,20 @@ import type { ZoeChatTurn } from "@/lib/build/zoeChatTurns";
  * Reveals only a completed model response; it does not simulate streamed tokens.
  * Screen readers receive the full text during the visual typing effect.
  */
-export default function ZoeAssistantMessage({ message: storedMessage, role, animate, locale, savedVersion, onReusePrompt, onOpenHistory }: Readonly<{
+export default function ZoeAssistantMessage({ message: storedMessage, role, animate, locale, savedVersion, projectId, turnId, onReusePrompt, onOpenHistory }: Readonly<{
   message: string;
   role: ZoeChatTurn["role"];
   animate: boolean;
   locale: string;
   savedVersion?: number;
+  projectId?: string;
+  turnId?: string;
   onReusePrompt?: () => void;
   onOpenHistory?: () => void;
 }>) {
-  const message = role === "assistant" ? presentZoeSearchMarkdown(storedMessage) : storedMessage;
+  const presented = role === "assistant" ? presentZoeSearchMarkdown(storedMessage) : storedMessage;
+  const sourceCards = role === "assistant" ? readZoeSearchSourceCards(presented) : null;
+  const message = sourceCards?.body ?? presented;
   const billingAction = zoeAiBillingAction(role, message, locale);
   const reveal = animate && role === "assistant" && !billingAction && !message.startsWith(DATABASE_QUERY_REPLY_PREFIX);
   const [length, setLength] = useState(() => reveal ? 0 : message.length);
@@ -67,6 +73,7 @@ export default function ZoeAssistantMessage({ message: storedMessage, role, anim
         <div className={`${styles.content} ${typing ? styles.typing : ""}`}
           aria-hidden={typing ? true : undefined}>
           <MathMarkdown content={typing ? message.slice(0, length) : message} className={styles.markdown} />
+          {!typing && sourceCards ? <ZoeSearchSourceCards sources={sourceCards.sources} projectId={projectId} turnId={turnId}/> : null}
           {typing ? <span className={styles.cursor} aria-hidden="true" /> : null}
         </div>
       </article>

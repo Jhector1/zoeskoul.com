@@ -7,7 +7,7 @@ import {productionHostedConfig,productionHostedScope,type HostedEnv} from "./hos
 import {HOSTED_RUNTIME_GRANT_MS} from "./hostedProductionRuntimeGrant";
 import {isValidReservation} from "./hostedHostname";
 import {isPublicSocialImagePath} from "./projectSeoSettings";
-import {customDomainRedirectTarget,isCustomDomainPair} from "./hostedCustomDomainPair";
+import {customDomainRedirectTarget,hostedCustomHostnameSetAllowed,isCustomDomainPair} from "./hostedCustomDomainPair";
 import {projectDomainRedirects,validateDomainRedirects,type DomainRedirect} from "./hostedDomainRedirectPolicy";
 const ID=/^[A-Za-z0-9_-]{4,128}$/;
 const SHA=/^[a-f0-9]{64}$/;
@@ -19,9 +19,8 @@ function need(v:unknown):asserts v{if(!v)throw Error("HOSTED_ROUTE_GRANT_DENIED"
 export function validateHostedRouteGrant(row:Row,issuedAtMs:number,now:number,env:HostedEnv):HostedProductionRouteGrant{
  need(row&&productionHostedScope(row.projectId,row.ownerId,env)&&[row.projectId,row.ownerId,row.operationId,row.deploymentId].every(v=>typeof v==="string"&&ID.test(v))&&typeof row.hostname==="string"&&isValidReservation(row.hostname));
  need(/^[1-9][0-9]{0,18}$/.test(row.fence)&&BigInt(row.fence)<9223372036854775807n&&Number.isSafeInteger(row.sourceVersion)&&row.sourceVersion>0&&[row.artifactHash,row.objectSha256,row.snapshotSha256].every(v=>typeof v==="string"&&SHA.test(v))&&typeof row.activatedAt==="string"&&TOKEN.test(row.activatedAt)&&Number.isFinite(Date.parse(row.activatedAt))&&typeof row.databaseRequired==="boolean");
- need(Array.isArray(row.customHostnames)&&row.customHostnames.length<=2&&new Set(row.customHostnames).size===row.customHostnames.length&&row.customHostnames.every(host=>typeof host==="string"&&host.length<=253&&!host.split(".").some(label=>label.startsWith("xn--"))&&host===host.toLowerCase()&&/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/.test(host)&&!["zoebuild.site","zoeskoul.com","sites.zoebuild.test"].some(suffix=>host===suffix||host.endsWith("."+suffix))));
- need(row.customHostnames.length!==2||isCustomDomainPair(row.customHostnames[0]!,row.customHostnames[1]!));
- need(row.redirectCustomHostname===undefined||row.redirectCustomHostname===null||row.customHostnames.length===2&&row.customHostnames.includes(row.redirectCustomHostname));
+ need(Array.isArray(row.customHostnames)&&hostedCustomHostnameSetAllowed(row.customHostnames,row.domainRedirects!==undefined)&&row.customHostnames.every(host=>typeof host==="string"&&host.length<=253&&!host.split(".").some(label=>label.startsWith("xn--"))&&host===host.toLowerCase()&&/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/.test(host)&&!["zoebuild.site","zoeskoul.com","sites.zoebuild.test"].some(suffix=>host===suffix||host.endsWith("."+suffix))));
+ need(row.redirectCustomHostname===undefined||row.redirectCustomHostname===null||row.customHostnames.length===2&&isCustomDomainPair(row.customHostnames[0]!,row.customHostnames[1]!)&&row.customHostnames.includes(row.redirectCustomHostname));
  const domainRedirects=row.domainRedirects===undefined?undefined:validateDomainRedirects(row.domainRedirects,row.hostname,row.customHostnames,productionHostedConfig(env)!.domain);
  need(domainRedirects===undefined||!row.redirectCustomHostname);
  need(row.showZoeBuildBranding===undefined||typeof row.showZoeBuildBranding==="boolean");
@@ -75,11 +74,12 @@ export async function projectHostedProductionRouteGrants(client:PrismaClient,env
    if(env.ZOEBUILD_HOSTED_GRANT_RENEWAL_PROCESS==="1"&&denial?.status===503)throw Error("HOSTED_RENEWAL_POLICY_UNAVAILABLE");
    return Boolean(denial);
   };
-  const checked=validateHostedRouteGrant(row,started,Date.now(),env);
+  const projectedRules=redirectsEnabled&&row.projectDomainRedirects!=null?projectDomainRedirects(row.projectDomainRedirects,row.hostname,row.customHostnames,productionHostedConfig(env)!.domain):undefined;
+  const checked=validateHostedRouteGrant({...row,domainRedirects:projectedRules},started,Date.now(),env);
   if(await denied("publish")||checked.databaseRequired&&await denied("database"))return null;
   const domainAccess=domainsEnabled&&(checked.customHostnames.length>0||redirectsEnabled)&&!await denied("custom_domain");
   const customHostnames=domainAccess?[...checked.customHostnames]:[];
-  const domainRedirects=redirectsEnabled&&domainAccess&&row.projectDomainRedirects!=null?projectDomainRedirects(row.projectDomainRedirects,row.hostname,customHostnames,productionHostedConfig(env)!.domain):undefined;
+  const domainRedirects=domainAccess?projectedRules:undefined;
   const redirectCustomHostname=domainRedirects===undefined?customDomainRedirectTarget(customHostnames,row.primaryCustomHostname,row.redirectCustomDomains):null;
   // Opt-in only after the committed gateway and independent renewal owner
   // have been reviewed for the extended grant protocol. No extra database ACL.

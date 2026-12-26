@@ -33,6 +33,7 @@ def parse_receipt(raw, revision):
          r.get('revision') == revision and r.get('branch') == 'main' and
          isinstance(r.get('run_id'), str) and build.RUN.fullmatch(r['run_id']),
          'PREFLIGHT_BUILD_RECEIPT_IDENTITY')
+    need(not any(k in r for k in ('accounts_run_id','accounts_candidate','accounts_image')), build.ACCOUNTS_CUTOVER_BLOCKER)
     need(image_pin(r.get('app_image'), build.IMAGE), 'PREFLIGHT_APP_IMAGE_PIN')
     images = {'app_image': r['app_image']}
     flags = []
@@ -231,6 +232,61 @@ def review_release(c, state, *, host_probe=collect_hosts, migrations=migration_d
 
 
 
+def review_accounts_release(c, state, *, host_probe=collect_hosts, migrations=migration_delta,
+                            confirm=build.confirm_build, confirm_accounts=build.confirm_accounts_candidate):
+    """Read-only six-image observation. Never emit a legacy activation receipt."""
+    build.check_origin(c)
+    revision=build.remote_head(c,'main')
+    def clean():
+        return (c.git('branch','--show-current')=='main' and c.git('rev-parse','HEAD')==revision and
+                not c.git('status','--porcelain'))
+    need(build.SHA.fullmatch(revision) and clean(),'ACCOUNTS_PREFLIGHT_CLEAN_MAIN')
+    receipt=state/(revision+'.json')
+    manifest=state/(revision+'.candidate-manifest.json')
+    raw=private_read(receipt)
+    raw_manifest=private_read(manifest)
+    r=json.loads(raw)
+    need(isinstance(r,dict) and (set(r)&{'accounts_run_id','accounts_candidate','accounts_image'})==
+         {'accounts_run_id','accounts_candidate'},'ACCOUNTS_PREFLIGHT_RECEIPT_SCOPE')
+    # Parse the existing five-image subprojection using the canonical parser;
+    # only this dedicated read-only function can consume the combined receipt.
+    rid,flags,images=parse_receipt(json.dumps({k:v for k,v in r.items() if k not in ('accounts_run_id','accounts_candidate')}),revision)
+    need(all(flags) and set(images)==set(build.RELEASE_SERVICES),'ACCOUNTS_PREFLIGHT_COMBINED_SCOPE')
+    account_run=r['accounts_run_id']
+    need(isinstance(account_run,str) and build.RUN.fullmatch(account_run),'ACCOUNTS_PREFLIGHT_RUN_ID')
+    account=confirm_accounts(c,revision,account_run)
+    need(account==r['accounts_candidate'],'ACCOUNTS_PREFLIGHT_EVIDENCE_DRIFT')
+    expected=build.candidate_manifest(revision,'main',rid,images,build.sha(raw),account)
+    need(json.loads(raw_manifest)==expected,'ACCOUNTS_PREFLIGHT_MANIFEST_DRIFT')
+    need(confirm(c,revision,'main',rid,*flags)==images,'ACCOUNTS_PREFLIGHT_IMAGE_DRIFT')
+    web,resource,hosting=host_probe()
+    delta=migrations(c.root,web['revision'],revision)
+    # All migration deltas remain explicit blockers; no new migration is
+    # approved just because this observation recognizes Accounts.
+    need(build.remote_head(c,'main')==revision and clean() and private_read(receipt)==raw and
+         private_read(manifest)==raw_manifest,'ACCOUNTS_PREFLIGHT_RELEASE_DRIFT')
+    need(confirm_accounts(c,revision,account_run)==account and confirm(c,revision,'main',rid,*flags)==images,
+         'ACCOUNTS_PREFLIGHT_EVIDENCE_DRIFT')
+    need(build.remote_head(c,'main')==revision and clean() and private_read(receipt)==raw and
+         private_read(manifest)==raw_manifest,'ACCOUNTS_PREFLIGHT_RELEASE_DRIFT')
+    value=observation({'schema':1,'phase':'accounts-observed','revision':revision,'branch':'main',
+                       'run_id':rid,'build_receipt_sha256':build.sha(raw),
+                       'candidate_manifest_sha256':build.sha(raw_manifest),'accounts_candidate':account},
+                      expected['images'],web,resource,hosting,delta,None)
+    value['activation_blockers']=sorted(set(value['activation_blockers'])|{
+        build.ACCOUNTS_CUTOVER_BLOCKER,'ACCOUNTS_LIVE_INTEGRATION_REQUIRED',
+        'ACCOUNTS_PRIVATE_NETWORK_AND_EDGE_REVIEW_REQUIRED','ACCOUNTS_WEB_SECRET_ROLLBACK_PLAN_REQUIRED'})
+    value['legacy_session_policy']='reauthenticate'
+    value['runtime_activation_authorized']=False
+    target=state/(revision+'.accounts-preflight.json')
+    build.atomic_receipt(target,value)
+    print('ACCOUNTS_RELEASE_PREFLIGHT=PASS (read-only observation)')
+    print('ACCOUNTS_PREFLIGHT_RECEIPT='+str(target))
+    print('RELEASE_ACTIVATION_BLOCKERS='+json.dumps(value['activation_blockers']))
+    print('RELEASE_STAGED=NO\nPRODUCTION_MUTATED=NO\nPRODUCTION_ACTIVATION_REQUESTED=NO')
+    return value
+
+
 def multi_run_input(c, state, path, *, source=None):
     """Consume a private reviewed receipt; never manufacture a legacy build receipt.
 
@@ -313,7 +369,9 @@ def review_multi_run(c,state,path,*,host_probe=collect_hosts,migrations=migratio
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--multi-run-receipt',type=Path)
+    modes=parser.add_mutually_exclusive_group()
+    modes.add_argument('--multi-run-receipt',type=Path)
+    modes.add_argument('--accounts-candidate-review',action='store_true',help='observe the exact six-image candidate; no staging or activation')
     args=parser.parse_args()
     root = Path(subprocess.check_output(['git','rev-parse','--show-toplevel'],text=True).strip()).resolve()
     need(HERE.parents[4] == root,'PREFLIGHT_WRONG_REPOSITORY')
@@ -325,7 +383,8 @@ def main():
          'PREFLIGHT_BUILD_RECEIPT_DIRECTORY')
     with (state/'lock').open('a') as lock:
         fcntl.flock(lock,fcntl.LOCK_EX | fcntl.LOCK_NB)
-        if args.multi_run_receipt is None: review_release(c,state)
+        if args.accounts_candidate_review: review_accounts_release(c,state)
+        elif args.multi_run_receipt is None: review_release(c,state)
         else: review_multi_run(c,state,args.multi_run_receipt)
 
 

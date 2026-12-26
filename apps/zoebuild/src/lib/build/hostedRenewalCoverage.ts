@@ -1,3 +1,4 @@
+import {hostedCustomHostnameSetAllowed,isCustomDomainPair} from "./hostedCustomDomainPair";
 import {createHash} from "node:crypto";
 import type {HostedProductionRouteGrant} from "./hostedProductionRouteGrant";
 // Fixed positional protocol shared by the local deployment receipt and the
@@ -10,7 +11,7 @@ export function hostedRouteCoverage(grants:readonly HostedProductionRouteGrant[]
   // acknowledged by a canonical-only lease or by a lease with another redirect.
   const domains=[...g.customHostnames].sort();
   const redirect=g.redirectCustomHostname??null;
-  if(domains.length>2||new Set(domains).size!==domains.length||redirect!==null&&(domains.length!==2||!domains.includes(redirect)))throw Error("HOSTED_ROUTE_COVERAGE_INVALID");
+  if(!hostedCustomHostnameSetAllowed(domains,g.domainRedirects!==undefined)||redirect!==null&&(domains.length!==2||!isCustomDomainPair(domains[0]!,domains[1]!)||!domains.includes(redirect)))throw Error("HOSTED_ROUTE_COVERAGE_INVALID");
   const extended=(base:readonly unknown[])=>g.domainRedirects===undefined?base:[...base,["domain-redirects-v1",g.domainRedirects]];
   if(g.domainRedirects!==undefined&&redirect!==null)throw Error("HOSTED_ROUTE_COVERAGE_INVALID");
   if(g.socialImagePath!==undefined){

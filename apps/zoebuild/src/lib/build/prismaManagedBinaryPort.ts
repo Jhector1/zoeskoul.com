@@ -85,12 +85,10 @@ function assertStrippedWorkspace(
  * finalization all occur in ONE Prisma transaction. The object bytes were
  * already uploaded privately and durably journaled by the staging adapter.
  */
-export function createPrismaManagedBinaryPort(
-  client: PrismaClient,
-  options: Readonly<{internalDependencyPreparation?:boolean; historicalRestoreVersion?:number;general?:boolean;allowCatalogVariants?:boolean;agentCommit?:ZoeAgentCommitScope;imageReplacement?:ManagedImageReplacementPromotion;supportActor?:QuickSupportActor}> = {},
-): ManagedBinaryAtomicSourcePort<WorkspaceStateV2> {
-  return {
-    async commitOwnedRevision(prepared) {
+type ManagedBinaryPortOptions = Readonly<{internalDependencyPreparation?:boolean; historicalRestoreVersion?:number;general?:boolean;allowCatalogVariants?:boolean;agentCommit?:ZoeAgentCommitScope;imageReplacement?:ManagedImageReplacementPromotion;supportActor?:QuickSupportActor}>;
+/** Same CAS writer for a standalone source save and a caller-owned Serializable
+ * catalog transaction. No nested transaction, no second source implementation. */
+export async function commitManagedBinaryRevisionInTransaction(tx:Prisma.TransactionClient,prepared:Parameters<ManagedBinaryAtomicSourcePort<WorkspaceStateV2>["commitOwnedRevision"]>[0],options:ManagedBinaryPortOptions={}):ReturnType<ManagedBinaryAtomicSourcePort<WorkspaceStateV2>["commitOwnedRevision"]> {
       const scope = prepared.scope;
       const revision = validateManagedBinaryRevision(
         prepared.revision, scope, prepared.sourceVersion,
@@ -109,8 +107,10 @@ export function createPrismaManagedBinaryPort(
       }
       if(options.imageReplacement && (initialPromotion||options.internalDependencyPreparation||options.historicalRestoreVersion!==undefined||!options.general||!options.allowCatalogVariants||options.agentCommit?.standalonePromotion||options.agentCommit?.initialWorkerPromotion))return fail("MANAGED_REPLACEMENT_PROMOTION_INVALID");
       const workspace = assertStrippedWorkspace(prepared.snapshot, revision, prepared.sourceVersion);
-      return client.$transaction(async tx => {
-        if(options.supportActor){if(options.supportActor.targetId&&options.supportActor.targetId!==scope.ownerId)throw Error("SUPPORT_ACCESS_DENIED");await assertQuickSupportActor(tx,options.supportActor);}
+        const delegated=options.imageReplacement?.execution?.record.supportSessionHash;
+        const supportActor=delegated?await (await import("./quickSupport")).readDurableSupportActor(tx,scope.ownerId,delegated):options.supportActor;
+        if(delegated&&!supportActor)throw Error("SUPPORT_ACCESS_DENIED");
+        if(!delegated&&supportActor){if(supportActor.targetId&&supportActor.targetId!==scope.ownerId)throw Error("SUPPORT_ACCESS_DENIED");await assertQuickSupportActor(tx,supportActor);}
         if(options.agentCommit)await lockAgentCommitExecution(tx,options.agentCommit);
         if(options.imageReplacement?.execution){
           const {assertImageReplacementAdmission,assertImageReplacementExecution}=await import("./managedImageReplacementJournal");
@@ -259,14 +259,14 @@ export function createPrismaManagedBinaryPort(
           workspaceHash,
           snapshot: json(workspace),
           settings: project.codeProject.settings ?? Prisma.JsonNull,
-          note: options.supportActor ? "Admin support: "+options.supportActor.reason : initialPromotion ? "ZoeBuild first verified application" : restoreVersion !== undefined ? MANAGED_HISTORY_RESTORE_NOTE : options.internalDependencyPreparation ? MANAGED_DEPENDENCY_PREPARATION_NOTE : "ZoeBuild managed R2 source save",
+          note: supportActor ? "Admin support: "+supportActor.reason : initialPromotion ? "ZoeBuild first verified application" : restoreVersion !== undefined ? MANAGED_HISTORY_RESTORE_NOTE : options.internalDependencyPreparation ? MANAGED_DEPENDENCY_PREPARATION_NOTE : "ZoeBuild managed R2 source save",
           meta: json({
             ...record(project.codeProject.meta),
             baseVersion: prepared.expectedBaseVersion,
             ...managedBinaryRevisionDigestMetadata(revision),
             ...(options.imageReplacement?{managedImageReplacement:{operationId:options.imageReplacement.operationId,sourceAssetId:options.imageReplacement.source.id,replacementAssetId:options.imageReplacement.replacement.id}}:{}),
           }),
-          createdById: options.supportActor?.userId ?? scope.ownerId,
+          createdById: supportActor?.userId ?? scope.ownerId,
         }});
         await tx.buildManagedBinaryRevision.create({data: {
           buildProjectId: scope.buildProjectId,
@@ -288,7 +288,7 @@ export function createPrismaManagedBinaryPort(
         }
         if(options.imageReplacement){
           const {promoteManagedImageOrganization}=await import("./managedImageReplacementOrganization");
-          await promoteManagedImageOrganization(tx,scope,options.imageReplacement);
+          await promoteManagedImageOrganization(tx,scope,options.imageReplacement,prepared.expectedBaseVersion);
           if(options.imageReplacement.execution){
             const {finishImageReplacementInTransaction}=await import("./managedImageReplacementJournal");
             await finishImageReplacementInTransaction(tx,scope,options.imageReplacement.execution);
@@ -296,9 +296,13 @@ export function createPrismaManagedBinaryPort(
         }
         if(options.agentCommit)await recordAgentCommitOutcome(tx,options.agentCommit,prepared.sourceVersion);
         return {kind: "committed" as const, sourceVersion: prepared.sourceVersion};
-      }, {isolationLevel: Prisma.TransactionIsolationLevel.Serializable});
-    },
 
+}
+export function createPrismaManagedBinaryPort(client:PrismaClient,options:ManagedBinaryPortOptions={}):ManagedBinaryAtomicSourcePort<WorkspaceStateV2> {
+  return {
+    async commitOwnedRevision(prepared) {
+      return client.$transaction(tx=>commitManagedBinaryRevisionInTransaction(tx,prepared,options),{isolationLevel:Prisma.TransactionIsolationLevel.Serializable});
+    },
     async readOwnedRevision(input) {
       return client.$transaction(tx=>readManagedBinaryRevisionInTransaction(tx,input),{isolationLevel:Prisma.TransactionIsolationLevel.RepeatableRead});
     },

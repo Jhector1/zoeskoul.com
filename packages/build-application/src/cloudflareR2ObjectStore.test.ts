@@ -261,6 +261,7 @@ describe("journal-authorized native object reclamation",()=>{
     let calls=0;
     const store=createCloudflareR2NativeReclamationStore(config,{now:()=>date,fetchImpl:(async(url,init)=>{
       calls++;
+      if(calls===2){expect(init?.method).toBe("HEAD");expect(new URL(String(url)).pathname).toBe(`/${config.bucket}/${nativeKey}`);return new Response(null,{status:404});}
       expect(init?.method).toBe("DELETE");
       expect(init?.body).toBeUndefined();
       const path=new URL(String(url)).pathname;
@@ -270,7 +271,11 @@ describe("journal-authorized native object reclamation",()=>{
     }) as typeof fetch});
     await expect(store.removeNative(nativeKey)).resolves.toBeUndefined();
     for(const invalid of [key,"../secret",nativeKey.replace("project-media/","project-media-variants/")])await expect(store.removeNative(invalid)).rejects.toThrow("BUILD_MEDIA_R2_RECLAIM_KEY_INVALID");
-    expect(calls).toBe(1);
+    expect(calls).toBe(2);
+  });
+  it("keeps the charge when the deleted key remains visible",async()=>{
+    const store=createCloudflareR2NativeReclamationStore(config,{fetchImpl:(async(_url,init)=>init?.method==="DELETE"?new Response(null,{status:204}):new Response(null,{status:200,headers:{"Content-Length":"42"}})) as typeof fetch});
+    await expect(store.removeNative(nativeKey)).rejects.toThrow("BUILD_MEDIA_R2_DELETE_UNVERIFIED");
   });
   it("does not authorize accounting release for ambiguous or failed DELETE",async()=>{
     for(const status of [403,404,409,429,500]){

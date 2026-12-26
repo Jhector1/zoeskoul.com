@@ -5,6 +5,8 @@
   "type": "module",
   "exports": {
     "./http": "./src/http.ts",
+    "./email/senderConfig": "./src/email/senderConfig.ts",
+    "./email/transactionalEmail": "./src/email/transactionalEmail.ts",
     "./access/reconcileFeatureGrant": "./src/access/reconcileFeatureGrant.ts",
     "./prisma": "./src/prisma.ts",
     "./profile/sharedProfile": "./src/profile/sharedProfile.ts",
@@ -55,7 +57,22 @@
     "./billing/platformBuilderUpgradeSettlement": "./src/billing/platformBuilderUpgradeSettlement.ts",
     "./billing/platformBuilderUpgradeCommand": "./src/billing/platformBuilderUpgradeCommand.ts",
     "./billing/platformBuilderLiveCatalog": "./src/billing/platformBuilderLiveCatalog.ts",
-    "./billing/platformOperationalPolicy": "./src/billing/platformOperationalPolicy.ts"
+    "./billing/platformOperationalPolicy": "./src/billing/platformOperationalPolicy.ts",
+    "./auth/signupContext": "./src/auth/signupContext.ts",
+    "./auth/platformIdentityAuth": "./src/auth/platformIdentityAuth.ts",
+    "./email/welcomeEmail": "./src/email/welcomeEmail.ts",
+    "./email/welcomeDelivery": "./src/email/welcomeDelivery.ts",
+    "./credits/tutoringGrant": "./src/credits/tutoringGrant.ts",
+    "./campaigns/studentCampaign": "./src/campaigns/studentCampaign.ts",
+    "./campaigns/studentCampaignGrants": "./src/campaigns/studentCampaignGrants.ts",
+    "./auth/accountsExchangeProtocol": "./src/auth/accountsExchangeProtocol.ts",
+    "./auth/accountsExchangeStore": "./src/auth/accountsExchangeStore.ts",
+    "./auth/handoffRedis": "./src/auth/handoffRedis.ts",
+    "./auth/accountsSessionAuthority": "./src/auth/accountsSessionAuthority.ts",
+    "./auth/accountsSessionProof": "./src/auth/accountsSessionProof.ts",
+    "./auth/buildHandoffKeys": "./src/auth/buildHandoffKeys.ts",
+    "./auth/revokeAccountSessions": "./src/auth/revokeAccountSessions.ts",
+    "./auth/providerLogout": "./src/auth/providerLogout.ts"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json --noEmit"
@@ -66,7 +83,10 @@
     "@zoeskoul/build-executor-contracts": "workspace:*",
     "@zoeskoul/curriculum-runtime": "workspace:*",
     "@zoeskoul/db": "workspace:*",
-    "next": "16.1.1"
+    "next": "16.1.1",
+    "@zoeskoul/app-config": "workspace:*",
+    "@zoeskoul/platform-auth": "workspace:*",
+    "ioredis": "^5.11.1"
   },
   "devDependencies": {
     "@types/node": "^25.6.0",

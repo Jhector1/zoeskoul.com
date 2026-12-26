@@ -16,7 +16,7 @@ describe("ZoeBuild home and project dashboard UI", () => {
     expect(landing).not.toContain("<ZoeBuildModeTabs");
     expect(landing).toContain('fetch("/api/build/projects"');
     expect(landing).not.toContain("requestZoeBuildPlan");
-    expect(composer).toContain('props.variant === "home" ? 40 : 36');
+    expect(composer).toContain('data-density={isHome ? "roomy" : "compact"}');
     expect(composer).toContain("submitInFlightRef.current");
   });
   it("uses one adaptive shared composer with attachment, text, and trailing actions in order", () => {
@@ -29,10 +29,10 @@ describe("ZoeBuild home and project dashboard UI", () => {
     expect(css).toContain("prefers-reduced-motion: reduce");
     expect(composer).toContain('{recordVoice}');
     expect(composer).not.toContain("textOnly");
-    expect(composer).toContain('props.variant === "home" ? 200 : 144');
+    expect(read("./zoeComposerLayout.ts")).toContain("getComputedStyle(textarea)");
     expect(composer).toContain("new ResizeObserver");
-    expect(css).toMatch(/\.composerRow\s*\{[^}]*min-height: 52px;[^}]*border-radius: 16px;/);
-    expect(css).toMatch(/\.rowComposer :global\(\.zb-prompt-textarea\)\s*\{[^}]*min-height: 40px !important;/);
+    expect(css).toMatch(/\.composerRow\s*\{[^}]*min-height: calc\(48px \* var\(--zb-composer-density\)\);[^}]*border-radius: 14px;/);
+    expect(css).toMatch(/\.rowComposer :global\(\.zb-prompt-textarea\)\s*\{[^}]*min-height: var\(--zb-composer-text-min\) !important;/);
     expect(composer).toContain("composerStyles.creditStatus");
   });
   it("presents the reference hero as real accessible content without introducing product routes", () => {
@@ -47,9 +47,11 @@ describe("ZoeBuild home and project dashboard UI", () => {
     expect(landingCss).toContain("--zb-home-word-accent:");
     expect(landingCss).toContain("grid-template-columns: repeat(2, minmax(0, 1fr))");
     expect(landingCss).toContain(":global(.dark) .home");
-    expect(composer).toContain("isHome ? composerStyles.homeComposer : composerStyles.editorComposer");
-    expect(composerCss).toContain(".homeComposer .composerRow");
-    expect(composerCss).toContain("--zb-prompt-action-size: 40px");
+    expect(composer).toContain('data-density={isHome ? "roomy" : "compact"}');
+    expect(composerCss).toContain('.rowComposer[data-density="roomy"] { --zb-composer-density: 1.125; }');
+    expect(composerCss.match(/\[data-density=/g)).toHaveLength(1);
+    expect(composerCss).not.toMatch(/homeComposer|editorComposer|--zb-home-accent/);
+    expect(composerCss).toContain("--zb-prompt-action-size: calc(36px * var(--zb-composer-density))");
   });
   it("retires standalone chat but preserves Free account activation", () => {
     expect(page).not.toContain("ZoeBuildFreeChat");

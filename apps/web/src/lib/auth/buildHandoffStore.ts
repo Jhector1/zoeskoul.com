@@ -1,7 +1,7 @@
 import "server-only";
 
 import { prisma } from "@/lib/prisma";
-import {ensureGenerationAuthorityEpoch,registerGenerationAuthority,readGenerationAuthority,revokeGenerationSessionAuthority,revokeUserGenerationAuthority} from "@zoeskoul/db/zoe-generation-authority";
+import {ensureGenerationAuthorityEpoch,registerGenerationAuthority,readGenerationAuthority,revokeGenerationSessionAuthority} from "@zoeskoul/db/zoe-generation-authority";
 import { resolveRoleCapabilities } from "@/lib/access/roleCapabilities";
 import { appOnboardingProfileSelect, projectAppOnboarding } from "@/lib/access/appOnboardingProjection";
 import { getBuildHandoffRedisReady } from "./buildHandoffRedis";
@@ -11,17 +11,15 @@ import {
   isOpaque, isSha256, randomOpaque, sha256,
 } from "./buildHandoffProtocol";
 
-const TICKET_PREFIX = "zoeskoul:build-handoff:v1:ticket:";
-const SESSION_PREFIX = "zoeskoul:build-handoff:v1:session:";
-const USER_PREFIX = "zoeskoul:build-handoff:v1:user:";
-const EPOCH_PREFIX = "zoeskoul:build-handoff:v1:epoch:";
+import {TICKET_PREFIX,SESSION_PREFIX,USER_PREFIX,EPOCH_PREFIX} from "@zoeskoul/platform-server/auth/buildHandoffKeys";
+import {revokeAccountSessions} from "@zoeskoul/platform-server/auth/revokeAccountSessions";
 
 export const EMPTY_BUILD_SESSION: AppSessionResponse = {
   authenticated: false, user: null, roles: [], capabilities: [], onboarding: null,
 };
 
 export async function issueBuildHandoff(args: {
-  userId: string; state: string;
+  userId: string; state: string; expectedGenerationEpoch?:string;
 }): Promise<string> {
   if (!isSha256(args.state) || !args.userId.trim()) throw new Error("Invalid handoff request");
   const redis = await getBuildHandoffRedisReady();
@@ -30,7 +28,7 @@ export async function issueBuildHandoff(args: {
   await redis.expire(USER_PREFIX + args.userId + ":issue-rate", 60);
   if (count > 30) throw new Error("Too many handoff attempts");
   const generationEpoch=await ensureGenerationAuthorityEpoch(prisma,args.userId);
-  if(generationEpoch===null)throw Error("Handoff account unavailable");
+  if(generationEpoch===null || (args.expectedGenerationEpoch!==undefined && generationEpoch!==args.expectedGenerationEpoch))throw Error("Handoff account unavailable");
   const ticket = randomOpaque();
   const saved = await redis.set(
     TICKET_PREFIX + sha256(ticket),
@@ -128,15 +126,7 @@ export async function revokeBuildHandoffSession(sessionHash: string): Promise<vo
 }
 
 export async function revokeUserBuildSessions(userId: string): Promise<void> {
-  if (!userId) return;
-  await revokeUserGenerationAuthority(prisma,userId);
-  const redis = await getBuildHandoffRedisReady();
-  // Epoch increment revokes even sessions racing with logout/index maintenance.
-  await redis.incr(EPOCH_PREFIX + userId);
-  await redis.expire(EPOCH_PREFIX + userId, BUILD_SESSION_SECONDS + HANDOFF_TICKET_SECONDS + 120);
-  const members = await redis.smembers(USER_PREFIX + userId);
-  if (members.length) await redis.del(...members.map((member) => SESSION_PREFIX + member));
-  await redis.del(USER_PREFIX + userId);
+  return revokeAccountSessions(prisma,userId,getBuildHandoffRedisReady);
 }
 
 /** Extend an existing, already-authorized session without issuing a new login.

@@ -31,3 +31,30 @@
 .savedDraftHeading strong,.savedDraftHeading button,.savedDraft a,.savedDraft .primary { display:inline-flex; align-items:center; gap:5px; }
 .savedDraftHeading button,.savedDraft a { padding:4px; border:1px solid var(--zb-border); border-radius:5px; }
 .savedDraft .primary { padding:5px 8px; min-height:28px; font-size:11px; }
+
+.draftActions {display:flex;align-items:center;gap:8px;flex-wrap:wrap;}
+.olderDrafts {display:grid;gap:6px;border-top:1px solid var(--zb-border);padding-top:6px;}
+.olderDrafts summary {cursor:pointer;color:var(--zb-muted);font-weight:550;}
+.olderDrafts > div {margin-top:6px;}
+/* Shared compact status area above the composer. Collapse the row rather than
+ * abruptly shifting the composer. Dismissal is presentation-only. */
+.statusNotice {display:grid;grid-template-rows:1fr;opacity:1;margin:0 4px 6px;transition:grid-template-rows 200ms ease,opacity 150ms ease,margin 200ms ease,visibility 0s;animation:statusNoticeEnter 200ms ease-out;}
+.statusNotice[data-dismissed="true"] {grid-template-rows:0fr;opacity:0;margin-block:0;visibility:hidden;pointer-events:none;transition:grid-template-rows 200ms ease,opacity 150ms ease,margin 200ms ease,visibility 0s 200ms;}
+.statusNoticeClip {min-height:0;overflow:hidden;}
+.undoEdit {display:grid;gap:8px;padding:9px 10px;color:var(--zb-muted);font-size:11px;border:1px solid var(--zb-border);border-radius:8px;background:var(--zb-surface);min-width:0;}
+.statusNoticeTop {display:flex;align-items:center;gap:8px;min-width:0;}
+.savedCheck {display:grid;place-items:center;width:28px;height:28px;flex:none;border-radius:50%;color:var(--zb-accent);background:color-mix(in srgb,var(--zb-accent) 12%,var(--zb-surface));}
+.statusNoticeText {display:grid;gap:2px;flex:1;min-width:0;}
+.statusNoticeText strong {font-size:12px;color:var(--zb-text);font-weight:600;}
+.dismissNotice {display:grid;place-items:center;flex:none;width:28px;height:28px;border:0;border-radius:5px;background:transparent;color:var(--zb-muted);cursor:pointer;}
+.dismissNotice:hover {color:var(--zb-text);background:var(--zb-bg);}
+.dismissNotice:focus-visible {outline:2px solid var(--zb-accent);outline-offset:2px;}
+.statusNoticeActions {display:flex;align-items:center;gap:6px 8px;flex-wrap:wrap;}
+@keyframes statusNoticeEnter {from {opacity:0;transform:translateY(4px);}to {opacity:1;transform:translateY(0);}}
+@media (prefers-reduced-motion: reduce) {.statusNotice,.statusNotice[data-dismissed="true"] {animation:none;transition:none;}}
+.undoButton {display:inline-flex;align-items:center;gap:5px;border:1px solid var(--zb-border);background:var(--zb-surface);color:var(--zb-text);border-radius:6px;padding:5px 9px;font-size:11px;font-weight:550;}
+.undoButton:hover {background:var(--zb-bg);}
+.undoButton:focus-visible {outline:2px solid var(--zb-accent);outline-offset:2px;}
+.emailNoticeAction {flex:none;white-space:nowrap;}
+.emailNoticeAction:disabled {opacity:.65;cursor:wait;}
+@media (max-width:420px){.undoEdit .statusNoticeTop:has(.emailNoticeAction){flex-wrap:wrap;}.emailNoticeAction{margin-inline-start:36px;}}

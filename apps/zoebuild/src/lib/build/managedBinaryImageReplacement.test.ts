@@ -97,9 +97,9 @@ describe("shared exact-provenance image replacement candidate",()=>{
 // in-memory port exercises the actual staging/hydration code; the DB authority
 // and concurrent purge fence are independently tested by V14K.
 function nativeFixture(mimeType="image/jpeg"){
- const video=mimeType==="video/mp4",audio=mimeType==="audio/mp4",webm=mimeType==="video/webm",font=mimeType==="font/woff2",ext=video?"mp4":audio?"m4a":webm?"webm":font?"woff2":"jpg";
+ const video=mimeType==="video/mp4",audio=mimeType==="audio/mp4",webm=mimeType==="video/webm",font=mimeType==="font/woff2",pdf=mimeType==="application/pdf",ext=pdf?"pdf":video?"mp4":audio?"m4a":webm?"webm":font?"woff2":"jpg";
  // Signature-shaped synthetic bytes; actual catalog admission is independently verified.
- const oldBytes=font?Buffer.from(websitePassiveAssetFixtures.woff2,"base64"):video||audio||webm?Buffer.from("0000ftypisomOLD"):Buffer.from([255,216,255,1,217]),newBytes=font?Buffer.from(oldBytes):video||audio||webm?Buffer.from("0000ftypisomNEW"):Buffer.from([255,216,255,2,217]);
+ const oldBytes=pdf?Buffer.from("%PDF-1.7 old"):font?Buffer.from(websitePassiveAssetFixtures.woff2,"base64"):video||audio||webm?Buffer.from("0000ftypisomOLD"):Buffer.from([255,216,255,1,217]),newBytes=pdf?Buffer.from("%PDF-1.7 new"):font?Buffer.from(oldBytes):video||audio||webm?Buffer.from("0000ftypisomNEW"):Buffer.from([255,216,255,2,217]);
  if(font)newBytes.writeUInt16BE(2,26); // WOFF2 minor version, not compressed table data.
  const original=(assetId:string,bytes:Uint8Array):ServerVerifiedBinaryAsset=>({...scope,assetId,sha256:hash(bytes),objectKey:`project-media/${scope.ownerId}/${scope.buildProjectId}/${assetId}/${hash(bytes)}`,byteLength:bytes.length,mimeType});
  const old=original(oldId,oldBytes),next=original(newId,newBytes),unrelated=original(`asset_${"e".repeat(32)}`,oldBytes);
@@ -112,7 +112,7 @@ function nativeFixture(mimeType="image/jpeg"){
  return {request,previous,workspace,old,next,oldBytes,newBytes,unrelated,promotion};
 }
 describe("exact native original replacement through the existing source writer",()=>{
- for(const mime of ["image/jpeg","video/mp4","audio/mp4","video/webm","font/woff2"])it(`reuses a ${mime} library original for all linked nodes and hydrates old and new revisions`,async()=>{
+ for(const mime of ["image/jpeg","video/mp4","audio/mp4","video/webm","font/woff2","application/pdf"])it(`reuses a ${mime} library original for all linked nodes and hydrates old and new revisions`,async()=>{
   const f=nativeFixture(mime),candidate=prepareManagedNativeImageReplacement(f.request);
   const initial=await stripVerifiedManagedBinaryWorkspace({scope,revision:f.previous,sourceVersion:5,workspace:f.workspace});
   const records:ManagedBinaryAtomicCommit<WorkspaceStateV2>[]=[{scope,expectedBaseVersion:4,sourceVersion:5,revision:f.previous,snapshot:initial}];
@@ -132,7 +132,7 @@ describe("exact native original replacement through the existing source writer",
   const partial={...latest.revision,bindings:latest.revision.bindings.map(b=>b.nodeId==="node_hero"?f.previous.bindings.find(p=>p.nodeId===b.nodeId)!:b)};
   expect(()=>assertManagedImageReplacementDelta({scope,baseVersion:5,previous:f.previous,next:partial,before:initial.workspace,after:latest.snapshot.workspace,promotion:f.promotion})).toThrow();
  });
- for(const mime of ["image/jpeg","video/mp4","audio/mp4","video/webm","font/woff2"])it(`rejects omitted, corrupt, wrong-ID and cross-project ${mime} selections`,()=>{
+ for(const mime of ["image/jpeg","video/mp4","audio/mp4","video/webm","font/woff2","application/pdf"])it(`rejects omitted, corrupt, wrong-ID and cross-project ${mime} selections`,()=>{
   const f=nativeFixture(mime);
   for(const original of [undefined,{asset:f.next,bytes:f.oldBytes},{asset:f.old,bytes:f.oldBytes},{asset:{...f.next,ownerId:"other_owner"},bytes:f.newBytes}])
    expect(()=>prepareManagedNativeImageReplacement({...f.request,original})).toThrow();

@@ -20,7 +20,7 @@ export type PrivateProjectImage = Readonly<{
 
 export type PrivateProjectVideo=Readonly<Omit<PrivateProjectImage,"kind"|"origin"|"mimeType">&{kind:"video";origin:"generated"|"uploaded";mimeType:"video/mp4";originalFileName?:string}>;
 export type PrivateProjectFile=Readonly<Omit<PrivateProjectImage,"kind"|"origin"|"mimeType"|"width"|"height"|"altText">&{kind:"file";origin:"uploaded";mimeType:ProjectFileMime;originalFileName:string;width:null;height:null;altText:null}>;
-export type PrivateProjectMedia=(PrivateProjectImage|PrivateProjectVideo|PrivateProjectFile)&Readonly<{organization?:FileOrganization;trashedAt?:string}>;
+export type PrivateProjectMedia=(PrivateProjectImage|PrivateProjectVideo|PrivateProjectFile)&Readonly<{organization?:FileOrganization;trashedAt?:string;sourceLinkCount?:number}>;
 export function isOriginalOnlyImage(asset:PrivateProjectMedia|PrivateProjectImage):boolean {
   return asset.kind==="image"&&asset.origin==="uploaded"&&!isBuildMediaRasterProcessingEligible(asset.width,asset.height);
 }
@@ -66,7 +66,8 @@ export function readPrivateProjectMediaPage(value:unknown,buildProjectId:string)
     const organization=row.organization===undefined?undefined:parseFileOrganization(row.organization);
     if(organization===null||(organization?.displayName!==null&&organization?.displayName!==undefined&&!isProjectAssetNameForMime(organization.displayName,String(row.mimeType))))throw Error("INVALID_MEDIA_ORGANIZATION");
     if(row.trashedAt!==undefined&&(!organization||!isProjectTrashTimestamp(row.trashedAt)))throw Error("INVALID_MEDIA_TRASH_STATE");
-    const shared={id:row.id,...(organization?{organization}:{}),...(typeof row.trashedAt==="string"?{trashedAt:row.trashedAt}:{}),
+    if(row.sourceLinkCount!==undefined&&(!Number.isSafeInteger(row.sourceLinkCount)||(row.sourceLinkCount as number)<0||(row.sourceLinkCount as number)>ZOEBUILD_PROJECT_LIMITS.maxManagedBinaryFiles))throw Error("INVALID_MEDIA_SOURCE_LINK_COUNT");
+    const shared={id:row.id,...(typeof row.sourceLinkCount==="number"?{sourceLinkCount:row.sourceLinkCount}:{}),...(organization?{organization}:{}),...(typeof row.trashedAt==="string"?{trashedAt:row.trashedAt}:{}),
       width:row.width as number|null,height:row.height as number|null,
       byteLength:row.byteLength as number,altText:row.altText as string|null,
       previewPath:row.previewPath as string,...(typeof row.thumbnailPath==="string"?{thumbnailPath:row.thumbnailPath}:{})};

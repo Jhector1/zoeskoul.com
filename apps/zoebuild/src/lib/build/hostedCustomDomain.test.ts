@@ -16,6 +16,15 @@ describe("hosted custom domain policy",()=>{
   expect(hostedCustomDomainView({...baseRow,sslStatus:"active"} as never)).toMatchObject({state:"ready",dns:{cname:{value:"connect.zoebuild.site"}}});
   expect(hostedCustomDomainView({...baseRow,sslStatus:"active",operationStatus:"failed",errorCode:"CUSTOM_DOMAIN_PROVIDER_UNAVAILABLE"} as never).state).toBe("error");
  });
+ it("reads the certificate method from existing validation JSON and keeps unknown legacy records",()=>{
+  expect(hostedCustomDomainView(baseRow as never).validationMethod).toBeNull();
+  for(const method of ["http","txt","email","unknown"]){
+   const view=hostedCustomDomainView({...baseRow,validation:{...baseRow.validation,validationMethod:method}} as never);
+   expect(view.validationMethod).toBe(method==="unknown"?null:method);
+   expect(view.dns.ownership).toEqual(baseRow.validation.ownership);
+   expect(view.state).toBe("pending");
+  }
+ });
  it("revokes readiness when a previously bound provider hostname disappears",async()=>{
   const missing={...baseRow,providerStatus:"missing",sslStatus:"missing",operationStatus:"failed",errorCode:"CUSTOM_DOMAIN_PROVIDER_NOT_FOUND"};
   const updateMany=vi.fn(async()=>({count:1}));
@@ -116,3 +125,18 @@ describe("owner-scoped independent redirect mutation",()=>{
   }finally{vi.unstubAllEnvs();}
  });
 });
+
+ it("admits an unrelated hostname only under expanded admission and preserves the old pair redirect",async()=>{
+ const flags={NODE_ENV:"production",ZOEBUILD_HOSTED_FENCED_PRODUCTION:"1",ZOEBUILD_HOSTED_PRODUCTION_HTTPS_READY:"1",ZOEBUILD_HOSTED_PRODUCTION_PUBLIC_ORIGIN:"https://zoebuild.site",ZOEBUILD_HOSTED_PRODUCTION_CONTROL_ORIGIN:"https://build.zoeskoul.com",ZOEBUILD_HOSTED_DOMAIN_REDIRECTS_ENABLED:"1",ZOEBUILD_CUSTOM_DOMAINS_ENABLED:"1",ZOEBUILD_HOSTED_MULTI_DOMAINS_ENABLED:"1"};
+ for(const [k,v] of Object.entries(flags))vi.stubEnv(k,v);
+ try{
+  const hostname="independent.net",next={...readyRow,hostname,providerHostnameId:null};
+  const update=vi.fn(async()=>({id:scope.projectId}));
+  const tx={buildProject:{findFirst:vi.fn(async()=>({id:scope.projectId,hostedHostname:{hostname:"app.sites.zoebuild.test"},domainRedirects:null,primaryCustomHostname:null,redirectCustomDomains:true})),update},buildCustomDomain:{findMany:vi.fn(async()=>[rootRow,readyRow]),findUnique:vi.fn(async()=>null),create:vi.fn(async()=>next)}};
+  const client={$transaction:vi.fn(async(callback:any)=>callback(tx)),buildCustomDomain:{updateMany:vi.fn(async()=>({count:1})),findUniqueOrThrow:vi.fn(async()=>next)}} as unknown as PrismaClient;
+  const provider={read:vi.fn(),find:vi.fn(async()=>null),create:vi.fn(async()=>({...activeProviderRecord,hostname})),remove:vi.fn()};
+  await expect(connectHostedCustomDomain(client,scope,hostname,baseRow.cnameTarget,provider as never)).resolves.toMatchObject({hostname});
+  expect(update).toHaveBeenCalledWith({where:{id:scope.projectId},data:{domainRedirects:[["customer.com","www.customer.com","project"]],redirectCustomDomains:false}});
+  expect(provider.create).toHaveBeenCalledWith(hostname);
+ }finally{vi.unstubAllEnvs();}
+ });

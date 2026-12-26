@@ -138,6 +138,12 @@ test("uses bounded idle budgets for exact long-running routes", async () => {
     );
   }
 
+  const thumbnail=base+"/preview/preview_ebced4d6-eecf-4360-8be8-aca10d24f606/development/thumbnail";
+  assert.equal(upstreamIdleTimeoutMs("POST",thumbnail),62_000);
+  for(const method of ["GET","PATCH","DELETE"])assert.equal(upstreamIdleTimeoutMs(method,thumbnail),30_000);
+  for(const path of [thumbnail+"/other",thumbnail.replace("preview_","bad_"),thumbnail.replace("project123","foreign/path"),thumbnail.replace("/development/","/Development/"),base+"/media/thumbnail"])
+    assert.equal(upstreamIdleTimeoutMs("POST",path),30_000);
+
   for (const path of [
     "/api/billing/checkout",
     "/api/auth/session",

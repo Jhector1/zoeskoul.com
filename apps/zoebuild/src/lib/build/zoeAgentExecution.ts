@@ -32,7 +32,7 @@ export async function checkZoeAgentExecution(scope:Scope & {sourceVersion:number
   if(active[0]!.errorCode===STOP)throw new ZoeAgentExecutionError("AGENT_EXECUTION_STOPPED");
   if(active[0]!.errorCode!==null)throw new ZoeAgentExecutionError("AGENT_EXECUTION_SCOPE_CHANGED");
 }
-export async function claimZoeAgentExecution(scope:Scope & {sourceVersion:number; operationId:string;continuationRequested?:boolean;autoApplyRequested?:boolean;ownership?:ZoeGenerationOwnership;supervisorOwned?:boolean;continuationGrant?:SealedGenerationGrant;recoveryOf?:string;queueOf?:string;prepareRetainedExecutionAdmission?:(tx:Prisma.TransactionClient)=>Promise<void>;connectorHandoff?:ConnectorHandoff;initialGeneration?:Readonly<{operationId:string;prompt:string;funding?:"paid"|"free_generation"}>}) {
+export async function claimZoeAgentExecution(scope:Scope & {sourceVersion:number; operationId:string;supportActor?:import("./quickSupport").QuickSupportActor;continuationRequested?:boolean;autoApplyRequested?:boolean;ownership?:ZoeGenerationOwnership;supervisorOwned?:boolean;continuationGrant?:SealedGenerationGrant;recoveryOf?:string;queueOf?:string;prepareRetainedExecutionAdmission?:(tx:Prisma.TransactionClient)=>Promise<void>;connectorHandoff?:ConnectorHandoff;initialGeneration?:Readonly<{operationId:string;prompt:string;funding?:"paid"|"free_generation"}>}) {
   const {client,userId,buildProjectId,executionId,sourceVersion,operationId}=scope;
   let recoveryRoot=executionId;
   try{
@@ -91,9 +91,11 @@ export async function claimZoeAgentExecution(scope:Scope & {sourceVersion:number
   },{isolationLevel:"ReadCommitted"});
   }catch(error){if(!scope.supervisorOwned)await scope.ownership?.close();throw error;}
   async function appendChatRow(clientTurnId:string,role:"activity"|"assistant",text:string,activity?:ZoeChatActivity,waitForAuthorization?:ConnectorHandoff) {
-      return client.$transaction(async tx=>{
+      return client.$transaction(tx=>appendChatRowInTransaction(tx,sourceVersion,clientTurnId,role,text,activity,waitForAuthorization),{isolationLevel:"ReadCommitted"});
+  }
+  async function appendChatRowInTransaction(tx:Prisma.TransactionClient,head:number,clientTurnId:string,role:"activity"|"assistant",text:string,activity?:ZoeChatActivity,waitForAuthorization?:ConnectorHandoff){
         const rows=await tx.$queryRaw<Array<{currentVersion:number;meta:unknown}>>`SELECT c."currentVersion",c.meta FROM "BuildProject" b JOIN "CodeProject" c ON c.id=b."codeProjectId"
-          WHERE b.id=${buildProjectId} AND c."ownerId"=${userId} AND c."archivedAt" IS NULL AND b.status<>'archived' AND c."currentVersion"=${sourceVersion} FOR SHARE OF b,c`;
+          WHERE b.id=${buildProjectId} AND c."ownerId"=${userId} AND c."archivedAt" IS NULL AND b.status<>'archived' AND c."currentVersion"=${head} FOR SHARE OF b,c`;
         if(rows.length!==1)throw new ZoeAgentExecutionError("AGENT_EXECUTION_SCOPE_CHANGED");
         const run=await tx.$queryRaw<Array<{id:string}>>`SELECT r.id FROM "BuildRun" r WHERE r.id=${executionId} AND r."buildProjectId"=${buildProjectId} AND r.status='running' AND r.meta->>'kind'=${KIND} AND r.meta->>'userId'=${userId} AND r.meta->>'operationId'=${operationId} AND r.meta->>'sourceVersion'=${String(sourceVersion)} FOR UPDATE OF r`;
         if(run.length!==1)throw new ZoeAgentExecutionError("AGENT_EXECUTION_SCOPE_CHANGED");
@@ -131,7 +133,6 @@ export async function claimZoeAgentExecution(scope:Scope & {sourceVersion:number
         }
         // A replay never rewrites previously recorded commentary or completed timing.
         throw Error("AGENT_ACTIVITY_CONFLICT");
-      },{isolationLevel:"ReadCommitted"});
   }
   const answerTurnId=()=>{
     const hash=createHash("sha256").update(JSON.stringify(["agent-answer-v1",buildProjectId,userId,operationId])).digest("hex");
@@ -186,7 +187,19 @@ export async function claimZoeAgentExecution(scope:Scope & {sourceVersion:number
     async commitProjectFileCommand(command:import("./zoeProjectFileCommandContract").ExplicitProjectFileCommand){
       if(!scope.ownership||!scope.continuationGrant||sourceVersion<=0)throw new ZoeAgentExecutionError("AGENT_EXECUTION_SCOPE_CHANGED");
       const {commitDurableProjectFileCommand}=await import("./zoeProjectFileCommands");
-      return commitDurableProjectFileCommand(client,{ownerId:userId,buildProjectId,operationId,baseVersion:sourceVersion,executionId},recoveryRoot,command,()=>scope.ownership!.check());
+      const execution={ownerId:userId,buildProjectId,operationId,baseVersion:sourceVersion,executionId};
+      // This intent is the entire quoted owner request. Only this terminal
+      // answer path finishes the epoch. Tool receipts never consume a draft.
+      const clientTurnId=answerTurnId();
+      let reply:ReturnType<typeof readZoeStoredAssistantReply>=null;
+      const text=await commitDurableProjectFileCommand(client,execution,recoveryRoot,command,()=>scope.ownership!.check(),async(tx,text,head)=>{
+        reply=readZoeStoredAssistantReply(await appendChatRowInTransaction(tx,head,clientTurnId,"assistant",text));
+        if(!reply)throw Error("AGENT_REPLY_INVALID");
+        await finishLockedExecution(tx,execution,head);
+      },scope.supportActor);
+      const saved=reply??readZoeStoredAssistantReply(await client.zoeBuildChatMessage.findUnique({where:{buildProjectId_clientTurnId:{buildProjectId,clientTurnId}}}));
+      if(!saved||saved.text!==text)throw Error("AGENT_REPLY_INVALID");
+      return saved;
     },
     async releaseWaitingOwnership(){await scope.ownership?.close();},
     async markInitialHandoff() {
@@ -252,7 +265,7 @@ export async function claimZoeAgentExecution(scope:Scope & {sourceVersion:number
  * before changing source. Stop and admission take the same project lock first.
  * No locks are held during provider, Worker or object-store IO. */
 export type ZoeAgentCommitExecutionScope=Readonly<{ownerId:string;buildProjectId:string;operationId:string;baseVersion:number;executionId:string}>;
-export async function lockZoeAgentCommitExecution(tx:Prisma.TransactionClient,scope:ZoeAgentCommitExecutionScope) {
+export async function lockZoeAgentCommitExecution(tx:Prisma.TransactionClient,scope:ZoeAgentCommitExecutionScope,fileRoot?:string) {
   const {ownerId,buildProjectId,operationId,baseVersion,executionId}=scope;
   if(!isZoeOperationUuid(executionId))throw new ZoeAgentExecutionError("AGENT_EXECUTION_SCOPE_CHANGED");
   const owner=await tx.$queryRaw<Array<{id:string}>>`SELECT b.id FROM "BuildProject" b JOIN "CodeProject" c ON c.id=b."codeProjectId"
@@ -262,7 +275,11 @@ export async function lockZoeAgentCommitExecution(tx:Prisma.TransactionClient,sc
   const rows=await tx.$queryRaw<Array<{errorCode:string|null}>>`SELECT r."errorCode" FROM "BuildRun" r
     WHERE r.id=${executionId} AND r."buildProjectId"=${buildProjectId} AND r.operation='ai_edit' AND r.status='running'
       AND r.meta->>'kind'=${KIND} AND r.meta->>'userId'=${ownerId} AND r.meta->>'operationId'=${operationId}
-      AND r.meta->>'sourceVersion'=${String(baseVersion)} FOR UPDATE OF r`;
+      AND r.meta->>'sourceVersion'=${String(baseVersion)}
+      AND (${fileRoot??null}::text IS NULL OR (r.meta->>'recoveryRoot'=${fileRoot??null} AND r.meta->>'continuationRequested'='true'
+        AND r.meta ? 'continuationGrant' AND NOT r.meta ? 'connectorHandoff' AND COALESCE(r.meta->>'progressStage','') NOT IN ('saving','recovering-verification')
+        AND NOT EXISTS(SELECT 1 FROM "ZoeBuildAgentCheckpoint" d WHERE d."buildProjectId"=r."buildProjectId" AND d."userId"=${ownerId} AND d."operationId"=${operationId})))
+      FOR UPDATE OF r`;
   if(rows.length!==1)throw new ZoeAgentExecutionError("AGENT_EXECUTION_SCOPE_CHANGED");
   if(rows[0]!.errorCode===STOP)throw new ZoeAgentExecutionError("AGENT_EXECUTION_STOPPED");
   if(rows[0]!.errorCode!==null)throw new ZoeAgentExecutionError("AGENT_EXECUTION_SCOPE_CHANGED");
@@ -271,8 +288,12 @@ export async function lockZoeAgentCommitExecution(tx:Prisma.TransactionClient,sc
  * Stop sees succeeded only AFTER commit; any failed source write rolls back
  * this transition. Do not call the separate request finish() to authorize it. */
 export async function completeZoeAgentCommitExecution(tx:Prisma.TransactionClient,scope:ZoeAgentCommitExecutionScope,sourceVersion:number) {
-  const {ownerId,buildProjectId,operationId,baseVersion,executionId}=scope;
+  const {baseVersion,executionId}=scope;
   if(!isZoeOperationUuid(executionId)||sourceVersion!==baseVersion+1)throw new ZoeAgentExecutionError("AGENT_EXECUTION_SCOPE_CHANGED");
+  return finishLockedExecution(tx,scope,sourceVersion);
+}
+async function finishLockedExecution(tx:Prisma.TransactionClient,scope:ZoeAgentCommitExecutionScope,sourceVersion:number){
+  const {ownerId,buildProjectId,operationId,baseVersion,executionId}=scope;
   const changed=await tx.$executeRaw`UPDATE "BuildRun" r SET status='succeeded'::"BuildRunStatus", meta=r.meta-'continuationGrant'-'recoveryNextAt'-'recoveryProbes', "completedAt"=clock_timestamp() AT TIME ZONE 'UTC',"updatedAt"=clock_timestamp() AT TIME ZONE 'UTC'
     WHERE r.id=${executionId} AND r."buildProjectId"=${buildProjectId} AND r.operation='ai_edit' AND r.status='running' AND r."errorCode" IS NULL
       AND r.meta->>'kind'=${KIND} AND r.meta->>'userId'=${ownerId} AND r.meta->>'operationId'=${operationId}

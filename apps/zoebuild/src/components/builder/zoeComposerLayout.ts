@@ -9,12 +9,15 @@ export function syncZoeComposerLayout(input: {
   leading: HTMLElement;
   trailing: HTMLElement;
   hasAttachments: boolean;
-  minimum: number;
-  maximum: number;
 }) {
-  const { row, textarea, measure, leading, trailing, hasAttachments, minimum, maximum } = input;
+  const { row, textarea, measure, leading, trailing, hasAttachments } = input;
   const css = getComputedStyle(row);
   const pixels = (value: string) => Number.parseFloat(value) || 0;
+  // Read the same resolved constraints that CSS applies to the visible input.
+  // A density change must never require a second JS sizing policy.
+  const textCss = getComputedStyle(textarea);
+  const minimum = pixels(textCss.minHeight);
+  const maximum = Math.max(minimum, pixels(textCss.maxHeight));
   const fullWidth = Math.max(0, row.clientWidth - pixels(css.paddingLeft) - pixels(css.paddingRight));
   const compactWidth = Math.max(0, fullWidth - leading.getBoundingClientRect().width - trailing.getBoundingClientRect().width - 2 * pixels(css.columnGap));
   const text = textarea.value;

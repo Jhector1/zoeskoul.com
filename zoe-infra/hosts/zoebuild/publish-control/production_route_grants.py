@@ -9,13 +9,17 @@ from fenced_state import require, matches, ID, HEX, TOKEN
 FIELDS={'projectId','ownerId','hostname','operationId','deploymentId','fence','sourceVersion','artifactHash','objectSha256','snapshotSha256','activatedAt','databaseRequired','customHostnames','issuedAtMs','expiresAtMs'}
 CUSTOM_HOST=re.compile(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+\Z')
 
+# Generated from hostedCustomDomainPair.ts by policy:sync.
+MAX_CUSTOM_HOSTS=10
+MAX_DOMAIN_REDIRECTS=MAX_CUSTOM_HOSTS+1
+
 def validate_domain_redirects(rows,canonical,custom,domain='zoebuild.site'):
     """Same fixed tuple protocol as hostedDomainRedirectPolicy.ts.
     This is defense in depth at the committed grant boundary."""
     names={canonical,*custom}
     def external(host):
         return isinstance(host,str) and len(host)<=253 and CUSTOM_HOST.fullmatch(host) and not any(x.startswith('xn--') for x in host.split('.')) and re.fullmatch(r'[a-z][a-z0-9-]*',host.split('.')[-1]) and host.split('.')[-1] not in ('example','invalid','localhost','local','internal','test') and not any(host==s or host.endswith('.'+s) for s in ('zoebuild.site','zoeskoul.com','sites.zoebuild.test',domain))
-    require(isinstance(rows,list) and len(rows)<=3 and all(isinstance(r,list) and len(r)==3 and all(isinstance(v,str) for v in r) for r in rows),'HOSTING_ROUTE_REDIRECT_SHAPE')
+    require(isinstance(rows,list) and len(rows)<=MAX_DOMAIN_REDIRECTS and all(isinstance(r,list) and len(r)==3 and all(isinstance(v,str) for v in r) for r in rows),'HOSTING_ROUTE_REDIRECT_SHAPE')
     sources=[r[0] for r in rows]
     require(sources==sorted(set(sources)),'HOSTING_ROUTE_REDIRECT_ORDER')
     for source,target,kind in rows:
@@ -33,8 +37,8 @@ def validate(g,entry,state,now=None):
     require(matches(ID,g['ownerId']) and matches(TOKEN,g['activatedAt']) and g['fence']==state['fence'] and state['intent']==op and state_io.match_runtime(g,state),'HOSTING_ROUTE_FENCE')
     datetime.datetime.fromisoformat(g['activatedAt'])
     require(g['projectId']==op['projectId'] and g['operationId']==op['operationId'] and g['hostname']==entry['host'] and type(g['databaseRequired']) is bool and g['databaseRequired']==entry['databaseRequired'] and matches(HEX,g['snapshotSha256']) and g['snapshotSha256']==entry['snapshotSha256'] and type(g['sourceVersion']) is int and all(g[k]==target[k] for k in ('deploymentId','sourceVersion','artifactHash','objectSha256')),'HOSTING_ROUTE_IDENTITY')
-    custom=g['customHostnames'];require(isinstance(custom,list) and len(custom)<=2 and len(set(h for h in custom if isinstance(h,str)))==len(custom) and all(isinstance(h,str) and len(h)<=253 and not any(label.startswith('xn--') for label in h.split('.')) and CUSTOM_HOST.fullmatch(h) and not any(h==suffix or h.endswith('.'+suffix) for suffix in ('zoebuild.site','zoeskoul.com','sites.zoebuild.test')) for h in custom),'HOSTING_ROUTE_CUSTOM_HOST')
-    if len(custom)==2:
+    custom=g['customHostnames'];require(isinstance(custom,list) and len(custom)<=(MAX_CUSTOM_HOSTS if 'domainRedirects' in g else 2) and len(set(h for h in custom if isinstance(h,str)))==len(custom) and all(isinstance(h,str) and len(h)<=253 and not any(label.startswith('xn--') for label in h.split('.')) and CUSTOM_HOST.fullmatch(h) and not any(h==suffix or h.endswith('.'+suffix) for suffix in ('zoebuild.site','zoeskoul.com','sites.zoebuild.test')) for h in custom),'HOSTING_ROUTE_CUSTOM_HOST')
+    if len(custom)==2 and 'domainRedirects' not in g:
         a,b=custom
         require((a=='www.'+b and not b.startswith('www.')) or (b=='www.'+a and not a.startswith('www.')),'HOSTING_ROUTE_CUSTOM_PAIR')
     if 'showZoeBuildBranding' in g:require(type(g['showZoeBuildBranding']) is bool,'HOSTING_ROUTE_BRANDING_POLICY')

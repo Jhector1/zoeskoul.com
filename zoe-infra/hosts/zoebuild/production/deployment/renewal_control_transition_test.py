@@ -78,6 +78,15 @@ class Transition(unittest.TestCase):
         with self.assertRaises(RuntimeError):t.route_identity_fields({**full,'domainRedirects':[['foreign.com','external.com','external']]})
         with self.assertRaises(RuntimeError):t.route_identity_fields({**full,'redirectCustomHostname':'customer.com'})
 
+    def test_independent_multi_domain_coverage(self):
+        identity={k:'fixture' for k in t.ROUTE_IDENTITY_FIELDS};identity['hostname']='app.sites.zoebuild.test'
+        hosts=sorted(f'alias{i}.customer.com' for i in range(t.MAX_CUSTOM_HOSTS))
+        rules=sorted([[host,'target.example.net','external'] for host in [identity['hostname'],*hosts]])
+        full={**identity,'customHostnames':hosts,'redirectCustomHostname':None,'domainRedirects':rules}
+        self.assertEqual(t.route_identity_fields(full),[hosts,None,['domain-redirects-v1',rules]])
+        with self.assertRaises(RuntimeError):t.route_identity_fields({**full,'customHostnames':sorted(hosts+['extra.customer.com'])})
+        with self.assertRaises(RuntimeError):t.route_identity_fields({k:v for k,v in full.items() if k!='domainRedirects'})
+
     def test_real_committed_database_grant_proof(self):
         directory=pathlib.Path(__file__).resolve().parents[2]/'publish-control';old=list(sys.path);sys.path.insert(0,str(directory))
         try:

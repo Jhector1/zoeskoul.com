@@ -1,5 +1,7 @@
 import type { NextRequest } from "next/server";
 import { NextResponse } from "next/server";
+import {ACCOUNTS_ENTRY_PATH, accountsEntryPostAllowed} from "./accountsEntryAdmission";
+import {WEB_EXCHANGE_PATH} from "@zoeskoul/app-config/accounts";
 
 import {
   appCorsPreflight,
@@ -24,6 +26,21 @@ export function handleAppApiCorsBoundary(
 ): Response | null {
   if (!isApiPath(request.nextUrl.pathname)) {
     return null;
+  }
+
+  if (request.nextUrl.pathname === WEB_EXCHANGE_PATH) {
+    const headers = {"Cache-Control":"no-store","Referrer-Policy":"no-referrer","X-Content-Type-Options":"nosniff"};
+    if (request.method !== "GET") return new Response(null,{status:405,headers:{...headers,Allow:"GET"}});
+    const mode=request.headers.get("sec-fetch-mode");
+    const dest=request.headers.get("sec-fetch-dest");
+    if (request.headers.has("origin") || (mode && mode!=="navigate") || (dest && dest!=="document")) return new Response(null,{status:403,headers});
+    return NextResponse.next({headers});
+  }
+  if (request.nextUrl.pathname === ACCOUNTS_ENTRY_PATH) {
+    const headers = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff"};
+    if (request.method !== "POST") return new Response(null, {status: 405, headers: {...headers, Allow: "POST"}});
+    if (!accountsEntryPostAllowed(request)) return new Response("Forbidden", {status: 403, headers});
+    return NextResponse.next({headers});
   }
 
   if (request.method === "OPTIONS") {

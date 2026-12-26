@@ -6,6 +6,7 @@ import { SESSION_COOKIE } from "@/lib/auth/buildHandoff";
 import { redirect } from "next/navigation";
 
 import {loadOrActivateV1FreeAccount} from "@/lib/billing/v1FreeChatPresentation";
+import { isBuildActorAdmin } from "@/lib/build/buildActorAdmin";
 import QuickZipImport from "@/components/builder/QuickZipImport";
 import CreateBuildProjectClient from "@/components/builder/CreateBuildProjectClient";
 import { ProjectCards } from "@/components/builder/ProjectCards";
@@ -51,6 +52,7 @@ export default async function ZoeBuildProjectsPage({
     reader: createPrismaBuildProjectReader(prisma),
   });
 
+  const canImportZip=await isBuildActorAdmin(prisma,access).catch(()=>false);
   const pendingDeletions=await listOwnedProjectDeletions(prisma,access.userId);
 
   return (
@@ -63,7 +65,7 @@ export default async function ZoeBuildProjectsPage({
         </div>
 
         <div style={{display:"flex",gap:8,flexWrap:"wrap"}}>
-          <QuickZipImport locale={locale}/>
+          {canImportZip?<QuickZipImport locale={locale}/>:null}
           <CreateBuildProjectClient />
         </div>
       </div>

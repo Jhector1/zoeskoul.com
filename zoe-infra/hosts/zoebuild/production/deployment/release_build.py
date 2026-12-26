@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path, PurePosixPath
 import re
+import runpy
 import subprocess
 import sys
 import tempfile
@@ -17,6 +18,39 @@ REPO = 'Jhector1/zoeskoul.com'
 IMAGE = 'ghcr.io/jhector1/zoeskoul-zoebuild'
 SIGNER_IMAGE = IMAGE+'-ingress-signer'
 WEB_IMAGE = 'ghcr.io/jhector1/zoeskoul-web'
+ACCOUNTS_IMAGE = 'ghcr.io/jhector1/zoeskoul-accounts'
+ACCOUNTS_CUTOVER_BLOCKER = 'ACCOUNTS_COORDINATED_ACTIVATION_REQUIRED'
+ACCOUNTS_SOURCE_PATHS = (
+    'apps/accounts/Dockerfile',
+    '.github/workflows/build-images.yml',
+    'scripts/ci/smoke-accounts-candidate.sh',
+    'scripts/ci/verify-image-build-checks.py',
+    'zoe-infra/hosts/web/docker-compose.accounts.yml',
+    'zoe-infra/hosts/web/Caddyfile.accounts.fragment',
+    'zoe-infra/hosts/web/Caddyfile',
+    'packages/app-config/src/accounts.ts',
+    'packages/app-config/src/accountsEntry.ts',
+    'packages/platform-auth/src/index.ts',
+    'packages/platform-server/src/auth/accountsExchangeProtocol.ts',
+    'packages/platform-server/src/auth/accountsSessionAuthority.ts',
+    'packages/platform-server/src/auth/revokeAccountSessions.ts',
+    'apps/accounts/src/lib/centralAuth.ts',
+    'apps/accounts/src/lib/accountsRequest.ts',
+    'apps/accounts/src/app/api/health/route.ts',
+    'apps/accounts/src/app/api/auth/[...nextauth]/route.ts',
+    'apps/accounts/src/app/api/auth/central/start/route.ts',
+    'apps/accounts/src/app/api/auth/central/issue/route.ts',
+    'apps/accounts/src/app/api/auth/central/logout/route.ts',
+    'apps/web/src/lib/auth.ts',
+    'apps/web/src/proxy.ts',
+    'apps/web/src/app/(public)/[locale]/(generalZone)/authenticate/page.tsx',
+    'apps/web/src/app/api/auth/[...nextauth]/route.ts',
+    'apps/web/src/app/api/auth/accounts-entry/route.ts',
+    'apps/web/src/app/api/auth/accounts-session/exchange/route.ts',
+    'apps/web/src/app/api/auth/build-handoff/issue/route.ts',
+    'apps/web/src/app/api/auth/build-handoff/revoke/route.ts',
+    'apps/web/src/app/api/auth/logout/route.ts',
+)
 RUNNER_IMAGE = 'ghcr.io/jhector1/zoeskoul-runner'
 HOSTED_RUNTIME_IMAGE = 'ghcr.io/jhector1/zoeskoul-publish-pilot'
 HOSTED_RUNTIME_JOB = 'hosted-runtime / build'
@@ -45,13 +79,24 @@ RELEASE_SERVICES = {
 }
 
 
-def candidate_manifest(revision, branch, run_id, images, receipt_sha256):
+def candidate_manifest(revision, branch, run_id, images, receipt_sha256, accounts=None):
     need(set(images)<=set(RELEASE_SERVICES) and 'app_image' in images,'RELEASE_MANIFEST_COMPONENT_SCOPE')
-    return {'schema':1,'phase':'built','revision':revision,'branch':branch,'run_id':run_id,
-            'build_receipt_sha256':receipt_sha256,'images':images,
-            'services':[{'image_key':key,'image':images[key],'services':list(RELEASE_SERVICES[key])}
-                        for key in RELEASE_SERVICES if key in images],
-            'activation_authorized':False}
+    result = {'schema':1,'phase':'built','revision':revision,'branch':branch,'run_id':run_id,
+              'build_receipt_sha256':receipt_sha256,'images':dict(images),
+              'services':[{'image_key':key,'image':images[key],'services':list(RELEASE_SERVICES[key])}
+                          for key in RELEASE_SERVICES if key in images],
+              'activation_authorized':False}
+    # Candidate admission is deliberately wider than activation admission.
+    # Do not widen RELEASE_SERVICES until the coordinator understands Accounts.
+    if accounts is not None:
+        need(set(images)==set(RELEASE_SERVICES) and branch=='main' and accounts['revision']==revision and
+             re.fullmatch(re.escape(ACCOUNTS_IMAGE)+r'@sha256:[a-f0-9]{64}',accounts['image']) and
+             accounts.get('activation_authorized') is False and accounts.get('oauth_authority') is False, 'ACCOUNTS_MANIFEST_SCOPE')
+        result['images']['accounts_image']=accounts['image']
+        result['services'].append({'image_key':'accounts_image','image':accounts['image'],'services':['zoeskoul-accounts']})
+        result['accounts_candidate']=accounts
+        result['activation_blockers']=[ACCOUNTS_CUTOVER_BLOCKER]
+    return result
 
 
 
@@ -256,6 +301,49 @@ def confirm_build(c, revision, branch, rid, with_signer=False, with_web=False, w
     if with_runner: images['runner_image'] = image_digest(RUNNER_IMAGE, 'sha-'+revision)
     if with_hosted_runtime: images['hosted_runtime_image'] = image_digest(HOSTED_RUNTIME_IMAGE, revision)
     return images
+
+
+def confirm_accounts_candidate(c, revision, rid):
+    """Bind the existing platform CI job; no second build or promotion path."""
+    need(SHA.fullmatch(revision) and RUN.fullmatch(rid), 'ACCOUNTS_BUILD_IDENTITY')
+    gate=runpy.run_path(str(Path(__file__).resolve().parents[5]/'scripts/ci/verify-image-build-checks.py'))
+    endpoint=f'repos/{REPO}/actions/runs/{rid}'
+    def api(path,*flags):
+        return json.loads(c.run(['gh','api','--hostname','github.com',path,*flags],capture=True))
+    workflow=api(f'repos/{REPO}/actions/workflows/{gate["WORKFLOW"]}')
+    run=api(endpoint)
+    need(gate['candidate_run'](run,revision) and str(run['id'])==rid and
+         type(workflow.get('id')) is int and workflow['id']>0 and run.get('workflow_id')==workflow['id'] and
+         workflow.get('path')=='.github/workflows/'+gate['WORKFLOW'] and
+         type(run.get('run_attempt')) is int and run['run_attempt']>0,'ACCOUNTS_BUILD_RUN_SCOPE')
+    attempt=run['run_attempt']
+    pages=api(endpoint+f'/attempts/{attempt}/jobs?per_page=100','--paginate','--slurp')
+    need(isinstance(pages,list) and 0<len(pages)<=10 and all(isinstance(p,dict) and isinstance(p.get('jobs'),list) for p in pages),'ACCOUNTS_BUILD_JOB_PAGES')
+    jobs=[j for page in pages for j in page['jobs'] if isinstance(j,dict) and j.get('name')==gate['JOB_NAMES']['accounts']]
+    need(len(jobs)==1 and gate['successful_job'](jobs[0],gate['JOB_NAMES']['accounts']) and
+         type(jobs[0].get('id')) is int and jobs[0]['id']>0 and
+         jobs[0].get('run_id')==run['id'] and jobs[0].get('head_sha')==revision,'ACCOUNTS_BUILD_JOB_SCOPE')
+    def registry_digest(ref):
+        raw=c.run(['docker','buildx','imagetools','inspect',ref],capture=True).decode()
+        matches=re.findall(r'^Digest:\s+(sha256:[0-9a-f]{64})\s*$',raw,re.M)
+        need(len(matches)==1,'ACCOUNTS_BUILD_DIGEST')
+        return matches[0]
+    tag=ACCOUNTS_IMAGE+':'+revision
+    digest=registry_digest(tag)
+    logs=c.gh('run','view',rid,'--job',str(jobs[0]['id']),'--log',capture=True)
+    need(gate['accounts_smoke_matches'](logs.decode('utf-8'),digest),'ACCOUNTS_BUILD_SMOKE_DIGEST')
+    # Re-read the run and tag after evidence collection. The receipt carries
+    # only immutable references, not a mutable candidate or prod tag.
+    need(api(endpoint)==run,'ACCOUNTS_BUILD_RUN_DRIFT')
+    image=ACCOUNTS_IMAGE+'@'+digest
+    need(registry_digest(image)==digest and registry_digest(tag)==digest,'ACCOUNTS_BUILD_REGISTRY_PIN')
+    pins={}
+    for name in ACCOUNTS_SOURCE_PATHS:
+        need(re.fullmatch(rb'100(?:644|755) blob [0-9a-f]{40}\t'+re.escape(name.encode())+rb'\x00',tree_entry(c,revision,name)),'ACCOUNTS_BUILD_SOURCE_SCOPE:'+name)
+        pins[name]=sha(c.run(['git','show',revision+':'+name],capture=True))
+    return {'revision':revision,'run_id':rid,'run_attempt':attempt,'job_id':jobs[0]['id'],
+            'image':image,'run_log_sha256':sha(logs),'source_pins':pins,
+            'oauth_authority':False,'activation_authorized':False}
 
 
 def atomic_receipt(path, value):
@@ -469,6 +557,7 @@ def build(c, n, state_dir, *, sleep=time.sleep):
     with_web = getattr(n, 'with_web', False)
     with_runner = getattr(n, 'with_runner', False)
     with_hosted_runtime = getattr(n, 'with_hosted_runtime', False)
+    accounts_run_id = getattr(n, 'accounts_run_id', None)
     commit_only = getattr(n, 'commit_only', False)
     auto = getattr(n, 'auto', False)
     review_only=getattr(n,'review_only',False)
@@ -490,6 +579,15 @@ def build(c, n, state_dir, *, sleep=time.sleep):
     need(type(auto) is bool and (not auto or not n.manifest and not n.revision and not n.run_id and not commit_only),'RELEASE_AUTO_MODE')
     need(type(with_signer) is bool and type(with_web) is bool and type(with_runner) is bool and type(with_hosted_runtime) is bool and type(commit_only) is bool and
          (not commit_only or (n.manifest and not with_signer and not with_web and not with_runner and not with_hosted_runtime and not n.run_id)), 'RELEASE_BUILD_MODE')
+    if accounts_run_id is not None:
+        need(isinstance(accounts_run_id,str) and RUN.fullmatch(accounts_run_id) and n.branch=='main' and
+             bool(n.revision) and not n.manifest and not auto and not commit_only and
+             all((with_signer,with_web,with_runner,with_hosted_runtime)) and
+             not any(getattr(n,k,False) for k in ('preflight','stage_hosted','bind_hosted','activate','accept_no_auto_rollback','review_only','candidate_only')),
+             'ACCOUNTS_BUILD_ONLY_SCOPE')
+        check_origin(c)
+        need(c.git('branch','--show-current')=='main' and c.git('rev-parse','HEAD')==n.revision and
+             not c.git('status','--porcelain') and remote_head(c,'main')==n.revision,'ACCOUNTS_BUILD_CLEAN_MAIN')
     need(c.git('check-ref-format', '--branch', n.branch) == n.branch, 'RELEASE_INVALID_BRANCH')
     check_origin(c)
     state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -524,12 +622,20 @@ def build(c, n, state_dir, *, sleep=time.sleep):
         if prior:
             need(not n.run_id or not prior.get('run_id') or n.run_id == prior['run_id'], 'RELEASE_RECEIPT_RUN_MISMATCH')
             need(prior['revision'] == revision and prior['branch'] == n.branch, 'RELEASE_RECEIPT_IDENTITY')
+            need(prior.get('accounts_run_id')==accounts_run_id and (accounts_run_id is not None or 'accounts_candidate' not in prior), 'ACCOUNTS_BUILD_RECEIPT_SCOPE')
             # Old application-only receipts predate this field. A previously
             # selected scope cannot be silently changed for an immutable tag.
             need(prior.get('with_signer', False) is with_signer and
                  (with_signer or 'signer_image' not in prior) and prior.get('with_web', False) is with_web and (with_web or 'web_image' not in prior) and
                  prior.get('with_runner', False) is with_runner and (with_runner or 'runner_image' not in prior) and
                  prior.get('with_hosted_runtime', False) is with_hosted_runtime and (with_hosted_runtime or 'hosted_runtime_image' not in prior), 'RELEASE_RECEIPT_BUILD_SCOPE')
+        if accounts_run_id is not None:
+            # Never supersede a legacy prepared or bound release with wider scope.
+            need(all(p.name in (revision+'.json',revision+'.candidate-manifest.json')
+                     for p in state_dir.glob(revision+'.*')), 'ACCOUNTS_BUILD_EXISTING_PREPARATION')
+        accounts=confirm_accounts_candidate(c,revision,accounts_run_id) if accounts_run_id is not None else None
+        if prior and 'accounts_candidate' in prior:
+            need(prior['accounts_candidate']==accounts,'ACCOUNTS_BUILD_EVIDENCE_DRIFT')
         if not n.run_id:
             need(c.git('rev-parse', 'HEAD') == revision and c.git('branch', '--show-current') == n.branch
                  and not c.git('status', '--porcelain'), 'RELEASE_COMMITTED_SOURCE_REQUIRED')
@@ -551,7 +657,7 @@ def build(c, n, state_dir, *, sleep=time.sleep):
         if not rid:
             need(not prior, 'RELEASE_DISPATCH_OUTCOME_UNKNOWN_USE_RUN_ID')
             need(remote_head(c, n.branch) == revision, 'RELEASE_BRANCH_CHANGED_BEFORE_DISPATCH')
-            atomic_receipt(receipt, {'revision': revision, 'branch': n.branch, 'phase': 'dispatching', 'with_signer': with_signer, 'with_web': with_web, 'with_runner': with_runner, 'with_hosted_runtime':with_hosted_runtime})
+            atomic_receipt(receipt, {'revision': revision, 'branch': n.branch, 'phase': 'dispatching', 'with_signer': with_signer, 'with_web': with_web, 'with_runner': with_runner, 'with_hosted_runtime':with_hosted_runtime,**({'accounts_run_id':accounts_run_id,'accounts_candidate':accounts} if accounts is not None else {})})
             # A lost response must not result in an automatic duplicate build.
             c.gh('workflow', 'run', WORKFLOW, '--ref', n.branch, '-f', 'native_hmr=true',
                  '-f', 'application_only=true', '-f', 'runner_only=false',
@@ -567,7 +673,7 @@ def build(c, n, state_dir, *, sleep=time.sleep):
             rid = str(rows[0]['databaseId'])
         need(RUN.fullmatch(rid), 'RELEASE_RUN_ID_FORMAT')
         need(any(str(r['databaseId']) == rid for r in rows), 'RELEASE_RUN_NOT_IN_WORKFLOW')
-        watching = {'revision': revision, 'branch': n.branch, 'phase': 'watching', 'run_id': rid, 'with_signer': with_signer, 'with_web': with_web, 'with_runner': with_runner, 'with_hosted_runtime':with_hosted_runtime}
+        watching = {'revision': revision, 'branch': n.branch, 'phase': 'watching', 'run_id': rid, 'with_signer': with_signer, 'with_web': with_web, 'with_runner': with_runner, 'with_hosted_runtime':with_hosted_runtime,**({'accounts_run_id':accounts_run_id,'accounts_candidate':accounts} if accounts is not None else {})}
         for key in ('app_image', 'signer_image', 'web_image', 'runner_image','hosted_runtime_image'):
             if prior and key in prior: watching[key] = prior[key]
         # A previously dispatched run already has a durable intent. An
@@ -578,15 +684,19 @@ def build(c, n, state_dir, *, sleep=time.sleep):
         for key in ('app_image', 'signer_image', 'web_image', 'runner_image','hosted_runtime_image'):
             if prior and key in prior:
                 need(images.get(key) == prior[key], 'RELEASE_IMAGE_DIGEST_DRIFT:'+key)
+        if accounts is not None:
+            need(confirm_accounts_candidate(c,revision,accounts_run_id)==accounts and remote_head(c,'main')==revision and
+                 c.git('rev-parse','HEAD')==revision and c.git('branch','--show-current')=='main' and not c.git('status','--porcelain'),'ACCOUNTS_BUILD_EVIDENCE_DRIFT')
         atomic_receipt(receipt, {**watching, **images, 'phase': 'built'})
         candidate=state_dir/(revision+'.candidate-manifest.json')
-        atomic_receipt(candidate,candidate_manifest(revision,n.branch,rid,images,sha(receipt.read_bytes())))
+        atomic_receipt(candidate,candidate_manifest(revision,n.branch,rid,images,sha(receipt.read_bytes()),accounts))
         print('RELEASE_CANDIDATE_MANIFEST='+str(candidate),flush=True)
         print('RELEASE_SHA='+revision+'\nRELEASE_BRANCH='+n.branch+'\nAPP_IMAGE='+images['app_image']+
               ('\nSIGNER_IMAGE='+images['signer_image']+'\nSIGNER_BUILD=PASS' if with_signer else '')+
               ('\nWEB_IMAGE='+images['web_image']+'\nSHARED_WEB_BUILD=PASS' if with_web else '')+
               ('\nRUNNER_IMAGE='+images['runner_image']+'\nRUNNER_BUILD=PASS' if with_runner else '')+
               ('\nHOSTED_RUNTIME_IMAGE='+images['hosted_runtime_image']+'\nCUSTOM_DOMAIN_IMAGE_SMOKE=PASS\nHOSTED_RUNTIME_BUILD=PASS' if with_hosted_runtime else '')+
+              ('\nACCOUNTS_IMAGE='+accounts['image']+'\nACCOUNTS_BUILD=PASS\n'+ACCOUNTS_CUTOVER_BLOCKER+'=YES' if accounts is not None else '')+
               '\nAPPLICATION_BUILD=PASS\nRECEIPT='+str(receipt)+
               '\nDATABASE_MIGRATION_APPLIED=NO\nPRODUCTION_ACTIVATION_REQUESTED=NO', flush=True)
         return images['app_image']
@@ -605,6 +715,7 @@ def main():
     p.add_argument('--with-web', action='store_true', help='also build shared Web at the same revision')
     p.add_argument('--with-runner', action='store_true', help='also build and Linux-test Runner at the same revision')
     p.add_argument('--with-hosted-runtime', action='store_true', help='also build and smoke-test hosted runtime at the same reviewed revision')
+    p.add_argument('--accounts-run-id', help='bind exact existing platform Accounts CI run to a build-only six-image candidate; no staging or activation')
     p.add_argument('--commit-only', action='store_true', help='commit and push reviewed manifest without dispatching CI')
     p.add_argument('--preflight', action='store_true', help='automatically observe live release preflight after a successful main build (no activation)')
     p.add_argument('--stage-hosted', action='store_true', help='continue through verified preparation and occupied static runtime staging; no activation')

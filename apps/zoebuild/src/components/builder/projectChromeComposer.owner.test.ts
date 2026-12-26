@@ -109,16 +109,16 @@ describe(
 
         expect(css).not.toContain(".zb-project-assistant-composer .zb-prompt-textarea");
         expect(composer.match(/className=\{composerStyles.composerRow\}/g)).toHaveLength(1);
-        expect(composer).toContain("composerStyles.editorComposer");
-        expect(compactCss).toContain("min-height: 48px");
+        expect(composer).toContain('data-density={isHome ? "roomy" : "compact"}');
+        expect(compactCss).toContain("min-height: calc(48px * var(--zb-composer-density))");
 
-        expect(compactCss).toContain("min-height: 36px");
-        expect(compactCss).toContain("max-height: 144px");
+        expect(compactCss).toContain("min-height: var(--zb-composer-text-min)");
+        expect(compactCss).toContain("--zb-composer-text-max: calc(144px * var(--zb-composer-density))");
         expect(composer).toContain("useLayoutEffect");
         expect(composer).toContain("rows={1}");
-        expect(compactCss).toContain("min-height: 32px !important");
+        expect(compactCss).toContain("--zb-prompt-action-size: calc(36px * var(--zb-composer-density))");
         expect(compactCss).toContain("border: 0;");
-        expect(compactCss).toContain("height: 32px !important");
+        expect(compactCss).toContain("min-height: var(--zb-prompt-action-size)");
         expect(composer).toContain("shouldSubmitZoePromptOnEnter");
         expect(composer).toContain("form?.requestSubmit()");
       },

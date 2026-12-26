@@ -171,6 +171,7 @@ model BuildProject {
   productionRecordInsertReceipts BuildProductionRecordInsertReceipt[]
   connectorBindings ConnectorProjectBinding[]
   candidateCommerceGrants ZoeBuildCandidateCommerceGrant[]
+  generationEmails ZoeBuildGenerationEmail[]
 
   @@index([status, updatedAt])
   @@index([stackId])
@@ -286,6 +287,7 @@ model BuildMediaAsset {
   folderId       String?      @db.VarChar(128)
   trashedAt      DateTime?
   folderTrashId  String?      @db.VarChar(128)
+  sourceTrashVersion Int?
   providerId     String?      @db.VarChar(64)
   modelId        String?      @db.VarChar(128)
   createdAt      DateTime     @default(now())
@@ -708,6 +710,27 @@ model CommerceProviderRoute {
   @@unique([storeId, environment, capability])
   @@index([provider, environment, capability])
   @@index([connectionId])
+}
+
+/// Owner opt-in for a single logical generation recovery chain. No prompt or mailbox is retained.
+model ZoeBuildGenerationEmail {
+  id String @id @db.VarChar(64)
+  buildProjectId String
+  userId String @db.VarChar(128)
+  operationId String @db.VarChar(100)
+  rootExecutionId String @db.VarChar(36)
+  queueRunId String?
+  recipientSha256 String @db.VarChar(64)
+  state String @default("pending") @db.VarChar(20)
+  outcome String? @db.VarChar(12)
+  createdAt DateTime @default(now())
+  nextCheckAt DateTime @default(now())
+  claimedAt DateTime?
+  completedAt DateTime?
+  buildProject BuildProject @relation(fields: [buildProjectId], references: [id], onDelete: Cascade)
+
+  @@index([state, nextCheckAt, id])
+  @@index([buildProjectId])
 }
 
 model BuildRun {
@@ -1182,6 +1205,7 @@ model User {
   updatedAt                           DateTime                      @updatedAt
   roles                               UserRole[]                    @default([student])
   accounts                            Account[]
+  platformWelcomeDelivery             PlatformWelcomeDelivery?
   codeProjects                        CodeProject[]                 @relation("UserCodeProjects")
   codeProjectGrants                   CodeProjectGrant[]            @relation("UserCodeProjectGrants")
   codeProjectRevisions                CodeProjectRevision[]         @relation("UserCodeProjectRevisions")
@@ -1222,6 +1246,23 @@ model User {
   platformResourceAccounts            PlatformResourceAccount[]
   connectorInstallations              ConnectorInstallation[]
   zoeGenerationAccountAuthority       ZoeBuildGenerationAccountAuthority?
+}
+
+/// One lifetime welcome receipt, created atomically with an Auth.js account.
+/// No mailbox or message body is retained; ambiguous provider outcomes are not resent.
+model PlatformWelcomeDelivery {
+  userId            String   @id
+  product           String   @db.VarChar(20)
+  locale            String   @db.VarChar(8)
+  state             String   @default("pending") @db.VarChar(16)
+  createdAt         DateTime @default(now())
+  claimedAt         DateTime?
+  completedAt       DateTime?
+  providerMessageId String?
+  claimId           String?  @db.Uuid
+  user              User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([state, createdAt])
 }
 
 /// A persistent revocation epoch, separate from browser authentication.

@@ -21,9 +21,10 @@ fi
 
 case "$TARGET_COMPONENT" in
   web) images=(zoeskoul-web) ;;
+  accounts) images=(zoeskoul-accounts) ;;
   runner) images=(zoeskoul-runner) ;;
   runtime) images=(zoeskoul-runtime) ;;
-  all) images=(zoeskoul-web zoeskoul-runner zoeskoul-runtime) ;;
+  all) images=(zoeskoul-web zoeskoul-accounts zoeskoul-runner zoeskoul-runtime) ;;
   *) echo "ERROR: invalid component '$TARGET_COMPONENT'" >&2; exit 2 ;;
 esac
 
@@ -33,15 +34,10 @@ if [[ ! "$owner" =~ ^[a-z0-9-]+$ ]]; then
   exit 2
 fi
 
-# Fail closed if GitHub Actions cannot prove this exact SHA had a successful
-# image-specific build AND digest-recording step. A failed sibling is allowed.
-# The verifier uses the current repository's workflow/job results, not a
-# subjective overall run conclusion.
-python3 scripts/ci/verify-image-build-checks.py
-
 # All candidates are inspected before changing even one prod tag.
 references=()
 digests=()
+ACCOUNTS_EXPECTED_DIGEST=""
 for image in "${images[@]}"; do
   repo="ghcr.io/${owner}/${image}"
   candidate="${repo}:${TARGET_COMMIT}"
@@ -56,9 +52,16 @@ for image in "${images[@]}"; do
     exit 1
   fi
   docker buildx imagetools inspect "${repo}@${digest}" >/dev/null
+  if [[ "$image" == zoeskoul-accounts ]]; then
+    ACCOUNTS_EXPECTED_DIGEST="$digest"
+  fi
   references+=("$repo")
   digests+=("$digest")
 done
+
+# Require a successful image-specific CI build and the exact resolved Accounts
+# smoke digest. A failed sibling job does not invalidate an independent build.
+ACCOUNTS_EXPECTED_DIGEST="$ACCOUNTS_EXPECTED_DIGEST" python3 scripts/ci/verify-image-build-checks.py
 
 echo "PRECHECK_PASS: ${#references[@]} immutable image(s) verified"
 

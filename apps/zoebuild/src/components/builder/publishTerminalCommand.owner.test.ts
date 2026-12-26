@@ -9,7 +9,7 @@ test("only an active command blocks another publication, with separate pending o
  expect(source).toContain("history?.pending ?");
  expect(source).toContain("history.pending && !history.supersessionAvailable");expect(source).toContain("if (operation.current || publishBlocked)");
  const settings=readFileSync(new URL("../../app/[locale]/projects/[buildProjectId]/SiteSettingsWorkspacePanel.tsx",import.meta.url),"utf8");
- expect(settings).toContain("<PublishProjectButton locale={locale}/>");
+ expect(settings).not.toContain("<PublishProjectButton");expect(settings).not.toContain(">View site</a>");
  expect(source).toContain("disabled={blocked}");
 });
 

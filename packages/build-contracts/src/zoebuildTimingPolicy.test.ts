@@ -31,6 +31,10 @@ test("thumbnail deadlines derive from the renderer and verified cleanup windows"
   assert.equal(t.runnerRequestMs,v.thumbnailWindowMs+v.cleanupMs+t.runnerTransportGraceMs);
   assert.equal(t.webRequestMs,t.runnerRequestMs+t.webFinalizeGraceMs);
   assert.equal(t.browserRequestMs,t.webRequestMs+t.browserGraceMs);
+  assert.equal(t.ingressIdleMs,t.webRequestMs+t.ingressReplyGraceMs);
+  assert.ok(t.webRequestMs<t.ingressIdleMs&&t.ingressIdleMs<t.browserRequestMs);
+  assert.throws(()=>assertZoeBuildTimingPolicy({...timing,thumbnail:{...t,ingressIdleMs:30_000}}));
+  assert.throws(()=>assertZoeBuildTimingPolicy({...timing,thumbnail:{...t,ingressReplyGraceMs:t.browserGraceMs,ingressIdleMs:t.browserRequestMs}}));
   assert.throws(()=>assertZoeBuildTimingPolicy({...timing,thumbnail:{...t,runnerRequestMs:1}}));
   assert.throws(()=>assertZoeBuildTimingPolicy({...timing,renderer:{...v,cleanupMs:1}}));
 });

@@ -6,6 +6,7 @@ import { prisma } from "@zoeskoul/platform-server/prisma";
 import { saveCodeProjectInTransaction } from "@zoeskoul/platform-server/projects/saveCodeProject";
 import { rateLimit } from "@zoeskoul/platform-server/security/ratelimit";
 import { enforceBuildMutationOrigin } from "@/lib/server/enforceBuildMutationOrigin";
+import { isBuildActorAdmin } from "@/lib/build/buildActorAdmin";
 import { loadCurrentBuildAccessSnapshot } from "@/lib/build/currentBuildAccess";
 import { parseQuickImportZip, readBoundedImportBody, QuickImportError } from "@/lib/build/quickImportZip";
 import {validateQuickImportImages,quickImportTextBase,syncQuickImportImages} from "@/lib/build/quickImportImages";
@@ -23,6 +24,7 @@ export async function POST(req: Request) {
   try {
     const access=await loadCurrentBuildAccessSnapshot(req,{requireAuthority:true});
     const ownerId = assertCanCreateBuildProject(access);
+    if(!await isBuildActorAdmin(prisma,access))throw new BuildAccessError("BUILD_ACCESS_DENIED","ZIP import is available only to administrators.");
     const limited = await rateLimit("zoebuild-import:"+ownerId,{bucket:"zoebuild-project-create",limit:10,window:"1 h"});
     if (!limited.ok) return json({message:"Too many imports."},429);
     const {title,workspace} = await parseQuickImportZip(await readBoundedImportBody(req));
@@ -32,6 +34,8 @@ export async function POST(req: Request) {
     const stackId = "tanstack-start-v1";
     const project = await prisma.$transaction(async tx => {
       if(access.supportActor)await assertQuickSupportActor(tx,access.supportActor);
+      // Recheck the role after reading and validating the ZIP, before creating any project.
+      if(!await isBuildActorAdmin(tx,access))throw new BuildAccessError("BUILD_ACCESS_DENIED","ZIP import is available only to administrators.");
       // Explicit owner-authored source import, not an AI generation or an
       // approved build. Dependency signing, preview and publication stay separate.
       const saved = await saveCodeProjectInTransaction(tx,{

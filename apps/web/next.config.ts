@@ -4,7 +4,7 @@ import createNextIntlPlugin from "next-intl/plugin";
 const withNextIntl = createNextIntlPlugin();
 
 const nextConfig = {
-  transpilePackages: ["@zoeskoul/pdf-viewer"],
+  transpilePackages: ["@zoeskoul/pdf-viewer", "@zoeskoul/auth-client"],
 
   images: {
     remotePatterns: [

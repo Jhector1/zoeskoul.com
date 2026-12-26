@@ -211,6 +211,13 @@ export const supportedLocales = [
   "ht",
 ] as const;
 
+/** The current Website router exposes these locales. Other products may use
+ * the wider platform locale set independently. */
+export const websiteRoutingLocales = ["en", "fr", "ht"] as const;
+export function websiteRoutingLocale(locale: string): (typeof websiteRoutingLocales)[number] {
+  return websiteRoutingLocales.find(candidate => candidate === locale) ?? "en";
+}
+
 export type SupportedLocale =
   (typeof supportedLocales)[number];
 

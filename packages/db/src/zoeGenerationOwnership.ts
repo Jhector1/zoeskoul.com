@@ -1,3 +1,4 @@
+import type {Prisma} from "./client.js";
 import {Client} from "pg";
 import {requireCanonicalDatabaseUrl} from "./databaseUrl.js";
 
@@ -6,9 +7,17 @@ import {requireCanonicalDatabaseUrl} from "./databaseUrl.js";
  * must additionally fence every effect with its exact durable execution ID. */
 export type ZoeSessionOwnership=Readonly<{check:()=>Promise<void>;close:()=>Promise<void>}>;
 export type ZoeGenerationOwnership=ZoeSessionOwnership&Readonly<{projectId:string}>;
+const projectKey=(projectId:string)=>"zoebuild-generation-owner-v1:"+projectId;
+/** A manual source mutation holds the same exclusion key until its CAS commits.
+ * Never acquire this from the worker which already owns the session lock. */
+export async function tryLockZoeGenerationInTransaction(tx:Prisma.TransactionClient,projectId:string){
+  const rows=await tx.$queryRaw<{locked:boolean}[]>`SELECT pg_try_advisory_xact_lock(hashtextextended(${projectKey(projectId)},0)) AS locked`;
+  return rows.length===1&&rows[0]?.locked===true;
+}
+
 export async function acquireZoeGenerationOwnership(projectId:string):Promise<ZoeGenerationOwnership|null>{
   if(!/^[A-Za-z0-9_-]{1,48}$/.test(projectId))throw Error("GENERATION_OWNERSHIP_SCOPE_INVALID");
-  const ownership=await acquireZoeSessionOwnership("zoebuild-generation-owner-v1:"+projectId);
+  const ownership=await acquireZoeSessionOwnership(projectKey(projectId));
   return ownership?{projectId,...ownership}:null;
 }
 

@@ -1,10 +1,16 @@
 import "server-only";
-import {randomUUID} from "node:crypto";
+import {createHash,randomUUID} from "node:crypto";
 import type {Prisma,PrismaClient} from "@zoeskoul/db";
 import {prisma} from "@zoeskoul/platform-server/prisma";
 import {requireWritableMediaProject} from "./prismaBuildMediaCatalog";
+import {readManagedBinaryRevisionInTransaction} from "./readManagedBinaryRevisionInTransaction";
+import {managedSourceAssetIdentity} from "./managedSourceAssetLinks";
+import {promoteProjectLibraryReplacement,restoredLibraryName} from "./promoteProjectLibraryReplacement";
+import {isZoeOperationUuid} from "./aiBillingOperationIdentity";
+import {assertProjectFileActor,type QuickSupportActor} from "./quickSupport";
+import {catalogSourceLifecycle,type CatalogSourceAuthority} from "./catalogSourceLifecycle";
 import {MediaHttpError} from "./privateMediaTransport";
-import {parseFileOrganizationCommand,isProjectAssetNameForMime,isProjectFolderParent,isProjectFolderId,projectLibraryReplacementName,type FileOrganization,type FileOrganizationCommand} from "./projectFileOrganizationContract";
+import {parseFileOrganizationCommand,isProjectAssetNameForMime,isProjectFolderParent,isProjectFolderId,type FileOrganization,type FileOrganizationCommand} from "./projectFileOrganizationContract";
 export type OrganizationScope=Readonly<{ownerId:string;buildProjectId:string}>;
 const folderSelect={id:true,parentId:true,name:true} as const;
 const assetSelect={id:true,folderId:true,displayName:true,mimeType:true} as const;
@@ -15,50 +21,82 @@ const conflict=()=>new MediaHttpError(409,"BUILD_PROJECT_FILE_CONFLICT");
 const invalid=()=>new MediaHttpError(400,"BUILD_PROJECT_FILE_INVALID");
 const same=(a:FileOrganization,b:FileOrganization)=>a.folderId===b.folderId&&a.displayName===b.displayName;
 
-/** Shared owner-scoped metadata command. No R2 operation, funding, source revision, or
- * immutable catalog field changes. Manual and agent operations share this implementation. */
-export async function organizeOwnedProjectFile(scope:OrganizationScope,value:unknown,client:PrismaClient=prisma){
- const action=parseFileOrganizationCommand(value)?.action;
- return client.$transaction(tx=>organizeOwnedProjectFileInTransaction(tx,scope,value),{isolationLevel:"Serializable",...(action==="trashSelection"||action==="restoreSelection"?{timeout:15000}:{})});
+/** Shared owner-scoped catalog command. No R2 operation, funding, or immutable
+ * catalog field changes. Linked trash/restore also writes an immutable source revision. Manual and agent operations share this implementation. */
+export const FILE_ORGANIZATION_PROVIDER="zoebuild-file-organization-v1";
+export async function organizeOwnedProjectFile(scope:OrganizationScope,value:unknown,client:PrismaClient=prisma,operationId?:string,supportActor?:QuickSupportActor){
+ const command=parseFileOrganizationCommand(value);
+ if(!command||operationId!==undefined&&!isZoeOperationUuid(operationId))throw invalid();
+ const {action}=command;
+ const id=operationId&&"files:"+createHash("sha256").update(JSON.stringify([scope.ownerId,scope.buildProjectId,operationId])).digest("hex");
+ const digest=createHash("sha256").update(JSON.stringify([supportActor?.userId,command])).digest("hex");
+ type Result=Awaited<ReturnType<typeof organizeOwnedProjectFileInTransaction>>;
+ const run=(reconcileOnly:boolean)=>client.$transaction(async tx=>{
+  if(supportActor)await assertProjectFileActor(tx,scope.ownerId,supportActor);
+  if(id){
+   await requireWritableMediaProject(tx,scope);
+   const prior=await tx.buildRun.findUnique({where:{id},select:{provider:true,buildProjectId:true,status:true,meta:true}});
+   if(prior){
+    const m=prior.meta;
+    if(prior.provider!==FILE_ORGANIZATION_PROVIDER||prior.buildProjectId!==scope.buildProjectId||prior.status!=="succeeded"||
+       !m||typeof m!=="object"||Array.isArray(m)||m.digest!==digest||!m.result||typeof m.result!=="object"||Array.isArray(m.result)||m.result.action!==action)throw conflict();
+    return m.result as Result;
+   }
+  }
+  if(reconcileOnly)throw conflict();
+  const result=await organizeOwnedProjectFileInTransaction(tx,scope,command,{supportActor});
+  if(id)await tx.buildRun.create({data:{id,buildProjectId:scope.buildProjectId,provider:FILE_ORGANIZATION_PROVIDER,operation:"build",status:"succeeded",completedAt:new Date(),
+    sourceVersion:"sourceVersion" in result?result.sourceVersion:null,meta:{digest,result}}});
+  return result;
+ },{isolationLevel:"Serializable",...(action==="trashSelection"||action==="restoreSelection"||action==="trashAsset"||action==="restoreAsset"||action==="restoreFolder"?{timeout:15000}:{})});
+ try{return await run(false);}
+ catch(error){
+  // A concurrent delivery can win the receipt insert or the head CAS.
+  // Re-read the winner in a new snapshot without reapplying against a new head.
+  if(!error||typeof error!=="object"||!("code" in error)||(error.code!=="P2034"&&error.code!=="P2002"))throw error;
+  if(!id)throw conflict();
+  return run(true);
+ }
 }
 
 /** The same metadata operation inside an already authorized serializable transaction. */
-export async function organizeOwnedProjectFileInTransaction(tx:Prisma.TransactionClient,scope:OrganizationScope,value:unknown){
+export async function organizeOwnedProjectFileInTransaction(tx:Prisma.TransactionClient,scope:OrganizationScope,value:unknown,authority:CatalogSourceAuthority={}){
  const command=parseFileOrganizationCommand(value);if(!command)throw invalid();
   await requireWritableMediaProject(tx,scope);
+  const lifecycle=catalogSourceLifecycle(tx,scope,authority);
+  const finish=async<T extends object>(result:T):Promise<T&{sourceVersion?:number}>=>{const sourceVersion=await lifecycle.finish();return sourceVersion===undefined?result:{...result,sourceVersion};};
   if(command.action==="restoreSelection"){
    const folderIds:string[]=[],assetIds:string[]=[];
    for(const item of command.items){
-    await applyOrganizationCommand(tx,scope,item);
+    await applyOrganizationCommand(tx,scope,item,lifecycle);
     if(item.action==="restoreFolder")folderIds.push(item.expected.id);else assetIds.push(item.assetId);
    }
-   return {action:command.action,folderIds,assetIds,trashedAt:null} as const;
+   return finish({action:command.action,folderIds,assetIds,trashedAt:null} as const);
   }
-  return applyOrganizationCommand(tx,scope,command);
+  return finish(await applyOrganizationCommand(tx,scope,command,lifecycle));
 }
 
 /** Single-operation implementation, also used by atomic selection restoration. */
-async function applyOrganizationCommand(tx:Prisma.TransactionClient,scope:OrganizationScope,command:Exclude<FileOrganizationCommand,{action:"restoreSelection"}>){
+async function applyOrganizationCommand(tx:Prisma.TransactionClient,scope:OrganizationScope,command:Exclude<FileOrganizationCommand,{action:"restoreSelection"}>,lifecycle:ReturnType<typeof catalogSourceLifecycle>){
   const where=scopeWhere(scope);
   const activeFolderWhere={...where,trashRootId:null};
   const folderExists=async(id:string)=>!!await tx.buildProjectFileFolder.findFirst({where:{...activeFolderWhere,id},select:{id:true}});
   if(command.action==="replaceLibraryImage"||command.action==="replaceLibraryAsset"){
-   // Library-only replacement: immutable bytes, source manifests and all pins
-   // are untouched. Both changes share the existing Serializable transaction.
+   // Unlinked originals may still use this fast metadata-only lane. Check the
+   // actual current revision inside the transaction, not a stale browser hint.
    const activeImages={...scopeWhere(scope),visibility:"private",state:"ready",kind:command.action==="replaceLibraryImage"?"image":{in:["image","video","file"]},trashedAt:null,folderTrashId:null};
    const source=await tx.buildMediaAsset.findFirst({where:{...activeImages,id:command.sourceAssetId},select:{...assetSelect,originalFileName:true}});
    const replacement=await tx.buildMediaAsset.findFirst({where:{...activeImages,id:command.replacementAssetId},select:assetSelect});
    if(!source||!replacement)throw notFound();
    if(command.action==="replaceLibraryAsset"&&source.mimeType!==replacement.mimeType)throw invalid();
    if(!same(source,command.sourceExpected)||!same(replacement,command.replacementExpected)||source.folderId!==replacement.folderId)throw conflict();
-   if(source.folderId!==null&&!await folderExists(source.folderId))throw notFound();
-   let displayName:string;try{displayName=projectLibraryReplacementName(source,replacement);}catch{throw invalid();}
-   const organization={folderId:source.folderId,displayName};
-   // Do not introduce a second active file with the same visible name.
-   if(await tx.buildMediaAsset.findFirst({where:{...readyWhere(scope),folderId:source.folderId,trashedAt:null,id:{notIn:[source.id,replacement.id]},OR:[{displayName},{displayName:null,originalFileName:displayName}]},select:{id:true}}))throw conflict();
-   const stamp=new Date();
-   if((await tx.buildMediaAsset.updateMany({where:{...activeImages,id:replacement.id,...command.replacementExpected},data:organization})).count!==1)throw conflict();
-   if((await tx.buildMediaAsset.updateMany({where:{...activeImages,id:source.id,...command.sourceExpected},data:{trashedAt:stamp}})).count!==1)throw conflict();
+   const head=await readManagedBinaryRevisionInTransaction(tx,{scope});
+   if(!head)throw conflict();
+   if(head.kind==="managed"&&head.revision.bindings.some(binding=>{
+    const {assetId}=managedSourceAssetIdentity(binding);
+    return assetId===source.id||assetId===replacement.id;
+   }))throw new MediaHttpError(409,"BUILD_PROJECT_FILE_SOURCE_LINKED");
+   const {organization,stamp}=await promoteProjectLibraryReplacement(tx,scope,source,replacement,activeImages);
    return {action:command.action,sourceAssetId:source.id,replacementAssetId:replacement.id,organization,trashedAt:stamp.toISOString()} as const;
   }
   if(command.action==="trashSelection"){
@@ -78,10 +116,10 @@ async function applyOrganizationCommand(tx:Prisma.TransactionClient,scope:Organi
     const children=ids.filter(id=>id!==root.id);
     if(children.length&&(await tx.buildProjectFileFolder.updateMany({where:{...activeFolderWhere,id:{in:children}},data:{trashRootId:root.id}})).count!==children.length)throw conflict();
     if((await tx.buildProjectFileFolder.updateMany({where:{...activeFolderWhere,...expected},data:{trashRootId:root.id,trashedAt:stamp}})).count!==1)throw conflict();
-    await tx.buildMediaAsset.updateMany({where:{...readyWhere(scope),folderId:{in:ids},trashedAt:null},data:{trashedAt:stamp,folderTrashId:root.id}});
+    await lifecycle.trash({...readyWhere(scope),folderId:{in:ids},trashedAt:null},{trashedAt:stamp,folderTrashId:root.id});
    }
    for(const asset of command.assets){
-    const changed=await tx.buildMediaAsset.updateMany({where:{...readyWhere(scope),id:asset.assetId,...asset.expected,trashedAt:null},data:{trashedAt:stamp}});
+    const changed=await lifecycle.trash({...readyWhere(scope),id:asset.assetId,...asset.expected,trashedAt:null},{trashedAt:stamp});
     if(changed.count!==1)throw conflict();
    }
    return {action:command.action,folderIds:command.folders.map(x=>x.id),assetIds:command.assets.map(x=>x.assetId),trashedAt:stamp.toISOString()} as const;
@@ -92,7 +130,7 @@ async function applyOrganizationCommand(tx:Prisma.TransactionClient,scope:Organi
    if(!root||(root.parentId&&!await folderExists(root.parentId)))throw conflict();
    // Match the exact group, not all independently trashed files under the folder.
    if(await tx.buildMediaAsset.findFirst({where:{...where,folderTrashId:root.id,OR:[{state:{not:"ready"}},{trashedAt:null},{trashedAt:{not:stamp}}]},select:{id:true}}))throw conflict();
-   await tx.buildMediaAsset.updateMany({where:{...readyWhere(scope),folderTrashId:root.id,trashedAt:stamp},data:{folderTrashId:null,trashedAt:null}});
+   await lifecycle.restore({...readyWhere(scope),folderTrashId:root.id,trashedAt:stamp},{folderTrashId:null,trashedAt:null});
    const restored=await tx.buildProjectFileFolder.updateMany({where:{...where,trashRootId:root.id},data:{trashRootId:null,trashedAt:null}});
    if(restored.count<1)throw conflict();
    return {action:command.action,folderId:root.id,trashedAt:null} as const;
@@ -154,14 +192,15 @@ async function applyOrganizationCommand(tx:Prisma.TransactionClient,scope:Organi
   }
   const assetWhere={...readyWhere(scope),id:command.assetId};
   if(command.action==="trashAsset"||command.action==="restoreAsset"){
-   const asset=await tx.buildMediaAsset.findFirst({where:assetWhere,select:{...assetSelect,trashedAt:true,folderTrashId:true}});if(!asset)throw notFound();
+   const asset=await tx.buildMediaAsset.findFirst({where:assetWhere,select:{...assetSelect,originalFileName:true,trashedAt:true,folderTrashId:true}});if(!asset)throw notFound();
    if(asset.folderTrashId)throw conflict();
    if(!same(asset,command.expected))throw conflict();
    if(command.action==="trashAsset"&&asset.trashedAt)return {action:command.action,assetId:asset.id,trashedAt:asset.trashedAt.toISOString()} as const;
    if(command.action==="restoreAsset"&&!asset.trashedAt)return {action:command.action,assetId:asset.id,trashedAt:null} as const;
    if(command.action==="restoreAsset"&&(asset.trashedAt?.toISOString()!==command.trashedAt||(asset.folderId!==null&&!await folderExists(asset.folderId))))throw conflict();
    const trashedAt=command.action==="trashAsset"?new Date():null;
-   const changed=await tx.buildMediaAsset.updateMany({where:{...assetWhere,...command.expected,trashedAt:asset.trashedAt},data:{trashedAt}});
+   const exact={...assetWhere,...command.expected,trashedAt:asset.trashedAt};
+   const changed=trashedAt?await lifecycle.trash(exact,{trashedAt}):await lifecycle.restore(exact,{trashedAt:null,...await restoredLibraryName(tx,scope,asset)});
    if(changed.count!==1)throw conflict();
    return {action:command.action,assetId:asset.id,trashedAt:trashedAt?.toISOString()??null} as const;
   }

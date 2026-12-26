@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Reusable manual ZoeBuild application-only rollout, from a verified build receipt.
+"""Reusable manual ZoeBuild image-only rollout, from a verified build receipt.
 Uses the containing repository by default (or pass --repo). Default --plan does not replace containers.
-This is not a coordinated release: no migrations, Runner, signer or hosting updates.
+Explicit --platform-images includes built Runner, Shared Web and signer images.
+No migrations, workload checks, backups, hosting transitions or automatic rollback.
 """
 import argparse
 import fcntl
@@ -37,14 +38,15 @@ SERVICES = ('zoebuild-private-authority', 'zoebuild', 'zoebuild-generation-worke
 SHA = re.compile(r'[0-9a-f]{40}')
 
 REMOTE = r'''
-import fcntl,json,os,re,shutil,socket,stat,subprocess,sys,tempfile,time
+
+import fcntl,hashlib,json,os,re,socket,stat,subprocess,sys,tempfile
 from pathlib import Path
-host,mode,rev,ref,repo,expected_raw=sys.argv[1:]
-need_mode = mode in ('inspect','deploy')
+host,mode,rev,targets_raw,expected_raw,platform=sys.argv[1:]
+targets=json.loads(targets_raw)
 def need(ok,msg):
     if not ok:raise RuntimeError(msg)
-need(need_mode and os.geteuid()==0 and socket.gethostname()==host,'HOST_IDENTITY')
-need(re.fullmatch(r'[0-9a-f]{40}',rev) and re.fullmatch(re.escape(repo)+r'@sha256:[0-9a-f]{64}',ref),'CANDIDATE_SCOPE')
+need(mode in ('inspect','deploy') and os.geteuid()==0 and socket.gethostname()==host,'HOST_IDENTITY')
+need(re.fullmatch(r'[0-9a-f]{40}',rev) and platform in ('0','1') and targets,'CANDIDATE_SCOPE')
 os.umask(0o077)
 base=Path('/var/lib/zoebuild-deploy')
 need(base.is_dir() and not base.is_symlink() and base.stat().st_uid==0 and not base.stat().st_mode&0o077,'DEPLOYMENT_DIRECTORY')
@@ -52,86 +54,87 @@ lock=os.fdopen(os.open(base/'deployment.lock',os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW
 ls=os.fstat(lock.fileno());need(stat.S_ISREG(ls.st_mode) and ls.st_uid==0 and not ls.st_mode&0o077,'DEPLOYMENT_LOCK')
 fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
 D=['/usr/bin/docker','--host','unix:///var/run/docker.sock']
-for k in ('DOCKER_HOST','DOCKER_CONTEXT'):os.environ.pop(k,None)
-def out(cmd,timeout=60):return subprocess.check_output(cmd,stdin=subprocess.DEVNULL,timeout=timeout,text=True)
-def run(cmd,timeout=300):subprocess.run(cmd,stdin=subprocess.DEVNULL,check=True,timeout=timeout)
+for k in ('DOCKER_HOST','DOCKER_CONTEXT','COMPOSE_FILE','COMPOSE_PROJECT_NAME','COMPOSE_ENV_FILES'):os.environ.pop(k,None)
+os.environ['COMPOSE_REMOVE_ORPHANS']='false'
+def out(cmd,timeout=60,cwd=None):return subprocess.check_output(cmd,stdin=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=timeout,text=True,cwd=cwd)
+def run(cmd,timeout=300,cwd=None):subprocess.run(cmd,stdin=subprocess.DEVNULL,check=True,timeout=timeout,cwd=cwd)
 def inspect(kind,name):return json.loads(out(D+[kind,'inspect',name]))[0]
 def image(ref,revision):
     x=inspect('image',ref)
     need(ref in (x.get('RepoDigests') or []) and x['Os']=='linux' and x['Architecture']=='amd64' and (x['Config'].get('Labels') or {}).get('org.opencontainers.image.revision')==revision,'IMAGE_IDENTITY')
     return x['Id']
-services=['zoebuild-private-authority','zoebuild','zoebuild-generation-worker']
-project='zoebuild-web'
-def config(cmd,svc):
-    # Match canonical checks.py: inspect all profiles, but activate only the named service.
-    services=json.loads(out(cmd+['--profile','*','config','--format','json']))['services']
+def config(cmd,svc,wd):
+    services=json.loads(out(cmd+['--profile','*','config','--format','json'],cwd=wd))['services']
     need(svc in services,'COMPOSE_SERVICE_MISSING:'+svc)
     return services[svc]
-rows={}
-baseline={}
-for s in services:
-    name=project+'-'+s+'-1';r=inspect('container',name);l=r['Config']['Labels']
-    need(l['com.docker.compose.project']==project and l['com.docker.compose.service']==s,'SERVICE_SCOPE:'+name)
-    need(r['State']['Running'] and r['State'].get('Health',{}).get('Status')=='healthy','SERVICE_NOT_HEALTHY:'+name)
-    wd=l['com.docker.compose.project.working_dir'];files=l['com.docker.compose.project.config_files'].split(',')
-    need(Path(wd).is_absolute() and Path(wd).is_dir() and all(Path(f).is_absolute() and Path(f).is_file() for f in files),'COMPOSE_PATH:'+name)
+def digest(value):return hashlib.sha256(json.dumps(value,sort_keys=True,separators=(',',':')).encode()).hexdigest()
+rows={};baseline={}
+for name,project,s,ref,repo in targets:
+    need(name not in rows and re.fullmatch(re.escape(repo)+r'@sha256:[0-9a-f]{64}',ref),'TARGET_SCOPE')
+    r=inspect('container',name);l=r['Config']['Labels']
+    need(r['Name']=='/'+name and l['com.docker.compose.project']==project and l['com.docker.compose.service']==s,'SERVICE_SCOPE:'+name)
+    wd=l['com.docker.compose.project.working_dir']
+    def paths(k):return [str((Path(wd)/f).resolve()) for f in l.get(k,'').split(',') if f.strip() and f!='<no value>']
+    files=paths('com.docker.compose.project.config_files');envfiles=paths('com.docker.compose.project.environment_file')
+    need(Path(wd).is_absolute() and Path(wd).is_dir() and files and all(Path(f).is_file() for f in files+envfiles),'COMPOSE_PATH:'+name)
     cmd=D+['compose','--project-name',project,'--project-directory',wd]
+    for f in envfiles:cmd+=['--env-file',f]
     for f in files:cmd+=['-f',f]
-    live=r['Config']['Image']
-    need(isinstance(live,str) and re.fullmatch(re.escape(repo)+r'@sha256:[0-9a-f]{64}',live),'LIVE_IMAGE_NOT_PINNED:'+name)
-    im=inspect('image',live)
+    im=inspect('image',r['Image']);refs=sorted(set(x for x in (im.get('RepoDigests') or []) if re.fullmatch(re.escape(repo)+r'@sha256:[0-9a-f]{64}',x)))
+    live=r['Config']['Image'];same=repo+'@'+r['Image'];oldref=live if live in refs else same if same in refs else refs[0] if len(refs)==1 else None
+    need(oldref is not None and inspect('image',oldref)['Id']==r['Image'],'LIVE_IMAGE_IDENTITY:'+name)
     live_rev=(im['Config'].get('Labels') or {}).get('org.opencontainers.image.revision','')
-    need(isinstance(live_rev,str) and re.fullmatch(r'[0-9a-f]{40}',live_rev),'LIVE_REVISION_INVALID:'+name)
-    need(image(live,live_rev)==r['Image'],'LIVE_IMAGE_IDENTITY:'+name)
-    baseline[s]={'container_id':r['Id'],'image':live,'revision':live_rev,'image_id':r['Image']}
-    need(config(cmd,s)['image']==live,'COMPOSE_BASELINE_IMAGE:'+name)
-    rows[s]=(name,r,cmd)
+    before=config(cmd,s,wd)
+    need(inspect('image',before['image'])['Id']==r['Image'],'COMPOSE_BASELINE_IMAGE:'+name)
+    baseline[name]={'container_id':r['Id'],'image':oldref,'revision':live_rev,'image_id':r['Image'],'compose_sha256':digest(before)}
+    rows[name]=(s,ref,wd,cmd,before)
 if mode=='inspect':
     print('DIRECT_BASELINE_JSON='+json.dumps(baseline,separators=(',',':')),flush=True)
     sys.exit(0)
 need(baseline==json.loads(expected_raw),'LIVE_BASELINE_CHANGED_REPLAN')
-try:newid=image(ref,rev)
-except subprocess.CalledProcessError:
-    need(shutil.disk_usage(out(D+['info','--format','{{.DockerRootDir}}']).strip()).free>=5*1024**3,'INSUFFICIENT_DOCKER_FREE_SPACE')
-    run(D+['pull','--platform','linux/amd64',ref],1200);newid=image(ref,rev)
-print('APP_IMAGE=PASS '+ref,flush=True)
+ids={}
+for _,ref,_,_,_ in rows.values():
+    if ref in ids:continue
+    try:ids[ref]=image(ref,rev)
+    except subprocess.CalledProcessError:
+        run(D+['pull','--platform','linux/amd64',ref],1200);ids[ref]=image(ref,rev)
+    print('DIRECT_IMAGE_READY='+ref,flush=True)
 folder=base/'direct-rollouts';folder.mkdir(mode=0o700,exist_ok=True)
 need(folder.is_dir() and not folder.is_symlink() and folder.stat().st_uid==0 and not folder.stat().st_mode&0o077,'ROLLOUT_DIRECTORY')
-work=None
+work=Path(tempfile.mkdtemp(prefix='fast-'+rev[:9]+'-',dir=folder))
 plans={}
-for s,(name,r,cmd) in rows.items():
-    before=config(cmd,s)
-    need(before['image']==baseline[s]['image'],'COMPOSE_BASELINE_IMAGE:'+name)
-    if r['Image']==newid:continue
-    if work is None:work=Path(tempfile.mkdtemp(prefix='app-'+rev[:9]+'-',dir=folder))
-    overlay=work/(s+'.json');overlay.write_text(json.dumps({'services':{s:{'image':ref,'pull_policy':'never'}}}))
-    after=config(cmd+['-f',str(overlay)],s)
+for name,(s,ref,wd,cmd,before) in rows.items():
+    if baseline[name]['image_id']==ids[ref]:continue
+    overlay=work/(name+'.json');overlay.write_text(json.dumps({'services':{s:{'image':ref,'pull_policy':'never'}}}))
+    after=config(cmd+['-f',str(overlay)],s,wd)
     need(after['image']==ref and after.get('pull_policy')=='never','CANDIDATE_IMAGE:'+name)
     need({k:v for k,v in before.items() if k not in ('image','pull_policy')}=={k:v for k,v in after.items() if k not in ('image','pull_policy')},'UNEXPECTED_COMPOSE_DELTA:'+name)
-    plans[s]=cmd+['-f',str(overlay)]
-if plans:
-    path=work/'platform-before-app.dump'
-    with path.open('xb') as f:
-        subprocess.run(D+['exec','-u','postgres','zoeskoul-postgres17','pg_dump','-Fc','-d','zoeskoul'],stdout=f,stdin=subprocess.DEVNULL,check=True,timeout=1800);f.flush();os.fsync(f.fileno())
-    need(path.stat().st_size>0,'DATABASE_BACKUP_EMPTY')
-    with path.open('rb') as f:subprocess.run(D+['exec','-i','-u','postgres','zoeskoul-postgres17','pg_restore','-l'],stdin=f,stdout=subprocess.DEVNULL,check=True,timeout=120)
-    print('DATABASE_BACKUP=PASS '+str(path),flush=True)
-for s,(name,r,cmd) in rows.items():
-    need(inspect('container',name)['Id']==r['Id'],'CONTAINER_CHANGED:'+name)
-    if s in plans:need(config(cmd,s)['image']==baseline[s]['image'],'COMPOSE_BASELINE_CHANGED:'+name)
-    if s in plans:
-        print('DIRECT_REPLACE='+name,flush=True)
-        run(plans[s]+['up','-d','--no-deps','--no-build','--pull','never','--force-recreate',s])
+    plans[name]=cmd+['-f',str(overlay)]
+# Durable image replacement evidence, not a coordinated release activation receipt.
+state={'revision':rev,'baseline':baseline,'targets':targets,'events':[]}
+def record(event,name=None):
+    state['events'].append({'event':event,'service':name})
+    temp=work/'journal.tmp'
+    with temp.open('w') as f:json.dump(state,f,sort_keys=True);f.flush();os.fsync(f.fileno())
+    os.replace(temp,work/'journal.json')
+    fd=os.open(work,os.O_RDONLY);os.fsync(fd);os.close(fd)
+record('prepared');print('DIRECT_IMAGE_JOURNAL='+str(work/'journal.json'),flush=True)
+for name,(s,ref,wd,cmd,before) in rows.items():
+    need(inspect('container',name)['Id']==baseline[name]['container_id'],'CONTAINER_CHANGED:'+name)
+    need(config(cmd,s,wd)==before,'COMPOSE_BASELINE_CHANGED:'+name)
+    if name in plans:
+        record('replace-intent',name);print('DIRECT_REPLACE='+name,flush=True)
+        run(plans[name]+['up','-d','--no-deps','--no-build','--pull','never','--force-recreate',s],cwd=wd)
     else:print('DIRECT_ALREADY_CURRENT='+name,flush=True)
-    for _ in range(90):
-        x=inspect('container',name);state=x['State']
-        if x['Image']==newid and state['Running'] and state.get('Health',{}).get('Status')=='healthy':break
-        time.sleep(2)
-    else:raise RuntimeError('DIRECT_SERVICE_UNHEALTHY:'+name)
-    print('DIRECT_SERVICE_READY='+name+' HEALTH=healthy IMAGE='+x['Image'],flush=True)
-for s,(name,_,_) in rows.items():
-    x=inspect('container',name);need(x['Image']==newid and x['State']['Running'] and x['State'].get('Health',{}).get('Status')=='healthy','FINAL_SERVICE_HEALTH:'+name)
-print('DIRECT_APP_ROLLOUT=PASS RUNNER_SIGNER_HOSTING_UNCHANGED=YES',flush=True)
+    x=inspect('container',name)
+    need(x['Image']==ids[ref],'DIRECT_IMAGE_MISMATCH:'+name)
+    record('image-replaced',name)
+# Observe health without blocking subsequent service replacements on application workloads.
+for name,(_,ref,_,_,_) in rows.items():
+    x=inspect('container',name);need(x['Image']==ids[ref],'FINAL_IMAGE_MISMATCH:'+name)
+    state_row=x['State'];print('DIRECT_SERVICE_STATUS='+name+' RUNNING='+str(state_row['Running'])+' HEALTH='+state_row.get('Health',{}).get('Status','none')+' IMAGE='+x['Image'],flush=True)
+record('images-replaced')
+print('DIRECT_HOST_IMAGE_REPLACEMENT=PASS HEALTH_ACCEPTANCE=NOT_RUN',flush=True)
 '''
 
 
@@ -149,37 +152,63 @@ def ancestor(root, before, after):
          'NOT_FORWARD_RELEASE:'+before+':'+after)
 
 
-def build_receipt(state, rev, release):
+def build_receipt(state, rev, release, platform=False):
     raw = (state/(rev+'.json')).read_bytes()
     r = json.loads(raw)
     c = json.loads((state/(rev+'.candidate-manifest.json')).read_bytes())
-    ref = r.get('app_image')
-    need(isinstance(ref, str) and re.fullmatch(re.escape(release.IMAGE)+r'@sha256:[0-9a-f]{64}', ref),
-         'APP_IMAGE_DIGEST_INVALID')
     need(r.get('revision') == rev and r.get('branch') == 'main' and r.get('phase') == 'built'
          and release.RUN.fullmatch(str(r.get('run_id'))) is not None, 'BUILD_RECEIPT_MISMATCH')
-    for component in ('signer', 'web', 'runner', 'hosted_runtime'):
-        need(not r.get('with_'+component) and not r.get(component+'_image'), 'NOT_APPLICATION_ONLY:'+component)
-    expected = release.candidate_manifest(rev, 'main', r['run_id'], {'app_image': ref}, hashlib.sha256(raw).hexdigest())
+    repos = {'app_image': release.IMAGE, 'signer_image': release.SIGNER_IMAGE,
+             'web_image': release.WEB_IMAGE, 'runner_image': release.RUNNER_IMAGE,
+             'hosted_runtime_image': release.HOSTED_RUNTIME_IMAGE}
+    images = {}
+    for key, repo in repos.items():
+        ref = r.get(key)
+        if key != 'app_image':
+            enabled = r.get('with_'+key[:-6], False)
+            need(type(enabled) is bool and enabled == bool(ref), 'BUILD_COMPONENT_RECEIPT_MISMATCH:'+key)
+            need(platform or not enabled, 'NOT_APPLICATION_ONLY:'+key)
+            if not enabled:continue
+        need(isinstance(ref,str) and re.fullmatch(re.escape(repo)+r'@sha256:[0-9a-f]{64}',ref), 'IMAGE_DIGEST_INVALID:'+key)
+        images[key] = ref
+    expected = release.candidate_manifest(rev, 'main', r['run_id'], images, hashlib.sha256(raw).hexdigest())
     need(c == expected, 'CANDIDATE_MANIFEST_MISMATCH')
-    return ref
+    return images if platform else images['app_image']
 
 
-def parse_baseline(raw, repo):
+def rollout_targets(images, release):
+    # Image/service membership is canonical in release_build; host-local Compose names
+    # and execution order are explicit here. The occupied runtime is never a target.
+    result = {'infra': [], 'web': []}
+    def add(role, name, project, svc, key, canonical_svc=None):
+        if key not in images:return
+        need((canonical_svc or svc) in release.RELEASE_SERVICES[key], 'RELEASE_SERVICE_SCOPE:'+svc)
+        ref=images[key];result[role].append([name,project,svc,ref,ref.split('@')[0]])
+    add('infra','zoebuild-runner-runner-1','zoebuild-runner','runner','runner_image')
+    add('web','zoeskoul-web','web','web','web_image','zoeskoul-web')
+    add('web','zoebuild-web-zoebuild-ingress-signer-1','zoebuild-web','zoebuild-ingress-signer','signer_image')
+    for svc in SERVICES:
+        add('web','zoebuild-web-'+svc+'-1','zoebuild-web',svc,'app_image')
+    return {role:targets for role,targets in result.items() if targets}
+
+
+def parse_baseline(raw, targets):
     lines = [line[len('DIRECT_BASELINE_JSON='):] for line in raw.decode('utf-8').splitlines()
              if line.startswith('DIRECT_BASELINE_JSON=')]
     need(len(lines) == 1, 'LIVE_BASELINE_OUTPUT_INVALID')
-    rows = json.loads(lines[0])
-    need(set(rows) == set(SERVICES), 'LIVE_BASELINE_SERVICE_SCOPE')
-    for row in rows.values():
-        need(set(row) == {'container_id','image','revision','image_id'}
-             and SHA.fullmatch(row['revision']) and re.fullmatch(r'[0-9a-f]{64}',row['container_id'])
+    rows = json.loads(lines[0]); repos = {t[0]:t[4] for t in targets}
+    need(set(rows) == set(repos), 'LIVE_BASELINE_SERVICE_SCOPE')
+    for name,row in rows.items():
+        need(set(row) == {'container_id','image','revision','image_id','compose_sha256'}
+             and re.fullmatch(r'[0-9a-f]{64}',row['container_id'])
              and re.fullmatch(r'sha256:[0-9a-f]{64}',row['image_id'])
-             and re.fullmatch(re.escape(repo)+r'@sha256:[0-9a-f]{64}',row['image']), 'LIVE_BASELINE_IDENTITY_INVALID')
+             and re.fullmatch(re.escape(repos[name])+r'@sha256:[0-9a-f]{64}',row['image'])
+             and re.fullmatch(r'[0-9a-f]{64}',row['compose_sha256']), 'LIVE_BASELINE_IDENTITY_INVALID')
     return rows
 
 
 def validate_baseline(root, rows, rev, ref, app):
+    need(all(isinstance(row['revision'],str) and SHA.fullmatch(row['revision']) for row in rows.values()), 'LIVE_REVISION_INVALID')
     previous = {(row['revision'], row['image']) for row in rows.values() if row['image'] != ref}
     need(len(previous) <= 1, 'MULTIPLE_PREVIOUS_IMAGES_REQUIRE_REVIEW')
     for row in rows.values():
@@ -200,7 +229,8 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     mode = p.add_mutually_exclusive_group()
     mode.add_argument('--plan', action='store_true', help='Inspect and validate only (default)')
-    mode.add_argument('--deploy', action='store_true', help='Pull and replace only the three app services')
+    mode.add_argument('--deploy', action='store_true', help='Pull if missing and replace selected services')
+    p.add_argument('--platform-images', action='store_true', help='Replace all built platform images, excluding hosted runtime; no workload gates or backup')
     p.add_argument('--repo', type=Path, default=default_repo(), help='Repository directory (default: containing repository or current directory)')
     p.add_argument('--revision', default='HEAD', help='Built main commit (default: HEAD)')
     args = p.parse_args()
@@ -222,28 +252,36 @@ def main():
     # Same local receipt lock as release_build.py, held through the rollout.
     with (state/'lock').open('a') as lock:
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
-        ref = build_receipt(state,rev,release)
+        receipt = build_receipt(state,rev,release,args.platform_images)
+        images = receipt if args.platform_images else {'app_image':receipt}
+        targets = rollout_targets(images,release)
         m = deploy.manifest(d/'release-v1.json')
-        host = m['HOSTS']['web'][1]
-        def command(operation, baseline):
+        def command(role, operation, baseline):
             return 'sudo /usr/bin/python3 -I -B -c '+shlex.quote(REMOTE)+' '+ ' '.join(map(shlex.quote,
-                [host,operation,rev,ref,release.IMAGE,json.dumps(baseline,separators=(',',':'))]))
-        print('APPLICATION_BUILD_RECEIPT=PASS',flush=True)
-        print('RELEASE_SHA='+rev+' APP_IMAGE='+ref,flush=True)
-        rows = parse_baseline(deploy.ssh(m,'web',command('inspect',{}),timeout=120,capture=True),release.IMAGE)
-        validate_baseline(root,rows,rev,ref,app)
-        print('SOURCE_SCOPE=APP_ONLY MIGRATION_DELTA=NONE',flush=True)
+                [m['HOSTS'][role][1],operation,rev,json.dumps(targets[role],separators=(',',':')),
+                 json.dumps(baseline,separators=(',',':')), '1' if args.platform_images else '0']))
+        print('IMAGE_BUILD_RECEIPT=PASS RELEASE_SHA='+rev,flush=True)
+        if 'hosted_runtime_image' in images:print('HOSTED_RUNTIME_CANDIDATE=NOT_ACTIVATED',flush=True)
+        baselines={}
+        for role,scope in targets.items():
+            baselines[role]=parse_baseline(deploy.ssh(m,role,command(role,'inspect',{}),timeout=120,capture=True),scope)
+        if not args.platform_images:
+            validate_baseline(root,baselines['web'],rev,images['app_image'],app)
+            print('SOURCE_SCOPE=APP_ONLY MIGRATION_DELTA=NONE',flush=True)
+        print('DIRECT_IMAGE_SCOPE='+json.dumps({role:[t[0] for t in scope] for role,scope in targets.items()}),flush=True)
+        print('WORKLOAD_CHECKS=SKIPPED DATABASE_BACKUP=NOT_RUN DATABASE_MIGRATION=NOT_RUN',flush=True)
         if not args.deploy:
-            print('DIRECT_APP_PLAN=PASS PRODUCTION_MUTATION=NO',flush=True)
+            print('DIRECT_IMAGE_PLAN=PASS PRODUCTION_MUTATION=NO',flush=True)
             return
-        # The remote process rechecks the exact container/image snapshot under the deployment lock.
-        deploy.ssh(m,'web',command('deploy',rows),timeout=3600)
+        for role,rows in baselines.items():
+            deploy.ssh(m,role,command(role,'deploy',rows),timeout=3600)
+        print('DIRECT_IMAGE_ROLLOUT=PASS HOSTING_AND_RENEWAL_NOT_REPLACED=YES HEALTH_ACCEPTANCE=NOT_RUN',flush=True)
 
 
 if __name__ == '__main__':
     try:
         main()
     except (RuntimeError, OSError, ValueError, KeyError, subprocess.CalledProcessError) as e:
-        print('DIRECT_APP_ROLLOUT=BLOCKED_OR_INCOMPLETE '+str(e),file=sys.stderr)
+        print('DIRECT_IMAGE_ROLLOUT=BLOCKED_OR_INCOMPLETE '+str(e),file=sys.stderr)
         print('No automatic rollback or replay. Inspect service health before retrying.',file=sys.stderr)
         sys.exit(1)

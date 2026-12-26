@@ -1,9 +1,8 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 
-export const HANDOFF_TICKET_SECONDS = 60;
-// Sessions idle out after 24 hours, but visible authenticated tabs refresh their
-// Redis lease through Web's revocable, server-only handoff authority.
-export const BUILD_SESSION_SECONDS = 24 * 60 * 60;
+// Sessions idle out after 24 hours; visible authenticated tabs refresh their
+// lease through the existing revocable handoff authority.
+export {HANDOFF_TICKET_SECONDS,BUILD_SESSION_SECONDS} from "@zoeskoul/platform-server/auth/buildHandoffKeys";
 export const BUILD_HANDOFF_COOKIE = "__Host-zoebuild-handoff";
 export const BUILD_SESSION_COOKIE = "__Host-zoebuild-session";
 
@@ -29,28 +28,8 @@ export function constantTimeEqual(a: string, b: string): boolean {
   return left.length === right.length && timingSafeEqual(left, right);
 }
 
-export function isSha256(value: unknown): value is string {
-  return typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
-}
-
 export function isOpaque(value: unknown): value is string {
   return typeof value === "string" && /^[A-Za-z0-9_-]{42,45}$/.test(value);
-}
-
-export function safeBuilderPath(value: unknown): string {
-  if (typeof value !== "string" || value.length > 1200 || !value.startsWith("/") ||
-      value.startsWith("//") || value.includes("\\") || /[\u0000-\u001f]/.test(value)) {
-    return "/en/projects";
-  }
-  try {
-    const parsed = new URL(value, "https://example.invalid");
-    if (parsed.origin !== "https://example.invalid" || parsed.pathname.startsWith("//") ||
-        parsed.pathname.startsWith("/api/") || parsed.pathname === "/authenticate" ||
-        parsed.pathname.startsWith("/authenticate/")) return "/en/projects";
-    return parsed.pathname + parsed.search;
-  } catch {
-    return "/en/projects";
-  }
 }
 
 export function handoffBuilderOrigin(): string {
@@ -74,3 +53,5 @@ export function isServiceAuthorized(header: string | null): boolean {
   const secret = handoffServiceSecret();
   return !!header && constantTimeEqual(header, `Bearer ${secret}`);
 }
+
+export { isSha256, safeBuilderPath } from "@zoeskoul/app-config/build-handoff-return";

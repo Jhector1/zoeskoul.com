@@ -26,7 +26,7 @@ export async function POST(req:Request,ctx:Params){
   if(!enforceSameOriginPost(req))throw new MediaHttpError(403,"BUILD_FORBIDDEN");
   if(process.env.ZOEBUILD_MULTIPART_CUSTOMER_UPLOAD!=="1")throw new MediaHttpError(503,"BUILD_MEDIA_MULTIPART_NOT_ACTIVATED");
   const {buildProjectId}=await ctx.params;
-  const {scope,bound,userId}=await requirePrivateMediaProject(req,buildProjectId);
+  const {scope,bound,userId,access}=await requirePrivateMediaProject(req,buildProjectId);
   const query=new URL(req.url).searchParams,action=query.get("action"),assetId=query.get("assetId"),part=query.get("part"),cursor=query.get("cursor");
   if([...query.keys()].some(k=>!["action","assetId","part","cursor"].includes(k))||["action","assetId","part","cursor"].some(k=>query.getAll(k).length>1))throw invalid();
   const service=createOwnedOriginalMultipartService();
@@ -64,7 +64,7 @@ export async function POST(req:Request,ctx:Params){
    let body:unknown;try{body=JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(await readPrivateMediaUpload(req,8192)));}catch{throw invalid();}
    if(!body||typeof body!=="object"||Array.isArray(body)||Object.keys(body).join(",")!=="trashedAt"||!("trashedAt" in body)||typeof body.trashedAt!=="string")throw invalid();
    const lock=await acquireZoeGenerationOwnership(scope.buildProjectId);if(!lock)throw new MediaHttpError(409,"BUILD_MEDIA_PURGE_CONFLICT");
-   try{await lock.check();return mediaJson(requestId,{ok:true,session:await requestOwnedCompletedOriginalPurge(scope,assetId,body.trashedAt)});}finally{await lock.close();}
+   try{await lock.check();return mediaJson(requestId,{ok:true,session:await requestOwnedCompletedOriginalPurge(scope,assetId,body.trashedAt,undefined,access?.supportActor)});}finally{await lock.close();}
   }
   if(part!==null||!await hasEmptyCommandBody(req))throw invalid();
   if(action==="cancel")return mediaJson(requestId,{ok:true,session:await requestOwnedOriginalMultipartCancellation(scope,assetId)});

@@ -51,13 +51,13 @@ export async function POST(req:Request,ctx:Params){
   // Temporary release gate until live Runner/DB acceptance. Not a plan cap.
   if(process.env.ZOEBUILD_MANAGED_REPLACEMENT!=="1")throw new MediaHttpError(503,"MANAGED_REPLACEMENT_NOT_ACTIVATED");
   const {buildProjectId}=await ctx.params;
-  const {scope,userId}=await requirePrivateMediaProject(req,buildProjectId);
+  const {scope,userId,access}=await requirePrivateMediaProject(req,buildProjectId);
   const rate=await rateLimit(`zoebuild-image-replacement:${userId}`,{bucket:"zoebuild-image-replacement",limit:30,window:"1 m"}).catch(()=>null);
   if(!rate)throw new MediaHttpError(503,"BUILD_MEDIA_RATE_LIMIT_UNAVAILABLE");
   if(!rate.ok)throw new MediaHttpError(429,"BUILD_MEDIA_RATE_LIMITED");
   if(req.headers.get("content-type")!=="application/json")throw bad();
   let raw:unknown;try{raw=JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(await readPrivateMediaUpload(req,4096)));}catch{throw bad();}
   const command=parseImageReplacementCommand(raw);if(!command)throw bad();
-  return mediaJson(requestId,{ok:true,operation:await admitOwnedImageReplacement(scope,command)},202);
+  return mediaJson(requestId,{ok:true,operation:await admitOwnedImageReplacement(scope,command,access?.supportActor)},202);
  }catch(error){return respondError(requestId,error);}
 }

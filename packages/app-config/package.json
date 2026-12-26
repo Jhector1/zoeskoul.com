@@ -5,10 +5,19 @@
   "type": "module",
   "sideEffects": false,
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./configured-browser-origins": "./src/configuredBrowserOrigins.ts",
+    "./auth-redirect": "./src/authRedirect.ts",
+    "./accounts": "./src/accounts.ts",
+    "./accounts-entry": "./src/accountsEntry.ts",
+    "./signup-product": "./src/signupProduct.ts",
+    "./build-handoff-return": "./src/buildHandoffReturn.ts"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json --noEmit",
     "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "devDependencies": {
+    "@types/node": "^25.6.0"
   }
 }

@@ -1,0 +1,147 @@
+import "server-only";
+import {createHash, randomBytes, timingSafeEqual} from "node:crypto";
+import {resolveAccountsEntry} from "@zoeskoul/app-config/accounts-entry";
+import type {AccountsSessionProof} from "@zoeskoul/platform-auth";
+import {activeAccountsSessionProof} from "./accountsSessionProof";
+import {accountsApplication, accountsExchangeRequested, accountsProductionRequested, WEB_EXCHANGE_PATH} from "@zoeskoul/app-config/accounts";
+import {getProductionAppOrigin} from "@zoeskoul/app-config";
+export {WEB_EXCHANGE_PATH,accountsExchangeRequested};
+
+export const ACCOUNTS_START_PATH = "/api/auth/central/start";
+export const ACCOUNTS_ISSUE_PATH = "/api/auth/central/issue";
+export const WEB_EXCHANGE_COOKIE = "zoe-accounts-exchange-state";
+export const ACCOUNTS_FLOW_SECONDS = 600;
+export const ACCOUNTS_TICKET_SECONDS = 60;
+export type AccountsProvider = "google" | "keycloak";
+export type AccountsExchangeConfig = Readonly<{website: string; accounts: string}>;
+export type AccountsFlow = Readonly<{website:string; accounts:string; callbackUrl:string; locale:string; provider:AccountsProvider; stateHash:string}>;
+export type AccountsIdentity = Readonly<{userId:string; provider:AccountsProvider; keycloakIdToken?:string; authority:AccountsSessionProof}>;
+export type AccountsTicket = AccountsFlow & AccountsIdentity & Readonly<{flowId:string}>;
+export type AccountsExchangeRedis = Readonly<{
+  set(key:string, value:string, mode:"EX", seconds:number, condition:"NX"):Promise<unknown>;
+  get(key:string):Promise<string|null>;
+  getdel(key:string):Promise<string|null>;
+}>;
+
+/** Exact transport policy for both the local pilot and future HTTPS deployment.
+ * Validating production origins does NOT grant permission to activate OAuth. */
+export function accountsExchangeEnvironment(config:AccountsExchangeConfig):"development"|"production"|null {
+  if(config.website==="http://localhost:3000" && config.accounts==="http://127.0.0.1:3005")return "development";
+  if(config.website===getProductionAppOrigin("website") && config.accounts===accountsApplication.productionOrigin)return "production";
+  return null;
+}
+export function accountsExchangeCookieOptions(config:AccountsExchangeConfig) {
+  const environment=accountsExchangeEnvironment(config);
+  if(!environment)throw Error("ACCOUNTS_TRANSPORT_INVALID");
+  return {httpOnly:true,sameSite:"lax" as const,secure:environment==="production",path:WEB_EXCHANGE_PATH};
+}
+export function accountsTokenSecureCookie(config:AccountsExchangeConfig):boolean {
+  return accountsExchangeCookieOptions(config).secure;
+}
+/** Production runtime contract only. The release controller still blocks live
+ * activation; neither candidate Compose nor CI sets this opt-in. Legacy JWTs
+ * cannot prove a current epoch, so reauthentication must be explicit. */
+export function accountsExchangeConfig(env: Readonly<Record<string,string|undefined>> = process.env): AccountsExchangeConfig | null {
+  if (!accountsExchangeRequested(env) || env.VERCEL_ENV === "preview") return null;
+  const config={website:env.ZOESKOUL_ACCOUNTS_WEBSITE_ORIGIN??"",accounts:env.ZOESKOUL_ACCOUNTS_ORIGIN??""};
+  if(accountsProductionRequested(env)){
+    return env.ZOESKOUL_ACCOUNTS_CENTRAL_PROD==="true" &&
+      env.ZOESKOUL_ACCOUNTS_CENTRAL_DEV!=="true" &&
+      env.ZOESKOUL_ACCOUNTS_ENTRY_ENABLED==="true" &&
+      env.ZOESKOUL_ACCOUNTS_LEGACY_SESSION_POLICY==="reauthenticate" &&
+      accountsExchangeEnvironment(config)==="production" ? config:null;
+  }
+  return accountsExchangeEnvironment(config)==="development" ? config : null;
+}
+/** Never infer a production browser authority from forwarded-host alone. */
+export function accountsWebsiteRequestAllowed(request:Request,config:AccountsExchangeConfig):boolean {
+  try {
+    const environment=accountsExchangeEnvironment(config);
+    const url=new URL(request.url);
+    return !!environment && url.origin===config.website && !url.username && !url.password &&
+      (environment==="development" || request.headers.get("host")===new URL(config.website).host);
+  }catch{return false;}
+}
+export function accountsAuthHostConfigured(config:AccountsExchangeConfig, host:"website"|"accounts", env:Readonly<Record<string,string|undefined>> = process.env):boolean {
+  const secret = env.AUTH_SECRET ?? env.NEXTAUTH_SECRET;
+  return !!accountsExchangeEnvironment(config) && !!secret && secret.length >= 32 && env.AUTH_URL === config[host] && (!env.NEXTAUTH_URL || env.NEXTAUTH_URL === config[host]);
+}
+export const exchangeOpaque = () => randomBytes(32).toString("base64url");
+export const exchangeHash = (value:string) => createHash("sha256").update(value,"utf8").digest("hex");
+export const isExchangeOpaque = (value:unknown):value is string => typeof value === "string" && /^[A-Za-z0-9_-]{43}$/.test(value);
+const isHash = (value:unknown):value is string => typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
+export function isAccountsProvider(value:unknown):value is AccountsProvider {return value === "google" || value === "keycloak";}
+function sameHash(a:string,b:string) {return isHash(a) && isHash(b) && timingSafeEqual(Buffer.from(a,"hex"),Buffer.from(b,"hex"));}
+const flowKey = (flowId:string) => `zoeskoul:accounts-exchange:v1:flow:${exchangeHash(flowId)}`;
+const ticketKey = (ticket:string) => `zoeskoul:accounts-exchange:v1:ticket:${exchangeHash(ticket)}`;
+function record(raw:string|null):Record<string,unknown>|null {
+  if (!raw || raw.length > 65536) return null;
+  try {const v:unknown = JSON.parse(raw);return v && typeof v === "object" && !Array.isArray(v) ? v as Record<string,unknown> : null;} catch {return null;}
+}
+function flowRecord(value:Record<string,unknown>|null, config:AccountsExchangeConfig):AccountsFlow|null {
+  if (!value || value.website!==config.website || value.accounts!==config.accounts || typeof value.callbackUrl!=="string" || value.callbackUrl.length>4096 || typeof value.locale!=="string" || !isAccountsProvider(value.provider) || !isHash(value.stateHash)) return null;
+  const environment=accountsExchangeEnvironment(config);
+  if(!environment)return null;
+  // The configured browser-origin list can contain development HTTP origins.
+  // They must never enter an HTTPS production exchange.
+  if(environment==="production") {
+    try {if(new URL(value.callbackUrl).protocol!=="https:")return null;} catch {return null;}
+  }
+  const entry = resolveAccountsEntry({locale:value.locale,query:{callbackUrl:value.callbackUrl},environment,websiteOrigin:config.website,accountsOrigin:config.accounts});
+  if (!entry.href || new URL(entry.href).searchParams.get("callbackUrl") !== value.callbackUrl || entry.locale !== value.locale) return null;
+  return {website:config.website,accounts:config.accounts,callbackUrl:value.callbackUrl,locale:value.locale,provider:value.provider,stateHash:value.stateHash};
+}
+function identityRecord(value:Record<string,unknown>|null):AccountsIdentity|null {
+  if (!value || typeof value.userId!=="string" || !value.userId.trim() || value.userId.length>128 || !isAccountsProvider(value.provider)) return null;
+  if (value.keycloakIdToken!==undefined && (value.provider!=="keycloak" || typeof value.keycloakIdToken!=="string" || value.keycloakIdToken.length>16384)) return null;
+  const authority=activeAccountsSessionProof(value.authority);if(!authority)return null;
+  return {userId:value.userId,provider:value.provider,authority,...(typeof value.keycloakIdToken==="string" ? {keycloakIdToken:value.keycloakIdToken} : {})};
+}
+export function flowUrl(config:AccountsExchangeConfig, path:typeof ACCOUNTS_START_PATH|typeof ACCOUNTS_ISSUE_PATH, flowId:string):URL {
+  const url = new URL(path,config.accounts);url.searchParams.set("flow",flowId);return url;
+}
+export function parseFlowUrl(raw:string, config:AccountsExchangeConfig, path:typeof ACCOUNTS_START_PATH|typeof ACCOUNTS_ISSUE_PATH):string|null {
+  if (/[\\\u0000-\u001f\u007f]/.test(raw)) return null;
+  try {const u=new URL(raw,config.accounts);const flow=u.searchParams.get("flow");return u.origin===config.accounts && !u.username && !u.password && u.pathname===path && !u.hash && [...u.searchParams.keys()].length===1 && isExchangeOpaque(flow) ? flow : null;} catch {return null;}
+}
+export function exchangeReturnUrl(config:AccountsExchangeConfig, flowId:string, ticket:string):URL {
+  const url=new URL(WEB_EXCHANGE_PATH,config.website);url.searchParams.set("flow",flowId);url.searchParams.set("ticket",ticket);return url;
+}
+export function accountsRetryUrl(config:AccountsExchangeConfig, flow?:Pick<AccountsFlow,"callbackUrl"|"locale">):URL {
+  const url=new URL(`/${flow?.locale ?? "en"}/authenticate`,config.accounts);if(flow)url.searchParams.set("callbackUrl",flow.callbackUrl);url.searchParams.set("error","OAuthSignin");return url;
+}
+
+/** Reuse the dedicated identity Redis service; separate exact audience and key namespace. */
+export function createAccountsExchangeStore(redis:AccountsExchangeRedis, config:AccountsExchangeConfig) {
+  return {
+    async begin(input:Pick<AccountsFlow,"provider"|"locale"|"callbackUrl">) {
+      const flowId=exchangeOpaque(), browserState=exchangeOpaque();
+      const flow=flowRecord({...input,...config,stateHash:exchangeHash(browserState)},config);
+      if (!flow) throw Error("ACCOUNTS_FLOW_INVALID");
+      if (await redis.set(flowKey(flowId),JSON.stringify(flow),"EX",ACCOUNTS_FLOW_SECONDS,"NX")!=="OK") throw Error("ACCOUNTS_FLOW_UNAVAILABLE");
+      return {flowId,browserState};
+    },
+    async read(flowId:string):Promise<AccountsFlow|null> {
+      return isExchangeOpaque(flowId) ? flowRecord(record(await redis.get(flowKey(flowId))),config) : null;
+    },
+    async issue(flowId:string, identity:AccountsIdentity):Promise<string|null> {
+      if(!isExchangeOpaque(flowId))return null;
+      const verified=identityRecord({...identity});if(!verified)return null;
+      const observed=flowRecord(record(await redis.get(flowKey(flowId))),config);
+      if(!observed || observed.provider!==verified.provider)return null;
+      const flow=flowRecord(record(await redis.getdel(flowKey(flowId))),config);
+      if(!flow || JSON.stringify(flow)!==JSON.stringify(observed))return null;
+      const ticket=exchangeOpaque();
+      if(await redis.set(ticketKey(ticket),JSON.stringify({...flow,...verified,flowId}),"EX",ACCOUNTS_TICKET_SECONDS,"NX")!=="OK")throw Error("ACCOUNTS_TICKET_UNAVAILABLE");
+      return ticket;
+    },
+    async redeem(flowId:string,ticket:string,browserState:string):Promise<AccountsTicket|null> {
+      if(!isExchangeOpaque(flowId)||!isExchangeOpaque(ticket)||!isExchangeOpaque(browserState))return null;
+      // Atomically consume the ticket even on a failed binding check.
+      const raw=record(await redis.getdel(ticketKey(ticket)));
+      const flow=flowRecord(raw,config),identity=identityRecord(raw);
+      if(!raw||!flow||!identity||raw.flowId!==flowId||!sameHash(flow.stateHash,exchangeHash(browserState)))return null;
+      return {...flow,...identity,flowId};
+    },
+  };
+}

@@ -13,6 +13,13 @@ export function matchesZoeAppliedRevision(applied:ZoeAppliedRevision | null, pro
     applied.activeSavedVersion===activeSavedVersion && applied.previousSavedVersion!==activeSavedVersion;
 }
 
+/** Presentation identity only. Dismissing this notice never closes repair,
+ * changes source or removes the durable revision/history receipt. */
+export function zoeSavedEditNoticeKey(applied:ZoeAppliedRevision|null,projectId:string,sourceVersion:number,activeSavedVersion:number|null|undefined):string|null {
+  if(!applied||!matchesZoeAppliedRevision(applied,projectId,sourceVersion,activeSavedVersion))return null;
+  return JSON.stringify([applied.projectId,applied.sourceVersion,applied.activeSavedVersion,applied.previousSavedVersion]);
+}
+
 export function canPrepareZoeRepair(input:{applied:ZoeAppliedRevision|null; diagnostic:ZoeSavedRevisionDiagnostic|null;
   projectId:string;sourceVersion:number;activeSavedVersion:number|null|undefined; blocked:boolean; attempted:boolean}) {
   return !input.blocked && !input.attempted && matchesZoeAppliedRevision(input.applied,input.projectId,input.sourceVersion,input.activeSavedVersion) &&

@@ -1,3 +1,4 @@
+import {isWebsitePassiveAssetMime} from "@zoeskoul/build-executor-contracts";
 import {isWebsiteLibraryFileMime} from "@zoeskoul/build-application/project-file-types";
 /** Shared, byte-free durable media replacement command contract. No browser
  * supplies source bytes, storage keys, variant profiles or verification evidence. */
@@ -9,10 +10,10 @@ export function supportsOriginalImageReplacement(mimeType:string):boolean{return
 /** Existing replacement pipeline uses catalog kind, not browser viewer kind.
  * AVIF remains derivative-only; other native file kinds are original-only. */
 export function replacementMediaKind(mimeType:string):"image"|"video"|"file"|null {
- return supportsOriginalImageReplacement(mimeType)||mimeType==="image/avif"?"image":mimeType==="video/mp4"?"video":isWebsiteLibraryFileMime(mimeType)?"file":null;
+ return supportsOriginalImageReplacement(mimeType)||mimeType==="image/avif"?"image":mimeType==="video/mp4"?"video":isWebsiteLibraryFileMime(mimeType)||isWebsitePassiveAssetMime(mimeType)?"file":null;
 }
 export function supportsOriginalMediaReplacement(mimeType:string):boolean {
- return supportsOriginalImageReplacement(mimeType)||replacementMediaKind(mimeType)==="video"||isWebsiteLibraryFileMime(mimeType);
+ return replacementMediaKind(mimeType)!==null&&mimeType!=="image/avif";
 }
 export const IMAGE_REPLACEMENT_ASSET=/^asset_[a-f0-9]{32}$/;
 const UUID=/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
@@ -28,7 +29,7 @@ export function nextImageReplacementReadRecovery(previous:ImageReplacementReadRe
  const nextEligibleAt=now+30_000*2**(retries-1);
  return retries<=IMAGE_REPLACEMENT_READ_MAX_RETRIES&&nextEligibleAt<deadlineAt?{retries,nextEligibleAt,deadlineAt}:null;
 }
-export type ImageReplacementRecord=ImageReplacementCommand&Readonly<{kind:typeof IMAGE_REPLACEMENT_PROVIDER;ownerId:string;sourceSha256:string;replacementSha256:string;sourceUpdatedAt:string;replacementUpdatedAt:string;attemptId:string|null;readRecovery?:ImageReplacementReadRecovery}>;
+export type ImageReplacementRecord=ImageReplacementCommand&Readonly<{kind:typeof IMAGE_REPLACEMENT_PROVIDER;ownerId:string;sourceSha256:string;replacementSha256:string;sourceUpdatedAt:string;replacementUpdatedAt:string;attemptId:string|null;supportSessionHash?:string;readRecovery?:ImageReplacementReadRecovery}>;
 const object=(v:unknown):Record<string,unknown>|null=>v&&typeof v==="object"&&!Array.isArray(v)?v as Record<string,unknown>:null;
 export const isReplacementOperationId=(v:unknown):v is string=>typeof v==="string"&&UUID.test(v);
 export function parseImageReplacementCommand(value:unknown):ImageReplacementCommand|null{
@@ -38,7 +39,9 @@ export function parseImageReplacementCommand(value:unknown):ImageReplacementComm
 }
 export function parseImageReplacementRecord(value:unknown):ImageReplacementRecord|null{
  const v=object(value);if(!v)return null;
- const keys=Object.keys(v).sort().join(","),baseKeys="attemptId,baseVersion,kind,operationId,ownerId,replacementAssetId,replacementSha256,replacementUpdatedAt,sourceAssetId,sourceSha256,sourceUpdatedAt";
+ const supportSessionHash=v.supportSessionHash;
+ if(Object.hasOwn(v,"supportSessionHash")&&(typeof supportSessionHash!=="string"||!HEX.test(supportSessionHash)))return null;
+ const keys=Object.keys(v).filter(key=>key!=="supportSessionHash").sort().join(","),baseKeys="attemptId,baseVersion,kind,operationId,ownerId,replacementAssetId,replacementSha256,replacementUpdatedAt,sourceAssetId,sourceSha256,sourceUpdatedAt";
  if(keys!==baseKeys&&keys!==baseKeys.replace("ownerId,","ownerId,readRecovery,"))return null;
  let readRecovery:ImageReplacementReadRecovery|undefined;
  if(Object.hasOwn(v,"readRecovery")){
@@ -48,7 +51,7 @@ export function parseImageReplacementRecord(value:unknown):ImageReplacementRecor
  }
  const c=parseImageReplacementCommand({operationId:v.operationId,baseVersion:v.baseVersion,sourceAssetId:v.sourceAssetId,replacementAssetId:v.replacementAssetId});
  if(!c||v.kind!==IMAGE_REPLACEMENT_PROVIDER||typeof v.ownerId!=="string"||!/^[A-Za-z0-9_-]{4,128}$/.test(v.ownerId)||typeof v.sourceSha256!=="string"||!HEX.test(v.sourceSha256)||typeof v.replacementSha256!=="string"||!HEX.test(v.replacementSha256)||v.sourceSha256===v.replacementSha256||typeof v.sourceUpdatedAt!=="string"||!Number.isFinite(Date.parse(v.sourceUpdatedAt))||typeof v.replacementUpdatedAt!=="string"||!Number.isFinite(Date.parse(v.replacementUpdatedAt))||(v.attemptId!==null&&!isReplacementOperationId(v.attemptId)))return null;
- return {...c,kind:IMAGE_REPLACEMENT_PROVIDER,ownerId:v.ownerId,sourceSha256:v.sourceSha256,replacementSha256:v.replacementSha256,sourceUpdatedAt:v.sourceUpdatedAt,replacementUpdatedAt:v.replacementUpdatedAt,attemptId:v.attemptId,...(readRecovery?{readRecovery}:{})};
+ return {...c,kind:IMAGE_REPLACEMENT_PROVIDER,ownerId:v.ownerId,sourceSha256:v.sourceSha256,replacementSha256:v.replacementSha256,sourceUpdatedAt:v.sourceUpdatedAt,replacementUpdatedAt:v.replacementUpdatedAt,attemptId:v.attemptId,...(typeof supportSessionHash==="string"?{supportSessionHash}:{}),...(readRecovery?{readRecovery}:{})};
 }
 export function sameImageReplacementCommand(a:ImageReplacementCommand,b:ImageReplacementCommand):boolean{
  return a.operationId===b.operationId&&a.baseVersion===b.baseVersion&&a.sourceAssetId===b.sourceAssetId&&a.replacementAssetId===b.replacementAssetId;

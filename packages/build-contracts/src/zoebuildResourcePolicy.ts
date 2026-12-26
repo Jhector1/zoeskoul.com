@@ -18,6 +18,7 @@ const rendererCleanupMs = 10_000;
 const thumbnailRunnerTransportGraceMs = 5_000;
 const thumbnailWebFinalizeGraceMs = 5_000;
 const thumbnailBrowserGraceMs = 5_000;
+const thumbnailIngressReplyGraceMs = 2_000;
 const thumbnailRunnerRequestMs = thumbnailWindowMs + rendererCleanupMs + thumbnailRunnerTransportGraceMs;
 const thumbnailWebRequestMs = thumbnailRunnerRequestMs + thumbnailWebFinalizeGraceMs;
 const hmrHealthFetchMs = 8_000;
@@ -98,6 +99,7 @@ export const ZOEBUILD_TIMING = Object.freeze({
   thumbnail: Object.freeze({initialDelayMs: 12_000, interactionQuietMs: 30_000,
     runnerTransportGraceMs: thumbnailRunnerTransportGraceMs, runnerRequestMs: thumbnailRunnerRequestMs,
     webFinalizeGraceMs: thumbnailWebFinalizeGraceMs, webRequestMs: thumbnailWebRequestMs,
+    ingressReplyGraceMs: thumbnailIngressReplyGraceMs, ingressIdleMs: thumbnailWebRequestMs + thumbnailIngressReplyGraceMs,
     browserGraceMs: thumbnailBrowserGraceMs, browserRequestMs: thumbnailWebRequestMs + thumbnailBrowserGraceMs,
     retryDelaysMs: Object.freeze([8_000, 20_000] as const)}),
   replacementRead: Object.freeze({initialStatusMs: 3_000, activeStatusMs: 5_000,
@@ -124,7 +126,9 @@ export function assertZoeBuildTimingPolicy(p: NumericPolicy<typeof ZOEBUILD_TIMI
       !(v.checkTimeoutMs<v.verificationStepSeconds*1_000 && v.verificationHostBaseMs===v.verificationBaseSeconds*1_000+v.verificationHostGraceMs && v.verificationHostStepMs===v.verificationStepSeconds*1_000 && v.debugAlarmSeconds*1_000<v.debugWindowMs && v.thumbnailWindowMs<v.slotWaitMs) ||
       !(v.cleanupPollMs<v.cleanupForceAfterMs && v.cleanupForceAfterMs<v.cleanupMs &&
         t.runnerRequestMs===v.thumbnailWindowMs+v.cleanupMs+t.runnerTransportGraceMs &&
-        t.webRequestMs===t.runnerRequestMs+t.webFinalizeGraceMs && t.browserRequestMs===t.webRequestMs+t.browserGraceMs) ||
+        t.webRequestMs===t.runnerRequestMs+t.webFinalizeGraceMs &&
+        t.ingressIdleMs===t.webRequestMs+t.ingressReplyGraceMs &&
+        t.webRequestMs<t.ingressIdleMs && t.ingressIdleMs<t.browserRequestMs && t.browserRequestMs===t.webRequestMs+t.browserGraceMs) ||
       !(n.socketIdleMs<n.executionMs && n.runnerMs===n.executionMs+n.replyGraceMs && n.webMs===n.runnerMs+n.webGraceMs) ||
       !(storage.r2MinimumRequestMs<=storage.r2RequestMs && storage.r2RequestMs<=storage.r2MaximumRequestMs && storage.r2RequestMs<=storage.sourceMediaDeadlineMs) ||
       !(d.publicationAuthorityCheckMs===d.publicationAuthorityHttpMs+d.publicationAuthorityCheckGraceMs && d.publicationAuthorityCheckMs<d.publicationAuthorityHandshakeMs && d.workerMs===d.connectMs+d.queryMs+d.replyGraceMs && d.publicationConnectMs===d.publicationAuthorityHandshakeMs+d.publicationConnectGraceMs && d.publicationWorkerMs===d.publicationConnectMs+d.queryMs+d.replyGraceMs) ||

@@ -113,6 +113,10 @@ describe("resolveAuthRedirect", () => {
     },
   );
 
+  it.each(["/\\evil.example/path", "/\t/evil.example/path", "blob:https://zoeskoul.com/identifier"])("rejects URL normalization bypass %s", (url) => {
+    expect(resolveAuthRedirect({ url, baseUrl, includeLocalApps: false })).toBe("https://zoeskoul.com/en");
+  });
+
   it("preserves encoded callback data", () => {
     const url =
       "https://student.zoeskoul.com/en/subjects/python/modules?next=%2Fen%2Fpractice%3Fmode%3Ddaily#functions";

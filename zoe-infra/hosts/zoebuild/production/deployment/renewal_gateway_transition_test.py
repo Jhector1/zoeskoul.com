@@ -320,8 +320,8 @@ class RedirectProtocol(unittest.TestCase):
     def test_v154_exact_observed_predecessor_and_candidate(self):
         manifest=P(__file__).resolve().parent.parent/'CONTROLLER.sha256'
         pins={n:h for h,n in (line.split() for line in manifest.read_text().splitlines())}
-        self.assertEqual(pins,g.a.BRANDING_PRESENTATION_NEXT)
-        self.assertEqual({k for k in pins if pins[k]!=g.ARTIFACT_HOTFIX_NEXT[k]}, {'controller/publication_http.py'})
+        self.assertEqual(pins,g.a.MULTI_DOMAIN_NEXT)
+        self.assertEqual({k for k in pins if pins[k]!=g.ARTIFACT_HOTFIX_NEXT[k]}, {'controller/publication_http.py','controller/production_gateway.py','controller/production_route_grants.py'})
         self.assertIsNone(g.occupied_predecessor(pins), 'Presentation candidate must not grant activation authority')
         pins=g.ARTIFACT_HOTFIX_NEXT
         self.assertEqual({k for k in pins if pins[k]!=g.OCCUPIED_NEXT[k]},

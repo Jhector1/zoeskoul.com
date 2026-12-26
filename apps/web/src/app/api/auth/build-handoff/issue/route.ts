@@ -1,3 +1,4 @@
+import {accountsExchangeRequested} from "@zoeskoul/app-config/accounts";
 import { NextResponse, type NextRequest } from "next/server";
 import { getCurrentUserAccess } from "@/lib/access/currentUserAccess";
 import { handoffBuilderOrigin, handoffServiceSecret, isSha256, safeBuilderPath } from "@/lib/auth/buildHandoffProtocol";
@@ -13,7 +14,18 @@ export async function GET(request: NextRequest) {
   if (!isSha256(state)) return new Response("Invalid state", { status: 400 });
   try {
     handoffServiceSecret(); // fail closed when service authentication is not configured
-    const ticket = await issueBuildHandoff({ userId: access.user.id, state });
+    let expectedGenerationEpoch:string|undefined;
+    if(accountsExchangeRequested()){
+      const {accountsExchangeConfig,accountsAuthHostConfigured,accountsTokenSecureCookie}=await import("@zoeskoul/platform-server/auth/accountsExchangeProtocol");
+      const config=accountsExchangeConfig();
+      if(!config || !accountsAuthHostConfigured(config,"website") || request.headers.has("authorization"))throw Error("Invalid central session");
+      const {getToken}=await import("next-auth/jwt");
+      const {readActiveAccountsIdentity}=await import("@zoeskoul/platform-server/auth/accountsSessionAuthority");
+      const identity=await readActiveAccountsIdentity(await getToken({req:request,secret:process.env.AUTH_SECRET??process.env.NEXTAUTH_SECRET,secureCookie:accountsTokenSecureCookie(config)}),"website");
+      if(!identity || identity.userId!==access.user.id)return new Response("Unauthorized",{status:401,headers:{"Cache-Control":"no-store"}});
+      expectedGenerationEpoch=identity.authority.epoch;
+    }
+    const ticket = await issueBuildHandoff({ userId: access.user.id, state, ...(expectedGenerationEpoch?{expectedGenerationEpoch}:{}) });
     const callback = new URL("/api/auth/handoff/callback", handoffBuilderOrigin());
     callback.searchParams.set("ticket", ticket);
     callback.searchParams.set("state", state);

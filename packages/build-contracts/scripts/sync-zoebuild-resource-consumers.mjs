@@ -10,6 +10,8 @@ import {getProductionAppOrigin} from '../../app-config/src/index.ts';
 import {zoeBuildSiteBadgeScript} from '../../../apps/zoebuild/src/components/chrome/zoeBuildBrand.ts';
 import {ZOEBUILD_HOSTING_LIMITS as h,ZOEBUILD_RENDERER_LIMITS as r,ZOEBUILD_TIMING as timing,ZOEBUILD_PREVIEW_CAPACITY as preview,assertZoeBuildTimingPolicy} from '../src/zoebuildResourcePolicy.ts';
 
+import {HOSTED_MULTI_CUSTOM_DOMAIN_LIMIT} from '../../../apps/zoebuild/src/lib/build/hostedCustomDomainPair.ts';
+
 const root=fileURLToPath(new URL('../../../',import.meta.url));
 const args=process.argv.slice(2);
 if(args.length!==1||!['--check','--write'].includes(args[0]))throw Error('Expected --check or --write');
@@ -43,6 +45,9 @@ project(`${host}/hosting-resource-policy.generated.json`,before=>{
   if(Object.keys(parsed).sort().join(',')!==Object.keys(h).sort().join(','))throw Error('Unexpected generated hosting policy fields');
   return Object.entries(h).every(([k,v])=>parsed[k]===v)?before:JSON.stringify(h,null,2)+'\n';
 });
+for(const path of [`${host}/publish-control/production_route_grants.py`,`${host}/production/deployment/renewal_control_transition.py`]){
+  project(path,source=>py(source,{MAX_CUSTOM_HOSTS:HOSTED_MULTI_CUSTOM_DOMAIN_LIMIT}));
+}
 project(`${host}/publish-control/publication_http.py`,source=>{
   const pattern=/^BRANDING_SCRIPT=.*\.encode\(['"]ascii['"]\)$/gm;
   if([...source.matchAll(pattern)].length!==1)throw Error('Unexpected branding projection shape');
@@ -61,6 +66,7 @@ project(`${host}/publish-control/hosted_application_http.py`,source=>{
 });
 project('apps/runner/thumbnail-renderer/render.py',source=>replaceNumber(py(source,{MAX_REPLY:r.responseFrameBytes,MAX_JPEG:r.projectThumbnailJpegBytes,MAX_COMPILED_ASSET:r.compiledAssetBytes,COMPILED_ASSET_CHUNK:r.compiledAssetChunkBytes,CHECK_TIMEOUT_MS:timing.renderer.checkTimeoutMs,STATEFUL_ASSERTION_LIMIT_SECONDS:timing.renderer.statefulAssertionSeconds,VERIFICATION_BASE_SECONDS:timing.renderer.verificationBaseSeconds,VERIFICATION_STEP_SECONDS:timing.renderer.verificationStepSeconds,PRE_HANDSHAKE_ALARM_SECONDS:timing.renderer.preHandshakeAlarmSeconds,DEBUG_ALARM_SECONDS:timing.renderer.debugAlarmSeconds}),'if len\\(body\\) > ',':',r.statefulRequestBodyBytes));
 project(`${host}/ingress-signer/preview-edge-contract.mjs`,source=>replaceNumber(source,'export const MAX_BODY[ \\t]*=[ \\t]*',';',h.previewRequestBytes));
+project(`${host}/ingress-signer/signer-core.mjs`,source=>replaceNumber(source,'^const THUMBNAIL_UPSTREAM_IDLE_MS[ \\t]*=[ \\t]*',';',timing.thumbnail.ingressIdleMs));
 if(changes.length&&args[0]==='--check'){
   for(const row of changes)console.error('CANONICAL_POLICY_DRIFT '+row.path);
   process.exitCode=1;

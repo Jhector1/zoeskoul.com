@@ -2,6 +2,7 @@
 import type { NextRequest } from "next/server";
 import { NextResponse } from "next/server";
 import { getToken } from "next-auth/jwt";
+import {accountsExchangeRequested,accountsProductionRequested} from "@zoeskoul/app-config/accounts";
 
 import createMiddleware from "next-intl/middleware";
 import {
@@ -261,14 +262,27 @@ export default async function middleware(req: NextRequest) {
   const tokenOptions: Parameters<typeof getToken>[0] = {
     req,
     secret,
-    ...(cookieName
+    ...(accountsProductionRequested() ? {secureCookie:true} : cookieName
       ? { cookieName, salt: cookieName }
       : {}),
   };
 
   const token = await getToken(tokenOptions);
 
-  if (!token) {
+  // getToken only verifies the signed/encrypted cookie; pilot sessions also
+  // require a live durable account epoch, including after a logout elsewhere.
+  // A raw token string is not a decoded JWT and must not authorize a route.
+  const decodedToken = token && typeof token === "object" ? token : null;
+  let valid=!!decodedToken;
+  if(decodedToken && (decodedToken.accounts_authority!==undefined || accountsExchangeRequested())){
+    try {
+      const {accountsExchangeConfig,accountsAuthHostConfigured}=await import("@zoeskoul/platform-server/auth/accountsExchangeProtocol");
+      const {readActiveAccountsIdentity}=await import("@zoeskoul/platform-server/auth/accountsSessionAuthority");
+      const pilot=accountsExchangeConfig();
+      valid=!req.headers.has("authorization") && !!pilot && accountsAuthHostConfigured(pilot,"website") && !!await readActiveAccountsIdentity(decodedToken,"website");
+    }catch{valid=false;}
+  }
+  if (!valid) {
     return redirectToAuthenticate({
       req,
       locale,

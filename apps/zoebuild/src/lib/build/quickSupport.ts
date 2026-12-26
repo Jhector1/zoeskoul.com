@@ -24,6 +24,12 @@ export async function assertQuickSupportActor(client:UserReader & Partial<Pick<P
   }
   if(actor.reason.trim().length<8||actor.reason.length>160||!(await isQuickSupportAdmin(client,actor.userId)))throw Error("SUPPORT_ACCESS_DENIED");
 }
+/** Recheck delegated file writes in the owning transaction. Interactive and
+ * durable callers must both supply the authenticated customer session. */
+export async function assertProjectFileActor(tx:Prisma.TransactionClient,ownerId:string,actor:QuickSupportActor){
+  if(!actor.sessionHash||actor.targetId!==ownerId)throw Error("SUPPORT_ACCESS_DENIED");
+  await assertQuickSupportActor(tx,actor);
+}
 /** Explicit deployment policy, not a client-selectable funding source.
  * Existing operator-funded media remains the default until reviewed and enabled. */
 export function customerFundedSupportMediaEnabled(env:Readonly<Record<string,string|undefined>>=process.env):boolean {

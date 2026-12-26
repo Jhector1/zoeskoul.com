@@ -2,6 +2,7 @@
 import {useEffect,useState} from "react";
 import {ZOE_DOCUMENT_MIME} from "@/lib/build/zoeDocumentFormat";
 import {ZoeFileGlyph} from "./ZoeFileAction";
+import ProjectPreviewLoading from "./ProjectPreviewLoading";
 import styles from "./ProjectMediaLibrary.module.css";
 
 export function canPreviewProjectDocument(mimeType:string){
@@ -27,9 +28,10 @@ function PdfPreview({previewPath}:{previewPath:string}){
       <button type="button" className={styles.button} disabled={page===40||status!=="ready"} onClick={()=>move(page+1)}>Next</button>
       <button type="button" className={styles.button} onClick={()=>setText(true)}>Text view</button>
     </div>
+    <ProjectPreviewLoading pending={status==="loading"} label="Loading PDF page…"/>
     {status==="unavailable"?<p className={styles.note} role="status">There may be no further page, or the preview is unavailable. Download the original for the complete PDF.</p>:null}
     <div className={styles.pdfPage} hidden={status==="unavailable"}>
-      <img key={page} src={previewPath+"/document-preview?page="+page} alt={"PDF page "+page} onLoad={()=>setStatus("ready")} onError={()=>setStatus("unavailable")}/>
+      <img key={page} className={status==="loading"?styles.previewPendingImage:undefined} src={previewPath+"/document-preview?page="+page} alt={"PDF page "+page} onLoad={()=>setStatus("ready")} onError={()=>setStatus("unavailable")}/>
     </div>
     <p className={styles.note}>Preview up to 40 pages. Download for the complete PDF.</p>
   </div>;
@@ -51,7 +53,7 @@ function DocumentTextPreview({previewPath,mimeType}:{previewPath:string;mimeType
     return ()=>controller.abort();
   },[previewPath,supported]);
   if(!supported)return <p className={styles.documentPreview}><ZoeFileGlyph name="file"/> Download the original file to open it.</p>;
-  if(preview.state==="loading")return <p role="status" className={styles.documentPreview}>Loading document…</p>;
+  if(preview.state==="loading")return <ProjectPreviewLoading pending label="Loading document…"/>;
   if(preview.state!=="text")return <p role="status" className={styles.documentPreview}>{preview.state==="no-text"?"No selectable text was found.":"Document preview is unavailable."} Download the original to view it.</p>;
   return <div className={styles.documentTextPreview}>
     <p className={styles.note}>Text preview · {preview.truncated?"Partial document · ":""}Download for original formatting.</p>

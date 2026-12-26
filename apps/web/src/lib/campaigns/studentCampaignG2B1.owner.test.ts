@@ -28,7 +28,7 @@ describe("student campaign Admin ownership", () => {
 
   it("grants campaign credits to every matching audience learner once", () => {
     const runtime = source(
-      "src/lib/campaigns/studentCampaign.server.ts",
+      "../../packages/platform-server/src/campaigns/studentCampaignGrants.ts",
     );
 
     expect(runtime).toContain(

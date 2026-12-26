@@ -805,6 +805,27 @@ PLATFORM_GROUPS={
 }
 PLATFORM_CONSUMERS={'zoebuild-web-zoebuild-hosted-renewal-1','zoeskoul-learning-runner-1','zoeskoul-social-challenge-scheduler','zoebuild-web-zoebuild-fly-receiver-1'}
 
+# Accounts is independently versioned. Do not require a service that has not
+# been installed yet, or let a missing/stopped enrolled service authorize cleanup.
+ACCOUNTS_CONTAINER='zoeskoul-accounts'
+ACCOUNTS_REPOSITORY='ghcr.io/jhector1/zoeskoul-accounts'
+
+
+def strict_platform_groups(role, overrides, docker=D):
+    groups=dict(PLATFORM_GROUPS[role])
+    if role=='web':
+        names=set(output(docker+['ps','-a','--format','{{.Names}}']).splitlines())
+        if ACCOUNTS_CONTAINER in names or ACCOUNTS_CONTAINER in overrides:
+            groups['accounts']=(ACCOUNTS_CONTAINER,)
+    return groups
+
+
+def strict_platform_repository(key, manifest):
+    if key=='shared-web':return 'ghcr.io/jhector1/zoeskoul-web'
+    if key=='accounts':return ACCOUNTS_REPOSITORY
+    return repo_of(manifest['IMAGES'][key])
+
+
 
 def registry_digest_proof(docker, ref):
     # Same immutable manifest check as release_candidate_review.verify_registry.
@@ -927,12 +948,14 @@ def record_retention_event(base,role,key,review,event,image_id):
 def platform_cleanup(base,role,manifest,mode,request,web_accepted,docker=D):
     require(set(request)=={'kind','role','plan_sha256','pairs'} and request['role']==role and request['kind']=='strict-platform-v1','RETENTION_PLATFORM_REQUEST')
     approved=request['plan_sha256'];overrides=request['pairs']
-    require(isinstance(overrides,dict) and set(overrides)<=set(PLATFORM_CONSUMERS)|{n for names in PLATFORM_GROUPS[role].values() for n in names},'RETENTION_PLATFORM_PAIR_SCOPE')
+    require(isinstance(overrides,dict),'RETENTION_PLATFORM_PAIR_SCOPE')
+    groups=strict_platform_groups(role,overrides,docker)
+    require(set(overrides)<=set(PLATFORM_CONSUMERS)|{n for names in groups.values() for n in names},'RETENTION_PLATFORM_PAIR_SCOPE')
     require(all(isinstance(v,dict) and set(v)=={'current','rollback'} and all(isinstance(r,str) and re.fullmatch(r'ghcr\.io/jhector1/[a-z0-9-]+@sha256:[a-f0-9]{64}',r) for r in (v['current'],) + ((v['rollback'],) if v['rollback'] is not None else ())) for v in overrides.values()),'RETENTION_PLATFORM_PAIR_FORMAT')
     require((mode=='plan' and approved is None) or (mode=='apply' and isinstance(approved,str) and HEX.fullmatch(approved)),'RETENTION_PLATFORM_APPROVAL_REQUIRED')
-    groups=PLATFORM_GROUPS[role];host=manifest['HOSTS'][role][1]
+    host=manifest['HOSTS'][role][1]
     def refresh(key):
-        names=groups[key];repo='ghcr.io/jhector1/zoeskoul-web' if key=='shared-web' else repo_of(manifest['IMAGES'][key])
+        names=groups[key];repo=strict_platform_repository(key,manifest)
         try:return platform_family_plan(base,role,host,repo,names,overrides,web_accepted,docker)
         except RuntimeError as e:
             reason=str(e)

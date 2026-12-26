@@ -16,12 +16,15 @@ describe("AI4B4E2C durable storage admission source ownership",()=>{
  });
  it("writes source CAS, history, private manifest, and uploads inside one transaction",()=>{
   const code=source("prismaManagedBinaryPort.ts");
-  expect(code).toContain("client.$transaction(async tx => {");
-  expect(code).toContain("tx.codeProject.updateMany(");
-  expect(code).toContain("tx.codeProjectRevision.create(");
-  expect(code).toContain("tx.buildManagedBinaryRevision.create(");
-  expect(code).toContain("tx.buildManagedBinaryUploadIntent.updateMany(");
-  expect(code).toContain("Prisma.TransactionIsolationLevel.Serializable");
+  expect(code).toContain("client.$transaction(tx=>commitManagedBinaryRevisionInTransaction(tx,prepared,options),{isolationLevel:Prisma.TransactionIsolationLevel.Serializable})");
+  const shared=code.slice(code.indexOf("export async function commitManagedBinaryRevisionInTransaction"),code.indexOf("export function createPrismaManagedBinaryPort"));
+  expect(shared).not.toContain("$transaction(");
+  expect(source("catalogSourceLifecycle.ts")).toContain("commitManagedBinaryRevisionInTransaction(tx,prepared,");
+  expect(shared).toContain("tx.codeProject.updateMany(");
+  expect(shared).toContain("tx.codeProjectRevision.create(");
+  expect(shared).toContain("tx.buildManagedBinaryRevision.create(");
+  expect(shared).toContain("tx.buildManagedBinaryUploadIntent.updateMany(");
+
  });
  it("does not modify existing live source or R2 media routes",()=>{
   const code=source("prismaManagedBinaryPort.ts")+source("managedBinaryUploadJournal.ts");

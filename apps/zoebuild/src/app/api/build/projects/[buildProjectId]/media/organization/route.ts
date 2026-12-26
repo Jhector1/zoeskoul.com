@@ -22,9 +22,9 @@ export async function GET(req:Request,ctx:Params){
 export async function POST(req:Request,ctx:Params){
  const requestId=crypto.randomUUID();try{
   if(!enforceSameOriginPost(req))throw new MediaHttpError(403,"BUILD_FORBIDDEN");
-  const {buildProjectId}=await ctx.params;const {scope,userId}=await requirePrivateMediaProject(req,buildProjectId);
+  const {buildProjectId}=await ctx.params;const {scope,userId,access}=await requirePrivateMediaProject(req,buildProjectId);
   const budget=await rateLimit(`zoebuild-file-organization:${userId}:${scope.buildProjectId}`,{bucket:"zoebuild-file-organization",limit:300,window:"1 h"}).catch(()=>null);
   if(!budget)throw new MediaHttpError(503,"BUILD_MEDIA_RATE_LIMIT_UNAVAILABLE");if(!budget.ok)throw new MediaHttpError(429,"BUILD_MEDIA_RATE_LIMITED");
-  return mediaJson(requestId,{ok:true,...await organizeOwnedProjectFile(scope,await body(req))});
+  return mediaJson(requestId,{ok:true,...await organizeOwnedProjectFile(scope,await body(req),undefined,req.headers.get("Idempotency-Key")??undefined,access?.supportActor)});
  }catch(error){return handleMediaError(requestId,error);}
 }

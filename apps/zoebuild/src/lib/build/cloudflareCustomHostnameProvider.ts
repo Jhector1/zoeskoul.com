@@ -13,9 +13,14 @@ const LABEL=/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const STATUS=/^[a-z][a-z0-9_]{1,31}$/;
 const REVIEW="cloudflare-saas-2026-12-14";
 
+export type CustomHostnameValidationMethod="http"|"txt"|"email";
+export function customHostnameValidationMethod(value:unknown):CustomHostnameValidationMethod|null{
+  return value==="http"||value==="txt"||value==="email"?value:null;
+}
 export type CustomHostnameValidationRecord=Readonly<{type:"TXT"|"CNAME";name:string;value:string}>;
 export type CloudflareCustomHostname=Readonly<{
   id:string;hostname:string;status:string;sslStatus:string;
+  validationMethod?:CustomHostnameValidationMethod|null;
   ownership:CustomHostnameValidationRecord|null;
   certificateValidation:readonly CustomHostnameValidationRecord[];
 }>;
@@ -31,7 +36,7 @@ function record(type:unknown,name:unknown,value:unknown):CustomHostnameValidatio
   if((upper!=="TXT"&&upper!=="CNAME")||typeof name!=="string"||!dnsName(name)||typeof value!=="string"||!value||value.length>2048||/[\r\n\0]/.test(value))return null;
   return {type:upper,name,value};
 }
-function parseResult(value:unknown,expected?:string):CloudflareCustomHostname{
+function parseResult(value:unknown,expected?:string,createdMethod?:CustomHostnameValidationMethod):CloudflareCustomHostname{
   if(!value||typeof value!=="object"||Array.isArray(value))throw Error("CUSTOM_DOMAIN_PROVIDER_RESPONSE_INVALID");
   const v=value as Record<string,unknown>,ssl=v.ssl;
   if(typeof v.id!=="string"||!PROVIDER_ID.test(v.id)||typeof v.hostname!=="string"||!hostname(v.hostname)||expected&&v.hostname!==expected||typeof v.status!=="string"||!STATUS.test(v.status)||!ssl||typeof ssl!=="object"||Array.isArray(ssl))throw Error("CUSTOM_DOMAIN_PROVIDER_RESPONSE_INVALID");
@@ -49,7 +54,7 @@ function parseResult(value:unknown,expected?:string):CloudflareCustomHostname{
       if(normalized)certificateValidation.push(normalized);
     }
   }
-  return Object.freeze({id:v.id,hostname:v.hostname,status:v.status,sslStatus:s.status,ownership,certificateValidation:Object.freeze(certificateValidation)});
+  return Object.freeze({id:v.id,hostname:v.hostname,status:v.status,sslStatus:s.status,validationMethod:customHostnameValidationMethod(s.method)??(s.method===undefined?createdMethod??null:null),ownership,certificateValidation:Object.freeze(certificateValidation)});
 }
 function token(name:string,value:string|undefined){if(!value||!TOKEN.test(value))throw Error(name);return value;}
 /** Production credentials are provisioned once by canonical ZoeInfra and
@@ -109,8 +114,11 @@ export function createCloudflareCustomHostnameProvider(config:CloudflareCustomHo
     async read(id:string,host:string){if(!PROVIDER_ID.test(id))throw Error("CUSTOM_DOMAIN_PROVIDER_ID_INVALID");return parseResult(await call(config,`${base}/${id}`,{method:"GET"},fetchImpl),host);},
     async create(host:string){
       if(!hostname(host)||!config.allowWrites)throw Error("CUSTOM_DOMAIN_PROVIDER_INPUT_INVALID");
-      const body=JSON.stringify({hostname:host,ssl:{method:"txt",type:"dv",settings:{min_tls_version:"1.2"}}});
-      return parseResult(await call(config,base,{method:"POST",body},fetchImpl),host);
+      // Non-wildcard hostnames use automatic HTTP DCV after DNS points to the SaaS target.
+      // Existing hostnames are not edited, and their provider-returned method is preserved.
+      const method="http" as const;
+      const body=JSON.stringify({hostname:host,ssl:{method,type:"dv",settings:{min_tls_version:"1.2"}}});
+      return parseResult(await call(config,base,{method:"POST",body},fetchImpl),host,method);
     },
     async remove(id:string){
       if(!PROVIDER_ID.test(id)||!config.allowWrites)throw Error("CUSTOM_DOMAIN_PROVIDER_INPUT_INVALID");

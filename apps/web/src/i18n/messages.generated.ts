@@ -366,7 +366,6 @@ const loaders: Record<string, Array<() => Promise<AnyObj>>> = {
     () => import("./messages/en/ui/learning/sketch-block.json").then((m) => (m?.default ?? {}) as AnyObj),
     () => import("./messages/en/ui/learning/subject-modules.json").then((m) => (m?.default ?? {}) as AnyObj),
     () => import("./messages/en/ui/platform/achievements.json").then((m) => (m?.default ?? {}) as AnyObj),
-    () => import("./messages/en/ui/platform/authenticate.json").then((m) => (m?.default ?? {}) as AnyObj),
     () => import("./messages/en/ui/platform/billing.json").then((m) => (m?.default ?? {}) as AnyObj),
     () => import("./messages/en/ui/platform/contact.json").then((m) => (m?.default ?? {}) as AnyObj),
     () => import("./messages/en/ui/platform/legal.json").then((m) => (m?.default ?? {}) as AnyObj),
@@ -394,7 +393,6 @@ const loaders: Record<string, Array<() => Promise<AnyObj>>> = {
     () => import("./messages/es/ui/ide/pdf-viewer.json").then((m) => (m?.default ?? {}) as AnyObj),
     () => import("./messages/es/ui/learning/image-sketch.json").then((m) => (m?.default ?? {}) as AnyObj),
     () => import("./messages/es/ui/learning/language-audio.json").then((m) => (m?.default ?? {}) as AnyObj),
-    () => import("./messages/es/ui/platform/authenticate.json").then((m) => (m?.default ?? {}) as AnyObj),
   ],
 
   "fr": [
@@ -463,7 +461,6 @@ const loaders: Record<string, Array<() => Promise<AnyObj>>> = {
     () => import("./messages/fr/ui/learning/review-nav.json").then((m) => (m?.default ?? {}) as AnyObj),
     () => import("./messages/fr/ui/learning/sketch-block.json").then((m) => (m?.default ?? {}) as AnyObj),
     () => import("./messages/fr/ui/learning/subject-modules.json").then((m) => (m?.default ?? {}) as AnyObj),
-    () => import("./messages/fr/ui/platform/authenticate.json").then((m) => (m?.default ?? {}) as AnyObj),
     () => import("./messages/fr/ui/platform/billing.json").then((m) => (m?.default ?? {}) as AnyObj),
     () => import("./messages/fr/ui/platform/contact.json").then((m) => (m?.default ?? {}) as AnyObj),
     () => import("./messages/fr/ui/platform/legal.json").then((m) => (m?.default ?? {}) as AnyObj),
@@ -583,7 +580,6 @@ const loaders: Record<string, Array<() => Promise<AnyObj>>> = {
     () => import("./messages/ht/ui/learning/review-nav.json").then((m) => (m?.default ?? {}) as AnyObj),
     () => import("./messages/ht/ui/learning/sketch-block.json").then((m) => (m?.default ?? {}) as AnyObj),
     () => import("./messages/ht/ui/learning/subject-modules.json").then((m) => (m?.default ?? {}) as AnyObj),
-    () => import("./messages/ht/ui/platform/authenticate.json").then((m) => (m?.default ?? {}) as AnyObj),
     () => import("./messages/ht/ui/platform/billing.json").then((m) => (m?.default ?? {}) as AnyObj),
     () => import("./messages/ht/ui/platform/contact.json").then((m) => (m?.default ?? {}) as AnyObj),
     () => import("./messages/ht/ui/platform/legal.json").then((m) => (m?.default ?? {}) as AnyObj),

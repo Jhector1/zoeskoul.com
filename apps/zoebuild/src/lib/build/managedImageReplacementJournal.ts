@@ -1,5 +1,6 @@
 import "server-only";
 import {createHash,randomUUID} from "node:crypto";
+import type {QuickSupportActor} from "./quickSupport";
 import type {Prisma,PrismaClient} from "@zoeskoul/db";
 import {prisma} from "@zoeskoul/platform-server/prisma";
 import {buildMediaOptimizationProfile} from "@zoeskoul/build-application";
@@ -73,15 +74,16 @@ export async function listOwnedImageReplacementCandidates(scope:ManagedBinarySco
 }
 /** Admission is durable before acknowledgement. The current immutable head
  * and original library metadata are bound once and rechecked by the worker. */
-export async function admitOwnedImageReplacement(scope:ManagedBinaryScope,command:ImageReplacementCommand):Promise<ImageReplacementStatus>{
- return prisma.$transaction(tx=>admitOwnedImageReplacementInTransaction(tx,scope,command),{isolationLevel:"Serializable"});
+export async function admitOwnedImageReplacement(scope:ManagedBinaryScope,command:ImageReplacementCommand,supportActor?:QuickSupportActor):Promise<ImageReplacementStatus>{
+ return prisma.$transaction(tx=>admitOwnedImageReplacementInTransaction(tx,scope,command,supportActor),{isolationLevel:"Serializable"});
 }
 /** Call only in an existing serializable owner-admission transaction. */
-export async function admitOwnedImageReplacementInTransaction(tx:Prisma.TransactionClient,scope:ManagedBinaryScope,command:ImageReplacementCommand):Promise<ImageReplacementStatus>{
+export async function admitOwnedImageReplacementInTransaction(tx:Prisma.TransactionClient,scope:ManagedBinaryScope,command:ImageReplacementCommand,supportActor?:QuickSupportActor):Promise<ImageReplacementStatus>{
  const id=idFor(scope,command.operationId);
+  if(supportActor)await (await import("./quickSupport")).assertProjectFileActor(tx,scope.ownerId,supportActor);
   await requireWritableMediaProject(tx,scope);
   const existing=await tx.buildRun.findFirst({where:{id,...scopeWhere(scope)},select});
-  if(existing){const m=parseImageReplacementRecord(existing.meta);if(!m||!sameImageReplacementCommand(m,command))return fail("MANAGED_REPLACEMENT_JOURNAL_CONFLICT");return publicStatus(scope,existing);}
+  if(existing){const m=parseImageReplacementRecord(existing.meta);if(!m||m.supportSessionHash!==supportActor?.sessionHash||!sameImageReplacementCommand(m,command))return fail("MANAGED_REPLACEMENT_JOURNAL_CONFLICT");return publicStatus(scope,existing);}
   const ctx=await linkedSource(tx,scope,command.sourceAssetId,command.baseVersion);
   const replacement=await readManagedReplacementAsset(tx,scope,command.replacementAssetId);
   if(ctx.linkedIds.includes(replacement.id)||replacement.mimeType!==ctx.source.mimeType||replacement.sha256===ctx.source.sha256)return fail("MANAGED_REPLACEMENT_PROMOTION_ASSET_CHANGED");
@@ -89,7 +91,7 @@ export async function admitOwnedImageReplacementInTransaction(tx:Prisma.Transact
   if(!kind||!await tx.buildMediaAsset.findFirst({where:{...scope,id:replacement.id,kind,state:"ready",visibility:"private",trashedAt:null,sha256:replacement.sha256,byteLength:{lte:BigInt(ZOEBUILD_PROJECT_LIMITS.maxBinaryFileBytes)}},select:{id:true}}))return fail("MANAGED_REPLACEMENT_PROCESSING_LIMIT");
   const variants=await tx.buildMediaVariant.findMany({where:{...scope,sourceAssetId:replacement.id,sourceSha256:replacement.sha256,profileId:{in:ctx.profiles}},select:{profileId:true}});
   if(ctx.profiles.some(p=>!variants.some(v=>v.profileId===p))&&!canOptimize(replacement.mimeType,ctx.profiles))return fail("MANAGED_REPLACEMENT_VARIANTS_INCOMPLETE");
-  const meta:ImageReplacementRecord={...command,kind:IMAGE_REPLACEMENT_PROVIDER,ownerId:scope.ownerId,sourceSha256:ctx.source.sha256,replacementSha256:replacement.sha256,sourceUpdatedAt:ctx.source.updatedAt,replacementUpdatedAt:replacement.updatedAt,attemptId:null};
+  const meta:ImageReplacementRecord={...command,...(supportActor?{supportSessionHash:supportActor.sessionHash}:{}),kind:IMAGE_REPLACEMENT_PROVIDER,ownerId:scope.ownerId,sourceSha256:ctx.source.sha256,replacementSha256:replacement.sha256,sourceUpdatedAt:ctx.source.updatedAt,replacementUpdatedAt:replacement.updatedAt,attemptId:null};
   const created=await tx.buildRun.create({data:{id,buildProjectId:scope.buildProjectId,operation:"build",provider:IMAGE_REPLACEMENT_PROVIDER,sourceVersion:command.baseVersion,status:"queued",meta},select});
   return publicStatus(scope,created);
 }

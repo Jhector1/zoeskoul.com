@@ -64,6 +64,9 @@ jobs:
           - image: web
             repository: zoeskoul-web
             dockerfile: apps/web/Dockerfile
+          - image: accounts
+            repository: zoeskoul-accounts
+            dockerfile: apps/accounts/Dockerfile
           - image: runner
             repository: zoeskoul-runner
             dockerfile: apps/runner/Dockerfile
@@ -90,7 +93,7 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
-      # Manual dispatch retains the old build_web choice. Pushes always build all 3.
+      # Manual dispatch retains the old build_web choice. Pushes always build all 4.
       # Build candidates use SHA-only tags; 'prod' is updated ONLY by promotion.
       - name: Build and publish immutable image
         id: publish
@@ -110,6 +113,12 @@ jobs:
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
           cache-from: type=gha,scope=${{ matrix.image }}
           cache-to: type=gha,mode=max,scope=${{ matrix.image }}
+
+      - name: Verify isolated Accounts candidate
+        if: matrix.image == 'accounts' && steps.publish.outcome == 'success'
+        env:
+          ACCOUNTS_IMAGE: ghcr.io/${{ steps.owner.outputs.owner_lc }}/zoeskoul-accounts@${{ steps.publish.outputs.digest }}
+        run: bash scripts/ci/smoke-accounts-candidate.sh
 
       - name: Record published candidate digest
         if: steps.publish.outcome == 'success'

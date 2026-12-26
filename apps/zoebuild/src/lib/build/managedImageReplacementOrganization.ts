@@ -3,6 +3,7 @@ import type {Prisma,PrismaClient} from "@zoeskoul/db";
 import {ManagedBinaryRevisionError,type ManagedBinaryScope} from "./managedBinaryRevision";
 import type {ManagedImageReplacementPromotion,ManagedReplacementAsset} from "./managedImageReplacementPromotion";
 import {replacementMediaKind,supportsOriginalMediaReplacement} from "./managedImageReplacementCommand";
+import {promoteProjectLibraryReplacement} from "./promoteProjectLibraryReplacement";
 import {requireWritableMediaProject} from "./prismaBuildMediaCatalog";
 
 const fail=():never=>{throw new ManagedBinaryRevisionError("MANAGED_REPLACEMENT_ORGANIZATION_CHANGED");};
@@ -18,24 +19,34 @@ export async function readManagedReplacementAsset(client:Reader,scope:ManagedBin
 }
 /** An existing native original has no library organization to mutate. The
  * caller must also prove membership in the exact committed source manifest. */
-export async function readManagedReplacementSource(client:SourceReader,scope:ManagedBinaryScope,id:string):Promise<ManagedReplacementAsset>{
+async function readManagedReplacementSourceState(client:SourceReader,scope:ManagedBinaryScope,id:string):Promise<{asset:ManagedReplacementAsset;trashedAt:Date|null;folderTrashId:string|null}>{
  const [row,intent]=await Promise.all([
-  client.buildMediaAsset.findFirst({where:{...scope,id,kind:{in:["image","video","file"]},visibility:"private",state:"ready"},select}),
+  client.buildMediaAsset.findFirst({where:{...scope,id,kind:{in:["image","video","file"]},visibility:"private",state:"ready"},select:{...select,trashedAt:true,folderTrashId:true}}),
   client.buildManagedBinaryUploadIntent.findFirst({where:{...scope,assetId:id,state:"committed"},select:{assetId:true,sha256:true,mimeType:true,updatedAt:true}}),
  ]);
  if(row&&intent)return fail();
- if(row){if(!replacementMediaKind(row.mimeType))return fail();return {...row,updatedAt:row.updatedAt.toISOString()};}
+ if(row){if(!replacementMediaKind(row.mimeType))return fail();const {trashedAt,folderTrashId,...asset}=row;return {asset:{...asset,updatedAt:asset.updatedAt.toISOString()},trashedAt,folderTrashId};}
  if(!intent||!supportsOriginalMediaReplacement(intent.mimeType))return fail();
- return {id:intent.assetId,sha256:intent.sha256,mimeType:intent.mimeType,updatedAt:intent.updatedAt.toISOString(),folderId:null,displayName:null,originalFileName:null,native:true};
+ return {asset:{id:intent.assetId,sha256:intent.sha256,mimeType:intent.mimeType,updatedAt:intent.updatedAt.toISOString(),folderId:null,displayName:null,originalFileName:null,native:true},trashedAt:null,folderTrashId:null};
+}
+export async function readManagedReplacementSource(client:SourceReader,scope:ManagedBinaryScope,id:string):Promise<ManagedReplacementAsset>{
+ return (await readManagedReplacementSourceState(client,scope,id)).asset;
 }
 const same=(a:ManagedReplacementAsset,b:ManagedReplacementAsset)=>a.native===b.native&&a.id===b.id&&a.sha256===b.sha256&&a.mimeType===b.mimeType&&a.folderId===b.folderId&&a.displayName===b.displayName&&a.updatedAt===b.updatedAt&&a.originalFileName===b.originalFileName;
 /** Must run in the existing source writer's Serializable transaction, after
  * source CAS, manifest and pin checks. No storage mutation or billing. */
-export async function promoteManagedImageOrganization(tx:Prisma.TransactionClient,scope:ManagedBinaryScope,promotion:ManagedImageReplacementPromotion):Promise<void>{
+export async function promoteManagedImageOrganization(tx:Prisma.TransactionClient,scope:ManagedBinaryScope,promotion:ManagedImageReplacementPromotion,baseVersion:number):Promise<void>{
  await requireWritableMediaProject(tx,scope);
  const {source,replacement}=promotion;
- const old=await readManagedReplacementSource(tx,scope,source.id),next=await readManagedReplacementAsset(tx,scope,replacement.id);
+ const state=await readManagedReplacementSourceState(tx,scope,source.id),old=state.asset,next=await readManagedReplacementAsset(tx,scope,replacement.id);
  if(!same(old,source)||!same(next,replacement)||source.id===replacement.id||source.mimeType!==replacement.mimeType)return fail();
- // The source writer owns only the source revision and its immutable pins.
- // Do not rename, move, trash or otherwise modify private library entries.
+ // Native upload journals are a separate authority until catalog migration.
+ // A catalog-backed original has one lifecycle: promote the new original into
+ // its library folder and retire the old original in the same source CAS.
+ if(old.native)return;
+ // A legacy linked original may already be individually in Trash. Preserve
+ // that receipt; never revive an archived folder or move a folder trash group.
+ if(state.folderTrashId)return fail();
+ try{await promoteProjectLibraryReplacement(tx,scope,old,next,{visibility:"private",state:"ready",kind:{in:["image","video","file"]},trashedAt:null,folderTrashId:null},state.trashedAt??null,baseVersion);}
+ catch(error){if(error instanceof Error&&error.name==="MediaHttpError")return fail();throw error;}
 }

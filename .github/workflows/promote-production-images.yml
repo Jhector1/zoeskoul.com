@@ -15,6 +15,7 @@ on:
         options:
           - runner
           - web
+          - accounts
           - runtime
           - all
 

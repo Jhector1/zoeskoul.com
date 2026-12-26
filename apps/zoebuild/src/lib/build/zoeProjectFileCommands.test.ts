@@ -52,7 +52,7 @@ describe("explicit private file commands",()=>{
   expect(command.action).toBe("replaceLibraryImage");
   expect(parseExplicitProjectFileCommand('Replace library file "Notes.txt" with "New.txt"')).toEqual({action:"replaceLibraryAsset",path:"Notes.txt",replacementPath:"New.txt"});
   expect(await commitDurableProjectFileCommand(x.client,execution,rootId,command,x.check)).toContain("Application source and AI credits are unchanged.");
-  expect(f.organize).toHaveBeenCalledWith(x.db,scope,{action:"replaceLibraryImage",sourceAssetId:source.id,replacementAssetId:replacement.id,sourceExpected:{folderId:folder.id,displayName:null},replacementExpected:{folderId:folder.id,displayName:null}});
+  expect(f.organize).toHaveBeenCalledWith(x.db,scope,{action:"replaceLibraryImage",sourceAssetId:source.id,replacementAssetId:replacement.id,sourceExpected:{folderId:folder.id,displayName:null},replacementExpected:{folderId:folder.id,displayName:null}},{execution});
   expect(parseExplicitProjectFileCommand('Replace library image "source:public/old.png" with "Documents/new.png"')).toBeNull();
  });
  it("accepts only exact folder move, trash and restore commands",()=>{
@@ -72,7 +72,7 @@ describe("explicit private file commands",()=>{
   const first=await commitDurableProjectFileCommand(x.client,execution,rootId,command,x.check);
   expect(first).toContain("and its contents to Trash");
   expect(x.transaction).toHaveBeenCalledWith(expect.any(Function),{isolationLevel:"Serializable",timeout:15000});
-  expect(f.organize).toHaveBeenCalledWith(x.db,scope,{action:"trashSelection",folders:[folder],assets:[]});
+  expect(f.organize).toHaveBeenCalledWith(x.db,scope,{action:"trashSelection",folders:[folder],assets:[]},{execution});
   expect(await commitDurableProjectFileCommand(x.client,execution,rootId,command,x.check)).toBe(first);
   expect(f.organize).toHaveBeenCalledOnce();
   expect(x.tx.buildProjectFileFolder.findFirst).toHaveBeenCalledOnce();
@@ -113,7 +113,7 @@ describe("explicit private file commands",()=>{
   const first=await commitDurableProjectFileCommand(x.client,execution,rootId,cmd,x.check);
   expect(first).toContain("1 files and 1 folders");
   expect(x.transaction).toHaveBeenCalledWith(expect.any(Function),{isolationLevel:"Serializable",timeout:15000});
-  expect(f.organize).toHaveBeenCalledExactlyOnceWith(x.db,scope,{action:"trashSelection",folders:[child],assets:[{assetId:asset.id,expected:{folderId:folder.id,displayName:null}}]});
+  expect(f.organize).toHaveBeenCalledExactlyOnceWith(x.db,scope,{action:"trashSelection",folders:[child],assets:[{assetId:asset.id,expected:{folderId:folder.id,displayName:null}}]},{execution});
   expect(await commitDurableProjectFileCommand(x.client,execution,rootId,cmd,x.check)).toBe(first);
   expect(f.organize).toHaveBeenCalledOnce();expect(x.tx.buildMediaAsset.findMany).toHaveBeenCalledOnce();
  });
@@ -131,7 +131,7 @@ describe("explicit private file commands",()=>{
   expect(cmd.action).toBe("restoreSelection");
   const first=await commitDurableProjectFileCommand(x.client,execution,rootId,cmd,x.check);
   expect(first).toContain("Restored 2 selected items");
-  expect(f.organize).toHaveBeenCalledExactlyOnceWith(x.db,scope,{action:"restoreSelection",items:[{action:"restoreFolder",expected:child,trashedAt:date.toISOString()},{action:"restoreAsset",assetId:asset.id,expected:{folderId:folder.id,displayName:null},trashedAt:date.toISOString()}]});
+  expect(f.organize).toHaveBeenCalledExactlyOnceWith(x.db,scope,{action:"restoreSelection",items:[{action:"restoreFolder",expected:child,trashedAt:date.toISOString()},{action:"restoreAsset",assetId:asset.id,expected:{folderId:folder.id,displayName:null},trashedAt:date.toISOString()}]},{execution});
   expect(x.transaction).toHaveBeenCalledWith(expect.any(Function),{isolationLevel:"Serializable",timeout:15000});
   expect(await commitDurableProjectFileCommand(x.client,execution,rootId,cmd,x.check)).toBe(first);
   expect(f.organize).toHaveBeenCalledOnce();expect(x.tx.buildMediaAsset.findMany).toHaveBeenCalledOnce();

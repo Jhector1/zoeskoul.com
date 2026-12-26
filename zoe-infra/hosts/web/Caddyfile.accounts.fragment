@@ -1,0 +1,21 @@
+# Web-host edge only. Do not import until the operator reviews the real edge config.
+accounts.zoeskoul.com {
+    encode zstd gzip
+    header {
+        Strict-Transport-Security "max-age=31536000"
+        -Server
+    }
+    # The candidate has no public OAuth authority. Do not expose callback routes
+    # until a separate reviewed cutover changes this explicit edge gate.
+    @auth path /api/auth /api/auth/*
+    respond @auth 404
+    # No access log: authentication query strings may contain sensitive state.
+    request_body {
+        max_size 32KB
+    }
+    reverse_proxy zoeskoul-accounts:3005 {
+        header_up -Forwarded
+        header_up X-Forwarded-Proto https
+        header_up X-Forwarded-Host accounts.zoeskoul.com
+    }
+}

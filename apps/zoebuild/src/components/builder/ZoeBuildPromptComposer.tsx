@@ -173,11 +173,9 @@ export function ZoeBuildPromptComposer(props: {
     const leading = leadingActionRef.current;
     const trailing = trailingActionsRef.current;
     if (!row || !textarea || !measure || !leading || !trailing) return;
-    const minimum = props.variant === "home" ? 40 : 36;
-    const maximum = props.variant === "home" ? 200 : 144;
     const resize = () => syncZoeComposerLayout({
       row, textarea, measure, leading, trailing,
-      hasAttachments: files.length > 0, minimum, maximum,
+      hasAttachments: files.length > 0,
     });
     resize();
     // Observe width changes, not the height animation itself.
@@ -520,7 +518,8 @@ export function ZoeBuildPromptComposer(props: {
   return (
     <div className="zb-composer-wrap">
       <form
-        className={`zb-prompt-composer ${composerStyles.rowComposer} ${isHome ? composerStyles.homeComposer : composerStyles.editorComposer}`}
+        className={`zb-prompt-composer ${composerStyles.rowComposer}`}
+        data-density={isHome ? "roomy" : "compact"}
         onSubmit={submitPrompt}
       >
         {feedback}

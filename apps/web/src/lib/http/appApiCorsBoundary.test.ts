@@ -2,6 +2,7 @@ import {
   describe,
   expect,
   it,
+  vi,
 } from "vitest";
 import { NextRequest } from "next/server";
 
@@ -128,3 +129,20 @@ describe(
     );
   },
 );
+
+
+describe("Accounts navigation-only exception",()=>{
+  it("admits only the exact enabled Accounts POST and does not grant API CORS",()=>{
+    vi.stubEnv("NODE_ENV","production");vi.stubEnv("VERCEL_ENV","");vi.stubEnv("ZOESKOUL_ACCOUNTS_ENTRY_ENABLED","true");vi.stubEnv("ZOESKOUL_ACCOUNTS_ORIGIN","");vi.stubEnv("ZOESKOUL_TRUSTED_BROWSER_ORIGINS","");
+    try {
+      const origin="https://accounts.zoeskoul.com";
+      const path="/api/auth/accounts-entry";
+      const accepted=handleAppApiCorsBoundary(request({pathname:path,method:"POST",origin}));
+      expect(accepted?.status).toBe(200);
+      expect(accepted?.headers.get("Access-Control-Allow-Origin")).toBeNull();
+      expect(handleAppApiCorsBoundary(request({pathname:path,method:"OPTIONS",origin}))?.status).toBe(405);
+      expect(handleAppApiCorsBoundary(request({pathname:path,method:"POST",origin:"https://evil.example"}))?.status).toBe(403);
+      expect(handleAppApiCorsBoundary(request({pathname:"/api/review/content-version",method:"POST",origin}))?.status).toBe(403);
+    } finally {vi.unstubAllEnvs();}
+  });
+});

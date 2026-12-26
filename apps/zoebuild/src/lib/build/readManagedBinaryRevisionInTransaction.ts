@@ -12,7 +12,7 @@ const fail=(code:string):never=>{throw new ManagedBinaryRevisionError(code);};
 /** Single owner-scoped metadata reader. Call in an existing RepeatableRead or
  * Serializable transaction. Omit sourceVersion only for a current-head read.
  * No R2 access, storage accounting, or browser-visible object keys. */
-export async function readManagedBinaryRevisionInTransaction(tx:Prisma.TransactionClient,input:Readonly<{scope:ManagedBinaryScope;sourceVersion?:number}>):Promise<(ManagedBinaryCommittedRead<WorkspaceStateV2>&Readonly<{nativeAssetIds:readonly string[]}>)|ManagedBinaryLegacyRead<WorkspaceStateV2>|null>{
+export async function readManagedBinaryRevisionInTransaction(tx:Prisma.TransactionClient,input:Readonly<{scope:ManagedBinaryScope;sourceVersion?:number}>):Promise<(ManagedBinaryCommittedRead<WorkspaceStateV2>&Readonly<{nativeAssetIds:readonly string[];replacement?:{sourceAssetId:string;replacementAssetId:string}}>)|ManagedBinaryLegacyRead<WorkspaceStateV2>|null>{
   const scope=input.scope;
   const project = await tx.buildProject.findFirst({
     where: {id: scope.buildProjectId, status: {not: "archived"},
@@ -68,7 +68,11 @@ export async function readManagedBinaryRevisionInTransaction(tx:Prisma.Transacti
     }});
     assertManagedVariantPins(revision,pins);
   }
-  return {kind: "managed" as const,
+  const promotion=metadata&&typeof metadata==="object"&&!Array.isArray(metadata)?metadata.managedImageReplacement:null;
+  const replacement=promotion&&typeof promotion==="object"&&!Array.isArray(promotion)&&
+    typeof promotion.sourceAssetId==="string"&&typeof promotion.replacementAssetId==="string"&&typeof promotion.operationId==="string"
+    ?{sourceAssetId:promotion.sourceAssetId,replacementAssetId:promotion.replacementAssetId}:undefined;
+  return {kind: "managed" as const,...(replacement?{replacement}:{}),
     revision,nativeAssetIds:nativeIds,
     snapshot: {format: "zoebuild-r2-binary-snapshot-v1" as const,
       sourceVersion: sourceVersion,

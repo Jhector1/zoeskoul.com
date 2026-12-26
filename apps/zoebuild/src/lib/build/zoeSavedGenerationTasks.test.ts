@@ -1,5 +1,5 @@
 import {describe,expect,it} from "vitest";
-import {groupSavedGenerationTasks,preferredSavedGenerationTaskId,nextZoeTaskStatusPoll,savedGenerationResumeOptions,readSavedProviderRecovery,initialApplicationPresentation,ZOE_TASK_STATUS_POLL_MS,ZOE_TASK_STATUS_READS_PER_HOUR,type SavedGenerationTask} from "./zoeSavedGenerationTasks";
+import {savedDraftPresentation,groupSavedGenerationTasks,preferredSavedGenerationTaskId,nextZoeTaskStatusPoll,savedGenerationResumeOptions,readSavedProviderRecovery,initialApplicationPresentation,ZOE_TASK_STATUS_POLL_MS,ZOE_TASK_STATUS_READS_PER_HOUR,type SavedGenerationTask} from "./zoeSavedGenerationTasks";
 const task=(id:string,sourceVersion:number,stagedFileCount:number,resumable:boolean):SavedGenerationTask=>({id,sourceVersion,stagedFileCount,resumable,nextStep:1,phase:"working",updatedAt:"2026-12-03T09:00:00Z"});
 const old=task("old",2,9,false),fresh=task("fresh",3,4,true);
 describe("saved generation work for current revision",()=>{
@@ -114,3 +114,19 @@ it("does not claim automatic recovery when the retained task is idle",()=>{
    expect(()=>readSavedProviderRecovery({...meta,resume:{...meta.resume,providerRecovery:{...target,extra:true}}},0,2)).toThrow();
    expect(readSavedProviderRecovery({ok:true,resume:{sourceVersion:0}},0,2)).toBeNull();
  });
+
+describe("draft control presentation",()=>{
+ const task:SavedGenerationTask={id:"task-one",sourceVersion:1,nextStep:1,phase:"working",stagedFileCount:2,updatedAt:"2026-12-25",resumable:true};
+ const older={...task,id:"older",sourceVersion:0};
+ const base={executionState:"idle" as const,busy:false,admin:false,current:[task],older:[older],selected:task};
+ it("hides all draft recovery during active or stopping generation and unknown status",()=>{
+  for(const executionState of ["running","stopping",undefined] as const){expect(savedDraftPresentation({...base,executionState,admin:true})).toEqual({show:false,older:[],showResume:false});}
+  expect(savedDraftPresentation({...base,busy:true})).toEqual({show:false,older:[],showResume:false});
+ });
+ it("restores current resume after stop or failure but never presents old drafts to regular accounts",()=>{
+  expect(savedDraftPresentation(base)).toEqual({show:true,older:[],showResume:true});
+  expect(savedDraftPresentation({...base,current:[],selected:undefined})).toEqual({show:false,older:[],showResume:false});
+  expect(savedDraftPresentation({...base,admin:true,current:[],selected:undefined})).toEqual({show:true,older:[older],showResume:false});
+  expect(savedDraftPresentation({...base,selected:{...task,resumable:false}}).showResume).toBe(false);
+ });
+});

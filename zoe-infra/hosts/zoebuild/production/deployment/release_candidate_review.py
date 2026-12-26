@@ -166,7 +166,7 @@ def controller_evidence(c, changed):
     package = runpy.run_path(str((c.root / CONTROLLER).with_name('package-hosting.py')))
     files = package['contents']()
     pins = {n: build.sha(raw) for n, raw in files.items() if n.startswith('controller/')}
-    need(pins in (activation.V154_CONTROLLER_PINS,activation.OCCUPIED_NEXT,activation.ARTIFACT_HOTFIX_NEXT,activation.BRANDING_PRESENTATION_NEXT), 'MULTI_RUN_CONTROLLER_NOT_REVIEWED')
+    need(pins in (activation.V154_CONTROLLER_PINS,activation.OCCUPIED_NEXT,activation.ARTIFACT_HOTFIX_NEXT,activation.BRANDING_PRESENTATION_NEXT,activation.PLATFORM_REDIRECT_NEXT,activation.MULTI_DOMAIN_NEXT), 'MULTI_RUN_CONTROLLER_NOT_REVIEWED')
     return {'manifest_sha256': build.sha(files['CONTROLLER.sha256']),
             'bundle_sha256': build.sha(package['archive'](files)), 'pins': pins}
 

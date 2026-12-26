@@ -78,6 +78,7 @@ import { PersistentReactPreviewSlot } from "@/components/builder/PersistentReact
 import { fetchAuthoritativeAppliedProject, fetchAuthoritativeCurrentBuildProject,fetchAuthoritativeReferenceShellProject } from "@/lib/build/fetchAuthoritativeAppliedProject";
 import { verifyAppliedZoeSource } from "@/lib/build/verifyAppliedZoeSource";
 import actionStyles from "./ZoeAssistantActions.module.css";
+import ZoeGenerationEmailNotice from "./ZoeGenerationEmailNotice";
 import activityStyles from "./ZoeActivityText.module.css";
 import ZoeAssistantMessage from "./ZoeAssistantMessage";
 import ZoeChatInteractionCard from "./ZoeChatInteractionCard";
@@ -107,13 +108,13 @@ import { ZOE_EDIT_MAX_FILES } from "@/lib/build/zoeSourceEditLimits";
 import { createZoeScopedRead } from "@/lib/build/zoeScopedRead";
 import { createZoeAssistantRequestControl, requestZoeAgentStop, zoeComposerRequestPhase, type ZoeAssistantRequestPhase } from "@/lib/build/zoeAssistantRequestControl";
 import {readZoeAppliedRepairRevision} from "@/lib/build/zoeSavedRepairScope";
-import {canPrepareZoeRepair, hasZoeScopedCompilerEvidence, matchesZoeAppliedRevision, type ZoeAppliedRevision, type ZoeUndoScope} from "@/lib/build/zoeRevisionRecovery";
+import {canPrepareZoeRepair, hasZoeScopedCompilerEvidence, matchesZoeAppliedRevision, zoeSavedEditNoticeKey, type ZoeAppliedRevision, type ZoeUndoScope} from "@/lib/build/zoeRevisionRecovery";
 import { createZoeRevisionDiagnosticFence, readZoeSavedRevisionDiagnostic, describeZoeSavedRevisionDiagnostic, describeZoeSavedRevisionHttpFailure, type ZoeSavedRevisionDiagnostic } from "@/lib/build/zoeSavedRevisionDiagnostic";
 
 type ZoeMediaSourceEditProposal=ZoeSourceEditProposal & {placementAssetId?:string;placementUsage?:ZoeSemanticIntent["placementUsage"]};
 import {readRetainedGenerationTarget,type RetainedGenerationTarget} from "@/lib/build/zoeRetainedGenerationCommand";
 import {RetainedGenerationReauthorization} from "./RetainedGenerationReauthorization";
-import {groupSavedGenerationTasks,preferredSavedGenerationTaskId,nextZoeTaskStatusPoll,savedGenerationResumeOptions,readSavedProviderRecovery,initialApplicationPresentation,type SavedGenerationTask} from "@/lib/build/zoeSavedGenerationTasks";
+import {groupSavedGenerationTasks,savedDraftPresentation,preferredSavedGenerationTaskId,nextZoeTaskStatusPoll,savedGenerationResumeOptions,readSavedProviderRecovery,initialApplicationPresentation,type SavedGenerationTask} from "@/lib/build/zoeSavedGenerationTasks";
 
 type BuildWorkspaceProps =
   Parameters<
@@ -124,6 +125,7 @@ export default function ProjectBuilderShell(props: {
   locale: string;
   commerceEnabled: boolean;
   thumbnailsEnabled?: boolean;
+  showOlderDrafts?: boolean;
   shopifyConnectable:boolean;
   project:
     BuildWorkspaceProps["project"];
@@ -134,6 +136,7 @@ export default function ProjectBuilderShell(props: {
   initialApplicationRequested?:boolean;
   initialHomepageAttemptScope?:string;
   initialReceiptOperation?:string|null;
+  generationEmailEnabled?:boolean;
 }) {
   useEffect(()=>{
     // View metadata is best-effort and never delays editor hydration or preview.
@@ -358,6 +361,8 @@ export default function ProjectBuilderShell(props: {
 
   const [observedViteError, setObservedViteError] = useState<{projectId:string;sourceVersion:number;kind:"vite"|"startup"}|null>(null);
   const [lastAppliedRevision, setLastAppliedRevision] = useState<ZoeAppliedRevision|null>(null);
+  // Presentation only: retain a small per-editor dismissal set across watcher refreshes.
+  const [dismissedEditNotices,setDismissedEditNotices]=useState<readonly string[]>([]);
   const [repairAttempted, setRepairAttempted] = useState<string|null>(null);
   const repairAttemptsRef = useRef(new Set<string>());
   const autoVerificationAttemptsRef = useRef(new Set<string>());
@@ -902,6 +907,8 @@ export default function ProjectBuilderShell(props: {
       const wasActive=active;
       active=payload.executionState==="running"||payload.executionState==="stopping";
       const executionChanged=lastExecutionRevision!==payload.executionRevision;
+      if(!active&&(wasActive||lastExecutionRevision!==undefined&&executionChanged))
+        window.dispatchEvent(new CustomEvent(ZOE_MEDIA_UPDATED,{detail:{buildProjectId:projectId}}));
       lastExecutionRevision=payload.executionRevision;
       refreshPending=refreshPending||wasActive!==active||executionChanged;
       // A background commit advances the canonical source even without a
@@ -1717,6 +1724,11 @@ export default function ProjectBuilderShell(props: {
     assistantChecking,applyingFileEdit,applyingPlan,verifyingSavedBuild,pendingFileEdit,pendingPlan,savedBuildResult,props.project.buildProjectId,props.project.stackId]);
 
   // The receipt and subsequent authoritative watcher snapshots own busy presentation.
+  const savedEditNoticeKey=zoeSavedEditNoticeKey(lastAppliedRevision,props.project.buildProjectId,previewSourceVersion,chatSavedVersion);
+  const savedEditDismissed=savedEditNoticeKey!==null&&dismissedEditNotices.includes(savedEditNoticeKey);
+  const draftPresentation=savedDraftPresentation({executionState:savedExecutionState,
+    busy:assistantChecking||applyingFileEdit||applyingPlan||Boolean(pendingWatchHandoff||pendingFileEdit||pendingPlan||historySwitch)||savedTaskList?.stage==="saving"||stopRequested,
+    admin:props.showOlderDrafts===true,current:savedTasks,older:olderSavedTasks,selected:selectedSavedTask});
   // Do not show provider commentary from the previous local request during reconnect.
   // While a fresh observed answer operation is active, its journal row owns the
   // status and icon. Keep reconnect, stop and receipt notices visible.
@@ -1972,6 +1984,8 @@ export default function ProjectBuilderShell(props: {
                 {((!uploadedImages&&!uploadedFiles)||uploadedImages?.text||uploadedFiles?.text) && <ZoeAssistantMessage
                   message={productionQuery?PRODUCTION_DATABASE_QUERY_CONTEXT_TEXT:interaction?(interaction.type==="clarification"?interaction.question:"Authorize the required connection to continue."):rejection?videoChatRejectionMessage(rejection):videoReceipt?.displayText ?? generatedImage?.displayText ?? (generatedDocument?"Document saved to project files.":undefined) ?? uploadedImages?.text ?? uploadedFiles?.text ?? message.text}
                   savedVersion={message.savedVersion}
+                  projectId={props.project.buildProjectId}
+                  turnId={message.clientTurnId}
                   role={message.role}
                   locale={props.locale}
                   animate={message.role === "assistant" && index === messages.length - 1 &&
@@ -2021,7 +2035,7 @@ export default function ProjectBuilderShell(props: {
               {lastAppliedRevision?.projectId === props.project.buildProjectId &&
                 lastAppliedRevision.sourceVersion === previewSourceVersion &&
                 lastAppliedRevision.activeSavedVersion === chatSavedVersion ? (
-                  <p>This is the current AI-edited revision. Undo is available below. Automatic repair requires a separate opt-in and source-bound compiler evidence.</p>
+                  <p>This is the current AI-edited revision. The previous version remains available in version history. Automatic repair requires a separate opt-in and source-bound compiler evidence.</p>
                 ) : null}
               {savedBuildResult?.projectId === props.project.buildProjectId && savedBuildResult.version === previewSourceVersion ? (
                 <p role="status">{describeZoeSavedRevisionDiagnostic(savedBuildResult)}</p>
@@ -2041,24 +2055,6 @@ export default function ProjectBuilderShell(props: {
               ) : null}
               <button type="button" onClick={() => {setSettingsOpen(false);setMode("code");}}>Open Code</button>
               <button type="button" onClick={() => setObservedViteError(null)}>Dismiss notice</button>
-            </section>
-          ) : null}
-          {lastAppliedRevision?.projectId === props.project.buildProjectId &&
-            lastAppliedRevision.sourceVersion === previewSourceVersion &&
-            lastAppliedRevision.activeSavedVersion === chatSavedVersion && !codeDirty && !historySwitch &&
-            !pendingFileEdit && !pendingPlan && !assistantChecking && !applyingFileEdit && !applyingPlan && !verifyingSavedBuild ? (
-            <section className="zb-project-assistant-plan" aria-label="Review the version before the last AI edit">
-              <button type="button" onClick={() => {
-                if (codeDirtyRef.current || assistantRequestInFlight.current || sourceApplyInFlightRef.current ||
-                    previewSourceTokenRef.current !== lastAppliedRevision.sourceVersion ||
-                    chatScopeRef.current?.savedVersion !== lastAppliedRevision.activeSavedVersion) return;
-                chatFollowRef.current = false;
-                setHistoryFocusVersion(lastAppliedRevision.previousSavedVersion);
-                setHistoryOpenRequest(value => value + 1);
-                setHistoryUndoRequest({projectId:lastAppliedRevision.projectId,sourceVersion:lastAppliedRevision.sourceVersion,
-                  activeSavedVersion:lastAppliedRevision.activeSavedVersion,target:lastAppliedRevision.previousSavedVersion});
-              }}>Undo last AI edit…</button>
-              <p>Confirm restoring version {lastAppliedRevision.previousSavedVersion}. No AI request or source change occurs until you confirm.</p>
             </section>
           ) : null}
           {!durableActivityMessage&&videoActivity?.projectId===props.project.buildProjectId ? (
@@ -2198,9 +2194,38 @@ export default function ProjectBuilderShell(props: {
           {props.project.stackId==="tanstack-start-v1"&&savedExecutionState===undefined&&!assistantChecking&&!pendingWatchHandoff?<p role="status" className={activityStyles.shimmer}>Checking saved generation status…</p>:null}
           {previewSourceVersion===0&&initialPresentation.recoveryNotice?<p role="status" className={activityStyles.shimmer}>{initialPresentation.recoveryNotice}</p>:null}
           {retainedAuthorization?<RetainedGenerationReauthorization key={`${props.project.buildProjectId}:${retainedAuthorization.executionId}:${retainedAuthorization.operationId}:${retainedAuthorization.sourceVersion}`} projectId={props.project.buildProjectId} target={retainedAuthorization} disabled={assistantChecking||codeDirty||codeDirtyRef.current||applyingPlan||applyingFileEdit||stopRequested||Boolean(historySwitch)} onRefresh={()=>{if(currentChatProjectRef.current===props.project.buildProjectId)setSavedTaskRefresh(v=>v+1);}} onReconnect={()=>{if(currentChatProjectRef.current===props.project.buildProjectId)setAssistantAuthNeeded(true);}}/>:null}
-          {(savedTasks.length>0||olderSavedTasks.length>0)&&!pendingFileEdit&&savedTaskList?.stage!=="saving" ? <section aria-label="Saved generation work" className={actionStyles.savedDraft}>
+          {lastAppliedRevision?.projectId === props.project.buildProjectId &&
+            lastAppliedRevision.sourceVersion === previewSourceVersion &&
+            lastAppliedRevision.activeSavedVersion === chatSavedVersion && !codeDirty && !historySwitch &&
+            !pendingFileEdit && !pendingPlan && !assistantChecking && !applyingFileEdit && !applyingPlan && !verifyingSavedBuild && !backgroundActive && !pendingWatchHandoff && savedEditNoticeKey!==null ? (
+            <div key={savedEditNoticeKey} className={actionStyles.statusNotice} data-dismissed={savedEditDismissed} aria-hidden={savedEditDismissed||undefined}>
+              <div className={actionStyles.statusNoticeClip}>
+                <section className={actionStyles.undoEdit} aria-label="Saved AI edit">
+                  <div className={actionStyles.statusNoticeTop}>
+                    <span className={actionStyles.savedCheck}><ZoeFileGlyph name="check"/></span>
+                    <div className={actionStyles.statusNoticeText} role="status"><strong>Changes saved</strong><span>Version {lastAppliedRevision.activeSavedVersion}</span></div>
+                    <button type="button" className={actionStyles.dismissNotice} disabled={savedEditDismissed} aria-label="Dismiss undo notice" title="Dismiss" onClick={()=>setDismissedEditNotices(previous=>[...previous.filter(key=>key!==savedEditNoticeKey),savedEditNoticeKey].slice(-32))}><ZoeFileGlyph name="close"/></button>
+                  </div>
+                  <div className={actionStyles.statusNoticeActions}>
+              <button type="button" className={actionStyles.undoButton} disabled={savedEditDismissed} onClick={() => {
+                if (savedEditDismissed || codeDirtyRef.current || assistantRequestInFlight.current || sourceApplyInFlightRef.current ||
+                    previewSourceTokenRef.current !== lastAppliedRevision.sourceVersion ||
+                    chatScopeRef.current?.savedVersion !== lastAppliedRevision.activeSavedVersion) return;
+                chatFollowRef.current = false;
+                setHistoryFocusVersion(lastAppliedRevision.previousSavedVersion);
+                setHistoryOpenRequest(value => value + 1);
+                setHistoryUndoRequest({projectId:lastAppliedRevision.projectId,sourceVersion:lastAppliedRevision.sourceVersion,
+                  activeSavedVersion:lastAppliedRevision.activeSavedVersion,target:lastAppliedRevision.previousSavedVersion});
+              }}><ZoeFileGlyph name="restore"/> Undo last AI edit</button>
+              <span>Review version {lastAppliedRevision.previousSavedVersion} before restoring.</span>
+                  </div>
+                </section>
+              </div>
+            </div>
+          ) : null}
+          {draftPresentation.show ? <section aria-label="Saved generation work" className={actionStyles.savedDraft}>
             <div className={actionStyles.savedDraftHeading}>
-              <strong><ZoeFileGlyph name="file"/>{savedTasks.length?"Saved draft":"Older drafts"}</strong>
+              <strong><ZoeFileGlyph name="file"/>{savedTasks.length?"Saved draft":"Draft archive"}</strong>
               <button type="button" onClick={()=>setSavedTaskRefresh(value=>value+1)} disabled={assistantChecking||applyingFileEdit||applyingPlan} aria-label="Refresh saved drafts" title="Refresh saved drafts"><ZoeFileGlyph name="refresh"/></button>
             </div>
             {savedTasks.length>0?<select aria-label="Saved generation task" value={savedTaskId} onChange={event=>{setSavedTaskId(event.target.value);setSavedTaskNotice(null);}} disabled={assistantChecking||applyingFileEdit||applyingPlan}>
@@ -2208,24 +2233,23 @@ export default function ProjectBuilderShell(props: {
             </select>:null}
             {selectedSavedTask?<>
               {shopifyConnectable&&selectedSavedTask.phase==="working"?<ShopifyAgentApproval key={`${props.project.buildProjectId}:${selectedSavedTask.id}:${selectedSavedTask.nextStep}:${selectedSavedTask.updatedAt}`} projectId={props.project.buildProjectId} taskId={selectedSavedTask.id} disabled={savedExecutionState!=="idle"||codeDirty||assistantChecking||applyingFileEdit||applyingPlan}/>:null}
-              <div style={{display:"flex",alignItems:"center",gap:8,flexWrap:"wrap"}}>
-                <button type="button" className={actionStyles.primary} disabled={Boolean(pendingWatchHandoff)||!preferencesReady||savedExecutionState===undefined||savedExecutionState==="running"||savedExecutionState==="stopping"||!selectedSavedTask.resumable||selectedSavedTask.sourceVersion!==previewSourceVersion||codeDirty||assistantChecking||applyingFileEdit||applyingPlan||Boolean(historySwitch||pendingPlan||hasDeferredAssistantSubmission)}
-                  onClick={()=>void resumeSavedGeneration(selectedSavedTask)}><ZoeFileGlyph name="play"/>{selectedSavedTask.phase==="verification-pending"?"Resume verification":selectedSavedTask.sourceVersion===0?"Resume generation and save V1":selectedSavedTask.phase==="proposal-ready"?(autoApplyStyles?"Resume save":"Review saved proposal"):selectedSavedTask.phase==="media-pending"?"Resume media":"Resume generation"}</button>
-                {process.env.NODE_ENV==="development" && (selectedSavedTask.phase==="working"||selectedSavedTask.phase==="verification-pending")?<button type="button"
+              <div className={actionStyles.draftActions}>
+                {draftPresentation.showResume?<button type="button" className={actionStyles.primary} disabled={Boolean(pendingWatchHandoff)||!preferencesReady||savedExecutionState===undefined||savedExecutionState==="running"||savedExecutionState==="stopping"||!selectedSavedTask.resumable||selectedSavedTask.sourceVersion!==previewSourceVersion||codeDirty||assistantChecking||applyingFileEdit||applyingPlan||Boolean(historySwitch||pendingPlan||hasDeferredAssistantSubmission)}
+                  onClick={()=>void resumeSavedGeneration(selectedSavedTask)}><ZoeFileGlyph name="play"/>{selectedSavedTask.phase==="verification-pending"?"Resume verification":selectedSavedTask.sourceVersion===0?"Resume generation and save V1":selectedSavedTask.phase==="proposal-ready"?(autoApplyStyles?"Resume save":"Review saved proposal"):selectedSavedTask.phase==="media-pending"?"Resume media":"Resume generation"}</button>:null}
+                {draftPresentation.showResume && process.env.NODE_ENV==="development" && (selectedSavedTask.phase==="working"||selectedSavedTask.phase==="verification-pending")?<button type="button"
                   title="Resume with existing project images and local optimization. Uses normal AI text credits and storage; does not authorize new image generation."
                   disabled={Boolean(pendingWatchHandoff)||!preferencesReady||savedExecutionState===undefined||savedExecutionState==="running"||savedExecutionState==="stopping"||!selectedSavedTask.resumable||selectedSavedTask.sourceVersion!==previewSourceVersion||codeDirty||assistantChecking||applyingFileEdit||applyingPlan||Boolean(historySwitch||pendingPlan||hasDeferredAssistantSubmission)}
                   onClick={()=>void resumeSavedGeneration(selectedSavedTask,true)}>Resume with existing images</button>:null}
                 {selectedSavedTask.stagedFileCount>0?<a href={`/api/build/projects/${encodeURIComponent(props.project.buildProjectId)}/assistant/tasks?operationId=${encodeURIComponent(selectedSavedTask.id)}`} download aria-label="Download draft" title="Download draft"><ZoeFileGlyph name="download"/></a>:null}
               </div>
-              {process.env.NODE_ENV==="development" && (selectedSavedTask.phase==="working"||selectedSavedTask.phase==="verification-pending")?<span>Existing images: uses normal AI text credits and storage, without new image generation.</span>:null}
+              {draftPresentation.showResume && process.env.NODE_ENV==="development" && (selectedSavedTask.phase==="working"||selectedSavedTask.phase==="verification-pending")?<span>Existing images: uses normal AI text credits and storage, without new image generation.</span>:null}
               {!selectedSavedTask.resumable?<span>{selectedSavedTask.sourceVersion!==previewSourceVersion?"An older source revision. Download the preserved draft.":"This task cannot continue from the current state. Download the preserved draft."}</span>:null}
-              {savedExecutionState==="running"||savedExecutionState==="stopping"?<span role="status">{savedExecutionState==="stopping"?"Stopping current generation. Refresh after the admitted operation finishes.":retainedAuthorization?"Generation is paused until you authorize the retained task.":"Generation is still active. Progress updates automatically."}</span>:null}
               {savedTaskNotice?<div role="status"><p>{savedTaskNotice}</p>{savedTaskBillingAction?<ZoeBillingActionLinks action={savedTaskBillingAction}/>:null}</div>:null}
             </>:null}
-            {olderSavedTasks.length>0?<details>
-              <summary>Older drafts ({olderSavedTasks.length})</summary>
+            {draftPresentation.older.length>0?<details className={actionStyles.olderDrafts}>
+              <summary>Older drafts ({draftPresentation.older.length})</summary>
               <span>From another source revision. Kept for download only.</span>
-              {olderSavedTasks.map(task=><div key={task.id} style={{display:"flex",gap:6,flexWrap:"wrap",alignItems:"center"}}>
+              {draftPresentation.older.map(task=><div key={task.id} className={actionStyles.draftActions}>
                 <span>{task.stagedFileCount} file(s) · {task.sourceVersion===0?"Initial draft":`v${task.sourceVersion}`}</span>
                 {task.stagedFileCount>0?<a href={`/api/build/projects/${encodeURIComponent(props.project.buildProjectId)}/assistant/tasks?operationId=${encodeURIComponent(task.id)}`} download aria-label="Download draft" title="Download draft"><ZoeFileGlyph name="download"/></a>:null}
               </div>)}
@@ -2233,6 +2257,7 @@ export default function ProjectBuilderShell(props: {
           </section>:null}
           {assistantStopNotice ? <p role="status" className="zb-project-assistant-plan-error">{assistantStopNotice}</p> : null}
           {backgroundActive&&recoveredStop?.projectId===props.project.buildProjectId&&recoveredStop.executionId===recoveredExecutionId&&recoveredStop.notice?<p role="status" className="zb-project-assistant-plan-error">{recoveredStop.notice}</p>:null}
+          {props.generationEmailEnabled&&backgroundActive&&savedExecutionState==="running"&&recoveredExecutionId&&!stopRequested&&!retainedAuthorization&&savedTaskList?.stage!=="waiting-authorization"?<ZoeGenerationEmailNotice key={`${props.project.buildProjectId}:${recoveredExecutionId}`} projectId={props.project.buildProjectId} executionId={recoveredExecutionId}/>:null}
           <ZoeBuildPromptComposer
                     acceptanceManaged
                     promptLocked={Boolean(pendingWatchHandoff)||backgroundActive||savedHeadSyncPending||(props.project.stackId==="tanstack-start-v1"&&(!preferencesReady||savedExecutionState===undefined))}

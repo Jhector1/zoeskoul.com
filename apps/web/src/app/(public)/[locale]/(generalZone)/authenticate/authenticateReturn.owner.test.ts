@@ -19,8 +19,12 @@ describe("Website-owned cross-app authentication return boundary", () => {
   it("passes the server-validated destination to the provider sign-in", () => {
     const page = source("./page.tsx");
     const client = source("./AuthenticateClient.tsx");
-    expect(page).toContain("<AuthenticateClient callbackUrl={callbackUrl} />");
-    expect(client).toContain("signInWithProvider(providerId, callbackUrl)");
+    expect(page).toContain("<AuthenticateClient callbackUrl={callbackUrl} appName={authenticationProductName(callbackUrl)} />");
+    expect(client).toContain("@zoeskoul/auth-client/authenticate-ui");
+    expect(client).toContain("signInWithProvider={signInWithProvider}");
+    expect(client).toContain("appName={appName}");
+    const canonical = source("../../../../../../../../packages/auth-client/src/AuthenticateUI.tsx");
+    expect(canonical).toContain("signInWithProvider(providerId, callbackUrl)");
     expect(client).not.toContain("resolveRequestedAuthCallback");
   });
 });

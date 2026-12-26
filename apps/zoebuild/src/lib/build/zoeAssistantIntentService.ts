@@ -153,7 +153,7 @@ export async function executeZoeIntent(req: Request, ctx: {params: Promise<{buil
       if(project.stackId!=="tanstack-start-v1"||!isZoeOperationUuid(executionId)||!editOperationId)
         return result(requestId,{ok:false,code:"BUILD_INTENT_CONTINUATION_UNAVAILABLE",message:"Continuation is unavailable for this request. No AI request was started."},409);
       const admission=await acquireGenerationAdmission(req,{rowId:executionId,userId,projectId:buildProjectId,operationId:editOperationId,sourceVersion:project.sourceVersion,route:"intent",body:body!,funding:freeFunding?"free_generation":"paid"});
-      execution=await claimZoeAgentExecution({client:prisma,userId:userId,buildProjectId,executionId,sourceVersion:project.sourceVersion,operationId:editOperationId,continuationRequested:true,autoApplyRequested:applyRequested,...admission,...(connectorResume?{connectorHandoff:connectorResume}:{}),...(initialLaunch&&initialOperation?{initialGeneration:{operationId:initialOperation,prompt,funding:freeFunding?"free_generation":"paid"}}:{})});
+      execution=await claimZoeAgentExecution({client:prisma,supportActor:access.supportActor,userId:userId,buildProjectId,executionId,sourceVersion:project.sourceVersion,operationId:editOperationId,continuationRequested:true,autoApplyRequested:applyRequested,...admission,...(connectorResume?{connectorHandoff:connectorResume}:{}),...(initialLaunch&&initialOperation?{initialGeneration:{operationId:initialOperation,prompt,funding:freeFunding?"free_generation":"paid"}}:{})});
       await execution.check();
       if(initialLaunch){
         const settled=await execution.readInitialAnswer();
@@ -320,8 +320,7 @@ export async function executeZoeIntent(req: Request, ctx: {params: Promise<{buil
         if(typeof binding.grant.body.prompt!=="string"||binding.grant.body.prompt.trim()!==prompt)throw new ZoeAgentExecutionError("AGENT_EXECUTION_SCOPE_CHANGED");
         await checkMediaExecution();
         try{
-          const text=await execution.commitProjectFileCommand(fileCommand);
-          const storedReply=await execution.appendAnswer(text);
+          const storedReply=await execution.commitProjectFileCommand(fileCommand);
           return result(requestId,{ok:true,intent:{action:"answer",pagePath:"none",provider:"",reply:""},storedReply});
         }catch(error){
           if(error instanceof MediaHttpError){

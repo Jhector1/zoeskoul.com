@@ -2,10 +2,11 @@
 
 import {useEffect,useId,useRef,useState} from "react";
 import {useProjectPublishing} from "@/components/builder/PublishProjectButton";
+import {HOSTED_CUSTOM_DOMAIN_LIMIT,HOSTED_MULTI_CUSTOM_DOMAIN_LIMIT} from "@/lib/build/hostedCustomDomainPair";
 import {customDomainNeedsVerification} from "@/lib/build/customDomainPublicLink";
 import {zoeBillingUrl} from "@/lib/build/zoeAiBillingAction";
 import {
-  canConnectDomain,displayDomainStatus,domainCommandBody,domainStatus,getCounterpart,getDomainRecords,platformDomainPresentation,
+  canConnectDomain,customerDomainInput,customDomainInputError,displayDomainStatus,domainCommandBody,domainStatus,getCounterpart,getDomainDnsInstructions,platformDomainPresentation,
   type CustomDomainDnsRecord,type CustomDomainSettingsView,type CustomDomainView,type DomainAction,type DomainRedirectView,
 } from "./customDomainPresentation";
 import styles from "./CustomDomainSettings.module.css";
@@ -84,7 +85,7 @@ function DomainCard({domain,primaryHostname,redirectEnabled,canRemove,canRetry,o
   const status=domainStatus(domain);
   const [dnsOpen,setDnsOpen]=useState(domain.state!=="ready");
   const dnsId=useId();
-  const records=getDomainRecords(domain);
+  const {required:records,additional,automatic}=getDomainDnsInstructions(domain);
   const primary=!routing&&domain.hostname===primaryHostname;
   return <article className={styles.domainCard} aria-label={domain.hostname}>
     <div className={styles.domainHeader}>
@@ -116,7 +117,15 @@ function DomainCard({domain,primaryHostname,redirectEnabled,canRemove,canRetry,o
         <div className={styles.dnsHeading}><span>Type</span><span>Name</span><span>Value</span></div>
         {records.map((record,index)=><DnsRecord key={`${record.type}:${record.name}:${index}`} record={record}/>)}
       </div>
-      <p className={styles.dnsHelp}>Add or retain these records at your DNS provider. For a root domain, use CNAME flattening or ALIAS/ANAME if supported; otherwise use a subdomain or your provider’s HTTPS redirect.</p>
+      <p className={styles.dnsHelp}>{automatic?"Point your domain to ZoeBuild using the CNAME above. Cloudflare automatically checks domain ownership and issues SSL when DNS is eligible.":"Add or retain the required records at your DNS provider."} For a root domain, use CNAME flattening or ALIAS/ANAME if supported; otherwise use a subdomain or your provider’s HTTPS redirect.</p>
+      {additional.length>0?<details className={styles.advancedDns}>
+        <summary>Additional verification records ({additional.length})</summary>
+        <p className={styles.dnsHelp}>{status.canVisit?"Existing verification records are listed for reference. Keep any records required for certificate renewal.":automatic?"Normally no extra records are needed. Use these provider-supplied records if manual verification is required or to pre-validate ownership. Do not remove existing verification records without checking renewal requirements.":"Previously verified records are listed for reference. Keep any records required for certificate renewal."}</p>
+        <div className={styles.dnsTable}>
+          <div className={styles.dnsHeading}><span>Type</span><span>Name</span><span>Value</span></div>
+          {additional.map((record,index)=><DnsRecord key={`${record.type}:${record.name}:${index}`} record={record}/>)}
+        </div>
+      </details>:null}
       {status.canVisit?<p className={styles.dnsHelp}>DNS and SSL are active. Open the site to verify public routing.</p>:null}
     </div>
   </article>;
@@ -141,6 +150,9 @@ export default function CustomDomainSettings({projectId,locale}:{projectId:strin
   const [selected,setSelected]=useState(""),[redirect,setRedirect]=useState(true);
   const [adding,setAdding]=useState(false);
   const addId=useId();
+  const inputErrorId=useId();
+  const domainLimit=settings.domainLimit===HOSTED_MULTI_CUSTOM_DOMAIN_LIMIT?HOSTED_MULTI_CUSTOM_DOMAIN_LIMIT:HOSTED_CUSTOM_DOMAIN_LIMIT;
+  const hostnameError=customDomainInputError(hostname,settings.domains,domainLimit);
   const input=useRef<HTMLInputElement>(null),inFlight=useRef(false);
   const endpoint=`/api/build/projects/${encodeURIComponent(projectId)}/custom-domain`;
 
@@ -175,7 +187,7 @@ export default function CustomDomainSettings({projectId,locale}:{projectId:strin
     if(inFlight.current)return;
     if(action==="remove"&&(!target||!window.confirm(`Remove ${target}? Its DNS records will not be changed.`)))return;
     if(action==="connect"&&(!providerAvailable||!connectAllowed))return;
-    if(action==="connect"&&!target&&!canConnectDomain(hostname,settings.domains,providerAvailable,connectAllowed,false))return;
+    if(action==="connect"&&!target&&!canConnectDomain(hostname,settings.domains,providerAvailable,connectAllowed,false,domainLimit))return;
     if(action==="configure"&&(!providerAvailable||!connectAllowed||settings.domains.length!==2||!settings.domains.every(d=>domainStatus(d).canVisit)||!settings.domains.some(d=>d.hostname===selected)))return;
     if(action==="redirect"&&(!connectAllowed||!settings.redirects||!target))return;
     inFlight.current=true;setPending(action);setError("");setMessage("");
@@ -191,8 +203,8 @@ export default function CustomDomainSettings({projectId,locale}:{projectId:strin
   }
   const {domains,primaryHostname,redirectEnabled}=settings;
   const ready=domains.filter(d=>domainStatus(d).canVisit);
-  const counterpart=getCounterpart(domains),busy=loading||backgroundChecking||pending!==null;
-  const addAllowed=!busy&&providerAvailable&&connectAllowed&&domains.length<2;
+  const counterpart=domainLimit===HOSTED_CUSTOM_DOMAIN_LIMIT?getCounterpart(domains):"",busy=loading||backgroundChecking||pending!==null;
+  const addAllowed=!busy&&providerAvailable&&connectAllowed&&domains.length<domainLimit;
   const configureAllowed=!busy&&providerAvailable&&connectAllowed&&ready.length===2;
   const independentRedirects=Array.isArray(settings.redirects);
   const routing=(source:string)=>independentRedirects?{rule:settings.redirects?.find(r=>r.source===source),disabled:busy||!connectAllowed,onSave:(destination:string|null)=>void command("redirect",source,destination)}:undefined;
@@ -204,22 +216,25 @@ export default function CustomDomainSettings({projectId,locale}:{projectId:strin
       <h3>Domains</h3>
       <div className={styles.toolbarActions}>
         <button type="button" className={styles.button} disabled={busy} onClick={()=>{void refreshHistory();void (providerAvailable&&domains.length?command("reconcile"):load());}} aria-label="Refresh domains" title="Refresh domains" data-refreshing={loading||pending==="reconcile"}><Icon name="refresh"/><span>{loading||pending==="reconcile"?"Refreshing…":"Refresh"}</span></button>
-        {domains.length<2?<button type="button" className={`${styles.button} ${styles.addButton}`} disabled={!addAllowed||adding} aria-expanded={adding} aria-controls={adding?addId:undefined} onClick={openAdd}><Icon name="plus"/> Add domain</button>:null}
+        <button type="button" className={`${styles.button} ${styles.addButton}`} disabled={!addAllowed||adding} title={domains.length>=domainLimit?"Custom-domain limit reached":undefined} aria-expanded={adding} aria-controls={adding?addId:undefined} onClick={openAdd}><Icon name="plus"/> Add domain</button>
       </div>
     </div>
+    {!loading?<p className={styles.notice}>{domains.length} of {domainLimit} custom domains connected. Your ZoeBuild address does not count toward this limit.{domains.length>=domainLimit?" Remove a custom domain to connect another.":""}</p>:null}
+    <p className={styles.notice}><Icon name="info"/> DNS changes can take up to 48 hours to propagate. SSL activation follows successful verification.</p>
     {loading&&domains.length===0&&!error?<p role="status" className={styles.notice}><span aria-hidden="true" className={styles.verificationSpinner}/> Checking custom domain status…</p>:null}
     {!loading&&!error&&!providerAvailable?<p role="status" className={styles.notice}><Icon name="info"/> Custom-domain provider is unavailable. Refresh to check again.</p>:null}
     {autoVerifying?<p role="status" className={styles.notice}>Checking DNS and SSL automatically while this panel is open.</p>:null}
     {providerAvailable&&denialCode==="BUILDER_V1_FEATURE_NOT_INCLUDED"?<p className={styles.notice}><a href={zoeBillingUrl(locale,"billing")} target="_blank" rel="noopener noreferrer">Manage plan</a> to enable custom domains.</p>:null}
     {providerAvailable&&denialCode==="BUILDER_V1_ACCESS_UNAVAILABLE"?<p role="status" className={styles.notice}>Domain eligibility could not be confirmed. Refresh and try again.</p>:null}
     {error?<div className={styles.errorNotice} role="alert"><Icon name="alert"/><span>{error}</span></div>:null}
-    {adding&&domains.length<2?<form id={addId} className={styles.addForm} onSubmit={event=>{event.preventDefault();void command("connect");}}>
+    {adding&&domains.length<domainLimit?<form id={addId} className={styles.addForm} onSubmit={event=>{event.preventDefault();void command("connect");}}>
       <div className={styles.formHeading}><strong>{counterpart?"Add alternative domain":"Connect your domain"}</strong><button className={styles.iconButton} type="button" disabled={pending==="connect"} onClick={cancelAdd} aria-label="Cancel adding domain" title="Cancel"><Icon name="close"/></button></div>
       <label>Domain name
-        <input ref={input} type="text" inputMode="url" autoCapitalize="none" autoCorrect="off" spellCheck={false} placeholder={counterpart||"www.example.com"} value={hostname} disabled={busy||!providerAvailable||!connectAllowed} onChange={event=>setHostname(event.target.value)}/>
+        <input ref={input} type="text" inputMode="url" autoCapitalize="none" autoCorrect="off" spellCheck={false} placeholder={counterpart||"www.example.com"} value={hostname} disabled={busy||!providerAvailable||!connectAllowed} onChange={event=>setHostname(event.target.value)} onBlur={()=>{const parsed=customerDomainInput(hostname);if(parsed.hostname)setHostname(parsed.hostname);}} aria-invalid={Boolean(hostnameError)} aria-describedby={hostnameError?inputErrorId:undefined}/>
       </label>
+      {hostnameError?<p id={inputErrorId} className={styles.inputError} role="status">{hostnameError}</p>:null}
       <p>{counterpart?`Use ${counterpart} as the alternative address.`:"Use a domain you already own. Registration and transfer stay with your domain provider."}</p>
-      <div className={styles.formActions}><button className={styles.button} type="button" disabled={pending==="connect"} onClick={cancelAdd}>Cancel</button><button className={`${styles.button} ${styles.addButton}`} type="submit" disabled={!canConnectDomain(hostname,domains,providerAvailable,connectAllowed,busy)}>{pending==="connect"?"Connecting…":"Connect domain"}</button></div>
+      <div className={styles.formActions}><button className={styles.button} type="button" disabled={pending==="connect"} onClick={cancelAdd}>Cancel</button><button className={`${styles.button} ${styles.addButton}`} type="submit" disabled={!canConnectDomain(hostname,domains,providerAvailable,connectAllowed,busy,domainLimit)}>{pending==="connect"?"Connecting…":"Connect domain"}</button></div>
     </form>:null}
     <div className={styles.domainList}>
       {platformDomain?<article className={styles.domainCard} aria-label={platformDomain.hostname}>

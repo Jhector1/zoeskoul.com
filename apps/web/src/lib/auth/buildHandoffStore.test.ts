@@ -105,6 +105,12 @@ describe("one-use website handoff and revocable builder session", () => {
     expect(isAppSessionResponse(renewed)).toBe(true);
     expect(renewed.onboarding).toEqual({ status: "completed", version: 2, learnerDepartments: ["a", "z"], teacherDepartments: ["t"] });
   });
+  it("rejects a central session from the pre-logout epoch before issuing another Builder ticket",async()=>{
+    const epoch=await mocks.authority.ensureGenerationAuthorityEpoch(null,"user-1");
+    await revokeUserBuildSessions("user-1");
+    await expect(issueBuildHandoff({userId:"user-1",state:sha256(randomOpaque()),expectedGenerationEpoch:epoch})).rejects.toThrow("Handoff account unavailable");
+    expect([...mocks.keys.keys()].some(key=>key.includes(":ticket:"))).toBe(false);
+  });
   it("rejects a mismatched state and burns the ticket", async () => {
     const state = sha256(randomOpaque());
     const ticket = await issueBuildHandoff({ userId: "user-1", state });

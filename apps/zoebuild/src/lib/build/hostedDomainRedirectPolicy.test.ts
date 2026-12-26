@@ -17,6 +17,12 @@ describe("independent domain redirects",()=>{
   expect(()=>setDomainRedirect(a,canonical,custom,domain,"customer.com","external.com")).toThrow();
   expect(()=>setDomainRedirect([],canonical,custom,domain,"foreign.com","external.com")).toThrow();
  });
+ it("supports independent redirect rules across the expanded hostname set",()=>{
+  const hosts=Array.from({length:10},(_,i)=>`domain${i}.com`);
+  const rules=[canonical,...hosts].map(host=>[host,"destination.net","external"]);
+  expect(validateDomainRedirects(rules,canonical,hosts,domain).length).toBe(11);
+  expect(()=>validateDomainRedirects([...rules,["foreign.com","destination.net","external"]],canonical,hosts,domain)).toThrow();
+ });
  it("drops inactive routes and removes a redirect without changing others",()=>{
   const a=setDomainRedirect([],canonical,custom,domain,platform,"customer.com");
   expect(projectDomainRedirects(a,canonical,[],domain)).toEqual([]);

@@ -1,3 +1,4 @@
+import { isBuildActorAdmin } from "@/lib/build/buildActorAdmin";
 import {supportCookie} from "@/lib/auth/supportSession";
 import {initialHomepageAttemptScope,readOwnedInitialBuildGeneration} from "@/lib/build/initialBuildGenerationAuthority";
 import {isZoeOperationUuid} from "@/lib/build/aiBillingOperationIdentity";
@@ -25,6 +26,7 @@ import {
 } from "@zoeskoul/platform-server/prisma";
 
 import ProjectBuilderShell from "./ProjectBuilderShell";
+import {generationEmailEnabled} from "@/lib/build/zoeGenerationEmailConfig";
 import {projectThumbnailEnabled} from "@/lib/build/projectThumbnail";
 import {loadOrActivateV1FreeAccount} from "@/lib/billing/v1FreeChatPresentation";
 import { productionHostedUiAllowed } from "@/lib/build/hostedProductionPolicy";
@@ -93,6 +95,8 @@ export default async function ZoeBuildWorkspacePage({
     readLatestOwnedPublishedDeployment(prisma,{ownerId:access.userId,buildProjectId:project.buildProjectId}),
   ]);
   const initialGeneration=initialReceipt?.queued??initialReceipt?.retry??null;
+  // Admin-only historical draft presentation; this does not change task ownership or permissions.
+  const showOlderDrafts=await isBuildActorAdmin(prisma,access).catch(()=>false);
 
   return (
     <ProjectBuilderShell
@@ -114,10 +118,12 @@ export default async function ZoeBuildWorkspacePage({
         workspace: project.workspace,
         ...(editor?{editorReferences:editor.references}:{}),
       }}
+      showOlderDrafts={showOlderDrafts}
       thumbnailsEnabled={projectThumbnailEnabled() && project.stackId==="tanstack-start-v1"}
       commerceEnabled={hasReactCommerceCapability(project)}
       shopifyConnectable={canConnectShopify(project)}
       privateHydrationAllowed={project.sourceVersion>0 && productionHostedUiAllowed(project.buildProjectId,access.userId,project.stackId,process.env)}
+      generationEmailEnabled={generationEmailEnabled()&&!access.supportActor}
       initialDeployment={initialDeployment}
       initialGeneration={initialGeneration}
       initialApplicationRequested={initialReceipt?.applicationRequested===true}

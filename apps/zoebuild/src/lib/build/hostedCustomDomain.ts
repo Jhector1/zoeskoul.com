@@ -1,23 +1,20 @@
 import "server-only";
 
 import {randomUUID} from "node:crypto";
-import {domainToASCII} from "node:url";
-import {isIP} from "node:net";
 import {Prisma,type BuildCustomDomain,type PrismaClient} from "@zoeskoul/db";
 import {productionHostedConfig} from "./hostedProductionPolicy";
 import {projectDomainRedirects,publicDomainRedirects,setDomainRedirect,type DomainRedirect} from "./hostedDomainRedirectPolicy";
-import {isCustomDomainPair,effectivePrimaryCustomHostname,customDomainRedirectTarget} from "./hostedCustomDomainPair";
-import type {CloudflareCustomHostname,CustomHostnameValidationRecord} from "./cloudflareCustomHostnameProvider";
+import {HOSTED_CUSTOM_DOMAIN_LIMIT,hostedCustomDomainAdmissionLimit,hostedCustomHostnameSetAllowed,effectivePrimaryCustomHostname,customDomainRedirectTarget} from "./hostedCustomDomainPair";
+import {customHostnameValidationMethod,type CloudflareCustomHostname,type CustomHostnameValidationMethod,type CustomHostnameValidationRecord} from "./cloudflareCustomHostnameProvider";
 
-const LABEL=/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+import {validateCustomerHostname} from "./customerHostnamePolicy";
 const ID=/^[A-Za-z0-9_-]{4,128}$/;
 const PROVIDER_ID=/^[a-f0-9]{32}$/;
 const STATUS=/^[a-z][a-z0-9_]{1,31}$/;
-const RESERVED_SUFFIXES=["zoebuild.site","zoeskoul.com","sites.zoebuild.test"];
-const RESERVED_TLDS=new Set(["example","invalid","localhost","local","internal","test"]);
 type Provider=Readonly<{find(hostname:string):Promise<CloudflareCustomHostname|null>;read(id:string,hostname:string):Promise<CloudflareCustomHostname>;create(hostname:string):Promise<CloudflareCustomHostname>;remove(id:string):Promise<void>}>;
 export type HostedCustomDomainView=Readonly<{
  hostname:string;state:"pending"|"ready"|"error";providerStatus:string;sslStatus:string;errorCode:string|null;
+ validationMethod:CustomHostnameValidationMethod|null;
  dns:Readonly<{cname:CustomHostnameValidationRecord;ownership:CustomHostnameValidationRecord|null;certificateValidation:readonly CustomHostnameValidationRecord[]}>;
  updatedAt:string;removalPending:boolean;
 }>;
@@ -26,29 +23,27 @@ export class HostedCustomDomainError extends Error{
  constructor(readonly code:"CUSTOM_DOMAIN_INVALID"|"CUSTOM_DOMAIN_RESERVED"|"CUSTOM_DOMAIN_CONFLICT"|"CUSTOM_DOMAIN_PROJECT_NOT_PUBLISHED"|"CUSTOM_DOMAIN_NOT_FOUND"|"CUSTOM_DOMAIN_PROVIDER_UNAVAILABLE"){super(code);this.name="HostedCustomDomainError";}
 }
 export function normalizeCustomerHostname(input:string){
- const value=input.trim().toLowerCase(),ascii=domainToASCII(value);
- if(!ascii||ascii!==value||ascii.length<4||ascii.length>253||ascii.endsWith(".")||isIP(ascii)!==0)throw new HostedCustomDomainError("CUSTOM_DOMAIN_INVALID");
- const labels=ascii.split(".");if(labels.length<2||labels.some(label=>!LABEL.test(label)||label.startsWith("xn--")))throw new HostedCustomDomainError("CUSTOM_DOMAIN_INVALID");
- if(RESERVED_SUFFIXES.some(suffix=>ascii===suffix||ascii.endsWith("."+suffix))||RESERVED_TLDS.has(labels.at(-1)!))throw new HostedCustomDomainError("CUSTOM_DOMAIN_RESERVED");
- return ascii;
+ const result=validateCustomerHostname(input);
+ if(!result.ok)throw new HostedCustomDomainError(result.code);
+ return result.hostname;
 }
 function validation(value:unknown){
- if(value===null||!value||typeof value!=="object"||Array.isArray(value))return {ownership:null,certificateValidation:[] as CustomHostnameValidationRecord[]};
- const v=value as {ownership?:unknown;certificateValidation?:unknown};
+ if(value===null||!value||typeof value!=="object"||Array.isArray(value))return {validationMethod:null,ownership:null,certificateValidation:[] as CustomHostnameValidationRecord[]};
+ const v=value as {validationMethod?:unknown;ownership?:unknown;certificateValidation?:unknown};
  const read=(raw:unknown):CustomHostnameValidationRecord|null=>{
   if(!raw||typeof raw!=="object"||Array.isArray(raw))return null;const r=raw as Record<string,unknown>;
   return (r.type==="TXT"||r.type==="CNAME")&&typeof r.name==="string"&&typeof r.value==="string"?{type:r.type,name:r.name,value:r.value}:null;
  };
  const ownership=read(v.ownership),records=Array.isArray(v.certificateValidation)?v.certificateValidation.map(read).filter((r):r is CustomHostnameValidationRecord=>r!==null).slice(0,8):[];
- return {ownership,certificateValidation:records};
+ return {validationMethod:customHostnameValidationMethod(v.validationMethod),ownership,certificateValidation:records};
 }
 export function hostedCustomDomainView(row:BuildCustomDomain):HostedCustomDomainView{
  if(!normalizeCustomerHostname(row.hostname)||!STATUS.test(row.providerStatus)||!STATUS.test(row.sslStatus))throw Error("CUSTOM_DOMAIN_STATE_INVALID");
- const records=validation(row.validation),ready=row.removedAt===null&&row.operationKind!=="remove"&&row.providerStatus==="active"&&row.sslStatus==="active"&&row.operationStatus==="succeeded";
+ const {validationMethod,...records}=validation(row.validation),ready=row.removedAt===null&&row.operationKind!=="remove"&&row.providerStatus==="active"&&row.sslStatus==="active"&&row.operationStatus==="succeeded";
  const state=ready?"ready":row.operationStatus==="failed"?"error":"pending";
- return {hostname:row.hostname,state,providerStatus:row.providerStatus,sslStatus:row.sslStatus,errorCode:row.errorCode,dns:{cname:{type:"CNAME",name:row.hostname,value:row.cnameTarget},...records},updatedAt:row.updatedAt.toISOString(),removalPending:row.operationKind==="remove"};
+ return {hostname:row.hostname,state,providerStatus:row.providerStatus,sslStatus:row.sslStatus,errorCode:row.errorCode,validationMethod,dns:{cname:{type:"CNAME",name:row.hostname,value:row.cnameTarget},...records},updatedAt:row.updatedAt.toISOString(),removalPending:row.operationKind==="remove"};
 }
-function providerData(value:CloudflareCustomHostname){return {providerHostnameId:value.id,providerStatus:value.status,sslStatus:value.sslStatus,validation:{ownership:value.ownership,certificateValidation:value.certificateValidation},operationStatus:"succeeded",errorCode:null} as const;}
+function providerData(value:CloudflareCustomHostname){return {providerHostnameId:value.id,providerStatus:value.status,sslStatus:value.sslStatus,validation:{validationMethod:value.validationMethod??null,ownership:value.ownership,certificateValidation:value.certificateValidation},operationStatus:"succeeded",errorCode:null} as const;}
 async function markProviderMissing(client:PrismaClient,row:BuildCustomDomain){
  const updated=await client.buildCustomDomain.updateMany({where:{hostname:row.hostname,ownerId:row.ownerId,buildProjectId:row.buildProjectId,operationId:row.operationId,removedAt:null},data:{providerStatus:"missing",sslStatus:"missing",operationStatus:"failed",errorCode:"CUSTOM_DOMAIN_PROVIDER_NOT_FOUND"}});
  if(updated.count!==1)throw new HostedCustomDomainError("CUSTOM_DOMAIN_CONFLICT");
@@ -76,16 +71,16 @@ async function reconcile(client:PrismaClient,row:BuildCustomDomain,provider:Prov
 }
 export async function readHostedCustomDomains(client:PrismaClient,scope:{ownerId:string;projectId:string},provider?:Provider){
  if(!ID.test(scope.ownerId)||!ID.test(scope.projectId))throw new HostedCustomDomainError("CUSTOM_DOMAIN_NOT_FOUND");
- const project=await client.buildProject.findFirst({where:{id:scope.projectId,status:{not:"archived"},codeProject:{ownerId:scope.ownerId,archivedAt:null}},select:{primaryCustomHostname:true,redirectCustomDomains:true}});
+ const project=await client.buildProject.findFirst({where:{id:scope.projectId,status:{not:"archived"},codeProject:{ownerId:scope.ownerId,archivedAt:null}},select:{primaryCustomHostname:true,redirectCustomDomains:true,domainRedirects:true}});
  if(!project)throw new HostedCustomDomainError("CUSTOM_DOMAIN_NOT_FOUND");
  const rows=await client.buildCustomDomain.findMany({where:{buildProjectId:scope.projectId,ownerId:scope.ownerId,removedAt:null},orderBy:{hostname:"asc"}});
- if(rows.length>2||rows.length===2&&!isCustomDomainPair(rows[0]!.hostname,rows[1]!.hostname))throw new HostedCustomDomainError("CUSTOM_DOMAIN_CONFLICT");
+ if(!hostedCustomHostnameSetAllowed(rows.map(r=>r.hostname),Array.isArray(project.domainRedirects)))throw new HostedCustomDomainError("CUSTOM_DOMAIN_CONFLICT");
  const results=await Promise.allSettled(rows.map(async row=>hostedCustomDomainView(provider&&row.operationKind!=="remove"?await reconcile(client,row,provider):row)));
  const domains=results.map(result=>{if(result.status==="rejected")throw result.reason;return result.value;});
  const ready=domains.filter(d=>d.state==="ready").map(d=>d.hostname);
  const primaryHostname=effectivePrimaryCustomHostname(ready,project.primaryCustomHostname);
  const redirects=process.env.ZOEBUILD_HOSTED_DOMAIN_REDIRECTS_ENABLED==="1"?await readDomainRedirects(client,scope,ready,project.primaryCustomHostname,project.redirectCustomDomains):null;
- return {domains,primaryHostname,preferredHostname:project.primaryCustomHostname,redirectEnabled:project.redirectCustomDomains,...(redirects===null?{}:{redirects})};
+ return {domains,domainLimit:hostedCustomDomainAdmissionLimit(process.env),primaryHostname,preferredHostname:project.primaryCustomHostname,redirectEnabled:project.redirectCustomDomains,...(redirects===null?{}:{redirects})};
 }
 function redirectConfig(){
  const cfg=productionHostedConfig(process.env);
@@ -125,7 +120,7 @@ export async function configureHostedCustomDomains(client:PrismaClient,scope:{ow
   const project=await tx.buildProject.findFirst({where:{id:scope.projectId,status:{not:"archived"},codeProject:{ownerId:scope.ownerId,archivedAt:null}},select:{id:true}});
   if(!project)throw new HostedCustomDomainError("CUSTOM_DOMAIN_NOT_FOUND");
   const rows=await tx.buildCustomDomain.findMany({where:{buildProjectId:scope.projectId,ownerId:scope.ownerId,removedAt:null}});
-  if(rows.length>2||rows.length===2&&!isCustomDomainPair(rows[0]!.hostname,rows[1]!.hostname)||!rows.some(r=>r.hostname===hostname&&hostedCustomDomainView(r).state==="ready"))throw new HostedCustomDomainError("CUSTOM_DOMAIN_CONFLICT");
+  if(!hostedCustomHostnameSetAllowed(rows.map(r=>r.hostname),false)||!rows.some(r=>r.hostname===hostname&&hostedCustomDomainView(r).state==="ready"))throw new HostedCustomDomainError("CUSTOM_DOMAIN_CONFLICT");
   await tx.buildProject.update({where:{id:project.id},data:{primaryCustomHostname:hostname,redirectCustomDomains:redirectEnabled}});
  },{isolationLevel:"Serializable"});
 }
@@ -133,14 +128,27 @@ export async function connectHostedCustomDomain(client:PrismaClient,scope:{owner
  const hostname=normalizeCustomerHostname(requested);if(!ID.test(scope.ownerId)||!ID.test(scope.projectId))throw new HostedCustomDomainError("CUSTOM_DOMAIN_NOT_FOUND");
  const operationId=randomUUID();
  const row=await client.$transaction(async tx=>{
-  const project=await tx.buildProject.findFirst({where:{id:scope.projectId,status:{not:"archived"},stackId:"tanstack-start-v1",codeProject:{ownerId:scope.ownerId,archivedAt:null},hostedActivation:{deploymentId:{not:null}},hostedHostname:{isNot:null}},select:{id:true}});
+  const project=await tx.buildProject.findFirst({where:{id:scope.projectId,status:{not:"archived"},stackId:"tanstack-start-v1",codeProject:{ownerId:scope.ownerId,archivedAt:null},hostedActivation:{deploymentId:{not:null}},hostedHostname:{isNot:null}},select:{id:true,domainRedirects:true,primaryCustomHostname:true,redirectCustomDomains:true,hostedHostname:{select:{hostname:true}}}});
   if(!project)throw new HostedCustomDomainError("CUSTOM_DOMAIN_PROJECT_NOT_PUBLISHED");
   const [projectDomains,claimed]=await Promise.all([tx.buildCustomDomain.findMany({where:{buildProjectId:scope.projectId,removedAt:null}}),tx.buildCustomDomain.findUnique({where:{hostname}})]);
   const others=projectDomains.filter(d=>d.hostname!==hostname);
-  if(others.length>1||others.some(d=>d.ownerId!==scope.ownerId||d.operationKind==="remove"||!isCustomDomainPair(d.hostname,hostname)))throw new HostedCustomDomainError("CUSTOM_DOMAIN_CONFLICT");
+  const names=[...others.map(d=>d.hostname),hostname];
+  const existing=projectDomains.some(d=>d.hostname===hostname);
+  const extended=hostedCustomDomainAdmissionLimit(process.env)>HOSTED_CUSTOM_DOMAIN_LIMIT;
+  // Permit exact retries of existing independent records if new admission is
+  // paused. Never relax owner scope or an unsettled removal.
+  if(!hostedCustomHostnameSetAllowed(names,extended||existing&&Array.isArray(project.domainRedirects))||others.some(d=>d.ownerId!==scope.ownerId||d.operationKind==="remove"))throw new HostedCustomDomainError("CUSTOM_DOMAIN_CONFLICT");
   if(claimed&&claimed.operationKind==="remove"&&claimed.removedAt===null)throw new HostedCustomDomainError("CUSTOM_DOMAIN_CONFLICT");
   if(claimed&&claimed.ownerId!==scope.ownerId)throw new HostedCustomDomainError("CUSTOM_DOMAIN_CONFLICT");
   if(claimed&&claimed.buildProjectId&&claimed.buildProjectId!==scope.projectId)throw new HostedCustomDomainError("CUSTOM_DOMAIN_CONFLICT");
+  if(!hostedCustomHostnameSetAllowed(names,false)&&!Array.isArray(project.domainRedirects)){
+   // Persist independent routing before adding a hostname that the legacy
+   // protocol cannot represent. Preserve the old pair's exact redirect.
+   if(!extended||!project.hostedHostname)throw new HostedCustomDomainError("CUSTOM_DOMAIN_CONFLICT");
+   const cfg=redirectConfig(),ready=projectDomains.filter(r=>hostedCustomDomainView(r).state==="ready").map(r=>r.hostname);
+   const rules=initialRedirects(project.domainRedirects,project.hostedHostname.hostname,ready,cfg.domain,project.primaryCustomHostname,project.redirectCustomDomains);
+   await tx.buildProject.update({where:{id:project.id},data:{domainRedirects:rules,redirectCustomDomains:false}});
+  }
   if(claimed)return tx.buildCustomDomain.update({where:{hostname},data:{buildProjectId:scope.projectId,cnameTarget,removedAt:null,operationId,operationKind:claimed.providerHostnameId?"reconcile":"create",operationStatus:"pending",errorCode:null}});
   return tx.buildCustomDomain.create({data:{hostname,ownerId:scope.ownerId,buildProjectId:scope.projectId,cnameTarget,providerStatus:"pending",sslStatus:"pending_validation",operationId,operationKind:"create",operationStatus:"pending"}});
  },{isolationLevel:"Serializable"});

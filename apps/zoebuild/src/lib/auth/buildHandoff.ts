@@ -4,8 +4,8 @@ import { isAppSessionResponse, type AppSessionResponse } from "@zoeskoul/api-con
 
 export const HANDOFF_COOKIE = "__Host-zoebuild-handoff";
 export const SESSION_COOKIE = "__Host-zoebuild-session";
-// Must match Web's BUILD_SESSION_SECONDS; a visible tab renews both leases.
-export const SESSION_SECONDS = 24 * 60 * 60;
+// Same rolling lease policy as Web; a visible tab renews both leases.
+export {BUILD_SESSION_SECONDS as SESSION_SECONDS} from "@zoeskoul/platform-server/auth/buildHandoffKeys";
 
 /** HTTP is permitted only for loopback origins under a local dev server. */
 export function isDevelopmentLoopbackOrigin(origin: URL): boolean {
@@ -126,10 +126,10 @@ export async function renewBuilderSession(sessionToken: string | undefined): Pro
   } catch { return { kind: "unavailable" }; }
 }
 
-export async function revokeBuilderSession(sessionToken: string | undefined): Promise<boolean> {
+export async function revokeBuilderSession(sessionToken: string | undefined, scope:"session"|"account"="session"): Promise<boolean> {
   if (!isOpaque(sessionToken)) return true;
   try {
-    const response = await websiteServicePost("/api/auth/build-handoff/revoke", { sessionHash: sha256(sessionToken) });
+    const response = await websiteServicePost("/api/auth/build-handoff/revoke", { sessionHash: sha256(sessionToken), ...(scope==="account"?{scope}:{}) });
     return response.ok;
   } catch { return false; }
 }

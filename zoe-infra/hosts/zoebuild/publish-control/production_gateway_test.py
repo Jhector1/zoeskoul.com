@@ -367,6 +367,54 @@ class ProductionGateway(unittest.TestCase):
         (self.root/'runtime-grants'/'route.json').unlink()
         self.assertIsNone(signed('customer.com'))
 
+    def test_direct_platform_redirect_parity_and_fail_closed(self):
+        self.commit()
+        self.grant['customHostnames']=['customer.com','www.customer.com']
+        self.grant['domainRedirects']=[[self.host,'customer.com','project'],['www.customer.com','customer.com','project']]
+        grants.install(self.root,self.entry,self.grant)
+        public='alpha.fixture.app';path='/nested/page?q=1%202'
+        def direct(method='GET',extra=None,host=public,target=path):
+            h=Message();h['Host']=host
+            for k,v in (extra or {}).items():h[k]=v
+            return self.routes.resolve_request([host],h,method,target)
+        self.assertEqual(direct().location,'https://customer.com'+path)
+        self.assertEqual(direct('HEAD').location,'https://customer.com'+path)
+        self.assertEqual(direct(host=public.upper()).location,'https://customer.com'+path)
+        for method in ('POST','PUT','PATCH','DELETE','OPTIONS'):
+            self.assertIsNone(direct(method))
+        for extra in ({'Upgrade':'websocket'},{'Content-Length':'1'},{'Transfer-Encoding':'chunked'},{'Expect':'100-continue'},{prod.EDGE_HOST:'customer.com'}):
+            self.assertIsNone(direct(extra=extra))
+        self.assertIsNone(direct(target='//attacker.test/'))
+        self.assertIsNone(direct(target='/x\r\nLocation: evil'))
+        self.assertIsNone(direct(host='unbound.fixture.app'))
+        self.assertIsNone(direct(host='alphK.fixture.app'))
+        self.assertIsNone(direct(host='publish-origin.fixture.app'))
+        # Custom-domain redirect authority still requires the authenticated edge.
+        self.assertEqual(direct(host='www.customer.com'),(self.host,'https://www.customer.com'))
+        with gateway.Gateway(('127.0.0.1',0),{},fetch=lambda *_:self.fail('redirect fetched application'),lookup=self.routes.lookup,guard=self.routes.guard,application_http=True,public_domain=self.domain,request_host_parser=self.routes.resolve_request) as server:
+            t=threading.Thread(target=server.serve_forever,kwargs={'poll_interval':.01},daemon=True);t.start()
+            try:
+                for method in ('GET','HEAD'):
+                    c=http.client.HTTPConnection('127.0.0.1',server.server_port,timeout=3)
+                    c.request(method,path,headers={'Host':public});r=c.getresponse()
+                    self.assertEqual((r.status,r.getheader('Location'),r.getheader('Cache-Control'),r.read()),(307,'https://customer.com'+path,'private, no-store',b''));c.close()
+            finally:server.shutdown();t.join(2)
+        # A route change between initial authorization and redirect is denied.
+        before=self.routes.guard(self.host,self.project)
+        with patch.object(self.routes,'guard',side_effect=[before,('changed',)]):
+            self.assertIsNone(direct())
+        newer={**self.grant,'domainRedirects':[[self.host,'external.com','external']],'issuedAtMs':self.now+1,'expiresAtMs':self.now+10001}
+        grants.install(self.root,self.entry,newer)
+        self.assertEqual(direct().location,'https://external.com/')
+        self.assertIsNone(direct(extra={'Authorization':'Bearer fixture'}))
+        self.assertIsNone(direct(extra={'X-CSRF-Token':'fixture'}))
+        newer={**newer,'domainRedirects':[],'issuedAtMs':self.now+2,'expiresAtMs':self.now+10002}
+        grants.install(self.root,self.entry,newer)
+        self.assertEqual(direct(),(self.host,None))
+        self.assertEqual(direct('POST'),(self.host,None))
+        (self.root/'runtime-grants'/'route.json').unlink()
+        self.assertIsNone(direct())
+
     def test_independent_redirect_policy_rejects_invalid_grants(self):
         self.commit();self.grant['customHostnames']=['customer.com','www.customer.com']
         for rows in (
@@ -390,6 +438,21 @@ class ProductionGateway(unittest.TestCase):
         self.commit()
         for extra in ({'customHostnames':['customer.com','other.com']},{'customHostnames':['customer.com','customer.com']},{'customHostnames':['customer.com'],'redirectCustomHostname':'customer.com'},{'customHostnames':['customer.com','www.customer.com'],'redirectCustomHostname':'other.com'}):
             with self.assertRaises(Exception):grants.install(self.root,self.entry,{**self.grant,**extra})
+
+    def test_independent_multi_domain_grant_capacity(self):
+        self.commit()
+        hosts=[f'alias{i}.customer.com' for i in range(grants.MAX_CUSTOM_HOSTS)]
+        rules=sorted([[host,'target.example.net','external'] for host in [self.host,*hosts]])
+        value={**self.grant,'customHostnames':hosts,'domainRedirects':rules}
+        grants.install(self.root,self.entry,value)
+        self.assertEqual(grants.read(self.root,self.entry)['domainRedirects'],rules)
+        for bad in ({**value,'customHostnames':hosts+['extra.customer.com']},
+                    {**value,'customHostnames':hosts[:-1]+[hosts[0]]},
+                    {**value,'redirectCustomHostname':hosts[0]},
+                    {**value,'domainRedirects':rules+[['foreign.com','target.example.net','external']]}):
+            with self.assertRaises(Exception):grants.install(self.root,self.entry,bad)
+        legacy={k:v for k,v in value.items() if k!='domainRedirects'}
+        with self.assertRaises(Exception):grants.install(self.root,self.entry,legacy)
 
     def test_ssh_key_cannot_start_listener(self):
         import production_hosted_control as ctl

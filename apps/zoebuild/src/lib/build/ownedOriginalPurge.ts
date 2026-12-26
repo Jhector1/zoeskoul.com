@@ -4,6 +4,8 @@ import {acquireZoeGenerationOwnership} from "@zoeskoul/db/zoe-generation-ownersh
 import {prisma} from "@zoeskoul/platform-server/prisma";
 import {MANAGED_BINARY_RESOURCE,lockPlatformResourceAccount} from "@zoeskoul/platform-server/billing/platformResourceLedger";
 import {buildMediaObjectKey,originalMediaByteLengthFromDatabase} from "@zoeskoul/build-application";
+import {FILE_ORGANIZATION_PROVIDER} from "./projectFileOrganization";
+import {GENERATION_SUBMISSION_KIND} from "./zoeGenerationSubmissionJournal";
 import {lockProjectMediaReferences} from "./lockProjectMediaReferences";
 import {isProjectTrashTimestamp} from "./projectFileOrganizationContract";
 import {MediaHttpError} from "./privateMediaTransport";
@@ -28,6 +30,7 @@ async function ensureUnreferenced(tx:Prisma.TransactionClient,scope:MultipartSco
  const p=scope.buildProjectId,id=asset.id,key=asset.objectKey,at=asset.createdAt;
  const [row]=await tx.$queryRaw<Array<{blocked:boolean}>>`
  SELECT (
+  EXISTS(SELECT 1 FROM "BuildMediaAsset" WHERE id=${id} AND "sourceTrashVersion" IS NOT NULL) OR
   EXISTS(SELECT 1 FROM "BuildMediaVariant" WHERE "sourceAssetId"=${id} OR "objectKey"=${key}) OR
   EXISTS(SELECT 1 FROM "BuildMediaOptimizationAttempt" WHERE "sourceAssetId"=${id}) OR
   EXISTS(SELECT 1 FROM "BuildMediaGenerationJob" WHERE "assetId"=${id}) OR
@@ -38,7 +41,21 @@ async function ensureUnreferenced(tx:Prisma.TransactionClient,scope:MultipartSco
   EXISTS(SELECT 1 FROM "CodeProjectRevision" r WHERE r."projectId"=${codeId} AND (strpos(r.snapshot::text,${id})>0 OR strpos(coalesce(r.settings::text,''),${id})>0 OR strpos(coalesce(r.meta::text,''),${id})>0 OR strpos(coalesce(r.note,''),${id})>0)) OR
   EXISTS(SELECT 1 FROM "ZoeBuildChatMessage" WHERE "buildProjectId"=${p} AND strpos(text,${id})>0) OR
   EXISTS(SELECT 1 FROM "ZoeBuildChatLineage" WHERE "buildProjectId"=${p} AND (strpos(meta::text,${id})>0 OR strpos(coalesce(note,''),${id})>0)) OR
-  EXISTS(SELECT 1 FROM "BuildRun" WHERE "buildProjectId"=${p} AND (status IN ('queued','running') OR "updatedAt">=${at} OR strpos(coalesce(meta::text,''),${id})>0 OR strpos(coalesce(summary,''),${id})>0)) OR
+  -- These sealed, completed command receipts contain only organization
+  -- metadata, never a byte dependency. All opaque runs remain protected.
+  EXISTS(SELECT 1 FROM "BuildRun" r WHERE r."buildProjectId"=${p}
+    AND (status IN ('queued','running') OR "updatedAt">=${at} OR strpos(coalesce(meta::text,''),${id})>0 OR strpos(coalesce(summary,''),${id})>0)
+    AND NOT COALESCE(status='succeeded' AND "sourceVersion" IS NULL AND NOT (meta ? 'continuationGrant') AND (
+      (provider=${FILE_ORGANIZATION_PROVIDER} AND operation='build' AND r.id ~ '^files:[a-f0-9]{64}$' AND summary IS NULL
+       AND meta->>'digest' ~ '^[a-f0-9]{64}$' AND meta->'result' ? 'action' AND meta-'digest'-'result'='{}'::jsonb)
+      OR (meta->>'userId'=${scope.ownerId} AND strpos(meta::text,${id})=0 AND strpos(coalesce(summary,''),${id})=0 AND (
+       (operation='ai_edit' AND meta->>'kind'='zoe-agent-execution-v1' AND meta->'fileCommandReceipt'->>'terminal'='true'
+        AND NOT (meta->'fileCommandReceipt' ?| ARRAY['sourceVersion','replacementOperationId']))
+       OR (operation='generate' AND provider=${GENERATION_SUBMISSION_KIND} AND EXISTS(
+         SELECT 1 FROM "BuildRun" f WHERE f."buildProjectId"=${p} AND f.operation='ai_edit' AND f.status='succeeded'
+           AND f.meta->>'operationId'=r.meta->>'operationId' AND f.meta->>'userId'=${scope.ownerId} AND f.meta->'fileCommandReceipt'->>'terminal'='true'))
+      ))
+    ),false)) OR
   EXISTS(SELECT 1 FROM "ZoeBuildAgentCheckpoint" WHERE "buildProjectId"=${p} AND ("updatedAt">=${at} OR strpos(coalesce("commitOutcome"::text,''),${id})>0)) OR
   EXISTS(SELECT 1 FROM "BuildArtifact" WHERE "buildProjectId"=${p} AND "createdAt">=${at}) OR
   EXISTS(SELECT 1 FROM "BuildArtifactFile" f JOIN "BuildArtifact" a ON a.id=f."artifactId" WHERE a."buildProjectId"=${p} AND position(convert_to(${id},'UTF8') in f.content)>0) OR
@@ -57,9 +74,14 @@ async function bumpProjectFence(tx:Prisma.TransactionClient,scope:MultipartScope
  if(changed!==1)throw conflict();
 }
 /** Explicit owner request, never automatic trash retention. No remote IO. */
-export async function requestOwnedCompletedOriginalPurge(scope:MultipartScope,assetId:string,trashedAt:string,client:PrismaClient=prisma){
- if(!idPattern.test(assetId)||!isProjectTrashTimestamp(trashedAt))throw new MediaHttpError(400,"BUILD_MEDIA_PURGE_INVALID");
+export async function requestOwnedCompletedOriginalPurge(scope:MultipartScope,assetId:string,trashedAt:string,client:PrismaClient=prisma,supportActor?:import("./quickSupport").QuickSupportActor){
  return client.$transaction(async tx=>{
+  if(supportActor)await (await import("./quickSupport")).assertProjectFileActor(tx,scope.ownerId,supportActor);
+  return requestOwnedCompletedOriginalPurgeInTransaction(tx,scope,assetId,trashedAt);
+ },txOptions);
+}
+export async function requestOwnedCompletedOriginalPurgeInTransaction(tx:Prisma.TransactionClient,scope:MultipartScope,assetId:string,trashedAt:string){
+ if(!idPattern.test(assetId)||!isProjectTrashTimestamp(trashedAt))throw new MediaHttpError(400,"BUILD_MEDIA_PURGE_INVALID");
   const account=await lockPlatformResourceAccount(tx,accountScope(scope));
   const codeId=await lockProject(tx,scope);
   const old=await tx.buildMediaOriginalPurge.findUnique({where:{assetId}});
@@ -79,7 +101,6 @@ export async function requestOwnedCompletedOriginalPurge(scope:MultipartScope,as
   if(changed.count!==1)throw conflict();
   await bumpProjectFence(tx,scope);
   return {assetId,phase:"purging" as const};
- },txOptions);
 }
 /** Internal worker after exact upload and committed object absence. No client
  * supplied evidence. Retain the immutable settled reservation as audit. */

@@ -267,7 +267,7 @@ class Routes:
         # The reserved public origin cannot select an application without an
         # authenticated original host. Existing private transport remains scoped
         # to the original canonical-host contract, with no forwarding override.
-        if len(values)!=1:return None
+        if len(values)!=1 or not isinstance(values[0],str) or not values[0].isascii():return None
         has_transport=any(k.lower().startswith('x-zoebuild-publication-') for k in headers.keys())
         if values[0].lower()=='publish-origin.'+self.domain:
             public=authenticated_host(values,headers,method,path,self.domain,self.edge_key)
@@ -276,42 +276,54 @@ class Routes:
                 if method=='GET' and re.fullmatch(re.escape(PROBE_PATH)+r'\?nonce=[a-f0-9]{32}',path) and not any(headers.get_all(k) for k in ('Authorization','Cookie','Upgrade','Transfer-Encoding','Expect')) and headers.get_all('Content-Length',[]) in ([],['0']):return gateway.ORIGIN_PROBE
                 return None
             if public in (self.domain,'publish-origin.'+self.domain,'connect.'+self.domain,'preview-origin.'+self.domain,'fallback.'+self.domain) or public.startswith(('p-','zb-origin-check-')) and public.endswith('.'+self.domain):return None
-            values=[public]
-            # Only the authenticated edge path can emit customer-domain redirects.
-            # Resolve the same owner-bound current grant used to serve the app.
-            try:
-                host,public_origin=self.resolve(values,PORT)
-                project=self.lookup(host);before=self.guard(host,project);selected=self.selected(host,project)
-                if selected is None or before is None:
-                    return None if public_origin is not None else self.resolve(values,PORT)
-                cfg,_,g=selected
-                if self.grant_guard(cfg,g)!=before:return None
-                if 'domainRedirects' in g:
-                    rules=route_grants.validate_domain_redirects(g['domainRedirects'],host,g['customHostnames'],self.domain)
-                    key=host if public_origin is None else public
-                    rule=next((r for r in rules if r[0]==key),None)
+            return self.resolve_redirect_request(public,headers,method,path)
+        if has_transport:return None
+        # The platform hostname already has a direct, private transport to
+        # this loopback listener. Evaluate the same committed route grant as
+        # the authenticated edge, without granting direct custom hosts any
+        # additional redirect authority or trusting forwarded host headers.
+        try:
+            public=values[0].lower()
+            app_http.canonical_host(public,self.domain)
+        except (ValueError,RuntimeError):
+            try:return self.resolve(values,PORT)
+            except (ValueError,RuntimeError):return None
+        return self.resolve_redirect_request(public,headers,method,path)
+    def resolve_redirect_request(self,public,headers,method,path):
+        # One redirect policy for both admitted platform transports and the
+        # authenticated custom-domain transport. Never redirect an unbound,
+        # expired or changed grant, or forward a mutation to a new origin.
+        try:
+            host,public_origin=self.resolve([public],PORT)
+            project=self.lookup(host);before=self.guard(host,project);selected=self.selected(host,project)
+            if selected is None or before is None:
+                return None
+            cfg,_,g=selected
+            if self.grant_guard(cfg,g)!=before:return None
+            if 'domainRedirects' in g:
+                rules=route_grants.validate_domain_redirects(g['domainRedirects'],host,g['customHostnames'],self.domain)
+                key=host if public_origin is None else public
+                rule=next((r for r in rules if r[0]==key),None)
+            else:
+                target=g.get('redirectCustomHostname')
+                rule=[public,target,'project'] if target and public!=target and public in g['customHostnames'] else None
+            if rule:
+                if not app_http.path_ok(path) or method not in ('GET','HEAD') or headers.get_all('Upgrade') or headers.get_all('Transfer-Encoding') or headers.get_all('Expect') or headers.get_all('Content-Length',[]) not in ([],['0']):return None
+                _,target,kind=rule
+                if kind=='project':
+                    location=app_http.application_origin(host,self.domain) if target==host else 'https://'+target
+                    expected=(host,None if target==host else location)
+                    if self.resolve([location[8:]],PORT)!=expected:return None
+                    location+=path
                 else:
-                    target=g.get('redirectCustomHostname')
-                    rule=[public,target,'project'] if target and public!=target and public in g['customHostnames'] else None
-                if rule:
-                    if method not in ('GET','HEAD') or headers.get_all('Upgrade') or headers.get_all('Transfer-Encoding') or headers.get_all('Expect') or headers.get_all('Content-Length',[]) not in ([],['0']):return None
-                    _,target,kind=rule
-                    if kind=='project':
-                        location=app_http.application_origin(host,self.domain) if target==host else 'https://'+target
-                        expected=(host,None if target==host else location)
-                        if self.resolve([location[8:]],PORT)!=expected:return None
-                        location+=path
-                    else:
-                        # No request path, query, body or credentials cross an
-                        # unrelated origin. This is a browser redirect, never a fetch.
-                        if any(headers.get_all(k) for k in ('Authorization','X-CSRF-Token','X-XSRF-Token')):return None
-                        location='https://'+target+'/'
-                    if self.guard(host,project)!=before:return None
-                    return gateway.DomainRedirect(location)
-            except (ValueError,RuntimeError,OSError):return None
-        elif has_transport:return None
-        try:return self.resolve(values,PORT)
-        except (ValueError,RuntimeError):return None
+                    # No request path, query, body or credentials cross an
+                    # unrelated origin. This is a browser redirect, never a fetch.
+                    if any(headers.get_all(k) for k in ('Authorization','X-CSRF-Token','X-XSRF-Token')):return None
+                    location='https://'+target+'/'
+                if self.guard(host,project)!=before:return None
+                return gateway.DomainRedirect(location)
+            return host,public_origin
+        except (ValueError,RuntimeError,OSError):return None
     def config(self):
         # Admission scans walk every project. Serialize scans and share only
         # the next scan with callers already waiting. Each selected route

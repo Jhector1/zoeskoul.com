@@ -19,8 +19,8 @@ describe("shared replacement client",()=>{
 });
 
 it("accepts native library replacement choices via the existing receipt and rejects unsupported media",()=>{
- for(const mimeType of ["video/mp4","audio/mp4","video/webm","font/woff2"])assert.equal(readReplacementPage({...page,mimeType}).mimeType,mimeType);
- for(const mimeType of ["text/html","application/pdf","application/octet-stream"])assert.throws(()=>readReplacementPage({...page,mimeType}));
+ for(const mimeType of ["video/mp4","audio/mp4","video/webm","font/woff2","application/pdf"])assert.equal(readReplacementPage({...page,mimeType}).mimeType,mimeType);
+ for(const mimeType of ["text/html","application/msword","application/octet-stream"])assert.throws(()=>readReplacementPage({...page,mimeType}));
 });
 
 it("does not report manifest integrity failures as newer source versions",()=>{

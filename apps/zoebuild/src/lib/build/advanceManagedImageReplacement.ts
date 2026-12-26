@@ -24,10 +24,15 @@ export async function advanceDueManagedImageReplacements(){
   let execution:ImageReplacementExecution|null=null;
   let stage:"claim"|"check-base"|"prepare"|"verify"|"commit"="claim";
   try{
+   // Session loss can leave a recoverable generation behind. Do not take
+   // its saved base while the generation supervisor is rebuilding the epoch.
+   if(await prisma.buildRun.count({where:{buildProjectId:scope.buildProjectId,operation:{in:["ai_edit","generate"]},status:{in:["queued","running"]}}}))continue;
    execution=await claimOwnedImageReplacement(prisma,scope,row.id);
    if(!execution)continue;
    const admitted=execution;
    const m=admitted.record;
+   if(m.supportSessionHash&&!await (await import("./quickSupport")).readDurableSupportActor(prisma,scope.ownerId,m.supportSessionHash))
+    throw new ManagedBinaryRevisionError("MANAGED_REPLACEMENT_EXECUTION_LOST");
    const check=async()=>{await lock.check();await assertImageReplacementExecution(prisma,scope,admitted);if(!await prisma.buildProject.findFirst({where:{id:scope.buildProjectId,status:{not:"archived"},stackId:"tanstack-start-v1",codeProject:{ownerId:scope.ownerId,archivedAt:null,currentVersion:m.baseVersion,visibility:"private",shareToken:null}},select:{id:true}}))throw new ManagedBinaryRevisionError("MANAGED_REPLACEMENT_PROMOTION_BASE_CHANGED");};
    stage="check-base";
    await check();

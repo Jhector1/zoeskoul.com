@@ -1,3 +1,5 @@
+import {readZoeSearchSourceCards} from "./zoeSearchSourceCards";
+
 /** Repair only the recognizable legacy citation envelope for display. No
  * persisted answer or citation destination is changed. Never decode escaped
  * brackets, HTML, math commands or arbitrary links. */
@@ -12,20 +14,10 @@ export function presentZoeSearchMarkdown(message:string):string{
  if(suffix<0)return message;
  const body=message.slice(0,suffix),list=message.slice(suffix+"\n\n**Sources**\n".length);
  if(!/\\\*\\\*/.test(body)&&!/\(\\\[[^\n]+?\\\]\(\s*\)\)/.test(body))return message;
- const sources=new Map<string,string>();
+ const parsed=readZoeSearchSourceCards(message);
+ if(!parsed)return message;
+ const sources=new Map(parsed.sources.map(source=>[String(source.number),source.url]));
  const lines=list.trimEnd().split("\n");
- if(lines.length>60)return message;
- for(const line of lines){
-  const match=line.match(/^(\d+)\. \[([^\n]+)\]\(<(https?:\/\/[^<>\s]+)>\)$/);
-  if(!match||Number(match[1])!==sources.size+1)return message;
-  try{
-   const url=new URL(match[3]);
-   if(url.username||url.password||url.port||!url.hostname.includes("."))return message;
-  }catch{return message;}
-  sources.set(match[1],match[3]);
- }
- // Require an existing exact inline citation from the same source list.
- if(![...sources].some(([n,url])=>body.includes("["+n+"](<"+url+">)")))return message;
  // Never transform code examples, including the escaped backtick legacy form.
  if(body.includes("`")||body.includes("~~~"))return message;
  const cleaned=restoreSearchEmphasis(body).replace(/\(\\\[([a-z0-9.-]+)\\\]\(\s*\)\)\s*(\[(\d+)\]\(<(https?:\/\/[^<>\s]+)>\))/gi,

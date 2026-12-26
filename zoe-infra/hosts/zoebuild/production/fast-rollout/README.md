@@ -1,24 +1,42 @@
-# Fast application-only rollout
+# Fast image-only rollout
 
-This operator shortcut is separate from `../deployment/`, which remains the canonical coordinated release and activation system. Do not use the shortcut for Runner, signer, renderer, hosted-controller, shared-package, migration, or other infrastructure changes. It does not create canonical activation receipts or reconcile historical coordinated release state.
+Use the existing fast operator path to replace only selected, already-built
+platform images. It does not run a coordinated activation. It does not consult
+Fly, preview, generation, media or publication workloads, close admission,
+run a database backup or migration, or change feature switches. Active jobs and
+sessions may be interrupted. Use the coordinated release when draining, backups,
+application acceptance or a hosting-controller/runtime transition is required.
 
-From the repository on `main`, commit and push the approved application changes. Build the immutable application image using the existing builder:
+From the Mac repository on `main`, after the candidate build completes:
 
 ```sh
-python3 -B zoe-infra/hosts/zoebuild/production/deployment/release_build.py --revision "$(git rev-parse HEAD)"
+f=zoe-infra/hosts/zoebuild/production/fast-rollout/fast_app_rollout.py
+python3 -B "$f" --deploy --platform-images --revision <built-commit>
 ```
 
-After `APPLICATION_BUILD=PASS`, deploy:
+`--platform-images` selects all available platform images from the verified build
+receipt (Runner, Shared Web, ingress signer and three ZoeBuild application
+services). An included hosted runtime candidate is **not activated**. Existing
+renewal, receiver, gateway and customer containers are not recreation targets.
+Without `--platform-images`, the original application-only receipt and source
+scope restrictions remain. `--plan` (default) only inspects target identity and
+Compose configuration. `--revision` selects an existing built commit reachable
+from local main; the operator may install this tooling without rebuilding images.
 
-```sh
-python3 -B zoe-infra/hosts/zoebuild/production/fast-rollout/fast_app_rollout.py --deploy
-```
+The same implementation handles both scopes. It preserves the exact Compose
+inputs, adds only scoped image/pull-policy overrides, reuses images already on
+host, and invokes `up -d --no-deps --no-build --pull never --force-recreate` only
+for selected services. No image deletion or orphan removal. Basic host, digest,
+Compose identity and deployment lock checks prevent replacing the wrong service.
+Root-only journals record the previous images and replacement attempts. The
+result means image replacement, not healthy application acceptance; health is
+reported without waiting for workloads or blocking subsequent services on it.
+If a Docker operation fails, the deployment may be partial; inspect the journal
+and live service status. No automatic rollback. Test application and publishing
+separately after replacement. No new build is necessary solely for this tool.
 
-`--plan` (the default) checks the receipt and live baseline without pulling or replacing containers. `--revision COMMIT_SHA` selects an earlier built commit that is an ancestor of local HEAD and a forward release relative to production. This is useful if the tool was committed after the application image was built; do not rebuild an already successful eligible application image solely to install the tool. `--repo PATH` explicitly selects the repository.
-
-The script reuses canonical receipt, SSH, migration inventory and application source-scope functions. Only the five exact operator tooling paths are omitted from the fast application change-scope check. A tooling-only diff is not an application release. The remote deployment lock, immutable digest, container baseline, Compose delta, database backup and service health checks remain mandatory. The script retains all existing Compose overlays and adds scoped image overrides. Never remove orphan containers or prune old overlays as part of this procedure.
-
-The fast path is not a substitute for coordinated deployment. If interrupted or blocked, inspect service health and the live revision before retrying; there is no automatic rollback. Run `python3 -B zoe-infra/hosts/zoebuild/production/fast-rollout/fast_app_rollout_test.py` for local scope and path tests. Production acceptance remains an operator responsibility.
+Run `python3 -B zoe-infra/hosts/zoebuild/production/fast-rollout/fast_app_rollout_test.py`
+for local tests.
 
 ## Fast occupied hosting-controller upgrade (V15.4 reviewed successor)
 

@@ -110,3 +110,12 @@ test("independent redirect policy is projected only under the explicit feature a
  const revoked=await projectHostedProductionRouteGrants(client,enabled);
  assert.equal(revoked[0]?.domainRedirects,undefined);assert.deepEqual(revoked[0]?.customHostnames,[]);
 });
+
+ test("expanded route grants require explicit independent policy and preserve exact coverage",()=>{
+ const now=Date.now(),hosts=Array.from({length:10},(_,i)=>`domain${i}.com`);
+ const expanded=validateHostedRouteGrant({...row,customHostnames:hosts,domainRedirects:[]},now,now,env);
+ assert.deepEqual(expanded.customHostnames,hosts);assert.deepEqual(expanded.domainRedirects,[]);
+ assert.notEqual(hostedRouteCoverage([expanded]),hostedRouteCoverage([validateHostedRouteGrant({...row,customHostnames:hosts.slice(1),domainRedirects:[]},now,now,env)]));
+ assert.throws(()=>validateHostedRouteGrant({...row,customHostnames:hosts},now,now,env));
+ assert.throws(()=>validateHostedRouteGrant({...row,customHostnames:[...hosts,"extra.com"],domainRedirects:[]},now,now,env));
+ });

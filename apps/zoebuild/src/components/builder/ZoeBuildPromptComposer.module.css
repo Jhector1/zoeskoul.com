@@ -1,5 +1,14 @@
 /* One shared composer: compact row, full-width draft, bottom action bar. */
 .rowComposer:global(.zb-prompt-composer) {
+  /* The editor owns the visual language. The homepage only scales geometry. */
+  --zb-composer-density: 1;
+  --zb-prompt-action-size: calc(36px * var(--zb-composer-density));
+  --zb-composer-send-icon-size: calc(22px * var(--zb-composer-density));
+  --zb-composer-media-size: calc(30px * var(--zb-composer-density));
+  --zb-composer-media-icon-size: calc(18px * var(--zb-composer-density));
+  --zb-composer-text-min: calc(36px * var(--zb-composer-density));
+  --zb-composer-text-max: calc(144px * var(--zb-composer-density));
+  container: zoe-composer / inline-size;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   min-width: 0;
@@ -9,19 +18,20 @@
   background: transparent;
   box-shadow: none;
 }
+.rowComposer[data-density="roomy"] { --zb-composer-density: 1.125; }
 .composerRow {
   position: relative;
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;
   grid-template-areas: "leading prompt trailing";
   align-items: end;
-  gap: 3px 8px;
+  gap: calc(2px * var(--zb-composer-density)) calc(4px * var(--zb-composer-density));
   min-width: 0;
-  min-height: 52px;
-  padding: 5px 7px;
+  min-height: calc(48px * var(--zb-composer-density));
+  padding: calc(5px * var(--zb-composer-density)) calc(6px * var(--zb-composer-density));
   box-sizing: border-box;
   border: 1px solid var(--zb-border);
-  border-radius: 16px;
+  border-radius: 14px;
   background: rgb(var(--ui-surface));
   box-shadow: var(--zb-shadow-raised);
   transition: border-color 140ms ease-out, box-shadow 140ms ease-out;
@@ -33,22 +43,22 @@
   grid-template-areas: "attachments attachments attachments" "prompt prompt prompt" "leading . trailing";
 }
 .composerRow:focus-within {
-  border-color: var(--zb-home-accent, #15803d);
+  border-color: #15803d;
   box-shadow: 0 0 0 2px rgb(21 128 61 / .09);
 }
 .rowComposer :global(.zb-prompt-textarea) {
   grid-area: prompt;
   width: 100%;
   min-width: 0;
-  height: 40px;
-  min-height: 40px !important;
-  max-height: 200px !important;
+  height: var(--zb-composer-text-min);
+  min-height: var(--zb-composer-text-min) !important;
+  max-height: var(--zb-composer-text-max) !important;
   box-sizing: border-box;
-  padding: 9px 5px;
+  padding: calc(8px * var(--zb-composer-density)) calc(5px * var(--zb-composer-density));
   resize: none;
   overflow-y: auto;
-  font-size: 14px;
-  line-height: 22px;
+  font-size: calc(13px * var(--zb-composer-density));
+  line-height: calc(20px * var(--zb-composer-density));
   overflow-wrap: anywhere;
   transition: height 140ms ease-out;
 }
@@ -67,17 +77,17 @@
   flex: 0 0 auto;
   display: flex;
   align-items: center;
-  min-height: 40px;
+  min-height: var(--zb-prompt-action-size);
 }
-.rowComposer .trailingActions { gap: 6px; justify-content: flex-end; }
+.rowComposer .trailingActions { gap: calc(3px * var(--zb-composer-density)); justify-content: flex-end; }
 .rowComposer :global(.zb-media-button) {
   display: grid;
   place-items: center;
   flex: 0 0 auto;
-  width: 36px !important;
-  min-width: 36px;
-  height: 36px !important;
-  min-height: 36px;
+  width: var(--zb-composer-media-size) !important;
+  min-width: var(--zb-composer-media-size);
+  height: var(--zb-composer-media-size) !important;
+  min-height: var(--zb-composer-media-size);
   border: 0;
   padding: 0;
   background: transparent;
@@ -85,88 +95,38 @@
 }
 .rowComposer :global(.zb-media-button:hover:not(:disabled)) { background: rgb(var(--ui-text) / .06); }
 .rowComposer :global(.zb-media-button:focus-visible) { outline: 2px solid currentColor; outline-offset: 2px; }
-.rowComposer :global(.zb-composer-action-icon) { width: 22px; height: 22px; flex: none; }
+.rowComposer :global(.zb-composer-action-icon) { width: var(--zb-composer-media-icon-size); height: var(--zb-composer-media-icon-size); flex: none; }
 .rowComposer :global(.zb-build-button) {
   flex: 0 0 auto;
   background: #166534;
   color: white;
-  min-height: 40px !important;
-  height: 40px !important;
-  padding: 0 17px !important;
-  font-size: 13px;
-  border-radius: var(--zb-radius);
-  font-weight: 600;
-  white-space: nowrap;
 }
 .creditStatus {
-  margin: 0 12px;
+  margin: 0 4px;
   color: var(--zb-muted);
-  font-size: 11px;
-  line-height: 16px;
-  text-align: right;
+  font-size: calc(10px * var(--zb-composer-density));
+  line-height: calc(14px * var(--zb-composer-density));
+  text-align: left;
   overflow-wrap: anywhere;
 }
 :global(.dark) .rowComposer :global(.zb-build-button) { background: #86efac; color: #052e16; }
 .rowComposer :global(.zb-build-button:focus-visible) { outline: 2px solid currentColor; outline-offset: 3px; }
 @media (max-width: 480px) {
-  .composerRow { padding: 7px; gap: 3px 4px; }
-  .rowComposer .trailingActions { gap: 2px; }
-  .rowComposer :global(.zb-build-button) { padding: 0 12px !important; }
   .rowComposer :global(.zb-prompt-textarea) { font-size: 16px; }
-  .creditStatus { text-align: center; }
 }
 
-/* Homepage: same compact shared composer, retaining the hero accent. */
-.homeComposer { --zb-prompt-action-size: 40px; --zb-prompt-action-radius: 12px; }
-.homeComposer .composerRow { min-height: 54px; padding: 6px 8px; gap: 4px 8px; border-radius: 16px; box-shadow:none; }
-.homeComposer .composerRow:focus-within { box-shadow:0 0 0 2px rgb(21 128 61 / .12); }
-.homeComposer :global(.zb-prompt-textarea) { font-size:15px; line-height:22px; }
-.homeComposer .leadingAction, .homeComposer .trailingActions { min-height:var(--zb-prompt-action-size); }
-.homeComposer :global(.zb-media-button) { color:var(--zb-home-hero-text,var(--zb-text)); }
-.homeComposer .leadingAction :global(.zb-media-button) { background:rgb(21 128 61 / .055); border-radius:12px !important; }
-.homeComposer :global(.zb-composer-action-icon) { width:22px; height:22px; }
-.homeComposer :global(.zb-build-button) { background:var(--zb-home-accent,#176b3d); }
-.homeComposer .composerRow:not([data-expanded="true"]) { align-items:center; }
-:global(.dark) .homeComposer .leadingAction :global(.zb-media-button) { background:rgb(134 239 172 / .10); }
-
-/* Compact rail, including when the user drags its separator. */
-.editorComposer .composerRow {
-  min-height: 48px;
-  gap: 2px 4px;
-  padding: 5px 6px;
-  border-radius: 14px;
-  box-shadow: var(--zb-shadow-raised);
-}
-.editorComposer :global(.zb-prompt-textarea) {
-  height: 36px;
-  min-height: 36px !important;
-  max-height: 144px !important;
-  padding: 8px 5px;
-  font-size: 13px;
-  line-height: 20px;
-}
-.editorComposer .leadingAction, .editorComposer .trailingActions { min-height: 36px; }
-.editorComposer .trailingActions { gap: 3px; }
-.editorComposer :global(.zb-media-button) { width: 30px !important; min-width: 30px; height: 30px !important; min-height: 30px; }
-.editorComposer :global(.zb-composer-action-icon) { width: 18px; height: 18px; }
-.editorComposer :global(.zb-build-button) { min-height: 32px !important; height: 32px !important; padding: 0 10px !important; font-size: 12px; }
-.editorComposer .creditStatus { margin: 0 4px; font-size: 10px; line-height: 14px; text-align: left; }
-@media (max-width: 480px) {
-  .editorComposer :global(.zb-prompt-textarea) { font-size: 16px; }
-}
-
-/* Even a deliberately collapsed 72px editor rail keeps every action reachable. */
-@container zoe-editor-composer (max-width: 144px) {
-  .editorComposer .composerRow,
-  .editorComposer .composerRow[data-expanded="true"] {
+/* Both surfaces keep the same actions reachable, even at a narrow width. */
+@container zoe-composer (max-width: 144px) {
+  .composerRow,
+  .composerRow[data-expanded="true"] {
     grid-template-columns: minmax(0, 1fr);
     grid-template-areas: "prompt" "leading" "trailing";
     padding: 4px;
   }
-  .editorComposer .composerRow[data-has-attachments="true"] {
+  .composerRow[data-has-attachments="true"] {
     grid-template-areas: "attachments" "prompt" "leading" "trailing";
   }
-  .editorComposer .leadingAction, .editorComposer .trailingActions {
+  .leadingAction, .rowComposer .trailingActions {
     justify-content: center;
     flex-wrap: wrap;
   }
@@ -198,11 +158,10 @@
 .imageAttachment {
   position: relative;
   flex: 0 0 auto;
-  width: min(72px, 100%);
+  width: min(calc(64px * var(--zb-composer-density)), 100%);
   aspect-ratio: 1;
   min-width: 0;
 }
-.editorComposer .imageAttachment { width: min(64px, 100%); }
 .imagePreview {
   width: 100%;
   height: 100%;
@@ -272,4 +231,4 @@
   font: 16px/1 sans-serif;
   cursor: pointer;
 }
-.removeImage:focus-visible { outline: 2px solid var(--zb-home-accent, #15803d); outline-offset: 2px; }
+.removeImage:focus-visible { outline: 2px solid #15803d; outline-offset: 2px; }

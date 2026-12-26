@@ -7,6 +7,12 @@ const record={...command,kind:IMAGE_REPLACEMENT_PROVIDER,ownerId:"owner_test",so
 describe("durable image replacement command boundary",()=>{
  it("admits only exact byte-free command identity",()=>{assert.deepEqual(parseImageReplacementCommand(command),command);for(const bad of [{...command,bytes:"anything"},{...command,ownerId:"owner_test"},{...command,baseVersion:0},{...command,baseVersion:2147483647},{...command,operationId:"wrong"},{...command,replacementAssetId:command.sourceAssetId}])assert.equal(parseImageReplacementCommand(bad),null);});
  it("checks durable binding and rejects malformed attempt or digest",()=>{assert.deepEqual(parseImageReplacementRecord(record),record);for(const bad of [{...record,attemptId:"foreign"},{...record,replacementSha256:record.sourceSha256},{...record,sourceUpdatedAt:"invalid"},{...record,kind:"other"},{...record,extra:true}])assert.equal(parseImageReplacementRecord(bad),null);});
+ it("accepts a support session binding only from the server journal",()=>{
+  const supportSessionHash="d".repeat(64);
+  assert.equal(parseImageReplacementCommand({...command,supportSessionHash}),null);
+  assert.equal(parseImageReplacementRecord({...record,supportSessionHash:"invalid"}),null);
+  assert.deepEqual(parseImageReplacementRecord({...record,supportSessionHash}),{...record,supportSessionHash});
+ });
  it("replay identity includes both assets and the saved base",()=>{assert.ok(sameImageReplacementCommand(command,{...command}));assert.ok(!sameImageReplacementCommand(command,{...command,baseVersion:6}));assert.ok(!sameImageReplacementCommand(command,{...command,replacementAssetId:`asset_${"c".repeat(32)}`}));});
  it("Zoé accepts only an exact explicit image-replacement command",()=>{assert.deepEqual(parseExplicitProjectFileCommand('Replace image "Images/hero.png" with "Images/new.png"'),{action:"replaceImage",path:"Images/hero.png",replacementPath:"Images/new.png"});for(const bad of ['Replace image "../hero.png" with "new.png"','Replace image "hero.png" with "hero.png"','Replace image "*.png" with "new.png"','What if I replace image "hero.png" with "new.png"?','Replace image "hero.png" with "new.png" and publish'])assert.equal(parseExplicitProjectFileCommand(bad),null);});
 });
@@ -17,7 +23,7 @@ it("accepts explicit source paths only for durable image replacement",()=>{
 });
 
 it("shares the same original replacement capabilities and admits exact agent commands",()=>{
- for(const mime of ["image/png","image/jpeg","image/webp","video/mp4","image/gif","audio/mp4","video/webm","font/woff2"])assert.ok(supportsOriginalMediaReplacement(mime));
+ for(const mime of ["image/png","image/jpeg","image/webp","video/mp4","application/pdf","image/gif","audio/mp4","video/webm","font/woff2"])assert.ok(supportsOriginalMediaReplacement(mime));
  for(const mime of ["image/avif","text/html"])assert.equal(supportsOriginalMediaReplacement(mime),false);
  assert.equal(replacementMediaKind("image/avif"),"image");assert.equal(replacementMediaKind("video/mp4"),"video");assert.equal(replacementMediaKind("audio/mp4"),"file");
  assert.deepEqual(parseExplicitProjectFileCommand('Replace video "source:public/media/intro.mp4" with "Videos/new.mp4"'),{action:"replaceVideo",path:"source:public/media/intro.mp4",replacementPath:"Videos/new.mp4"});

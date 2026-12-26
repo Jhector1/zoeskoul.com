@@ -24,7 +24,13 @@ describe("handoff Redis isolation", () => {
     );
     for (const [index, operation] of operations.entries()) {
       const body = source.slice(operation.index, operations[index + 1]?.index ?? source.length);
-      expect(body, `operation ${operation[1]} must use dedicated handoff Redis`).toContain(
+      if(operation[1]==="revokeUserBuildSessions"){
+        expect(body).toContain("revokeAccountSessions(prisma,userId,getBuildHandoffRedisReady)");
+        const authority=readFileSync(resolve(root,"../../../../packages/platform-server/src/auth/revokeAccountSessions.ts"),"utf8");
+        expect(authority).toContain("await revokeUserGenerationAuthority(client,userId)");
+        expect(authority).toContain("const redis=await getRedis()");
+        expect(authority).not.toMatch(/getServerRedis|PTY_REDIS_URL/);
+      }else expect(body, `operation ${operation[1]} must use dedicated handoff Redis`).toContain(
         "const redis = await getBuildHandoffRedisReady();",
       );
       expect(body).not.toMatch(/\bgetServerRedis(?:Ready)?\b/);
@@ -35,7 +41,7 @@ describe("handoff Redis isolation", () => {
     expect(source).not.toContain("getServerRedisReady");
   });
   it("requires dedicated env without PTY or generic Redis fallback", () => {
-    const source = readFileSync(resolve(root, "auth/buildHandoffRedis.ts"), "utf8");
+    const source = readFileSync(resolve(root, "../../../../packages/platform-server/src/auth/handoffRedis.ts"), "utf8");
     expect(source).toContain('"ZOESKOUL_BUILD_HANDOFF_REDIS_URL"');
     expect(source).not.toContain("process.env.PTY_REDIS_URL");
     expect(source).not.toContain("process.env.REDIS_URL");

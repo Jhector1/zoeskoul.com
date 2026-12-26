@@ -576,6 +576,7 @@ function createPrivateStore(rawConfig: BuildMediaR2Configuration, options: R2Opt
     try {
       if (response.status !== 204) throw new BuildMediaR2Error("BUILD_MEDIA_R2_DELETE_FAILED", response.status);
     } finally { await response.body?.cancel().catch(() => {}); }
+    if(await stat(key)!==null)refuse("BUILD_MEDIA_R2_DELETE_UNVERIFIED");
   }
   async function removeThumbnail(key:string):Promise<void>{
     if(keyPattern!==THUMBNAIL_KEY)refuse("BUILD_MEDIA_R2_RECLAIM_KEY_INVALID");

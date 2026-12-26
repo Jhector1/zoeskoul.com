@@ -338,6 +338,16 @@ BRANDING_PRESENTATION_NEXT={**ARTIFACT_HOTFIX_NEXT,
     'controller/publication_http.py':'3d348fa3b4b22a72d1ced158c2f7aad59f2f68d1d46ff8fc502c1cde33e68ed5',
 }
 
+# Candidate-only redirect parity; exact activation admission is separate.
+PLATFORM_REDIRECT_NEXT={**BRANDING_PRESENTATION_NEXT,
+    'controller/production_gateway.py':'7d2a1316589e75e7a480a5b835af38a9b7c2586508e284a072f2c4ff02b81a7c',
+}
+
+# Candidate-only independent hostname capacity. Not a live transition authorization.
+MULTI_DOMAIN_NEXT={**PLATFORM_REDIRECT_NEXT,
+    'controller/production_route_grants.py':'202edda39e2de19f68111dee6fe4172a0689fe62fa6f7748ebd55be2a9711a45',
+}
+
 RUNTIME_POLICY_KEYS={'fly_max_gateways','multipart_customer_upload','managed_replacement','runtime_dependency_export','project_thumbnails','ingress_signer_image','retained_ingress_signer_image','ingress_maintenance_progress','retained_storage_admission','custom_domains','shared_web','hosted_renewal','preview_budget','cloudflare_preview_signer','cloudflare_pages_worker','live_web_search','cloudflare_pages_preview','cloudflare_pages_runner','redirect_transition','coordinated_release','private_authority_hosting','rpc_transport_transition','database_rollout','retain_published_runtimes','renderer_image','retain_shared_web','v154_controller_transition'}
 
 PRIVATE_AUTHORITY_HOSTING_ENV={

@@ -11,7 +11,7 @@ function source(rel: string) {
 describe("student campaign foundation ownership", () => {
   it("reuses the canonical tutoring ledger grant owner", () => {
     const campaign = source(
-      "src/lib/campaigns/studentCampaign.server.ts",
+      "../../packages/platform-server/src/campaigns/studentCampaignGrants.ts",
     );
 
     expect(campaign).toContain("grantTutoringMinutes");
@@ -29,7 +29,7 @@ describe("student campaign foundation ownership", () => {
   });
 
   it("hooks Auth.js new-user creation to the campaign grant owner", () => {
-    const auth = source("src/lib/auth.ts");
+    const auth = source("../../packages/platform-server/src/auth/platformIdentityAuth.ts");
     expect(auth).toContain("ensureStudentCampaignTutoringGrants");
     expect(auth).toContain("[auth][student-campaign-grant]");
   });

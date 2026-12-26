@@ -29,3 +29,9 @@ it("keeps the replacement lane independent and drains the admitted operation",as
  await vi.advanceTimersByTimeAsync(10);expect(f.port.scan).toHaveBeenCalledTimes(2);expect(f.port.advanceUploads).toHaveBeenCalledTimes(2);expect(f.port.advanceReplacements).toHaveBeenCalledTimes(1);
  let drained=false;const done=f.loop.stop();void done.then(()=>{drained=true;});await flush();expect(drained).toBe(false);gate.resolve();await done;expect(drained).toBe(true);}finally{gate.resolve();}
 });
+
+it("does not block generation scans during email delivery and drains the admitted send on shutdown",async()=>{
+ vi.useFakeTimers();const gate=deferred();try{const f=fixture({advanceEmails:vi.fn(async()=>gate.promise)});await flush();
+ await vi.advanceTimersByTimeAsync(10);expect(f.port.scan).toHaveBeenCalledTimes(2);expect(f.port.advanceEmails).toHaveBeenCalledTimes(1);
+ let drained=false;const done=f.loop.stop();void done.then(()=>{drained=true;});await flush();expect(drained).toBe(false);gate.resolve();await done;expect(drained).toBe(true);}finally{gate.resolve();}
+});

@@ -67,6 +67,7 @@ def database_rollout_review(observed,*,multi_run=False):
 
 def route(observed):
     need(observed['phase']=='observed' and observed['activation_authorized'] is False,'AUTO_RELEASE_OBSERVATION')
+    need('accounts_image' not in observed['images'] and build.ACCOUNTS_CUTOVER_BLOCKER not in observed['activation_blockers'],build.ACCOUNTS_CUTOVER_BLOCKER)
     images=set(observed['images']);delta=observed['source_migration_delta']
     if any(delta.values()):
         preparation.validate_migration_rehearsal_observation(observed)
@@ -837,6 +838,10 @@ def main():
                 return run_multi_run_action(c,state,engine,m,path,action)
         revision=c.git('rev-parse','HEAD');need(build.SHA.fullmatch(revision),'AUTO_RELEASE_REVISION')
         if n.status:return report_status(state,revision)
+        # A candidate with Accounts is not a legacy five-service activation.
+        candidate_path=state/(revision+'.json')
+        if candidate_path.exists():
+            need(not any(k in read(candidate_path) for k in ('accounts_run_id','accounts_candidate','accounts_image')),build.ACCOUNTS_CUTOVER_BLOCKER)
         target=state/(revision+'.hosted-bind.json');plan_path=state/(revision+'.automation-plan.json')
         changes=c.paths('diff','--name-only','--no-renames','-z','HEAD','--')|c.paths('ls-files','--others','--exclude-standard','-z')
         phase=read(target)['phase'] if target.exists() else None

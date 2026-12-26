@@ -5,6 +5,7 @@ import {videoImportMessage} from "@/lib/build/zoeVideoImportStage";
 import {videoFailureMessage} from "@/lib/build/zoeVideoFailure";
 import type {VideoReceipt} from "@/lib/build/zoeVideoTransport";
 import {privateMediaPath} from "@/components/builder/projectMediaClient";
+import ProjectVideoPreview from "@/components/builder/ProjectVideoPreview";
 import styles from "./ZoeChatGeneratedImage.module.css";
 
 /** Status is read from the durable job, not inferred from chat text. Mounting
@@ -72,12 +73,12 @@ export default function ZoeChatGeneratedVideo({projectId,jobId}:{projectId:strin
   </div>;
   return <div className={styles.container}>
     {failed?<p role="status">Video playback unavailable. <button type="button" onClick={()=>setFailed(false)}>Retry playback</button></p>:
-      <video ref={inline} src={path} controls playsInline preload="metadata" style={{width:"100%",maxHeight:340,borderRadius:12}} onError={()=>setFailed(true)}/>}
+      <ProjectVideoPreview src={path} videoRef={inline} style={{width:"100%",maxHeight:340,borderRadius:12}} onFailure={()=>setFailed(true)}/>}
     <div style={{display:"flex",gap:12,alignItems:"center"}}><a href={path} download={`generated-${jobId}.mp4`}>Download</a>
       <button type="button" onClick={()=>{inline.current?.pause();if(dialog.current&&!dialog.current.open){dialog.current.showModal();setOpened(true);}}}>Expand video</button></div>
     <dialog ref={dialog} className={styles.dialog} aria-label="Generated video viewer" onClose={()=>setOpened(false)} onClick={event=>{if(event.target===event.currentTarget)event.currentTarget.close();}}>
       <div className={styles.viewer}><div className={styles.toolbar}><span>Generated video</span><a href={path} download={`generated-${jobId}.mp4`}>Download</a><button type="button" onClick={()=>dialog.current?.close()} aria-label="Close video viewer">×</button></div>
-      {opened?<video className={styles.fullImage} src={path} controls playsInline preload="metadata"/>:null}</div>
+      {opened?<ProjectVideoPreview src={path} className={styles.fullImage}/>:null}</div>
     </dialog>
   </div>;
 }

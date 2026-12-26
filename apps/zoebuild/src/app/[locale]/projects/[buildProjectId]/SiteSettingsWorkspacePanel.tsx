@@ -10,7 +10,7 @@ import {ProjectDatabaseOverview} from "./ProjectDatabaseOverview";
 import {ShopifySettingsConnection} from "./ShopifySettingsConnection";
 import ProviderDirectory, { type ProviderDirectoryEntry } from "@/components/builder/ProviderDirectory";
 import { PROVIDER_PRESENTATIONS, type ProviderDirectoryCategory } from "@/lib/integrations/providerDirectoryCatalog";
-import { PrivateDeploymentHistory, PublishProjectButton, useProjectPublishing } from "@/components/builder/PublishProjectButton";
+import { PrivateDeploymentHistory, useProjectPublishing } from "@/components/builder/PublishProjectButton";
 import styles from "./SiteSettingsWorkspacePanel.module.css";
 import NativeSeoSettings from "./NativeSeoSettings";
 import CustomDomainSettings from "./CustomDomainSettings";
@@ -172,7 +172,7 @@ export default function SiteSettingsWorkspacePanel(props: {
 }
 
 function DomainsPublishingSettings({locale,projectId}:{locale:string;projectId:string}) {
-  const {deployment, message, privateManagementAvailable, checking, publishing, publishBlockReason, history, siteUrl} = useProjectPublishing();
+  const {deployment, message, privateManagementAvailable, checking, publishing, publishBlockReason, history} = useProjectPublishing();
   return <section className={styles.page} aria-label="Domains and publishing">
     <h2>Domains &amp; publishing</h2>
     <div className={styles.publishCards}>
@@ -187,8 +187,6 @@ function DomainsPublishingSettings({locale,projectId}:{locale:string;projectId:s
           </div>
           <div className={styles.publishActions}>
             {history?.publishDenialCode==="BUILDER_V1_FEATURE_NOT_INCLUDED" ? <a className="zb-project-published-link" href={zoeBillingUrl(locale,"billing")} target="_blank" rel="noopener noreferrer">Manage plan</a> : null}
-            {siteUrl ? <a className="zb-project-published-link" href={siteUrl} target="_blank" rel="noopener noreferrer">View site</a> : null}
-            {privateManagementAvailable ? <PublishProjectButton locale={locale}/> : null}
           </div>
         </div>
         {message && !publishing && !checking && (history?.command || history?.pending || !deployment) ? <p role="status">{message}</p> : null}

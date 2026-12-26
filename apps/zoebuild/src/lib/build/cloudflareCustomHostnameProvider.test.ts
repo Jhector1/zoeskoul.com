@@ -33,9 +33,10 @@ describe("Cloudflare custom hostname provider",()=>{
     const fetchImpl=vi.fn(async(url:string|URL|Request,init?:RequestInit)=>response(String(url).includes("?")?[result]:result));
     const provider=createCloudflareCustomHostnameProvider(config,fetchImpl as typeof fetch);
     expect(await provider.find(host)).toMatchObject({id,hostname:host,status:"pending",sslStatus:"pending_validation"});
-    expect(await provider.create(host)).toMatchObject({ownership:{type:"TXT",value:"owner-token"},certificateValidation:[{type:"TXT",value:"cert-token"}]});
+    expect(await provider.create(host)).toMatchObject({validationMethod:"http",ownership:{type:"TXT",value:"owner-token"},certificateValidation:[{type:"TXT",value:"cert-token"}]});
     expect(fetchImpl.mock.calls[0]?.[1]?.headers).toMatchObject({Authorization:`Bearer ${config.apiToken}`});
     expect(fetchImpl.mock.calls[1]?.[1]?.headers).toMatchObject({Authorization:`Bearer ${config.apiToken}`});
+    expect(JSON.parse(String(fetchImpl.mock.calls[1]?.[1]?.body))).toEqual({hostname:host,ssl:{method:"http",type:"dv",settings:{min_tls_version:"1.2"}}});
     expect(String(fetchImpl.mock.calls[1]?.[1]?.body)).not.toContain(config.apiToken);
     await provider.remove(id);
     expect(fetchImpl.mock.calls[2]?.[1]).toMatchObject({method:"DELETE",headers:{Authorization:`Bearer ${config.apiToken}`}});
@@ -43,6 +44,17 @@ describe("Cloudflare custom hostname provider",()=>{
     await expect(readOnly.create(host)).rejects.toThrow("CUSTOM_DOMAIN_PROVIDER_INPUT_INVALID");
     await expect(readOnly.remove(id)).rejects.toThrow("CUSTOM_DOMAIN_PROVIDER_INPUT_INVALID");
     expect(fetchImpl).toHaveBeenCalledTimes(3);
+  });
+  it("preserves reported legacy TXT and unknown validation methods without mutating the hostname",async()=>{
+    for(const method of ["txt","http","email",undefined,"unknown"]){
+      const fetchImpl=vi.fn(async(_url:string|URL|Request,_init?:RequestInit)=>response({...result,ssl:{...result.ssl,method}}));
+      const provider=createCloudflareCustomHostnameProvider(config,fetchImpl as typeof fetch);
+      const value=await provider.read(id,host);
+      expect(value.validationMethod).toBe(method==="txt"||method==="http"||method==="email"?method:null);
+      expect(value.certificateValidation).toEqual([{type:"TXT",name:"_acme-challenge.www.customer.example",value:"cert-token"}]);
+      expect(fetchImpl).toHaveBeenCalledOnce();
+      expect(fetchImpl.mock.calls[0]?.[1]).toMatchObject({method:"GET"});
+    }
   });
   it("preserves an active CNAME certificate validation record",async()=>{
     const provider=createCloudflareCustomHostnameProvider(config,vi.fn(async()=>response({...result,ssl:{status:"active",validation_records:[{status:"active",cname_name:"_acme-challenge.www.customer.example",cname_target:"verify.example.net"}]}})) as typeof fetch);

@@ -83,7 +83,7 @@ describe("compact private project file manager",()=>{
   it("continues using the existing uploader, download transport and explicit destructive confirmations",()=>{
     expect(manager).toContain('uploadPrivateProjectAsset(buildProjectId,file,controller.signal,fetch,parentId||undefined,setUploadProgress,inline&&multipartAvailable===true)');
     expect(manager).toContain('`${asset.previewPath}?download=1`');
-    expect(manager).toContain('Existing application references and storage usage are preserved.');
+    expect(manager).toContain('All active linked Code paths will be removed.');
     expect(manager).toContain('action:"deleteEmptyFolder",expected:confirmDialog.folder');
   });
 });
@@ -128,7 +128,7 @@ it("keeps upload status in a compact corner and allows folder browsing while the
  expect(css).toContain('.uploadToast {position:fixed;');
  expect(manager).not.toContain('Verifying saved file on the server…');
  expect(manager).toContain('disabled={organizing||trash} onClick={()=>navigate');
- expect(manager).toContain('libraryAsset={replacementAsset}');
+ expect(manager).toContain('libraryAsset={replacementAsset.sourceLinkCount===0?replacementAsset:undefined}');
  const replacement=read("ProjectImageReplacementPopup.tsx");
  expect(replacement).toContain('const libraryOnly=Boolean(libraryAsset)');
  expect(replacement).not.toContain("Replace in application instead");
@@ -142,7 +142,8 @@ it("refreshes the existing Files inventory from the authoritative observed sourc
  const settings=read('../../app/[locale]/projects/[buildProjectId]/SiteSettingsWorkspacePanel.tsx');
  expect(shell).toMatch(/<SiteSettingsWorkspacePanel[\s\S]*?sourceVersion=\{previewSourceVersion\}/);
  expect(settings).toContain('sourceVersion={props.sourceVersion}');
- expect(manager).toContain('[open,buildProjectId,load,sourceVersion]');
+ expect(manager).toContain('[open,buildProjectId,load,loadFolders,sourceVersion]');
+ expect(manager).toContain('[inline,loadFolders,sourceVersion]');
  expect(manager).toContain('if(requestEpoch.current!==epoch)return;');
  expect(manager).not.toContain('setSourceFiles');
 });
@@ -152,8 +153,33 @@ it("keeps private R2 folders separate from Code assets and retains both replacem
  expect(manager).not.toContain('Saved application assets');
  expect(manager).not.toContain('onApplicationAssetMutation');
  expect(manager).toContain('libraryRows.items.map(asset=>');
- expect(manager).toContain('libraryAsset={replacementAsset}');
+ expect(manager).toContain('libraryAsset={replacementAsset.sourceLinkCount===0?replacementAsset:undefined}');
  const code=read('../../app/[locale]/projects/[buildProjectId]/BuildWorkspaceClient.tsx');
  expect(code).toContain('selection={replacementNode}');
  expect(manager).toContain('const selectedAssets=visible.filter(asset=>selectedIds.has(asset.id)&&!!asset.organization)');
+});
+
+it("shows a shared delayed preview loader and clears it on actual media events",()=>{
+ const loading=read("ProjectPreviewLoading.tsx");
+ const image=read("ProjectImageViewer.tsx");
+ const document=read("ProjectDocumentPreview.tsx");
+ const video=read('ProjectVideoPreview.tsx');
+ const chatVideo=read('../../app/[locale]/projects/[buildProjectId]/ZoeChatGeneratedVideo.tsx');
+ expect(loading).toContain('window.setTimeout(()=>setVisible(true),180)');
+ expect(loading).toContain('window.clearTimeout(timer)');
+ expect(loading).toContain('if(!pending)return null');
+ expect(loading).toContain('role="status"');
+ expect(image).toContain('pending={!loaded&&!failed}');
+ expect(image).toContain('onLoad={()=>setLoaded(true)}');
+ expect(manager).toContain('setPreviewLoading(true);setDialogError(null)');
+ expect(manager).toContain('<ProjectVideoPreview className={styles.dialogImage}');
+ expect(chatVideo).toContain('<ProjectVideoPreview src={path}');
+ expect(document).toContain('pending={status==="loading"}');
+ expect(document).toContain('pending label="Loading document…"');
+ expect(video).toContain('pending={loading}');
+ expect(video).toContain('onLoadedMetadata={ready}');
+ expect(video).toContain('onWaiting={()=>setLoading(true)}');
+ expect(video).toContain('onPlaying={ready}');
+ expect(video).toContain('onError={()=>{setFailed(true);onFailure?.();}}');
+ expect(css).toContain('@media (prefers-reduced-motion: no-preference)');
 });

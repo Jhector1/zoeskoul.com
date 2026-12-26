@@ -23,7 +23,7 @@ describe("V1 chat refresh presentation", () => {
     expect(read("./DevelopmentRemoteWebPreview.tsx")).toContain('role="progressbar" aria-label="Preparing preview"');
     expect(read("./DevelopmentRemoteWebPreview.tsx")).toContain('aria-valuenow={progressPercent}');
     expect(read("./DevelopmentRemoteWebPreview.tsx")).not.toContain('revealStyles.spinner');
-    expect(read("./ZoeBuildPromptComposer.module.css")).toMatch(/\.editorComposer \.composerRow\s*\{[^}]*box-shadow: var\(--zb-shadow-raised\)/);
+    expect(read("./ZoeBuildPromptComposer.module.css")).toMatch(/\.composerRow\s*\{[^}]*box-shadow: var\(--zb-shadow-raised\)/);
     expect(read("../../app/globals.css")).toContain(".zb-project-chat-loading");
   });
 });

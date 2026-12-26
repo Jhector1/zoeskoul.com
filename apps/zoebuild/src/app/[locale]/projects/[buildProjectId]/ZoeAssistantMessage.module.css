@@ -239,3 +239,19 @@
 .actionPanel svg { flex: 0 0 auto; }
 
 @media(prefers-reduced-motion:reduce){.iconButton{transition:none;}}
+
+/* Search source cards live in the canonical chat turn, never in generated HTML. */
+.sourceCards { margin: 12px 0 3px; min-width: 0; }
+.sourceCards h4 { display:flex; align-items:center; gap:6px; margin:0 0 7px; font-size:12px; font-weight:600; }
+.sourceCards h4 span { font-size:10px; font-weight:400; opacity:.62; }
+.sourceList { display:grid; gap:6px; min-width:0; }
+.sourceCard { display:flex; align-items:center; gap:9px; min-width:0; padding:6px; border:1px solid color-mix(in srgb,currentColor 13%,transparent); border-radius:var(--zb-radius); text-decoration:none; color:inherit; background:color-mix(in srgb,Canvas 97%,currentColor 3%); transition:background-color 140ms ease,border-color 140ms ease; }
+.sourceCard:hover { background:color-mix(in srgb,Canvas 92%,currentColor 8%); border-color:color-mix(in srgb,currentColor 25%,transparent); }
+.sourceCard:focus-visible { outline:2px solid currentColor; outline-offset:2px; }
+.sourceThumbnail { display:grid; place-items:center; position:relative; flex:0 0 64px; width:64px; height:46px; border-radius:5px; overflow:hidden; color:var(--zb-muted,#64748b); background:color-mix(in srgb,Canvas 89%,currentColor 11%); }
+.sourceThumbnail img { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; background:Canvas; }
+.sourceDetails { display:flex; flex-direction:column; gap:2px; min-width:0; flex:1; }
+.sourceHost { font-size:10px; opacity:.68; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.sourceTitle { font-size:12px; line-height:1.35; font-weight:550; overflow-wrap:anywhere; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
+.sourceNumber { flex:0 0 auto; font-size:10px; opacity:.65; padding:0 3px; }
+@media(prefers-reduced-motion:reduce){.sourceCard{transition:none;}}

@@ -31,8 +31,9 @@ export async function reclaimStaleManagedBinaryUploads(client:PrismaClient, owne
      AND i."assetId" ~ '^asset_[0-9a-f]{32}$'
      AND NOT EXISTS(SELECT 1 FROM "BuildManagedBinaryRevision" m WHERE m."buildProjectId"=i."buildProjectId"
        AND (m.manifest @> jsonb_build_object('bindings',jsonb_build_array(jsonb_build_object('assetId',i."assetId")))
+         OR m.manifest @> jsonb_build_object('bindings',jsonb_build_array(jsonb_build_object('variant',jsonb_build_object('sourceAssetId',i."assetId"))))
          OR m.manifest @> jsonb_build_object('bindings',jsonb_build_array(jsonb_build_object('objectKey',i."objectKey")))))
-     AND NOT EXISTS(SELECT 1 FROM "BuildMediaAsset" a WHERE a."objectKey"=i."objectKey")
+     AND NOT EXISTS(SELECT 1 FROM "BuildMediaAsset" a WHERE a."objectKey"=i."objectKey" OR a.id=i."assetId")
    ORDER BY i."updatedAt",i."assetId" LIMIT ${BATCH}`;
  async function eligible(tx:Prisma.TransactionClient,assetId:string) {
    const row=await tx.buildManagedBinaryUploadIntent.findFirst({where:{assetId,ownerId,state:"uploaded",updatedAt:{lte:cutoff}},
@@ -46,8 +47,9 @@ export async function reclaimStaleManagedBinaryUploads(client:PrismaClient, owne
    const [reference]=await tx.$queryRaw<Array<{present:boolean}>>`
      SELECT EXISTS(SELECT 1 FROM "BuildManagedBinaryRevision" WHERE "buildProjectId"=${row.buildProjectId}
        AND (manifest @> ${JSON.stringify({bindings:[{assetId:row.assetId}]})}::jsonb
+         OR manifest @> ${JSON.stringify({bindings:[{variant:{sourceAssetId:row.assetId}}]})}::jsonb
          OR manifest @> ${JSON.stringify({bindings:[{objectKey:row.objectKey}]})}::jsonb)) AS present`;
-   if(!reference||reference.present||await tx.buildMediaAsset.count({where:{objectKey:row.objectKey}}))return null;
+   if(!reference||reference.present||await tx.buildMediaAsset.count({where:{OR:[{objectKey:row.objectKey},{id:row.assetId}]}}))return null;
    return row;
  }
  let reclaimedBytes=0n,reclaimedObjects=0,failedObjects=0;

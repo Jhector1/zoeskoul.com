@@ -1,0 +1,10 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+@import "../../../../packages/ui-styles/ui.css";
+@source "../../../../packages/auth-client/src";
+:root {
+  --font-inter: "Inter";
+  --font-playfair: "Playfair Display";
+  --font-script: "Great Vibes";
+}
+body { font-family: var(--font-inter), sans-serif; }

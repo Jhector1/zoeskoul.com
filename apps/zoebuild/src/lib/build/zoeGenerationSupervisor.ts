@@ -201,6 +201,7 @@ export function startZoeGenerationSupervisor():GenerationWorkerLoop{
     advanceVideos:async()=>{const m=await import("./zoeVideoAuthorizedAdvance");await m.advanceDueCreditMeteredZoeVideos();},
     advanceUploads:async()=>{const m=await import("./zoeOriginalMultipartAdvance");await m.advanceDueOriginalMultipart();},
     advanceReplacements:async()=>{const m=await import("./advanceManagedImageReplacement");await m.advanceDueManagedImageReplacements();},
+    advanceEmails:async()=>{const m=await import("./zoeGenerationEmailJournal");await m.advanceDueGenerationEmails(prisma);},
     warn:phase=>console.warn("[ZOE-GENERATION-SUPERVISOR] "+phase+" unavailable; durable work retained"),
     now:Date.now,scanMs:GENERATION_SCAN_MS,maxConcurrent:MAX_CONCURRENT,
   });
