@@ -13,19 +13,27 @@ import {zoeVideoPlacementProfiles,type ZoeVideoPlacementUsage} from "./zoeVideoR
 /** Trusted optimizer entry point. The credit lane proves project access and the completed source job. */
 export async function ensureZoePrivateMediaVariant(input:{userId:string;buildProjectId:string;assetId:string;profileId:BuildMediaOptimizationProfileId;provider:BuildMediaOptimizationProvider;inspector:BuildMediaVariantInspector;creditImage?:Readonly<{request:Request;requestId:string;checkExecution:()=>Promise<void>;reuseExisting?:true}>;uploadedImage?:Readonly<{request:Request;checkExecution:()=>Promise<void>}>;uploadedVideo?:Readonly<{request:Request;checkExecution:()=>Promise<void>}>;creditVideo?:Readonly<{request:Request;requestId:string;checkExecution:()=>Promise<void>}>;manualReplacement?:Readonly<{checkExecution:()=>Promise<void>}>;localOriginal?:true;libraryThumbnail?:Readonly<{checkExecution:()=>Promise<void>}>}){
   if(input.localOriginal&&!(input.uploadedImage||input.libraryThumbnail))throw Error("MEDIA_OPTIMIZATION_NOT_ADMITTED");
-  if(input.localOriginal){
+  if(input.localOriginal||input.libraryThumbnail){
     const {localAgentImageOptimizer}=await import("./zoeAgentImageExecution");
     if(input.provider!==localAgentImageOptimizer)throw Error("MEDIA_OPTIMIZATION_NOT_ADMITTED");
+  }
+  async function requireSettledImage(scope:{ownerId:string;buildProjectId:string}){
+      const source=await prisma.buildMediaAsset.findFirst({where:{...scope,id:input.assetId,kind:"image",visibility:"private",state:"ready",trashedAt:null,buildProject:{status:{not:"archived"},codeProject:{ownerId:scope.ownerId,archivedAt:null}}},select:{origin:true}});
+      if(!source)throw Error("MEDIA_OPTIMIZATION_NOT_ADMITTED");
+      if(source.origin==="uploaded"){
+        const {hasSettledUploadedImage}=await import("./zoeUploadedImage");
+        if(!await hasSettledUploadedImage(scope.ownerId,scope.buildProjectId,input.assetId))throw Error("MEDIA_OPTIMIZATION_UPLOAD_RECEIPT_REQUIRED");
+      }else if(source.origin!=="generated"||!await prisma.buildMediaGenerationJob.findFirst({where:{...scope,assetId:input.assetId,kind:"image",funding:"credit-metered",state:"completed",creditReservationId:{not:null},creditReservation:{is:{status:"settled" as const}}},select:{id:true}}))throw Error("MEDIA_OPTIMIZATION_COMPLETED_IMAGE_REQUIRED");
+      return source.origin;
   }
   async function authorizeOptimization(){
     if(input.libraryThumbnail){
       const scope={ownerId:input.userId,buildProjectId:input.buildProjectId};
       const check=input.libraryThumbnail.checkExecution;
-      if(!input.localOriginal||input.creditImage||input.creditVideo||input.uploadedImage||input.uploadedVideo||input.manualReplacement||input.profileId!=="image-thumb-v1"||process.env.ZOEBUILD_GENERATION_WORKER_PROCESS!=="1"||!generalNativeMediaPlacementEnabled(scope.buildProjectId)||!managedBinaryCatalogWritesEnabled(scope))throw Error("MEDIA_OPTIMIZATION_NOT_ADMITTED");
+      if(input.creditImage||input.creditVideo||input.uploadedImage||input.uploadedVideo||input.manualReplacement||input.profileId!=="image-thumb-v1"||process.env.ZOEBUILD_GENERATION_WORKER_PROCESS!=="1"||!generalNativeMediaPlacementEnabled(scope.buildProjectId)||!managedBinaryCatalogWritesEnabled(scope))throw Error("MEDIA_OPTIMIZATION_NOT_ADMITTED");
       await check();
-      const source=await prisma.buildMediaAsset.findFirst({where:{...scope,id:input.assetId,kind:"image",origin:"uploaded",visibility:"private",state:"ready",trashedAt:null,buildProject:{status:{not:"archived"},codeProject:{ownerId:scope.ownerId,archivedAt:null}}},select:{id:true}});
-      const {hasSettledUploadedImage}=await import("./zoeUploadedImage");
-      if(!source||!await hasSettledUploadedImage(scope.ownerId,scope.buildProjectId,input.assetId))throw Error("MEDIA_OPTIMIZATION_UPLOAD_RECEIPT_REQUIRED");
+      const origin=await requireSettledImage(scope);
+      if(Boolean(input.localOriginal)!==(origin==="uploaded"))throw Error("MEDIA_OPTIMIZATION_NOT_ADMITTED");
       await check();return;
     }
     if(input.manualReplacement){
@@ -33,12 +41,7 @@ export async function ensureZoePrivateMediaVariant(input:{userId:string;buildPro
       const check=input.manualReplacement.checkExecution;
       if(input.creditImage||input.creditVideo||input.uploadedImage||input.uploadedVideo||!generalNativeMediaPlacementEnabled(scope.buildProjectId)||!managedBinaryCatalogWritesEnabled(scope)||managedBinaryWriteLane(scope.buildProjectId)!=="general"||!["image-card-v1","image-hero-v1"].includes(input.profileId))throw Error("MEDIA_OPTIMIZATION_NOT_ADMITTED");
       await check();
-      const source=await prisma.buildMediaAsset.findFirst({where:{...scope,id:input.assetId,kind:"image",visibility:"private",state:"ready",trashedAt:null,buildProject:{status:{not:"archived"},codeProject:{ownerId:scope.ownerId,archivedAt:null}}},select:{origin:true}});
-      if(!source)throw Error("MEDIA_OPTIMIZATION_NOT_ADMITTED");
-      if(source.origin==="uploaded"){
-        const {hasSettledUploadedImage}=await import("./zoeUploadedImage");
-        if(!await hasSettledUploadedImage(scope.ownerId,scope.buildProjectId,input.assetId))throw Error("MEDIA_OPTIMIZATION_UPLOAD_RECEIPT_REQUIRED");
-      }else if(source.origin!=="generated"||!await prisma.buildMediaGenerationJob.findFirst({where:{...scope,assetId:input.assetId,kind:"image",funding:"credit-metered",state:"completed",creditReservationId:{not:null},creditReservation:{is:{status:"settled" as const}}},select:{id:true}}))throw Error("MEDIA_OPTIMIZATION_COMPLETED_IMAGE_REQUIRED");
+      await requireSettledImage(scope);
       await check();return;
     }
     if(input.uploadedVideo){

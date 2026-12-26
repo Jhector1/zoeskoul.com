@@ -142,6 +142,13 @@ describe("native preview proxy-to-route contract", () => {
       );
   });
 
+  it.each(["", "?q=", "?q", "?q=&import"])("preserves the original media search %s", async search => {
+    const path = "/media/956008b3aa13d3d10ade53c8.jpg";
+    const request = rewrittenRequest(path + search);
+    await GET(request, context);
+    expect(serveNativePreviewApplication).toHaveBeenCalledWith(request, project, host, path, search);
+  });
+
   it("preserves exact Vite query flags", async () => {
     const request = rewrittenRequest(
       "/src/styles.css?url&import&t=7",

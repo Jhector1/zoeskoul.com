@@ -75,6 +75,9 @@ it("keeps exact identity while allowing recovery of a transient health receipt",
   await writeTanstackWorkerResult(root,identity,transient,10_000);
   expect(await readTanstackWorkerResult(root,identity,10_001)).toBeNull();
   await expect(readTanstackWorkerResult(root,tanstackWorkerResultIdentity(actor,requestId,{...request,sourceVersion:1}),10_001)).rejects.toThrow("identity mismatch");
+  const legacy={...transient,runtimeSmoke:{...transient.runtimeSmoke,healthDiagnostic:"HEALTH_ENDPOINT_STATUS"}};
+  await writeTanstackWorkerResult(root,identity,legacy,10_001);
+  expect(await readTanstackWorkerResult(root,identity,10_002)).toBeNull();
   const failure={artifact:{sha256:artifactSha256},runtimeSmoke:{state:"failed",stage:"health",artifactSha256,healthDiagnostic:"HEALTH_ENDPOINT_NOT_FOUND"}};
   await writeTanstackWorkerResult(root,identity,failure,10_002);
   expect(await readTanstackWorkerResult(root,identity,10_003)).toEqual(failure);

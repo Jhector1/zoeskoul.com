@@ -1,10 +1,12 @@
 import "server-only";
+import {applicationBinaryPath} from "./projectApplicationBinary";
+import {validateServerVerifiedBinaryAsset} from "./managedBinaryRevision";
 import {candidateCommitPolicyDigest,candidateCommitRequestDigest,hasRetainableCandidateEvidence,reuseCandidateEvidence,type ZoeCandidateCommitBinding} from "./zoeVerifiedCandidateEvidence";
 
 import { createHash } from "node:crypto";
 import { createRegisteredProductionBuildJob, createRegisteredWorkerVerificationJob, BuildPreparationError } from "@zoeskoul/build-preparation";
 import type { WorkspaceStateV2 } from "@zoeskoul/learner-workspace/ide/types";
-import { classifyTanstackRuntimeHostRecovery, requiresCandidateCommerceVerification, hasCandidateCommerceTransport, requiresDetachedWorkerTransport, parseBrowserFunctionalChecks, type BrowserFunctionalChecks, type ProductionBuildJobRequestV1 } from "@zoeskoul/build-executor-contracts";
+import { publicMediaInventory, classifyTanstackRuntimeHostRecovery, requiresCandidateCommerceVerification, hasCandidateCommerceTransport, requiresDetachedWorkerTransport, parseBrowserFunctionalChecks, type BrowserFunctionalChecks, type ProductionBuildJobRequestV1 } from "@zoeskoul/build-executor-contracts";
 import { RunnerHttpError, type RunnerBuildDiagnostic,type RunnerVerificationDiagnostic } from "@zoeskoul/platform-server/server/runnerClient";
 import { rateLimit } from "@zoeskoul/platform-server/security/ratelimit";
 import { requireRunnerActorKey } from "@/lib/server/runnerActorKey";
@@ -101,8 +103,7 @@ export function prepareTanstackWorkerEditCandidate(input: Readonly<{
     throw new TypeError("Saved build verification must not include source edits.");
   }
   if(nativeWorkspace && input.sourceKind==="saved")throw new TypeError("Saved verification cannot replace source.");
-  // A trusted binary-only replacement supplies the exact server-prepared
-  // candidate and still requires the full runtime/public-binary receipt.
+  // A full verification of a binary replacement binds the server-prepared candidate.
   // The ordinary reviewed text-edit route continues to require nonempty edits.
   const binaryOnly=!!nativeWorkspace&&Array.isArray(input.edits)&&input.edits.length===0&&input.sourceVersion>0&&input.requireRuntimeReceipt===true;
   const workspace = input.sourceKind === "saved" || binaryOnly
@@ -123,6 +124,50 @@ export function prepareTanstackWorkerEditCandidate(input: Readonly<{
     : request.files;
   const snapshotSha256 = createHash("sha256").update(JSON.stringify(fingerprint), "utf8").digest("hex");
   return {request, snapshotSha256};
+}
+
+/** A static replacement is not an application-verification receipt. Only
+ * public pass-through files may change, and only to exact previously verified
+ * objects. Reuse registered preparation on BOTH revisions. Anything outside
+ * this proof goes through the full verifier. */
+export function verifyStaticMediaReplacement(input:{
+  ownerId:string;workspace:WorkspaceStateV2;next:WorkspaceStateV2;buildProjectId:string;sourceVersion:number;specification:Specification;
+  verified:readonly import("./managedBinaryStaging").VerifiedManagedVariantNode[];
+}){
+  if(!input.verified.length||!Number.isSafeInteger(input.sourceVersion)||input.sourceVersion<1)return false;
+  try{
+    const params={...input,edits:[],requireRuntimeReceipt:true};
+    const before=prepareTanstackWorkerEditCandidate(params,undefined,input.workspace).request;
+    const after=prepareTanstackWorkerEditCandidate(params,undefined,input.next).request;
+    if(JSON.stringify(before.files)!==JSON.stringify(after.files)||
+       requiresCandidateCommerceVerification(after.files,input.specification.requirements?.commerce===true))return false;
+    const old=publicMediaInventory(before),current=publicMediaInventory(after);
+    if(old.size!==current.size||old.size!==before.binaryFiles?.length||current.size!==after.binaryFiles?.length)return false;
+    const expected=new Map(input.verified.map(({nodeId,asset})=>[applicationBinaryPath(input.next,nodeId),asset]));
+    if(expected.size!==input.verified.length)return false;
+    for(const [url,file] of current){
+      const prior=old.get(url);
+      if(!prior||prior.mimeType!==file.mimeType)return false;
+      const asset=expected.get(file.path);
+      if(!asset){if(prior.checksum!==file.checksum||prior.data!==file.data)return false;continue;}
+      validateServerVerifiedBinaryAsset(asset,{ownerId:input.ownerId,buildProjectId:input.buildProjectId});
+      if(!/^(?:image|audio|video|font)\//.test(file.mimeType)||asset.mimeType!==file.mimeType||
+         asset.buildProjectId!==input.buildProjectId||asset.byteLength!==file.sizeBytes||
+         "sha256:"+asset.sha256!==file.checksum)return false;
+      const bytes=Buffer.from(file.data,"base64");
+      if(bytes.length!==file.sizeBytes||bytes.toString("base64")!==file.data||
+         createHash("sha256").update(bytes).digest("hex")!==asset.sha256)return false;
+      expected.delete(file.path);
+    }
+    if(expected.size)return false;
+    // This evidence only authorizes the media delta. Neither revision has
+    // acquired application correctness evidence through this function.
+    return {kind:"media-only",runtimeVerification:"not-run"} as const;
+  }catch{
+    // Preparation and asset validation failures cannot prove equivalence.
+    // The canonical verifier owns classification and recovery in that case.
+    return false;
+  }
 }
 
 /**

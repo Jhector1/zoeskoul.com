@@ -13,7 +13,13 @@ export {thumbnailKey} from "./projectThumbnailIdentity";
 
 type Scope=Readonly<{userId:string;buildProjectId:string;sourceVersion:number}>;
 const MAX_BYTES=PROJECT_THUMBNAIL_MAX_BYTES;
-const pending=new Set<string>();
+const pending=new Map<string,Promise<void>>();
+const reads=new Map<string,Promise<Uint8Array|null>>();
+function readOnce(key:string,store:ReturnType<typeof createZoeBuildPrivateR2ThumbnailStore>){
+  const existing=reads.get(key);if(existing)return existing;
+  const job=store.read(key).finally(()=>reads.delete(key));
+  reads.set(key,job);return job;
+}
 export function projectThumbnailEnabled(){return process.env.ZOEBUILD_PROJECT_THUMBNAILS_ENABLED==="true";}
 async function authorize(req:Request,buildProjectId:string,sourceVersion:number):Promise<Scope>{
   const access=await loadCurrentBuildAccessSnapshot(req,{requireAuthority:true});
@@ -26,7 +32,7 @@ async function authorize(req:Request,buildProjectId:string,sourceVersion:number)
 }
 export async function readProjectThumbnail(req:Request,buildProjectId:string,sourceVersion:number){
   const scope=await authorize(req,buildProjectId,sourceVersion);
-  const bytes=await createZoeBuildPrivateR2ThumbnailStore().read(thumbnailKey(scope));
+  const bytes=await readOnce(thumbnailKey(scope),createZoeBuildPrivateR2ThumbnailStore());
   const after=await authorize(req,buildProjectId,sourceVersion);
   if(after.userId!==scope.userId)throw new Error("Thumbnail unavailable.");
   return bytes?assertProjectThumbnailJpeg(bytes):null;
@@ -38,7 +44,7 @@ export async function readProjectThumbnailDisplay(req:Request,buildProjectId:str
   const scope=await authorize(req,buildProjectId,sourceVersion);
   const store=createZoeBuildPrivateR2ThumbnailStore();
   for(let version=sourceVersion;version>=Math.max(1,sourceVersion-3);version--){
-    const bytes=await store.read(thumbnailKey({...scope,sourceVersion:version}));
+    const bytes=await readOnce(thumbnailKey({...scope,sourceVersion:version}),store);
     if(!bytes)continue;
     // A corrupt cached JPEG is not a valid display receipt. Continue the
     // bounded historical lookup, without suppressing store or ownership errors.
@@ -69,13 +75,19 @@ export async function captureProjectThumbnail(req:Request,buildProjectId:string,
     assertLive();
     const key=thumbnailKey(scope);
     stage="single-flight";
+    const prior=pending.get(key);
+    if(prior&&!refresh){
+      await prior;
+      assertLive();
+      if((await authorize(req,buildProjectId,sourceVersion)).userId!==scope.userId)throw Error("Thumbnail unavailable.");
+      return;
+    }
     if(pending.size>0)throw new ReactPreviewRequestError("BUILD_THUMBNAIL_BUSY","Thumbnail capture busy.",503);
-    pending.add(key);
-    try{
+    const job=(async()=>{
       stage="r2-config";
       const store=createZoeBuildPrivateR2ThumbnailStore();
       stage="r2-read";
-      const existing=await store.read(key);
+      const existing=await readOnce(key,store);
       assertLive();
       if(existing&&!refresh){
         stage="cache-validation";assertProjectThumbnailJpeg(existing);
@@ -121,7 +133,9 @@ export async function captureProjectThumbnail(req:Request,buildProjectId:string,
           assertProjectThumbnailJpeg(winner);
         }
       });
-    }finally{pending.delete(key);}
+    })();
+    pending.set(key,job);
+    try{await job;}finally{pending.delete(key);}
   } catch (error) {
     // Report fixed stage names even when configuration, authorization or cache reads fail.
     // No source, URLs, owner identity or raw exception messages are logged.

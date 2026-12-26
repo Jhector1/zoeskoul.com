@@ -838,6 +838,13 @@ export default function ProjectBuilderShell(props: {
     setWatchHandoff({projectId,executionId,kind});
   }
   const [replacementVersion,setReplacementVersion]=useState<number|null>(null);
+  const replacementSync=useRef<{version:number;start:number}|null>(null);
+  useEffect(()=>{
+    const pending=replacementSync.current;
+    if(!pending||replacementVersion!==pending.version||reactPreview?.confirmedSourceVersion!==pending.version||reactPreview.state!=="ready")return;
+    replacementSync.current=null;
+    performance.measure("zoe-media-replacement-preview-sync",{start:pending.start});
+  },[replacementVersion,reactPreview?.confirmedSourceVersion,reactPreview?.state]);
   const [savedHeadSyncNotice,setSavedHeadSyncNotice]=useState<string|null>(null);
   const savedHeadSyncPending=savedTaskList?.projectId===props.project.buildProjectId&&savedTaskList.sourceVersion>previewSourceVersion;
   const {current:savedTasks,older:olderSavedTasks}=groupSavedGenerationTasks(
@@ -1006,6 +1013,7 @@ export default function ProjectBuilderShell(props: {
       if(!(event instanceof CustomEvent)||event.detail?.buildProjectId!==projectId)return;
       const version=event.detail.sourceVersion;
       if(!Number.isSafeInteger(version)||version<1||version<previewSourceTokenRef.current)return;
+      if(!replacementSync.current||version>replacementSync.current.version)replacementSync.current={version,start:performance.now()};
       setReplacementVersion(previous=>Math.max(previous??0,version));
       // Events only wake a verified read. They cannot advance the editor token.
       onFocus();

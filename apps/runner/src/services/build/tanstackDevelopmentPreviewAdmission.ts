@@ -1,3 +1,4 @@
+import {publicMediaInventory} from "@zoeskoul/build-executor-contracts";
 import { resolveToolchain } from "./zoeToolchain.js";
 import type { ProductionBuildJobRequestV1 } from "@zoeskoul/build-executor-contracts";
 import { classifyTanstackPreviewTransition } from "@zoeskoul/build-executor-contracts";
@@ -61,6 +62,7 @@ export function assessTanstackDevelopmentPreviewUpdate(input: Readonly<{
   // Recheck the server's cryptographic approval for the exact pinned
   // dependency set, even for a CSS-only update. Do not trust user claims.
   authorizeTanstackPreviewSource(next);
+  publicMediaInventory(next);
   let transition = classifyTanstackPreviewTransition({
     mode: "development", previous, next,
     allowBinaryLive: process.env.ZOEBUILD_DEVELOPMENT_PREVIEW_BINARY_HMR_ENABLED === "true",

@@ -520,6 +520,19 @@ def perform(item):
             raise WorkerFailure("vite_response")
         header_type = reply.getheader("Content-Type", "")
         safe_headers = {"content-type": header_type} if isinstance(header_type, str) and 0 < len(header_type) <= 180 else {}
+        # No Location or query crosses the worker boundary. This internal
+        # classification is consumed only by the isolated health verifier.
+        if path == "/api/health" and method == "GET" and 300 <= reply.status < 400:
+            locations = reply.headers.get_all("Location", [])
+            classification = "unknown"
+            if len(locations) == 1 and 0 < len(locations[0]) <= 2048 and "\\" not in locations[0]:
+                try:
+                    target = urllib.parse.urlsplit(urllib.parse.urljoin("http://127.0.0.1:5173/api/health", locations[0]))
+                    if target.scheme in ("http","https") and target.hostname and target.username is None:
+                        classification = "same-origin" if (target.scheme,target.hostname,target.port)==("http","127.0.0.1",5173) else "external"
+                except ValueError:
+                    pass
+            safe_headers["health-redirect"] = classification
         if native_rpc:
             flags = reply.headers.get_all("X-TSS-Serialized", [])
             raw_flags = reply.headers.get_all("X-TSS-Raw", [])

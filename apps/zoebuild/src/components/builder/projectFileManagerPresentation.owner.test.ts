@@ -50,7 +50,8 @@ describe("compact private project file manager",()=>{
     expect(manager).toContain('<ProjectImageThumbnail asset={asset} buildProjectId={buildProjectId}/>');
     const thumbnail=read('EditorMediaThumbnail.tsx');
     expect(thumbnail).toContain('IntersectionObserver');
-    expect(thumbnail).toContain('thumbnailOutputBytes');
+    expect(thumbnail).toContain('subscribeEditorThumbnail');
+    expect(read('editorMediaThumbnailRequest.ts')).toContain('thumbnailOutputBytes');
     expect(thumbnail).toContain('URL.revokeObjectURL');
     const viewer=read("ProjectImageViewer.tsx");
     expect(manager).toContain('<ProjectImageViewer open title={popupTitle} previewPath={fileDialog.asset.previewPath}');

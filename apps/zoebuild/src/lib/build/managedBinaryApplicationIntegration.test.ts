@@ -634,7 +634,7 @@ describe.skipIf(!enabled)("AI4B4E2G canonical application save and load rehearsa
     expect(next.references).toContainEqual(expect.objectContaining({nodeId:selection.nodeId,path:"public/feature.png"}));
     expect(mock.put).toHaveBeenCalledTimes(count);
   },90000);
-  it("admits a media-bearing v3 cold miss through Runner and the real storage authority only when the whole install fits",async()=>{
+  it("admits a media-bearing v3 cold miss through Runner and the real storage authority without charging temporary installation",async()=>{
     const secret="a".repeat(64), actor="u:"+"d".repeat(64);
     vi.stubEnv("RUNNER_SHARED_SECRET","e".repeat(64));
     vi.stubEnv("ZOEBUILD_PREVIEW_AUTHORITY_SHARED_SECRET",secret);
@@ -649,8 +649,9 @@ describe.skipIf(!enabled)("AI4B4E2G canonical application save and load rehearsa
       prepareTanstackPreviewDependencies(input:{store:object;workspaceDir:string;key:string;
         beforePrivateInstall:()=>Promise<void>;install:()=>Promise<void>}):Promise<{mode:string}>;
     }>("../../../../runner/src/services/build/tanstackPreviewDockerDriver");
-    const {previewWriteBytes,privateInstallBudget,reservePrivateInstall,measurePreviewWorkspace}=
-      await import("../../../../runner/src/services/build/previewWorkspaceStorage");
+    const {reservePrivateInstall,measurePreviewWorkspace}=await vi.importActual<{
+      reservePrivateInstall(root:string):Promise<()=>void>;measurePreviewWorkspace(root:string,dir:string):Promise<number>;
+    }>("../../../../runner/src/services/build/previewWorkspaceStorage");
     const fs=await import("node:fs/promises"), {join}=await import("node:path"), {tmpdir}=await import("node:os");
     const {buildProjectId}=await fixture("cold");
     await save(buildProjectId,1,workspace(red));
@@ -672,7 +673,6 @@ describe.skipIf(!enabled)("AI4B4E2G canonical application save and load rehearsa
     const source={files:[{path:"index.tsx",content:"export default function Home(){return null;}"}],
       binaryFiles:[{path:"public/hero.png",sizeBytes:bytes.length,encoding:"base64" as const,data:blue,mimeType:"image/png" as const,
         checksum:"sha256:"+createHash("sha256").update(bytes).digest("hex")}]};
-    const budget=previewWriteBytes(source);
     const root=await fs.mkdtemp(join(tmpdir(),"cold-storage-"));
     const workspaceDir=join(root,"zoeskoul-run-"+crypto.randomUUID());
     try {
@@ -680,32 +680,33 @@ describe.skipIf(!enabled)("AI4B4E2G canonical application save and load rehearsa
       // Legacy owner with media history, no initial Runner measurement.
       await prisma.platformResourceAccount.update({where,data:{includedUnits:1073741824n,
         previewBytes:null,previewPendingBytes:null,previewObservedAt:null}});
-      const otherBudget=96*1024**2;
-      const [hold,otherHold]=await Promise.all([
-        registry.holdStorage(actor,budget,report),registry.holdStorage(actor,otherBudget,report),
-      ]);
+      const otherBudget=142*1024**2;
+      const otherHold=await registry.holdStorage(actor,otherBudget,report);
       await fs.mkdir(join(workspaceDir,"public"),{recursive:true});
       await fs.writeFile(join(workspaceDir,"public","hero.png"),bytes);
       await fs.writeFile(join(workspaceDir,"index.tsx"),source.files[0]!.content);
       const install=vi.fn(async()=>{
-        expect((await account()).previewPendingBytes).toBe(BigInt(budget+privateInstallBudget));
+        expect((await account()).previewPendingBytes).toBe(BigInt(otherBudget));
         await fs.mkdir(join(workspaceDir,"node_modules"));
         await fs.writeFile(join(workspaceDir,"node_modules","test.js"),Buffer.alloc(65536,1));
       });
-      const cold=()=>prepareTanstackPreviewDependencies({store,workspaceDir,key:"a".repeat(64),
-        beforePrivateInstall:()=>reservePrivateInstall(hold,budget),install});
-      await expect(cold()).rejects.toMatchObject({step:"private_install_hold",code:"PREVIEW_STORAGE_CAPACITY_REQUIRED"});
-      expect(install).not.toHaveBeenCalled();
-      expect((await account()).previewPendingBytes).toBe(BigInt(budget+otherBudget));
-      // The concurrent start was canceled before writing. Only release its hold.
-      otherHold.release();
-      await registry.syncStorage(actor,report,false);
-      expect((await account()).previewPendingBytes).toBe(BigInt(budget));
-      await expect(cold()).resolves.toMatchObject({mode:"private-install"});
+      // Simulate the reviewed host capacity independently of developer disk
+      // pressure. Directory writes and account settlement remain real.
+      const capacity=vi.spyOn(fs.default,"statfs").mockResolvedValue({type:0,bsize:4096,blocks:20_000_000,bfree:7_000_000,bavail:7_000_000,files:1e9,ffree:1e9} as never);
+      let release:(()=>void)|undefined;
+      try{
+        await expect(prepareTanstackPreviewDependencies({store,workspaceDir,key:"a".repeat(64),
+          beforePrivateInstall:async()=>{release=await reservePrivateInstall(root);},install}))
+          .resolves.toMatchObject({mode:"private-install"});
+      }finally{release?.();capacity.mockRestore();}
       expect(install).toHaveBeenCalledTimes(1);
       const measured=await measurePreviewWorkspace(root,workspaceDir);
       expect(measured).toBeGreaterThan(bytes.length);
-      await hold.resize(measured);
+      const hold=await registry.holdStorage(actor,measured,report);
+      await expect(registry.holdStorage(actor,1024**3,report)).rejects.toMatchObject({code:"PREVIEW_STORAGE_CAPACITY_REQUIRED"});
+      expect((await account()).previewPendingBytes).toBe(BigInt(otherBudget+measured));
+      otherHold.release();
+      await registry.syncStorage(actor,report,false);
       const row=await account();
       expect(row.previewPendingBytes).toBe(BigInt(measured));
       await expect(report({bytes:0,pendingBytes:0,observedAt:row.previewObservedAt!.getTime()},true))

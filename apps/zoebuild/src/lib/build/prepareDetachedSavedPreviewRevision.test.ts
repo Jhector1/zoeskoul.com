@@ -92,3 +92,41 @@ describe("managed preview reference preparation",()=>{
     expect(f.readObject).not.toHaveBeenCalled();
   });
 });
+
+it("proves only verified public binary changes and refuses unrelated source edits",async()=>{
+ const {verifyStaticMediaReplacement}=await import("./zoeTanstackWorkerCandidate");
+ const {workspace}=await fixture();
+ const next=structuredClone(workspace);
+ const node=next.nodes.find(n=>n.id===ref.nodeId);
+ if(node?.kind!=="file"||!node.binary)throw Error("fixture");
+ const {default:sharp}=await import("sharp");
+ const data=await sharp({create:{width:384,height:384,channels:3,background:"#29486f"}}).png().toBuffer();
+ const digest=createHash("sha256").update(data).digest("hex");
+ node.binary={...node.binary,data:data.toString("base64"),sizeBytes:data.length,checksum:"sha256:"+digest};
+ const asset={...ref,sha256:digest,objectKey:objectKey.replace(sha256,digest),byteLength:data.length};
+ const params={ownerId:scope.ownerId,workspace,next,sourceVersion,specification,buildProjectId:scope.buildProjectId,verified:[{nodeId:node.id,asset}]};
+ expect(verifyStaticMediaReplacement(params)).toEqual({kind:"media-only",runtimeVerification:"not-run"});
+ if(process.env.ZOEBUILD_MEASURE_EDITOR==="1"){
+   const {renderCanonicalRasterVariant}=await import("./canonicalRasterVariant");
+   const {buildMediaOptimizationProfile,ZOEBUILD_MEDIA_LIMITS}=await import("@zoeskoul/build-application");
+   const profile=buildMediaOptimizationProfile("image-card-v1");
+   if(!("maxEdge" in profile))throw Error("fixture");
+   const samples=[];
+   for(let i=0;i<6;i++){
+     const start=performance.now();
+     const output=await renderCanonicalRasterVariant({bytes:data,mimeType:"image/png",maxPixels:ZOEBUILD_MEDIA_LIMITS.rasterProcessingPixels,
+       width:profile.maxEdge,height:profile.maxEdge,quality:profile.quality});
+     const optimized=performance.now();
+     const proved=verifyStaticMediaReplacement(params);
+     samples.push({codec:optimized-start,proof:performance.now()-optimized});
+     expect(proved).toEqual({kind:"media-only",runtimeVerification:"not-run"});expect(output.length).toBeGreaterThan(0);
+   }
+   console.log("STATIC_REPLACEMENT_MEASURE",JSON.stringify({bytes:data.length,samples}));
+ }
+ expect(verifyStaticMediaReplacement({...params,ownerId:"wrong_owner"})).toBe(false);
+ expect(verifyStaticMediaReplacement({...params,verified:[]})).toBe(false);
+ const entry=next.nodes.find(n=>n.id==="entry");
+ if(entry?.kind!=="file")throw Error("fixture");
+ entry.content+=";export const extra=2";
+ expect(verifyStaticMediaReplacement(params)).toBe(false);
+});

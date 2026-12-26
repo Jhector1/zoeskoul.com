@@ -1,4 +1,6 @@
 import "server-only";
+import {createHash} from "node:crypto";
+import {ZOEBUILD_TIMING} from "@zoeskoul/build-executor-contracts";
 import {buildMediaOptimizationProfile,ZOEBUILD_MEDIA_LIMITS} from "@zoeskoul/build-application";
 import {MediaHttpError} from "./privateMediaTransport";
 import {renderCanonicalRasterVariant} from "./canonicalRasterVariant";
@@ -8,6 +10,7 @@ export function isEditorThumbnailMime(mimeType:string):boolean{return ["image/pn
 const limits=ZOEBUILD_MEDIA_LIMITS;
 const cache=new Map<string,Buffer>();
 const pending=new Map<string,Promise<Buffer>>();
+const failures=new Map<string,{attempt:number;until:number}>();
 let cacheBytes=0;
 let tail:Promise<unknown>=Promise.resolve();
 
@@ -26,6 +29,8 @@ export async function readEditorMediaThumbnail(input:Readonly<{
   const cached=cache.get(key);
   if(cached){cache.delete(key);cache.set(key,cached);return cached;}
   const existing=pending.get(key);if(existing)return existing;
+  const failure=failures.get(key);
+  if(failure&&Date.now()<failure.until)throw new MediaHttpError(503,"BUILD_MEDIA_THUMBNAIL_BUSY");
   if(pending.size>=limits.thumbnailPendingJobs)throw new MediaHttpError(503,"BUILD_MEDIA_THUMBNAIL_BUSY");
   const profile=buildMediaOptimizationProfile(EDITOR_THUMBNAIL_PROFILE);
   if(!("maxEdge" in profile))throw Error("INVALID_THUMBNAIL_PROFILE");
@@ -41,7 +46,7 @@ export async function readEditorMediaThumbnail(input:Readonly<{
         (typeof process.availableMemory==="function"&&process.availableMemory()>=limits.thumbnailMinAvailableMemory);
       if(!memoryReady())throw new MediaHttpError(503,"BUILD_MEDIA_THUMBNAIL_BUSY");
       const bytes=await input.readVerified();
-      if(bytes.byteLength!==input.byteLength||!memoryReady())throw new MediaHttpError(503,"BUILD_MEDIA_THUMBNAIL_UNAVAILABLE");
+      if(bytes.byteLength!==input.byteLength||createHash("sha256").update(bytes).digest("hex")!==input.sha256||!memoryReady())throw new MediaHttpError(503,"BUILD_MEDIA_THUMBNAIL_UNAVAILABLE");
       try{result=await renderCanonicalRasterVariant({bytes,mimeType:input.mimeType,maxPixels:limits.rasterProcessingPixels,width:profile.maxEdge,height:profile.maxEdge,quality:profile.quality});}
       catch{throw new MediaHttpError(404,"BUILD_MEDIA_THUMBNAIL_UNAVAILABLE");}
     }
@@ -53,5 +58,15 @@ export async function readEditorMediaThumbnail(input:Readonly<{
     return result;
   });
   pending.set(key,job);tail=job.catch(()=>undefined);
-  try{return await job;}finally{pending.delete(key);}
+  try{
+    const bytes=await job;failures.delete(key);return bytes;
+  }catch(error){
+    const attempt=(failure?.attempt??0)+1;
+    const delay=ZOEBUILD_TIMING.thumbnail.retryDelaysMs[attempt-1]??ZOEBUILD_TIMING.recovery.maintenancePollMs*60;
+    if(failures.size>=limits.thumbnailCacheEntries)failures.delete(failures.keys().next().value!);
+    failures.set(key,{attempt,until:Date.now()+delay});
+    const code=error instanceof Error&&"code" in error&&typeof error.code==="string"&&/^BUILD_MEDIA_[A-Z_]{1,64}$/.test(error.code)?error.code:"UNAVAILABLE";
+    console.warn("[ZOE-THUMBNAIL-DIAG]",{stage:"editor",code,attempt,retryMs:delay});
+    throw error;
+  }finally{pending.delete(key);}
 }

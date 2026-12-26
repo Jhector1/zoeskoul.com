@@ -50,6 +50,7 @@ echo 'Pulling validated main SHA images (never :latest or :prod)...'
 docker pull "$RUNNER_TAG"
 RUNTIME_REF="$(pool_preview_image_guard pull "$RUNTIME_TAG")"
 
+pool_verify_zoebuild_runtime "$RUNTIME_REF"
 RUNNER_REV="$(docker image inspect "$RUNNER_TAG" --format '{{index .Config.Labels "org.opencontainers.image.revision"}}')"
 RUNTIME_REV="$(pool_docker image inspect "$RUNTIME_REF" --format '{{index .Config.Labels "org.opencontainers.image.revision"}}')"
 [[ "$RUNNER_REV" == "$RELEASE_SHA" && "$RUNTIME_REV" == "$RELEASE_SHA" ]] || {

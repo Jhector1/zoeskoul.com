@@ -20,10 +20,22 @@ class ImagePinTests(unittest.TestCase):
             "RUNNER_SERVICE_IMAGE_REF": RUNNER,
             "RUNNER_IMAGE_REF": RUNTIME,
         }
-        self.config = {"services": {"runner": {"image": RUNNER, "environment": {"RUNNER_IMAGE": RUNTIME}}}}
+        self.config = {"services": {"runner": {"image": RUNNER, "environment": {"RUNNER_IMAGE": RUNTIME,
+            "ZOEBUILD_PREVIEW_TOOLCHAIN": "oj", "ZOEBUILD_BUILD_TOOLCHAIN": "vite"}}}}
 
     def test_both_digests_verified(self):
         module.verify(self.config, self.env)
+
+    def test_toolchain_drift_denied(self):
+        for key, wrong in (("ZOEBUILD_PREVIEW_TOOLCHAIN", "vite"), ("ZOEBUILD_BUILD_TOOLCHAIN", "oj")):
+            config = copy.deepcopy(self.config)
+            runtime = config["services"]["runner"]["environment"]
+            runtime[key] = wrong
+            with self.assertRaisesRegex(ValueError, "toolchain"):
+                module.verify(config, self.env)
+            del runtime[key]
+            with self.assertRaisesRegex(ValueError, "toolchain"):
+                module.verify(config, self.env)
 
     def test_prod_fallback_denied(self):
         for key in ("RUNNER_SERVICE_IMAGE_REF", "RUNNER_IMAGE_REF"):

@@ -182,7 +182,7 @@ export function normalizeTanstackPreviewHttpRequest(input: Readonly<{
  * require a separate preview-origin / cookie-scope design, so reject them
  * rather than silently creating cross-origin navigation or session confusion.
  */
-export function normalizeTanstackPreviewHttpResponse(input: unknown, applicationRpc?: TanstackJsonRpc): Readonly<{
+export function normalizeTanstackPreviewHttpResponse(input: unknown, applicationRpc?: TanstackJsonRpc, healthProbe=false): Readonly<{
   status: number;
   headers: Readonly<Record<string, string>>;
   bodyBase64: string;
@@ -192,7 +192,7 @@ export function normalizeTanstackPreviewHttpResponse(input: unknown, application
     throw new Error("Invalid full-stack preview response.");
   const record = input as Record<string, unknown>;
   if (typeof record.status !== "number" || !Number.isInteger(record.status) ||
-      record.status < 200 || record.status > 599 || record.status >= 300 && record.status < 400 ||
+      record.status < 200 || record.status > 599 || record.status >= 300 && record.status < 400 && (!healthProbe||applicationRpc!==undefined) ||
       typeof record.bodyBase64 !== "string" ||
       record.bodyBase64.length > Math.ceil(TANSTACK_PREVIEW_MAX_RESPONSE_BYTES / 3) * 4)
     throw new Error("Invalid full-stack preview response.");
@@ -223,8 +223,9 @@ export function normalizeTanstackPreviewHttpResponse(input: unknown, application
   }
   return {
     status: record.status,
-    headers: contentType ? { "content-type": contentType, "cache-control": "no-store" }
-      : { "cache-control": "no-store" },
+    headers: { "cache-control":"no-store", ...(contentType?{"content-type":contentType}:{}),
+      ...(healthProbe && (values["health-redirect"]==="same-origin" || values["health-redirect"]==="external")
+        ? {"health-redirect":values["health-redirect"]}: {}) },
     bodyBase64: record.bodyBase64,
     upstreamDurationMs,
   };

@@ -1,3 +1,5 @@
+import {recoverPublicMedia} from "./tanstackPublicMedia.js";
+import {trustedTanstackDevelopmentSources} from "./tanstackDevelopmentSourceStore.js";
 import {assertPreviewToolchainPath} from "./zoeToolchain.js";
 import {sharedFullStackPreviews,type SharedFullStackPreviewRegistry} from "./sharedPreviewRegistry.js";
 import {ZOEBUILD_TIMING} from "@zoeskoul/build-executor-contracts";
@@ -32,11 +34,20 @@ export async function fetchOwnedNativeDevelopmentApplication(input:Readonly<{
   const databaseState=standaloneDatabasePreviewAvailability(before.containerId);
   if(databaseState==="retired"||databaseState==="suspended"&&(request.serverFn||request.path.startsWith("/_serverFn/")||(request.method==="HEAD"&&request.path==="/"&&request.cookie==="")))
     throw new StandaloneDatabasePreviewUnavailable();
-  const response=await deps.transport(before.containerId,request,{requestBudgetMs:remaining()});
+  let response=await deps.transport(before.containerId,request,{requestBudgetMs:remaining()});
   remaining();
   const after=deps.registry.assertDevelopmentReadOpen(identity);
   if(after.containerId!==before.containerId||after.basePath!==before.basePath||
       after.identity.fingerprint!==before.identity.fingerprint)throw new Error("Preview not found.");
-  deps.registry.touch(input.previewId,Date.now());
+  // A concurrent successful request may have replaced the lease object
+  // just to touch activity. Resolve the rechecked current object synchronously.
+  if(response.status===404&&!response.setCookies.length&&!response.headers.location&&request.path.startsWith("/media/")){
+    const source=trustedTanstackDevelopmentSources.resolve(after);
+    if(source)response=recoverPublicMedia(request,source)??response;
+    remaining();
+  }
+  // Background gateway heartbeats are liveness checks, not user activity.
+  if(!(request.method==="HEAD"&&request.path==="/"&&!request.cookie))
+    deps.registry.touch(input.previewId,Date.now());
   return {sourceVersion:after.sourceVersion,response};
 }

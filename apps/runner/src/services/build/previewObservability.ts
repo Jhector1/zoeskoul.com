@@ -120,7 +120,7 @@ export class PreviewObservability {
 
   // Native development start has a different HTTP lifecycle from the legacy
   // operation registry. Keep its aggregate counts and stage series separate.
-  beginNativeStartup() {
+  beginNativeStartup(startedAt = this.now()) {
     this.nativeStartup.active += 1;
     this.nativeStartup.started += 1;
     const sink = {
@@ -137,7 +137,7 @@ export class PreviewObservability {
     };
     // The timing sink does not export a cold/reuse classification: actual
     // stages (e.g. no workspace_create for reattachment) provide evidence.
-    return new PreviewOperationTelemetry(sink, {startKind:"cold",reuseCandidate:false}, this.now());
+    return new PreviewOperationTelemetry(sink, {startKind:"cold",reuseCandidate:false}, startedAt);
   }
 
   finishOperation(outcome: FinalOutcome) {
@@ -315,7 +315,35 @@ export class PreviewObservability {
   }
 }
 
+type StartupPhase = Exclude<PreviewOperationTimingStage,"operation_total"> |
+  "parse" | "source_authority" | "signed_lock" | "runtime_identity" | "lease_admission" |
+  "source_recheck" | "update_wait" | "reuse_backoff" | "prior_retirement" | "capacity" |
+  "driver_validation" | "workspace_reservation" | "recovery_journal" | "dependency_lookup" |
+  "dependencies" | "client_prepare" | "media_verify" | "workspace_measurement" |
+  "storage_admission" | "registration" | "storage_sync" | "cleanup" | "response";
+
 export class PreviewOperationTelemetry {
+  // One active wall-clock phase. Count repeated visits instead of overwriting
+  // them. Quantize boundaries relative to start so every millisecond is
+  // assigned exactly once, even on a failed attempt or a nested timer.
+  private phase:StartupPhase="parse";
+  private boundary=0;
+  private readonly exclusive:Partial<Record<StartupPhase,{ms:number;visits:number}>>={};
+
+  enter(phase:StartupPhase,now=this.metrics.now()) {
+    if(this.finalOutcome)return;
+    const elapsed=Math.max(this.boundary,Math.round(now-this.startedAt));
+    const prior=this.exclusive[this.phase]??={ms:0,visits:0};
+    prior.ms+=elapsed-this.boundary;
+    prior.visits++;
+    this.boundary=elapsed;
+    this.phase=phase;
+  }
+
+  attribution(){
+    return {totalMs:this.boundary,phases:this.exclusive};
+  }
+
   private readonly stages = new Map<PreviewOperationTimingStage, PreviewStageTiming>();
   private finalOutcome: FinalOutcome | null = null;
 
@@ -327,12 +355,16 @@ export class PreviewOperationTelemetry {
 
   begin(stage: Exclude<PreviewOperationTimingStage, "operation_total">) {
     const startedAt = this.metrics.now();
+    const previous=this.phase;
+    this.enter(stage,startedAt);
     this.stages.set(stage, { outcome: "pending", reason: "in_progress" });
     let finished = false;
     return (outcome: Exclude<PreviewTimingOutcome, "pending" | "unavailable" | "skipped">) => {
       if (finished) return;
       finished = true;
-      const durationMs = safeDuration(this.metrics.now() - startedAt);
+      const now=this.metrics.now();
+      if(this.phase===stage)this.enter(previous,now);
+      const durationMs = safeDuration(now - startedAt);
       this.stages.set(stage, { outcome, durationMs });
       this.metrics.recordStage(stage, durationMs);
     };
@@ -350,8 +382,10 @@ export class PreviewOperationTelemetry {
 
   finish(outcome: FinalOutcome) {
     if (this.finalOutcome) return;
+    const now=this.metrics.now();
+    this.enter("response",now);
     this.finalOutcome = outcome;
-    const durationMs = safeDuration(this.metrics.now() - this.startedAt);
+    const durationMs = safeDuration(now - this.startedAt);
     this.stages.set("operation_total", { outcome, durationMs });
     this.metrics.recordStage("operation_total", durationMs);
     this.metrics.finishOperation(outcome);

@@ -1,7 +1,7 @@
 import type { ProductionBuildJobRequestV1 } from "@zoeskoul/build-executor-contracts";
 import type { FullStackPreviewLease, SharedFullStackPreviewRegistry } from "./sharedPreviewRegistry.js";
 import { sharedFullStackPreviews } from "./sharedPreviewRegistry.js";
-import { createTanstackPreviewIdentity } from "./tanstackPreviewIdentity.js";
+import { createTanstackPreviewIdentity, type TanstackPreviewIdentity } from "./tanstackPreviewIdentity.js";
 
 /**
  * Runner-owned previous-source snapshot for a development preview.
@@ -33,6 +33,9 @@ function copySource(source: ProductionBuildJobRequestV1): ProductionBuildJobRequ
   });
 }
 
+// Only private, deeply frozen snapshots can retain a derived identity.
+// Recheck every lease field on every read, including after activity touches.
+const snapshotIdentities = new WeakMap<ProductionBuildJobRequestV1,TanstackPreviewIdentity>();
 function sourceMatchesLease(source: ProductionBuildJobRequestV1, lease: FullStackPreviewLease): boolean {
   if (source.operation !== "production-build" ||
       source.stackId !== "tanstack-start-v1" || source.templateId !== "tanstack-start-v1" ||
@@ -41,7 +44,12 @@ function sourceMatchesLease(source: ProductionBuildJobRequestV1, lease: FullStac
       !Number.isSafeInteger(source.sourceVersion) || source.sourceVersion < 1)
     return false;
   try {
-    const identity = createTanstackPreviewIdentity(source, lease.identity.runtimeImageId, lease.identity.toolchain);
+    let identity = snapshotIdentities.get(source);
+    if (!identity || identity.runtimeImageId !== lease.identity.runtimeImageId ||
+        identity.toolchain !== (lease.identity.toolchain ?? "vite")) {
+      identity = createTanstackPreviewIdentity(source, lease.identity.runtimeImageId, lease.identity.toolchain);
+      snapshotIdentities.set(source,identity);
+    }
     return identity.fingerprint === lease.identity.fingerprint &&
       identity.sourceFingerprint === lease.identity.sourceFingerprint &&
       identity.dependencyFingerprint === lease.identity.dependencyFingerprint &&
@@ -81,7 +89,7 @@ export class TrustedTanstackDevelopmentSourceStore {
         record.buildProjectId !== lease.buildProjectId ||
         record.containerId !== lease.containerId ||
         !sourceMatchesLease(record.source,lease)) return null;
-    return copySource(record.source);
+    return record.source;
   }
 
   /** This method will be called within the exclusive coordinator slot only
@@ -90,15 +98,16 @@ export class TrustedTanstackDevelopmentSourceStore {
   advanceAfterCommittedLease(lease: FullStackPreviewLease,
     next: ProductionBuildJobRequestV1): void {
     const record = this.records.get(lease.id);
+    const snapshot = copySource(next);
     if (!record || this.registry.get(lease.id) !== lease ||
         lease.mode !== "development" || lease.basePath.startsWith("/quarantined/") ||
         record.ownerKey !== lease.ownerKey || record.buildProjectId !== lease.buildProjectId ||
         record.containerId !== lease.containerId ||
         !Number.isSafeInteger(record.source.sourceVersion) ||
         record.source.sourceVersion >= lease.sourceVersion ||
-        !sourceMatchesLease(next,lease))
+        !sourceMatchesLease(snapshot,lease))
       throw new Error("Development preview committed source identity mismatch.");
-    this.records.set(lease.id, Object.freeze({...record,source:copySource(next)}));
+    this.records.set(lease.id, Object.freeze({...record,source:snapshot}));
   }
 
   /** Revocation only occurs after verified Docker teardown. */

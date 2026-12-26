@@ -20,13 +20,13 @@ const thumbCooldown=new Map<string,number>();
 async function advanceOriginalThumbnail(check:()=>Promise<void>){
  if(process.env.ZOEBUILD_GENERATION_WORKER_PROCESS!=="1"||Date.now()<nextThumbScan)return;
  nextThumbScan=Date.now()+10_000;
- const rows=await prisma.$queryRaw<Array<{id:string;ownerId:string;buildProjectId:string}>>`
- SELECT a.id,a."ownerId",a."buildProjectId" FROM "BuildMediaAsset" a
+ const rows=await prisma.$queryRaw<Array<{id:string;ownerId:string;buildProjectId:string;origin:"uploaded"|"generated"}>>`
+ SELECT a.id,a.origin,a."ownerId",a."buildProjectId" FROM "BuildMediaAsset" a
  JOIN "BuildProject" b ON b.id=a."buildProjectId" JOIN "CodeProject" c ON c.id=b."codeProjectId"
- WHERE a.id>${thumbCursor} AND a.kind='image' AND a.origin='uploaded' AND a.visibility='private' AND a.state='ready' AND a."trashedAt" IS NULL
+ WHERE a.id>${thumbCursor} AND a.kind='image' AND a.origin IN ('uploaded','generated') AND a.visibility='private' AND a.state='ready' AND a."trashedAt" IS NULL
  AND b.status<>'archived' AND c."archivedAt" IS NULL AND c."ownerId"=a."ownerId"
  AND a."mimeType" IN ('image/png','image/jpeg','image/webp') AND a."byteLength">0 AND a."byteLength"<=${BigInt(BUILD_MEDIA_OPTIMIZATION_MAX_BYTES)}
- AND a.width BETWEEN 1 AND 16384 AND a.height BETWEEN 1 AND 16384 AND a.width::bigint*a.height>16000000 AND a.width::bigint*a.height<=${BigInt(LOCAL_ORIGINAL_VARIANT_MAX_PIXELS)}
+ AND a.width BETWEEN 1 AND 16384 AND a.height BETWEEN 1 AND 16384 AND a.width::bigint*a.height<=${BigInt(LOCAL_ORIGINAL_VARIANT_MAX_PIXELS)}
  AND NOT EXISTS(SELECT 1 FROM "BuildMediaVariant" v WHERE v."sourceAssetId"=a.id AND v."ownerId"=a."ownerId" AND v."buildProjectId"=a."buildProjectId" AND v."sourceSha256"=a.sha256 AND v."profileId"='image-thumb-v1')
  AND NOT EXISTS(SELECT 1 FROM "BuildMediaOptimizationAttempt" t WHERE t.identity='project-media-variants/'||a."ownerId"||'/'||a."buildProjectId"||'/'||a.id||'/'||a.sha256||'/image-thumb-v1')
  ORDER BY a.id LIMIT 1`;
@@ -40,8 +40,12 @@ async function advanceOriginalThumbnail(check:()=>Promise<void>){
  await check();
  const {ensureZoePrivateMediaVariant}=await import("./zoeMediaOptimizationServer");
  const {localAgentImageOptimizer,localAgentImageVariantInspector}=await import("./zoeAgentImageExecution");
- try{await ensureZoePrivateMediaVariant({userId:row.ownerId,buildProjectId:row.buildProjectId,assetId:row.id,profileId:"image-thumb-v1",provider:localAgentImageOptimizer,inspector:localAgentImageVariantInspector,localOriginal:true,libraryThumbnail:{checkExecution:check}});}
- catch{await check();console.warn("[ZOE-ORIGINAL-MULTIPART] thumbnail deferred; original retained",{assetId:row.id});}
+ try{await ensureZoePrivateMediaVariant({userId:row.ownerId,buildProjectId:row.buildProjectId,assetId:row.id,profileId:"image-thumb-v1",provider:localAgentImageOptimizer,inspector:localAgentImageVariantInspector,...(row.origin==="uploaded"?{localOriginal:true as const}:{}),libraryThumbnail:{checkExecution:check}});}
+ catch(error){
+  await check();
+  const code=error instanceof BuildMediaStorageError||error instanceof BuildMediaContractError||error instanceof MediaHttpError?error.code:"UNAVAILABLE";
+  console.warn("[ZOE-THUMBNAIL-DIAG]",{stage:"variant",code:/^BUILD_MEDIA_[A-Z_]{1,64}$/.test(code)?code:"UNAVAILABLE",retry:"cooldown"});
+ }
 }
 /** One bounded, server-owned completion lane. No browser lifetime or AI funding.
  * Journal claims are idempotent; an interrupted readback retains the hold. */

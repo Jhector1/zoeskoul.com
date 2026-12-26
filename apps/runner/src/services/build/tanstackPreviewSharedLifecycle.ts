@@ -1,6 +1,7 @@
+import {reserveWorkspaceRootCapacity} from "../workspace/workspacePolicy.js";
 import {reportPreviewStorage} from "./tanstackSavedSourceAuthorityClient.js";
 import {PreviewSetupError,storageStep} from "./previewSetupError.js";
-import {measurePreviewWorkspace,previewWriteBytes,reservePrivateInstall} from "./previewWorkspaceStorage.js";
+import {measurePreviewWorkspace,previewWriteBudget,reservePrivateInstall} from "./previewWorkspaceStorage.js";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { ZOEBUILD_PREVIEW_RETENTION } from "@zoeskoul/build-executor-contracts";
 import { assertZoebuildPreviewAdmissionOpen } from "./zoebuildPreviewAdmission.js";
@@ -95,8 +96,7 @@ async function reattachExactDevelopmentLease(input:AdmittedPreviewStartInput,pri
  * or perform destructive recovery here. Any miss re-enters the canonical queue. */
 async function tryDevelopmentReattachOutsideQueue(input:AdmittedPreviewStartInput) {
   const {ownerKey,request}=input;
-  if(sharedPreviewStartCoordinator.snapshot().executing===0 ||
-     sharedFullStackPreviews.stateForProject(ownerKey,request.buildProjectId)!=="ready")return null;
+  if(sharedFullStackPreviews.stateForProject(ownerKey,request.buildProjectId)!=="ready")return null;
   const prior=sharedFullStackPreviews.list().find(lease=>exactDevelopmentLease(input,lease));
   if(!prior)return null;
   const finishStart=sharedPreviewProjectDrains.beginStart(ownerKey,request.buildProjectId);
@@ -171,6 +171,7 @@ async function startAdmittedPreviewWithMode(
           candidate.buildProjectId === request.buildProjectId);
         if (prior) {
           if(sharedFullStackPreviews.developmentUpdatePending(prior.id)) {
+            input.telemetry?.enter("update_wait");
             await sharedFullStackPreviews.waitForDevelopmentSettled(prior.id);
             await input.authorize(ownerKey,request);
             prior=sharedFullStackPreviews.get(prior.id)??undefined;
@@ -186,6 +187,7 @@ async function startAdmittedPreviewWithMode(
             if(retained && exactDevelopmentLease(input,retained) &&
                 trustedTanstackDevelopmentSources.resolve(retained) &&
                 trustedTanstackDevelopmentWorkspaces.resolve(retained)) {
+              input.telemetry?.enter("reuse_backoff");
               await new Promise<void>(resolve=>setTimeout(resolve,250));
               if(input.signal?.aborted)throw Error("Preview cancelled.");
               assertZoebuildPreviewAdmissionOpen();
@@ -212,6 +214,7 @@ async function startAdmittedPreviewWithMode(
             throw new Error("Preview ownership changed.");
           if(before.mode==="development" &&
               sharedFullStackPreviews.developmentUpdatePending(leaseId)) {
+            input.telemetry?.enter("update_wait");
             await sharedFullStackPreviews.waitForDevelopmentSettled(leaseId);
             continue;
           }
@@ -224,6 +227,7 @@ async function startAdmittedPreviewWithMode(
             throw new Error("Preview source is stale.");
           if(current.mode==="development" &&
               sharedFullStackPreviews.developmentUpdatePending(leaseId))continue;
+          input.telemetry?.enter("prior_retirement");
           await sharedFullStackPreviews.close(leaseId);
           return;
         }
@@ -233,6 +237,7 @@ async function startAdmittedPreviewWithMode(
         // newly re-attested saved request. Close the one owner/project lease
         // first so replacement cannot overcommit the project budget.
         if (projectLeases.length) {
+          input.telemetry?.enter("prior_retirement");
           await previewObservability.measureStartupDetail("native_prior_lease_retire", async () => {
             for (const prior of projectLeases) await closeAfterFreshAuthority(prior.id);
           });
@@ -246,6 +251,7 @@ async function startAdmittedPreviewWithMode(
           // settle it, reaffirm authority, then probe the committed revision.
           if (prior.mode === "development") {
             if(sharedFullStackPreviews.developmentUpdatePending(prior.id)) {
+              input.telemetry?.enter("update_wait");
               await sharedFullStackPreviews.waitForDevelopmentSettled(prior.id);
               await input.authorize(ownerKey,request);
             }
@@ -258,6 +264,7 @@ async function startAdmittedPreviewWithMode(
           await closeAfterFreshAuthority(prior.id);
         }
       }
+      input.telemetry?.enter("capacity");
       await reclaimTanstackPreviewCapacity(ownerKey,request.buildProjectId);
       if(input.signal?.aborted)throw Error("Preview cancelled.");
       assertZoebuildPreviewAdmissionOpen();
@@ -268,7 +275,8 @@ async function startAdmittedPreviewWithMode(
       const storageFor=(dir:string|null)=>report?{reportStorage:report,
         ...(dir?{measureStorage:()=>measurePreviewWorkspace(env.workspaceRoot,dir)}:{})}:{};
       let storageHold:Awaited<ReturnType<typeof sharedFullStackPreviews.holdStorage>>|undefined;
-      const workspaceBudget=report?previewWriteBytes(request):0;
+      let releaseWorkspace:(()=>void)|undefined;
+      let releaseInstall:(()=>void)|undefined;
       let handle: Awaited<ReturnType<typeof startIsolatedTanstackPreview>> | null = null;
       let driver: TanstackPreviewDriver | null = null;
       try {
@@ -280,6 +288,7 @@ async function startAdmittedPreviewWithMode(
           ? { operation: input.operationCorrelation, preview: previewCorrelation } : undefined;
         const publicAccessKey = randomBytes(24).toString("base64url");
         const basePath = `/api/build/projects/${encodeURIComponent(request.buildProjectId)}/preview/${previewId}/content/${publicAccessKey}/`;
+        input.telemetry?.enter("driver_validation");
         input.onPhase?.("driver_validation");
         const createdDriver = input.driverFactory
           ? input.driverFactory(request, basePath)
@@ -292,10 +301,11 @@ async function startAdmittedPreviewWithMode(
               {mode,websocketGatewayReady:mode==="development" &&
                 process.env.RUNNER_EXECUTION_POOL==="zoebuild"},
               mode==="development"?makeStandaloneDatabasePreviewBindingFactory({ownerKey,projectId:request.buildProjectId,sourceVersion:request.sourceVersion,source:request,workspaceRoot:env.workspaceRoot,filesystemPolicy:env.workspaceFilesystemPolicy,sandboxUser:`${env.execUid}:${env.execGid}`}):undefined,
-              report?()=>reservePrivateInstall(storageHold,workspaceBudget):undefined,
+              report?async()=>{releaseInstall=await reservePrivateInstall(env.workspaceRoot);}:undefined,
             );
         driver = createdDriver;
-        if(report)storageHold=await storageStep("workspace_hold",()=>sharedFullStackPreviews.holdStorage(ownerKey,workspaceBudget,report));
+        input.telemetry?.enter("workspace_reservation");
+        if(report)releaseWorkspace=await reserveWorkspaceRootCapacity(env.workspaceRoot,previewWriteBudget(request).host);
         handle = await startIsolatedTanstackPreview(createdDriver,{
           signal:input.signal,onPhase:input.onPhase,telemetry:input.telemetry,
           diagnosticCorrelation,
@@ -313,11 +323,16 @@ async function startAdmittedPreviewWithMode(
         const owned = handle;
         if(report){
           await storageStep("workspace_measurement",async()=>{
+            input.telemetry?.enter("workspace_measurement");
             const actual=await measurePreviewWorkspace(env.workspaceRoot,owned.workspaceDir);
-            await storageHold!.resize(actual);
+            // Still non-routable. Reserve exactly the retained private blocks
+            // under the same owner lock as uploads and source commits.
+            input.telemetry?.enter("storage_admission");
+            storageHold=await sharedFullStackPreviews.holdStorage(ownerKey,actual,report);
           });
           if(input.signal?.aborted)throw Error("Preview cancelled.");
         }
+        input.telemetry?.enter("registration");
         // Mint the trusted handle only from the ready Docker driver's result.
         // Existing preview operations always select `immutable` and cannot
         // register an update-capable workspace through HTTP request claims.
@@ -354,6 +369,7 @@ async function startAdmittedPreviewWithMode(
         return {previewId,buildProjectId:request.buildProjectId,sourceVersion:request.sourceVersion,
           port:5173 as const,basePath};
       } catch (error) {
+        input.telemetry?.enter("cleanup");
         if (error instanceof TanstackPreviewCleanupError) {
           // Startup never returned a handle, but Docker/workspace teardown
           // failed. Quarantine a non-routable lease; capacity remains held.
@@ -393,8 +409,11 @@ async function startAdmittedPreviewWithMode(
         }
         throw error;
       } finally {
+        releaseInstall?.();
+        releaseWorkspace?.();
         releasePending();
         storageHold?.release();
+        if(report)input.telemetry?.enter("storage_sync");
         if(report)await sharedFullStackPreviews.syncStorage(ownerKey,report,false)
           .catch(()=>console.warn("PREVIEW_STORAGE_RECONCILE_PENDING"));
       }
@@ -408,6 +427,7 @@ async function startAdmittedPreviewWithMode(
 
 /** Existing public operation path. Always creates an immutable preview. */
 export function startAdmittedTanstackPreview(input: AdmittedPreviewStartInput) {
+  ensureZoebuildDevelopmentLeaseSweeper();
   return startAdmittedPreviewWithMode(input, "immutable");
 }
 

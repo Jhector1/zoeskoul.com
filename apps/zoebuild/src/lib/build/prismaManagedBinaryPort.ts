@@ -266,7 +266,8 @@ export async function commitManagedBinaryRevisionInTransaction(tx:Prisma.Transac
             ...record(project.codeProject.meta),
             baseVersion: prepared.expectedBaseVersion,
             ...managedBinaryRevisionDigestMetadata(revision),
-            ...(options.imageReplacement?{managedImageReplacement:{operationId:options.imageReplacement.operationId,sourceAssetId:options.imageReplacement.source.id,replacementAssetId:options.imageReplacement.replacement.id}}:{}),
+            ...(options.imageReplacement?{managedImageReplacement:{operationId:options.imageReplacement.operationId,sourceAssetId:options.imageReplacement.source.id,replacementAssetId:options.imageReplacement.replacement.id,
+              ...(options.imageReplacement.verificationScope?{verificationScope:options.imageReplacement.verificationScope}:{})}}:{}),
           }),
           createdById: supportActor?.userId ?? scope.ownerId,
         }});
@@ -293,7 +294,7 @@ export async function commitManagedBinaryRevisionInTransaction(tx:Prisma.Transac
           await promoteManagedImageOrganization(tx,scope,options.imageReplacement,prepared.expectedBaseVersion);
           if(options.imageReplacement.execution){
             const {finishImageReplacementInTransaction}=await import("./managedImageReplacementJournal");
-            await finishImageReplacementInTransaction(tx,scope,options.imageReplacement.execution);
+            await finishImageReplacementInTransaction(tx,scope,options.imageReplacement.execution,options.imageReplacement.verificationScope);
           }
         }
         if(missingCatalogIds)await registerManagedCatalogEntries(tx,revision,missingCatalogIds);

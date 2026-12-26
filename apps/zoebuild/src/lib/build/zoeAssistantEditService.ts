@@ -950,6 +950,8 @@ export async function executeZoeEdit(req: Request, ctx: { params: Promise<{build
               requestId,verificationId:verification.verificationId,reason:verification.reason,
               stage:verification.runtimeSmoke?.state==="failed"?verification.runtimeSmoke.stage:undefined,
               browserDiagnostic:verification.runtimeSmoke?.state==="failed"?verification.runtimeSmoke.browserDiagnostic:undefined,
+              healthDiagnostic:verification.runtimeSmoke?.state==="failed"?verification.runtimeSmoke.healthDiagnostic:undefined,
+              healthHttp:verification.runtimeSmoke?.state==="failed"?verification.runtimeSmoke.healthHttp:undefined,
               ssrDiagnostic:verification.runtimeSmoke?.state==="failed"?verification.runtimeSmoke.ssrDiagnostic:undefined,
               capacitySource:verification.capacitySource,
               ...(verification.receiptFailureStage?{receiptFailureStage:verification.receiptFailureStage}:{}),

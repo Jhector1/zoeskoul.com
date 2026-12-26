@@ -231,3 +231,13 @@ test('Pages per-host credentials cannot authenticate a sibling project and alias
   assert.equal(calls,1);
  }finally{await close(transport);await close(backend);}
 });
+
+test('edge and signer preserve the original media search without adding an empty query', async()=>{
+  for(const search of ['', '?q=', '?q', '?q=&import']){
+    const target='/media/5027c8f5cc2dca5d4492fa03.woff2'+search;
+    const res=await previewFetch(input(target,{headers:{'x-zoebuild-original-target':'/forged'}}),env,through);
+    assert.equal(res.status,200);
+    assert.equal(last.path,target);
+    assert.equal(last.headers['x-zoebuild-original-target'],target);
+  }
+});

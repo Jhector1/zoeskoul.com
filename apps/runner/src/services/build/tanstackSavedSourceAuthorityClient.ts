@@ -3,8 +3,8 @@ import {PreviewSetupError} from "./previewSetupError.js";
 import {PUBLICATION_RUNTIME_AUTHORITY_HTTP_MS,PublicationRuntimeAuthorityTimeout} from "./publicationRuntimeAuthorityBudget.js";
 import {parseCandidateCommerceReply,CANDIDATE_COMMERCE_MAX_IMAGE,type CandidateCommerceScope,type CandidateCommerceFrame,type CandidateCommerceReply} from "@zoeskoul/build-executor-contracts";
 import type {BrowserFailureObservation} from "@zoeskoul/build-executor-contracts";
-import { parseDetachedTanstackBuildRequest, splitDetachedTanstackBuildRequest, type ProductionBuildJobRequestV1 } from "@zoeskoul/build-executor-contracts";
-import { resolveDetachedTanstackBuildSource, isResolvedDetachedTanstackSource } from "./tanstackDetachedMedia.js";
+import { parseDetachedTanstackBuildRequest, type ProductionBuildJobRequestV1 } from "@zoeskoul/build-executor-contracts";
+import { resolveDetachedTanstackBuildSource, resolvedDetachedManifest } from "./tanstackDetachedMedia.js";
 
 // Full saved-source verification can involve many immutable R2 objects. This
 // deadline applies only to source read/attest, not DB or commerce authority.
@@ -58,9 +58,10 @@ export async function assertCurrentTanstackSavedSourceAtZoeBuild(
   if (request.operation !== "production-build" || request.stackId !== "tanstack-start-v1" ||
       request.templateId !== "tanstack-start-v1") throw new Error("Saved-source authority is not configured.");
   const connection = authorityConnection(actorKey,options);
-  const detached = isResolvedDetachedTanstackSource(request);
+  const detached = resolvedDetachedManifest(request);
+  if(detached && detached.sourceVersion<1)throw Error("Saved-source authority requires a committed revision.");
   const body = detached
-    ? {actorKey,request:splitDetachedTanstackBuildRequest(request).request,detachedMedia:"attest"}
+    ? {actorKey,request:detached,detachedMedia:"attest"}
     : {actorKey,request};
 
   const signal = AbortSignal.timeout(SAVED_SOURCE_AUTHORITY_HTTP_MS);

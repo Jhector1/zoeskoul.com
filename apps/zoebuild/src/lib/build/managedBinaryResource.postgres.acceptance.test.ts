@@ -1,7 +1,7 @@
 import {randomUUID} from "node:crypto";
 import {describe,it,expect,vi} from "vitest";
 import {getPrismaClient} from "@zoeskoul/db";
-import {createDurableManagedBinaryUploader} from "./managedBinaryUploadJournal";
+import {createDurableManagedBinaryUploader,reconcilePendingUpload} from "./managedBinaryUploadJournal";
 import {reclaimStaleManagedBinaryUploads} from "./managedBinaryReclamation";
 import {MANAGED_BINARY_RESOURCE,readManagedBinaryCapacity} from "./managedBinaryResource";
 vi.mock("server-only",()=>({}));
@@ -85,6 +85,15 @@ describe.runIf(enabled)("native binary resource PostgreSQL acceptance",()=>{
    expect(await readManagedBinaryCapacity(db,ownerId)).toMatchObject({capacity:{used:size.toString(),reserved:size.toString(),remaining:size.toString()}});
    expect(await db.buildManagedBinaryUploadIntent.count({where:{ownerId,buildProjectId}})).toBe(2);
    expect(await reclaimStaleManagedBinaryUploads(db,ownerId,reclamation)).toMatchObject({reclaimedBytes:"0"});
+   const age=()=>db.buildManagedBinaryUploadIntent.updateMany({where:{ownerId,state:"pending"},data:{updatedAt:new Date(1)}});
+   await age();
+   expect(await reconcilePendingUpload(db,ownerId,async()=>null)).toBe("missing");
+   await age();
+   expect(await reconcilePendingUpload(db,ownerId,async()=>Buffer.alloc(bytes.length))).toBe("inconsistent");
+   expect(await readManagedBinaryCapacity(db,ownerId)).toMatchObject({capacity:{reserved:size.toString()}});
+   await age();
+   await Promise.all([1,2].map(()=>reconcilePendingUpload(db,ownerId,async()=>bytes)));
+   expect(await readManagedBinaryCapacity(db,ownerId)).toMatchObject({capacity:{used:(size*2n).toString(),reserved:"0"}});
   }finally{
    vi.unstubAllEnvs();
    try{if(created)await db.$transaction(async tx=>{

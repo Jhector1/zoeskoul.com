@@ -265,6 +265,7 @@ describe("Private database runtime smoke",()=>{
 });
 
 it.each([
+ ...([301,302,307,308,401,403] as const).map(status=>[status,"text/html","secret","HEALTH_ENDPOINT_STATUS"] as const),
  [404,"text/html","private not found","HEALTH_ENDPOINT_NOT_FOUND"],
  [500,"text/html","private exception","HEALTH_ENDPOINT_SERVER_ERROR"],
  [200,"text/html","private html","HEALTH_ENDPOINT_CONTENT_TYPE"],
@@ -273,7 +274,8 @@ it.each([
 ] as const)("distinguishes actual health status %s and payload failures without leaking bodies",async(status,mime,body,healthDiagnostic)=>{
   m.fetch.mockImplementationOnce(async()=>reply('<html><head><link href="/assets/app.css"></head><body><script src="/assets/app.js"></script></body></html>',"text/html"))
     .mockResolvedValueOnce(reply(body,mime,status));
-  await expect(run().promise).resolves.toEqual({state:"failed",stage:"health",artifactSha256:artifact.sha256,healthDiagnostic});
+  await expect(run().promise).resolves.toEqual({state:"failed",stage:"health",artifactSha256:artifact.sha256,healthDiagnostic,
+    healthHttp:{status,route:"/api/health",method:"GET",ssrPassed:true,applicationReached:true,handler:"unconfirmed",contentType:mime,redirect:status>=300&&status<400?"unknown":"none"}});
   expect(m.remove).toHaveBeenCalledOnce();
 });
 it.each([["queue_capacity","HEALTH_TRANSPORT_BUSY"],["docker_exec_attach","HEALTH_TRANSPORT_DOCKER_UNAVAILABLE"],["deadline","HEALTH_TRANSPORT_UNCONFIRMED"]] as const)("retains a closed health transport diagnostic (%s)",async(stage,healthDiagnostic)=>{

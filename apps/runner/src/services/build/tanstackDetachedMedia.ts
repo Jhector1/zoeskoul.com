@@ -7,7 +7,13 @@ import {
 
 // Only this module can mark a successfully reconstructed, immutable request.
 // Never infer internal provenance from an HTTP body or a serialized flag.
-const resolvedSources = new WeakSet<object>();
+// The immutable parsed manifest describes precisely the bytes we verified.
+// Keep it with the frozen request to avoid re-scanning its full base64 data
+// on each fresh authorization. This never caches the authorization result.
+const resolvedSources = new WeakMap<object,DetachedTanstackBuildRequest>();
+export function resolvedDetachedManifest(request: object) {
+  return resolvedSources.get(request);
+}
 export function isResolvedDetachedTanstackSource(request: object): boolean {
   return resolvedSources.has(request);
 }
@@ -48,7 +54,7 @@ export async function resolveDetachedTanstackBuildSource(input: unknown,
   // This is a private materialized source, never the legacy inline HTTP body.
   const resolved: ProductionBuildJobRequestV1 = Object.freeze({...text,
     ...(binaryFiles.length ? {binaryFiles:Object.freeze(binaryFiles.map(file=>Object.freeze(file)))} : {})});
-  resolvedSources.add(resolved);
+  resolvedSources.set(resolved,source);
   return resolved;
 }
 

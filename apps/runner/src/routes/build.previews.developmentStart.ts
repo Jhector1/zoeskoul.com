@@ -1,3 +1,4 @@
+import {createHmac} from "node:crypto";
 import { PreviewSetupError } from "../services/build/previewSetupError.js";
 import { PreviewUserPausedError } from "../services/build/sharedPreviewRegistry.js";
 import type { Request, RequestHandler } from "express";
@@ -95,6 +96,7 @@ export function makeTanstackDevelopmentStartRoute(
 ): RequestHandler {
   return async (req, res) => {
     if (!deps.enabled()) return res.status(404).json({ok:false,code:"NOT_FOUND"});
+    const startedAt=previewObservability.now();
     let actorKey: string;
     let submitted: ProductionBuildJobRequestV1 | DetachedTanstackBuildRequest;
     const requestId = req.header("x-request-id")?.trim();
@@ -113,9 +115,10 @@ export function makeTanstackDevelopmentStartRoute(
     }
     if (requestId !== undefined && !REQUEST_ID.test(requestId))
       return res.status(400).json({ok:false,code:"INVALID_REQUEST"});
-    const telemetry = previewObservability.beginNativeStartup();
+    const telemetry = previewObservability.beginNativeStartup(startedAt);
     const progress=requestId?nativePreviewStartupProgress.begin(actorKey,{requestId,buildProjectId:submitted.buildProjectId,sourceVersion:submitted.sourceVersion},()=>telemetry.snapshot()):null;
     let outcome: "ok" | "error" = "error";
+    let workload:string|undefined;
     let toolchain: {name:string;version:string}|undefined;
     let stage: FailureStage = "dependency_authorization";
     try {
@@ -126,33 +129,46 @@ export function makeTanstackDevelopmentStartRoute(
         // Source authority independently verifies the approved lock and
         // exact DB source before returning any bytes. Then the Runner verifies
         // the signed lock locally before any identity or Docker allocation.
+        telemetry.enter("source_authority");
         stage = "saved_source_authority";
         const manifest = submitted;
         request = await previewObservability.measureStartupDetail("native_source_authority", () => deps.resolveDetached!(actorKey, manifest));
         stage = "dependency_authorization";
       } else request = submitted;
+      telemetry.enter("signed_lock");
       deps.verifySignedLock(request);
       // The detached reader already performed current owner/revision, exact
       // manifest and byte verification. Inline requests have no such proof.
       // Keep the lifecycle's fresh authorization before allocation/reattachment
       // and after readiness; never cache authorization or skip a lifecycle fence.
       if (!("transport" in submitted)) {
+        telemetry.enter("source_authority");
         stage = "saved_source_authority";
         await previewObservability.measureStartupDetail("native_source_authority", () => deps.assertSavedSource(actorKey, request));
       }
       progress?.sourceVerified();
+      telemetry.enter("runtime_identity");
       stage = "runtime_identity";
       const identity = await previewObservability.measureStartupDetail("native_runtime_identity", () => deps.resolveIdentity(request));
+      // The actor key is a private server-derived pseudonym. Keep the
+      // comparison independent of compiler and runtime image for A/B runs.
+      workload=createHmac("sha256",actorKey).update(JSON.stringify([
+        "preview-workload-v1",request.buildProjectId,request.sourceVersion,identity.sourceFingerprint,
+      ])).digest("hex").slice(0,24);
       toolchain={name:identity.toolchain??"vite",version:identity.toolchainVersion??"lockfile"};
       // The lifecycle rechecks the DB before launch AND after readiness.
       stage = "lease_admission";
       assertZoebuildPreviewAdmissionOpen();
+      telemetry.enter("lease_admission");
       const preview = await deps.start({
         ownerKey:actorKey, request, identity, telemetry,
         authorize:async (ownerKey, candidate) => {
           stage = "saved_source_recheck";
+          telemetry.enter("signed_lock");
           deps.verifySignedLock(candidate);
+          telemetry.enter("source_recheck");
           await previewObservability.measureStartupDetail("native_source_recheck", () => deps.assertSavedSource(ownerKey,candidate));
+          telemetry.enter("lease_admission");
           stage = "lease_admission";
         },
         onPhase:(phase) => {
@@ -163,6 +179,7 @@ export function makeTanstackDevelopmentStartRoute(
       });
       // This remains private to the service-to-service client. The legacy
       // browser capability routes explicitly exclude development leases.
+      telemetry.enter("response");
       outcome = "ok";
       return res.status(200).json({ok:true,preview});
     } catch (error) {
@@ -202,9 +219,14 @@ export function makeTanstackDevelopmentStartRoute(
       progress?.finish();
       // One redacted timing record for the exact Web request. Do not include
       // source, owner/project/preview IDs, capabilities, or runtime logs.
-      if (requestId) console.info("RUNNER development preview timing", {
-        requestCorrelation: requestId, outcome, toolchain, stages: telemetry.snapshot().stages,
-      });
+      const stages=telemetry.snapshot().stages;
+      const path=stages.workspace_create.durationMs!==undefined?"startup":
+        outcome==="ok"&&stages.reuse_health_check.outcome==="ok"?"reuse":"incomplete";
+      // Default console inspection truncates nested phase counters to [Object].
+      console.info("RUNNER development preview timing", JSON.stringify({
+        requestCorrelation: requestId, outcome, toolchain, workload, sourceVersion:submitted.sourceVersion,
+        path, attribution:telemetry.attribution(), stages,
+      }));
     }
   };
 }

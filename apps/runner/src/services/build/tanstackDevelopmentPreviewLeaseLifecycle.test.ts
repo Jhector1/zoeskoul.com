@@ -220,6 +220,19 @@ describe("Phase 4D readiness and non-destructive development startup", () => {
 describe("Phase 4F5H3 authorized development lease reattachment",()=>{
   const source=healthySource;
   const exactIdentity=healthyIdentity;
+  it.each(["oj","vite"] as const)("reuses an exact %s lease without entering an idle queue or preparing another workspace",async toolchain=>{
+    const identity=createTanstackPreviewIdentity(source,exactIdentity.runtimeImageId,toolchain);
+    const factory=vi.fn(()=>makeDriver().driver),authorize=vi.fn(async()=>undefined);
+    const input={ownerKey:"actor",request:source,identity,authorize,driverFactory:factory};
+    const first=await startAdmittedTanstackDevelopmentPreview(input);
+    const telemetry=previewObservability.beginNativeStartup();
+    expect(await startAdmittedTanstackDevelopmentPreview({...input,telemetry})).toEqual(first);
+    telemetry.finish("ok");
+    expect(telemetry.snapshot().stages.queue_wait.outcome).toBe("skipped");
+    expect(telemetry.attribution().phases.reuse_health_check?.visits).toBe(1);
+    expect(factory).toHaveBeenCalledOnce();
+    expect(authorize).toHaveBeenCalledTimes(4);
+  });
   it("reuses an exact authorized live lease without launching a second container",async()=>{
     const firstDriver=makeDriver();
     const authorize=vi.fn(async()=>undefined);

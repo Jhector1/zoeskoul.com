@@ -2,7 +2,7 @@ import "server-only";
 import {readOwnedStandaloneDatabaseUsage} from "@zoeskoul/platform-server/projects/standaloneDatabaseCoordinator";
 import {mergeStandaloneDatabaseInventory} from "../billing/standaloneDatabaseInventory";
 import type { Prisma, PrismaClient } from "@zoeskoul/db";
-import { reconcilePublishedStorage, reconcileAccountStorage, type PreviewStorageMeasurement, reservePlatformResourceInTransaction, finishPlatformResourceInTransaction, readPlatformResourceCapacity, readNativeRetainedStorageInventory, MANAGED_BINARY_RESOURCE, managedBinaryIncludedBytes, retainedManagedBinaryBytes, ensureManagedBinaryResourceAccount } from "@zoeskoul/platform-server/billing/platformResourceLedger";
+import { storageDiagnostic,reconcilePublishedStorage, reconcileAccountStorage, type PreviewStorageMeasurement, reservePlatformResourceInTransaction, finishPlatformResourceInTransaction, readPlatformResourceCapacity, readNativeRetainedStorageInventory, MANAGED_BINARY_RESOURCE, managedBinaryIncludedBytes, retainedManagedBinaryBytes, ensureManagedBinaryResourceAccount } from "@zoeskoul/platform-server/billing/platformResourceLedger";
 
 export { MANAGED_BINARY_RESOURCE, managedBinaryIncludedBytes } from "@zoeskoul/platform-server/billing/platformResourceLedger";
 export function readManagedBinaryCapacity(client:PrismaClient,ownerId:string) {
@@ -12,11 +12,20 @@ export function readManagedBinaryCapacity(client:PrismaClient,ownerId:string) {
 }
 async function refreshSupplementalStorage(client:PrismaClient,ownerId:string) {
   const observedAt=new Date();
-  const usage=await readOwnedStandaloneDatabaseUsage(client,ownerId);
-  if(usage.state!=="unavailable")await reconcileAccountStorage(client,ownerId,{database:{bytes:BigInt(usage.bytes!),observedAt}});
-  const {createZoeBuildPublishInventoryReader}=await import("./cloudflareR2MediaServer");
-  let reader:ReturnType<typeof createZoeBuildPublishInventoryReader>|undefined;
-  const publishedBytes=await reconcilePublishedStorage(client,ownerId,key=>(reader??=createZoeBuildPublishInventoryReader()).stat(key));
+  let issue:Parameters<typeof storageDiagnostic>[1]="inaccessible";
+  const usage=await readOwnedStandaloneDatabaseUsage(client,ownerId,undefined,value=>{issue=value;});
+  if(usage.state==="unavailable") {
+    const last=await client.platformResourceAccount.findUnique({where:{userId_resource:{userId:ownerId,resource:MANAGED_BINARY_RESOURCE}},select:{applicationObservedAt:true}}).catch(()=>null);
+    storageDiagnostic("database",issue,last?.applicationObservedAt);
+  }else try{
+    await reconcileAccountStorage(client,ownerId,{database:{bytes:BigInt(usage.bytes!),observedAt}});
+  }catch(error){storageDiagnostic("database",error instanceof Error&&error.message==="RESOURCE_STALE_MEASUREMENT"?"stale":"inconsistent",observedAt);}
+  let publishedBytes:string|null=null;
+  try{
+    const {createZoeBuildPublishInventoryReader}=await import("./cloudflareR2MediaServer");
+    let reader:ReturnType<typeof createZoeBuildPublishInventoryReader>|undefined;
+    publishedBytes=await reconcilePublishedStorage(client,ownerId,key=>(reader??=createZoeBuildPublishInventoryReader()).stat(key));
+  }catch(error){storageDiagnostic("publication",error instanceof Error&&error.message==="NATIVE_STORAGE_PUBLISH_SCOPE_INVALID"?"inconsistent":"inaccessible");}
   return {usage,publishedBytes};
 }
 export async function readNativeStorageInventory(client:PrismaClient,ownerId:string) {
@@ -60,10 +69,9 @@ export async function recordPreviewStorage(value:unknown){
  const {prisma}=await import("@zoeskoul/platform-server/prisma");
  const userId=owner.access.userId;
  const observedAt=new Date();
- const usage=row.admit?await readOwnedStandaloneDatabaseUsage(prisma,userId):null;
- if(usage?.state==="unavailable")throw Error("RESOURCE_DATABASE_MEASUREMENT_UNAVAILABLE");
- return reconcileAccountStorage(prisma,userId,{preview:row as PreviewStorageMeasurement,admit:row.admit,
-   ...(usage?{database:{bytes:BigInt(usage.bytes!),observedAt}}:{})});
+ const usage=row.admit?await readOwnedStandaloneDatabaseUsage(prisma,userId,undefined,issue=>storageDiagnostic("database",issue)):null;
+ return reconcileAccountStorage(prisma,userId,{preview:row as PreviewStorageMeasurement,admit:row.admit,databaseUnavailable:usage?.state==="unavailable",
+   ...(usage&&usage.state!=="unavailable"?{database:{bytes:BigInt(usage.bytes!),observedAt}}:{})});
 }
 
 /** The existing generation worker revisits measured resources even when the
@@ -83,12 +91,15 @@ export async function advanceStorageMeasurements(client:PrismaClient,cursor:stri
      FROM "PlatformResourceAccount" WHERE resource='build_managed_binary_bytes'
        AND ("previewBytes">0 OR "previewPendingBytes">0)
      UNION ALL
+     SELECT "ownerId",false,true FROM "BuildManagedBinaryUploadIntent"
+       WHERE state='pending' AND "updatedAt"<now()-interval '15 minutes'
+     UNION ALL
      SELECT "userId",false,true FROM "PlatformResourceAccount"
        WHERE resource='build_managed_binary_bytes' AND "applicationDatabaseBytes">0
      UNION ALL
      SELECT c."ownerId",false,true FROM "BuildProject" b JOIN "CodeProject" c ON c.id=b."codeProjectId"
      WHERE EXISTS (SELECT 1 FROM "BuildResource" r WHERE r."buildProjectId"=b.id AND r.provider='zoebuild-independent-postgres-v1')
-        OR EXISTS (SELECT 1 FROM "BuildArtifact" a WHERE a."buildProjectId"=b.id AND a."outputPath" LIKE 'published-artifacts/%')
+        OR EXISTS (SELECT 1 FROM "BuildArtifact" a WHERE a."buildProjectId"=b.id AND (a.kind='worker-bundle-v1' OR a."outputPath" LIKE 'published-artifacts/%'))
         OR EXISTS (SELECT 1 FROM "BuildHostedPublicationOperation" p WHERE p."buildProjectId"=b.id AND p."targetObjectSha256" IS NOT NULL)
    )
    SELECT owner,bool_or(preview) AS preview,bool_or(supplemental) AS supplemental FROM candidates
@@ -96,12 +107,18 @@ export async function advanceStorageMeasurements(client:PrismaClient,cursor:stri
  for(const {owner,preview,supplemental} of owners){
    if(preview)try{
      const {controlOwnedPreviews}=await import("./controlOwnedPreviews");
-     await controlOwnedPreviews(owner,{action:"list"});
-   }catch{console.warn("PREVIEW_STORAGE_RECONCILE_PENDING");}
+     const result=await controlOwnedPreviews(owner,{action:"list"});
+     if(!result||!("storageMeasured" in result)||!result.storageMeasured)storageDiagnostic("preview","inconsistent");
+   }catch{storageDiagnostic("preview","inaccessible");}
    if(supplemental)try{
-     const {usage,publishedBytes}=await refreshSupplementalStorage(client,owner);
-     if(usage.state==="unavailable"||publishedBytes===null)console.warn("RESOURCE_STORAGE_MEASUREMENT_INCOMPLETE");
-   }catch{console.warn("RESOURCE_STORAGE_RECONCILE_PENDING");}
+     await refreshSupplementalStorage(client,owner);
+   }catch{storageDiagnostic("inventory","inaccessible");}
+   if(supplemental)try{
+     const {reconcilePendingUpload}=await import("./managedBinaryUploadJournal");
+     const {readManagedBinaryR2Object}=await import("./managedBinaryR2Read");
+     const issue=await reconcilePendingUpload(client,owner,readManagedBinaryR2Object);
+     if(issue)storageDiagnostic("upload",issue);
+   }catch{storageDiagnostic("reservation","inaccessible");}
  }
  return owners.length===4?owners[3]!.owner:"";
 }

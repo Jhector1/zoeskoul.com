@@ -23,7 +23,7 @@ type Row={id:string;meta:unknown;status:ImageReplacementStatus["state"];sourceVe
 function publicStatus(scope:ManagedBinaryScope,row:Row):ImageReplacementStatus{
  const m=parseImageReplacementRecord(row.meta);
  if(!m||m.ownerId!==scope.ownerId||row.id!==idFor(scope,m.operationId)||row.sourceVersion!==m.baseVersion)return fail("MANAGED_REPLACEMENT_JOURNAL_INVALID");
- return {operationId:m.operationId,sourceAssetId:m.sourceAssetId,replacementAssetId:m.replacementAssetId,baseVersion:m.baseVersion,state:row.status,code:row.errorCode,sourceVersion:row.status==="succeeded"?m.baseVersion+1:null};
+ return {operationId:m.operationId,sourceAssetId:m.sourceAssetId,replacementAssetId:m.replacementAssetId,baseVersion:m.baseVersion,state:row.status,code:row.errorCode??(row.status==="queued"?m.readRecovery?.code??null:null),sourceVersion:row.status==="succeeded"?m.baseVersion+1:null};
 }
 async function linkedSource(tx:Prisma.TransactionClient,scope:ManagedBinaryScope,selection:{nodeId:string;baseVersion:number}|{sourceAssetId:string;baseVersion?:number}){
  const {baseVersion}=selection;
@@ -135,10 +135,12 @@ export async function claimOwnedImageReplacement(client:PrismaClient,scope:Manag
  if(!meta||meta.ownerId!==scope.ownerId||runId!==idFor(scope,meta.operationId)||row.sourceVersion!==meta.baseVersion)return fail("MANAGED_REPLACEMENT_JOURNAL_INVALID");
  const where={id:runId,...scopeWhere(scope),sourceVersion:meta.baseVersion,status:row.status,errorCode:null,meta:{equals:meta}};
  if(row.status==="queued"&&meta.readRecovery){
-  if(now>=meta.readRecovery.deadlineAt){await client.buildRun.updateMany({where,data:{status:"failed",errorCode:"MANAGED_REPLACEMENT_UNAVAILABLE",completedAt:new Date(now)}});return null;}
+  if(now>=meta.readRecovery.deadlineAt){await client.buildRun.updateMany({where,data:{status:"failed",errorCode:meta.readRecovery.code??"MANAGED_REPLACEMENT_READ_UNAVAILABLE",completedAt:new Date(now)}});return null;}
   if(now<meta.readRecovery.nextEligibleAt)return null;
  }
- const record={...meta,attemptId:randomUUID()};
+ // Preserve the previous worker's identity on upgrade from attempt-bound
+ // verification. New commands get a private UUID independent of the browser.
+ const record={...meta,attemptId:randomUUID(),verificationId:meta.verificationId??meta.attemptId??randomUUID()};
  const changed=await client.buildRun.updateMany({where,data:{status:"running",startedAt:new Date(now),meta:record}});
  return changed.count===1?{runId,record}:null;
 }
@@ -151,8 +153,10 @@ export function assertImageReplacementAdmission(promotion:ManagedImageReplacemen
 }
 /** Execute in the canonical source transaction. A stale or superseded worker
  * cannot record success; failure rolls back source, pins and library together. */
-export async function finishImageReplacementInTransaction(tx:Prisma.TransactionClient,scope:ManagedBinaryScope,execution:ImageReplacementExecution){
- const changed=await tx.buildRun.updateMany({where:executionWhere(scope,execution),data:{status:"succeeded",completedAt:new Date(),summary:"Verified media replacement committed"}});
+export async function finishImageReplacementInTransaction(tx:Prisma.TransactionClient,scope:ManagedBinaryScope,execution:ImageReplacementExecution,verificationScope:ManagedImageReplacementPromotion["verificationScope"]){
+ const summary=verificationScope==="media-only"?"Media replacement committed. Application runtime verification was not run.":
+   verificationScope==="runtime"?"Media replacement committed after runtime verification.":"Media replacement committed.";
+ const changed=await tx.buildRun.updateMany({where:executionWhere(scope,execution),data:{status:"succeeded",completedAt:new Date(),summary}});
  if(changed.count!==1)return fail("MANAGED_REPLACEMENT_EXECUTION_LOST");
 }
 export async function failOwnedImageReplacement(scope:ManagedBinaryScope,execution:ImageReplacementExecution,code:string){
@@ -161,9 +165,9 @@ export async function failOwnedImageReplacement(scope:ManagedBinaryScope,executi
 
 /** Return only the exact fenced running operation to the existing supervisor.
  * The next claim revalidates the saved base and original asset identities. */
-export async function deferOwnedImageReplacementRead(client:Pick<PrismaClient,"buildRun">,scope:ManagedBinaryScope,execution:ImageReplacementExecution,now=Date.now()):Promise<boolean>{
+export async function deferOwnedImageReplacementRead(client:Pick<PrismaClient,"buildRun">,scope:ManagedBinaryScope,execution:ImageReplacementExecution,now=Date.now(),code?:string):Promise<boolean>{
  const readRecovery=nextImageReplacementReadRecovery(execution.record.readRecovery,now);
  if(!readRecovery)return false;
- const changed=await client.buildRun.updateMany({where:executionWhere(scope,execution),data:{status:"queued",meta:{...execution.record,attemptId:null,readRecovery}}});
+ const changed=await client.buildRun.updateMany({where:executionWhere(scope,execution),data:{status:"queued",meta:{...execution.record,attemptId:null,readRecovery:{...readRecovery,...(code?{code}:{})}}}});
  return changed.count===1;
 }

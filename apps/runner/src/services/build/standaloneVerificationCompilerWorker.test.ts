@@ -4,6 +4,7 @@ import {STANDALONE_RENDER_SMOKE_CHECKS,type ProductionBuildJobRequestV1} from "@
 import {PROJECT_DEPENDENCY_APPROVAL_PATH} from "@zoeskoul/build-preparation";
 import {TrustedProductionBuildStepFailure} from "./productionBuildStepFailure.js";
 const mock=vi.hoisted(()=>({workspace:vi.fn(async()=>"/fixture/workspace"),mountpoints:vi.fn(async(_root:string,_dirs:string[])=>{}),permissions:vi.fn(async()=>{}),cleanup:vi.fn(async()=>{}),build:vi.fn(async(_args:{command:readonly string[]})=>{}),prisma:vi.fn(async()=>{}),authorize:vi.fn(),release:vi.fn(),write:vi.fn(async()=>{}),clear:vi.fn(async()=>{}),artifact:vi.fn(),smoke:vi.fn(),migration:vi.fn(),layerIdentity:undefined as string|undefined,collect:vi.fn(),remember:vi.fn(),take:vi.fn(),restore:vi.fn(),key:vi.fn(()=>"compiled-key")}));
+vi.mock("../workspace/workspacePolicy.js",()=>({reserveWorkspaceRootCapacity:async()=>()=>{}}));
 vi.mock("../workspace/createWorkspace.js",()=>({createWorkspace:mock.workspace,ensureWorkspaceRuntimeFiles:mock.mountpoints}));
 vi.mock("../workspace/cleanupWorkspace.js",()=>({cleanupWorkspaceNow:mock.cleanup}));
 vi.mock("../workspace/workspacePermissions.js",()=>({ensureWorkspaceWritableForShellUser:mock.permissions}));

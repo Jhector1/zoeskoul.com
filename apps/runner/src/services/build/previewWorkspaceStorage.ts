@@ -1,3 +1,4 @@
+import {reserveWorkspaceRootCapacity} from "../workspace/workspacePolicy.js";
 import {execFile} from "node:child_process";
 import {promisify} from "node:util";
 import {lstat} from "node:fs/promises";
@@ -25,17 +26,19 @@ export const dependencyBudget={bytes:640*1024*1024,files:60_000} as const;
 const block=4096;
 export const privateInstallBudget=dependencyBudget.bytes+dependencyBudget.files*block;
 
-export function previewWriteBytes(request:Pick<ProductionBuildJobRequestV1,"files"|"binaryFiles">,changed?:readonly string[]){
+export function previewWriteBudget(request:Pick<ProductionBuildJobRequestV1,"files"|"binaryFiles">,changed?:readonly string[]){
  const paths=changed&&new Set(changed);
  const include=(path:string)=>!paths||paths.has(path);
  const allocate=(path:string,size:number)=>include(path)
    ? block*(Math.ceil(size/block)+path.split("/").length) : 0;
- return ZOEBUILD_PROJECT_LIMITS.maxWorkspaceBytes+
-   request.files.reduce((n,f)=>n+allocate(f.path,Buffer.byteLength(f.content)),0)+
+ const files=request.files.reduce((n,f)=>n+allocate(f.path,Buffer.byteLength(f.content)),0)+
    (request.binaryFiles??[]).reduce((n,f)=>n+allocate(f.path,f.sizeBytes),0);
+ return {files,host:ZOEBUILD_PROJECT_LIMITS.maxWorkspaceBytes+files};
 }
 
-export function reservePrivateInstall(hold:{resize(bytes:number):Promise<void>}|undefined,workspaceBytes:number){
- if(!hold)throw Error("PREVIEW_STORAGE_HOLD_REQUIRED");
- return hold.resize(workspaceBytes+privateInstallBudget);
+/** A cold install is execution scratch space. The host ledger serializes it
+ * with concurrent starts, compiler work and layer publication. When released,
+ * all remaining private files are visible to the next root scan. */
+export function reservePrivateInstall(root:string){
+ return reserveWorkspaceRootCapacity(root,privateInstallBudget);
 }

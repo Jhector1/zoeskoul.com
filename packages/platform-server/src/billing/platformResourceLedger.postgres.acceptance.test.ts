@@ -3,7 +3,7 @@ import { readdir } from "node:fs/promises";
 import { resolve } from "node:path";
 import type { PrismaClient } from "@zoeskoul/db";
 import { describe, expect, it, vi } from "vitest";
-import { finishPlatformResourceInTransaction, reservePlatformResource, reservePlatformResourceInTransaction, METERED_MEDIA_ORIGINAL_MAX_BYTES, MANAGED_BINARY_RESOURCE, meteredMediaOriginalOperationKey, reserveMeteredMediaOriginalInTransaction, requireMeteredMediaOriginalHold, settleMeteredMediaOriginalInTransaction } from "./platformResourceLedger";
+import { reconcileAccountStorage, finishPlatformResourceInTransaction, reservePlatformResource, reservePlatformResourceInTransaction, METERED_MEDIA_ORIGINAL_MAX_BYTES, MANAGED_BINARY_RESOURCE, meteredMediaOriginalOperationKey, reserveMeteredMediaOriginalInTransaction, requireMeteredMediaOriginalHold, settleMeteredMediaOriginalInTransaction } from "./platformResourceLedger";
 
 import {grantAiCreditLotInTransaction,reserveAiCreditsInTransaction,settleAiCreditsInTransaction} from "../ai-credits/aiCreditLedger";
 import {LOCAL_IMAGE_RISK_BUDGET,ZOEBUILD_OWNER_APPROVED_COMMERCIAL_TARGET} from "../ai-credits/creditMath";
@@ -49,6 +49,30 @@ describe.runIf(enabled)("resource ledger development PostgreSQL", () => {
       console.log("RESOURCE_PG_PREFLIGHT=PASS pending=" + pending.length);
     } finally { await db.$disconnect(); }
   }, 30000);
+
+  it("settles measured preview usage, rejects growth on outage and rolls back overages and stale samples",async()=>{
+    const db=await localClient(),userId="resource-preview-"+randomUUID();
+    const key={userId,resource:MANAGED_BINARY_RESOURCE};
+    const now=Date.now(),MiB=1024*1024;
+    const preview=(offset:number,bytes:number,pendingBytes:number)=>({observedAt:now+offset,bytes,pendingBytes});
+    vi.stubEnv("ZOEBUILD_RETAINED_STORAGE_ADMISSION","1");
+    vi.stubEnv("ZOEBUILD_MANAGED_BINARY_INCLUDED_BYTES",String(1024*MiB));
+    try{
+      await db.user.create({data:{id:userId}});
+      await reconcileAccountStorage(db,userId,{preview:preview(0,142*MiB,0),database:{bytes:0n,observedAt:new Date(now)}});
+      await reconcileAccountStorage(db,userId,{preview:preview(1,142*MiB,120*MiB),admit:true});
+      expect(await reconcileAccountStorage(db,userId,{preview:preview(2,262*MiB,0),admit:true,databaseUnavailable:true})).toBe(true);
+      await expect(reconcileAccountStorage(db,userId,{preview:preview(3,262*MiB,1),admit:true,databaseUnavailable:true})).rejects.toThrow("RESOURCE_DATABASE_MEASUREMENT_UNAVAILABLE");
+      await expect(reconcileAccountStorage(db,userId,{preview:preview(4,262*MiB,800*MiB),admit:true})).rejects.toThrow("RESOURCE_STORAGE_CAPACITY_REQUIRED");
+      expect(await reconcileAccountStorage(db,userId,{preview:preview(1,0,0)})).toBe(false);
+      await expect(reconcileAccountStorage(db,userId,{preview:preview(-16*60_000,0,0)})).rejects.toThrow("RESOURCE_STALE_MEASUREMENT");
+      expect(await db.platformResourceAccount.findUniqueOrThrow({where:{userId_resource:key}})).toMatchObject({previewBytes:BigInt(262*MiB),previewPendingBytes:0n,previewObservedAt:new Date(now+2)});
+    }finally{
+      vi.unstubAllEnvs();
+      try{await db.platformResourceAccount.deleteMany({where:key});await db.user.deleteMany({where:{id:userId}});}
+      finally{await db.$disconnect();}
+    }
+  },30000);
 
   it("concurrency: reserves, settles, releases and replays without overspending", async () => {
     const db = await localClient();
@@ -114,7 +138,12 @@ describe.runIf(enabled)("resource ledger development PostgreSQL", () => {
       const results=await Promise.allSettled([reserve(first),reserve(second)]);
       const winners=results.map((r,i)=>r.status==="fulfilled"&&r.value.kind==="reserved"?i:-1).filter(i=>i!==-1);
       expect(winners).toHaveLength(1);
-      for(const r of results)if(r.status==="rejected")expect((r.reason as {code?:string}).code).toBe("P2034");
+      for(const r of results)if(r.status==="rejected"){
+        // Prisma's pg adapter wraps a raw SELECT FOR UPDATE conflict in
+        // P2010. Require the exact PostgreSQL serialization SQLSTATE.
+        if(r.reason.code==="P2010")expect(r.reason.meta?.driverAdapterError?.cause?.originalCode??r.reason.meta?.code).toBe("40001");
+        else expect(r.reason.code).toBe("P2034");
+      }
       const winner=winners[0]===0?first:second,other=winners[0]===0?second:first;
       expect(await reserve(other)).toMatchObject({kind:"capacity_required"});
       expect(await reserve(winner)).toMatchObject({kind:"existing",state:"reserved"});

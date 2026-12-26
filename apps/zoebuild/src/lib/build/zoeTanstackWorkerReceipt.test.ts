@@ -303,6 +303,11 @@ it("retains exact health and capacity evidence and rejects unbound or open-ended
   const base={state:"failed",artifactSha256:original.result.artifact.sha256,stage:"health",healthDiagnostic:"HEALTH_TRANSPORT_BUSY"};
   const verify=(runtimeSmoke:unknown)=>verifyTanstackWorkerBuildReceipt({request,execution:{ok:true,result:{...original.result,snapshotSha256,runtimeSmoke}},requireRuntimeReceipt:true});
   expect(verify(base).runtimeSmoke).toEqual(base);
+  const http={method:"GET",route:"/api/health",status:302,contentType:"text/html",redirect:"external",ssrPassed:true,applicationReached:true,handler:"unconfirmed"};
+  const redirected={...base,healthDiagnostic:"HEALTH_ENDPOINT_STATUS",healthHttp:http};
+  expect(verify(redirected).runtimeSmoke).toEqual(redirected);
+  for(const change of [{status:404},{ssrPassed:false},{location:"private"},{method:"POST"},{route:"/api/health?secret"},{redirect:"private"}])
+    expect(()=>verify({...redirected,healthHttp:{...http,...change}})).toThrow();
   expect(()=>verify({...base,healthDiagnostic:"private details"})).toThrow();
   expect(()=>verify({...base,artifactSha256:"0".repeat(64)})).toThrow();
   expect(()=>verify({...base,stage:"ssr"})).toThrow();

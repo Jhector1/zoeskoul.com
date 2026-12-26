@@ -483,9 +483,12 @@ export class SharedFullStackPreviewRegistry {
       const idleExpired=now-lease.lastActivityAt>=idleLimit &&
         !this.updates.has(lease.id) && !this.healthChecks.has(lease.id) &&
         !this.startingProjects.has(this.projectKey(lease.ownerKey,lease.buildProjectId));
-      if(hardExpired||idleExpired) {
+      // A quarantined startup has no browser to touch or drain it. Retry
+      // verified teardown on the next sweep, retaining capacity until then.
+      const failedStartup=lease.basePath.startsWith("/quarantined/");
+      if(failedStartup||hardExpired||idleExpired) {
         // Fixed categories only; no owner, project, URL or capability data.
-        console.info("RUNNER preview expiry",{mode:lease.mode??"immutable",reason:hardExpired?"hard_lifetime":"idle",ageMs:now-lease.createdAt,idleMs:now-lease.lastActivityAt});
+        console.info("RUNNER preview expiry",{mode:lease.mode??"immutable",reason:failedStartup?"failed_startup":hardExpired?"hard_lifetime":"idle",ageMs:now-lease.createdAt,idleMs:now-lease.lastActivityAt});
         // A failed teardown remains counted; do not starve later expired leases.
         try { await this.close(lease.id); } catch (error) { failures.push(error); }
       }

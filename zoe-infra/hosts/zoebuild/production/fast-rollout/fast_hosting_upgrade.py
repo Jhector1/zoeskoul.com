@@ -183,6 +183,7 @@ def checked_transition(a, cfg, bundle):
 LIVE_REVISION = 'bb4fd3b43477ea5051f8de070d1aeaf050078895'
 LIVE_APP = 'ghcr.io/jhector1/zoeskoul-zoebuild@sha256:03f4e5d49c360e4902903e2d0bc3dd0fa27996cf3b9449bfc8a069c6fca9cefd'
 LIVE_RUNNER = 'ghcr.io/jhector1/zoeskoul-runner@sha256:352c8e7502314a30f66695392bbbc4a8fefdb8ae12dd0790ed4138d466508249'
+GLOBAL_COMPOSE_SHA = '9ce57bf99fd84b4dad8a2fdbd553b487aa2160f66ddb99301b4a52479a2afc32'
 CANARY = Path('/var/lib/zoebuild-deploy/direct-rollouts/oj-canary-589pw56z/toolchain.json')
 
 
@@ -196,13 +197,20 @@ def runner_baseline(c, wp, runner_image=LIVE_RUNNER, revision=LIVE_REVISION):
     files = cfg['Labels']['com.docker.compose.project.config_files'].split(',')
     toolchain = sorted(x for x in cfg['Env'] if x.startswith(('ZOEBUILD_BUILD_TOOLCHAIN=',
                        'ZOEBUILD_PREVIEW_TOOLCHAIN=', 'ZOEBUILD_OJ_PREVIEW_PROJECTS=')))
+    # Global preview selection no longer depends on a project canary. Pin
+    # every retained layer and still enforce the historical pin if present.
+    layers = [(name,c.file_digest(Path(name))) for name in files]
+    need(all(Path(name).is_absolute() and re.fullmatch('[a-f0-9]{64}',digest or '') for name,digest in layers)
+         and len(set(files))==len(files),'HOSTING_RUNNER_COMPOSE_DRIFT')
+    need(str(CANARY) in files or layers[0][1]==GLOBAL_COMPOSE_SHA,'HOSTING_RUNNER_COMPOSE_DRIFT')
     need(row['State']['Running'] and not row['State']['Restarting'] and
          cfg['Image']==runner_image and runner_image in image['RepoDigests'] and row['Image']==image['Id'] and
          image['Config']['Labels']['org.opencontainers.image.revision']==revision and
-         str(CANARY) in files and c.file_digest(CANARY)=='39ef6d13002c764266599a6b8511f77a62a79112a45e8746726864392d92b97b' and
-         'ZOEBUILD_BUILD_TOOLCHAIN=vite' in toolchain and 'ZOEBUILD_PREVIEW_TOOLCHAIN=vite' in toolchain and
-         len(toolchain)==3,'HOSTING_RUNNER_CANARY_DRIFT')
-    return {'identity':wp.identity(row),'overlays':sha(canonical(files)),'toolchains':sha(canonical(toolchain))}
+         (str(CANARY) not in files or dict(layers)[str(CANARY)]=='39ef6d13002c764266599a6b8511f77a62a79112a45e8746726864392d92b97b') and
+         [v for v in toolchain if not v.startswith('ZOEBUILD_OJ_PREVIEW_PROJECTS=')]==
+         ['ZOEBUILD_BUILD_TOOLCHAIN=vite','ZOEBUILD_PREVIEW_TOOLCHAIN=oj'] and
+         len(toolchain) in (2,3),'HOSTING_RUNNER_TOOLCHAIN_DRIFT')
+    return {'identity':wp.identity(row),'overlays':sha(canonical(layers)),'toolchains':sha(canonical(toolchain))}
 
 
 def live_renewal(gw, *, platform=False):

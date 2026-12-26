@@ -3,7 +3,8 @@ import {mkdtemp,writeFile,link,symlink,rm,mkdir} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {randomUUID} from "node:crypto";
-import {measurePreviewWorkspace,previewWriteBytes,privateInstallBudget} from "./previewWorkspaceStorage.js";
+import fs from "node:fs/promises";
+import {reservePrivateInstall,measurePreviewWorkspace,previewWriteBudget,privateInstallBudget} from "./previewWorkspaceStorage.js";
 import {SharedFullStackPreviewRegistry,type FullStackPreviewLease} from "./sharedPreviewRegistry.js";
 describe("retained workspace storage",()=>{
  it("serializes concurrent near-limit starts and prevents inventory observing rejected holds",async()=>{
@@ -26,18 +27,27 @@ describe("retained workspace storage",()=>{
    hold.release();other.release();
    expect((await registry.storageInventory("owner")).storage?.pendingBytes).toBe(0);
  });
- it("reserves generated files before writes and admits a cold install only with the larger budget",async()=>{
-   const bytes=previewWriteBytes({files:[{path:"src/index.ts",content:"x"}]});
-   expect(bytes).toBeGreaterThan(4096);
-   expect(privateInstallBudget).toBeGreaterThan(bytes);
-   const registry=new SharedFullStackPreviewRegistry();
-   const report=vi.fn(async(s:{pendingBytes:number})=>{if(s.pendingBytes>bytes)throw Error("install over quota");});
-   const hold=await registry.holdStorage("owner",bytes,report);
-   await expect(hold.resize(bytes+privateInstallBudget)).rejects.toThrow("install over quota");
-   expect((await registry.storageInventory("owner")).storage?.pendingBytes).toBe(bytes);
-   await hold.resize(4096);
-   expect((await registry.storageInventory("owner")).storage?.pendingBytes).toBe(4096);
-   hold.release();
+ it("keeps two concurrent cold installs off the 1 GiB ledger while enforcing the joint root limit",async()=>{
+   const root=await mkdtemp(join(tmpdir(),"install-"));
+   const stat=vi.spyOn(fs,"statfs").mockResolvedValue({bsize:4096,blocks:1e9,bavail:1e9,bfree:1e9} as never);
+   const release:Array<()=>void>=[];
+   try{
+     const {host:bytes,files}=previewWriteBudget({files:[],binaryFiles:[{path:"public/media/photo.jpg",mimeType:"image/jpeg",encoding:"base64",data:"eA==",sizeBytes:1,checksum:"sha256:"+"a".repeat(64)}]});
+     expect(files).toBeLessThan(bytes);
+     const used=Math.ceil((142.21+4.38)*1024*1024);
+     expect(used+bytes+privateInstallBudget).toBeGreaterThan(2**30);
+     release.push(...await Promise.all([reservePrivateInstall(root),reservePrivateInstall(root)]));
+     await expect(reservePrivateInstall(root)).rejects.toMatchObject({code:"RUNNER_WORKSPACE_STORAGE_LIMIT"});
+     const registry=new SharedFullStackPreviewRegistry();
+     const report=vi.fn(async(s:{pendingBytes:number})=>{if(used+s.pendingBytes>2**30)throw Error("quota");});
+     const actual=120*1024*1024;
+     const hold=await registry.holdStorage("owner",actual,report);
+     expect(report.mock.calls[0]?.[0].pendingBytes).toBe(actual);
+     await expect(hold.resize(privateInstallBudget+bytes)).rejects.toThrow("quota");
+     hold.release();
+     release.pop()!();
+     release.push(await reservePrivateInstall(root));
+   }finally{release.forEach(fn=>fn());stat.mockRestore();await rm(root,{recursive:true,force:true});}
  });
  it("does not publish an empty sample for an unmeasurable failed allocation",async()=>{
    const registry=new SharedFullStackPreviewRegistry(),report=vi.fn(async()=>{});
@@ -74,7 +84,8 @@ describe("retained workspace storage",()=>{
    await expect(registry.close("lease")).rejects.toThrow("mounted");
    expect((await registry.storageInventory("owner")).storage?.bytes).toBe(123);
    expect((await registry.storageInventory("other")).storage?.bytes).toBe(0);
-   await registry.close("lease");
+   await registry.sweep(Date.now(),60_000,120_000);
+   expect(close).toHaveBeenCalledTimes(2);
    expect(report).toHaveBeenCalledWith(expect.objectContaining({bytes:0,pendingBytes:0}),false);
  });
 });

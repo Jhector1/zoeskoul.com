@@ -396,7 +396,7 @@ export async function probeStandaloneDatabaseInsideSandbox(containerId:string,bu
  * This is deliberately not the HMR/WebSocket bridge. */
 export async function fetchTanstackHttpInsideSandbox(containerId: string,
   request: TanstackPreviewTransportRequest,
-  options:Readonly<{purpose?:"readiness"|"application";readinessBudgetMs?:number}>={},
+  options:Readonly<{purpose?:"readiness"|"application";healthProbe?:true;readinessBudgetMs?:number}>={},
 ): Promise<Readonly<{
     status: number;
     headers: Readonly<Record<string,string>>;
@@ -426,7 +426,8 @@ export async function fetchTanstackHttpInsideSandbox(containerId: string,
   const reply=await requestWorker(worker,wireRequest,remainingTransportMs(deadline, REQUEST_DEADLINE_MS));
   // No Set-Cookie, Location, or caller-supplied authentication can emerge.
   let normalized: ReturnType<typeof normalizeTanstackPreviewHttpResponse>;
-  try { normalized = normalizeTanstackPreviewHttpResponse(reply,request.applicationRpc); }
+  try { normalized = normalizeTanstackPreviewHttpResponse(reply,request.applicationRpc,
+    options.healthProbe===true&&request.method==="GET"&&request.path==="/api/health"); }
   catch { throw new TanstackPreviewTransportError("worker_protocol"); }
   if (normalized.upstreamDurationMs !== null)
     previewObservability.observeViteUpstream(normalized.upstreamDurationMs);

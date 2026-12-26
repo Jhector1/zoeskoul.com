@@ -25,6 +25,17 @@ function read(path="/",init:RequestInit={},cookie:string|null=`${NATIVE_PREVIEW_
 beforeEach(()=>{vi.resetAllMocks();vi.stubEnv("ZOEBUILD_EDITOR_ORIGIN","https://editor.example.com");vi.stubEnv("ZOEBUILD_APPLICATION_PREVIEW_ORIGIN","https://preview-example.net");origin=nativePreviewApplicationOrigin(project);host=new URL(origin).hostname;vi.mocked(lookupDurablePreviewGrant).mockResolvedValue(grant);vi.mocked(requireOwnedReactPreviewHead).mockResolvedValue({sourceVersion:8} as never);vi.mocked(requireRunnerActorKey).mockResolvedValue("u:"+"a".repeat(64));vi.mocked(proxyNativeDevelopmentApplicationAtRunner).mockResolvedValue(response() as never);});
 afterEach(()=>vi.unstubAllEnvs());
 describe("native application gateway ownership and revision fences",()=>{
+ it.each(["","?q="])("preserves media targets in SSR markup, inline styles and external CSS (%s)",async search=>{
+   const css=`@font-face{src:url('/media/font.woff2${search}')}body{background:url(/media/bg.jpg${search})}`;
+   const markup=`<style>${css}</style></head><body><img src="/media/photo.jpg${search}"><video src="/media/movie.mp4${search}"></video></body></html>`;
+   vi.mocked(proxyNativeDevelopmentApplicationAtRunner)
+     .mockResolvedValueOnce(response(8,"text/html","<html><head>"+markup) as never)
+     .mockResolvedValueOnce(response(8,"text/css",css) as never);
+   const html=await (await read("/",{headers:{"sec-fetch-dest":"iframe"}})).text();
+   expect(html).toContain("__zoebuildHmrInstalled");
+   expect(html.endsWith(markup)).toBe(true);
+   expect(await (await read("/styles.css")).text()).toBe(css);
+ });
  it("checks owner and current revision, strips platform cookie and touches the grant after Runner response",async()=>{expect(await (await read("/inventory?x=1")).text()).toBe("ok");expect(checkDurablePreviewGrant).toHaveBeenCalledWith(token,identity);expect(requireOwnedReactPreviewHead).toHaveBeenCalledTimes(2);expect(touchDurablePreviewGrant).toHaveBeenCalledWith(token,identity);expect(proxyNativeDevelopmentApplicationAtRunner).toHaveBeenCalledWith(expect.objectContaining({buildProjectId:project,previewId,sourceVersion:8,request:expect.objectContaining({path:"/inventory?x=1",cookie:"session=app",host,origin})}));});
  it("emits numeric native timing only on the authorized response, with no generated timing or cross-origin disclosure",async()=>{
    const upstream=response();
@@ -139,17 +150,17 @@ describe("native application gateway ownership and revision fences",()=>{
    expect(fetch.mock.calls.at(-1)?.[0].request).not.toHaveProperty("fetchSite");
  });
  it("forwards native media range requests through the current fenced Runner",async()=>{vi.mocked(proxyNativeDevelopmentApplicationAtRunner).mockResolvedValueOnce({sourceVersion:8,response:{status:206,headers:{"content-type":"video/mp4","content-range":"bytes 0-1/4"},bodyBase64:"AQI=",setCookies:[]}} as never);const result=await read("/videos/demo.mp4",{headers:{range:"bytes=0-1"}});expect(result.status).toBe(206);expect(new Uint8Array(await result.arrayBuffer())).toEqual(new Uint8Array([1,2]));expect(proxyNativeDevelopmentApplicationAtRunner).toHaveBeenCalledWith(expect.objectContaining({request:expect.objectContaining({range:"bytes=0-1",path:"/videos/demo.mp4"})}));});
- it("streams only an exact oversized saved AV GET after live HEAD and revision/grant checks",async()=>{
+ it.each(["","?q=","?v=123"])("streams only an exact oversized saved AV GET after live HEAD and revision/grant checks (%s)",async search=>{
    const fetch=vi.mocked(proxyNativeDevelopmentApplicationAtRunner);
-   const media={scope:{ownerId:grant.userId,buildProjectId:project},binding:{path:"public/media/movie.mp4",byteLength:19943427,mimeType:"video/mp4"},fileName:"movie.mp4"} as never;
+   const media={scope:{ownerId:grant.userId,buildProjectId:project},binding:{path:"public/media/8be1a89cb529b8e0f2c10265.mp4",byteLength:19943427,mimeType:"video/mp4"},fileName:"8be1a89cb529b8e0f2c10265.mp4"} as never;
    vi.mocked(resolveLargeNativePreviewMedia).mockResolvedValueOnce(media);
    vi.mocked(matchesNativePreviewMediaHead).mockReturnValueOnce(true);
    fetch.mockResolvedValueOnce({sourceVersion:8,response:{status:200,headers:{"content-type":"video/mp4","content-length":"19943427"},bodyBase64:"",setCookies:[]}});
    vi.mocked(streamNativePreviewManagedMedia).mockResolvedValueOnce(new Response("verified bytes"));
-   expect(await (await read("/media/movie.mp4")).text()).toBe("verified bytes");
-   expect(resolveLargeNativePreviewMedia).toHaveBeenCalledWith({ownerId:grant.userId,buildProjectId:project},8,"public/media/movie.mp4");
+   expect(await (await read("/media/8be1a89cb529b8e0f2c10265.mp4"+search)).text()).toBe("verified bytes");
+   expect(resolveLargeNativePreviewMedia).toHaveBeenCalledWith({ownerId:grant.userId,buildProjectId:project},8,"public/media/8be1a89cb529b8e0f2c10265.mp4");
    expect(fetch).toHaveBeenCalledTimes(1);
-   expect(fetch).toHaveBeenCalledWith(expect.objectContaining({sourceVersion:8,request:expect.objectContaining({method:"HEAD",path:"/media/movie.mp4"})}));
+   expect(fetch).toHaveBeenCalledWith(expect.objectContaining({sourceVersion:8,request:expect.objectContaining({method:"HEAD",path:"/media/8be1a89cb529b8e0f2c10265.mp4"+search})}));
    expect(requireOwnedReactPreviewHead).toHaveBeenCalledTimes(3);
    expect(checkDurablePreviewGrant).toHaveBeenCalledTimes(2);
    expect(touchDurablePreviewGrant).toHaveBeenCalledWith(token,identity);
@@ -159,15 +170,17 @@ describe("native application gateway ownership and revision fences",()=>{
    const media={} as never;
    vi.mocked(resolveLargeNativePreviewMedia).mockResolvedValueOnce(media);
    fetch.mockResolvedValueOnce(response(7) as never);
-   expect((await read("/media/movie.mp4")).status).toBe(502);
+   expect((await read("/media/8be1a89cb529b8e0f2c10265.mp4")).status).toBe(502);
    expect(streamNativePreviewManagedMedia).not.toHaveBeenCalled();
    vi.mocked(resolveLargeNativePreviewMedia).mockResolvedValueOnce(media);
    vi.mocked(matchesNativePreviewMediaHead).mockReturnValueOnce(false);
-   expect(await (await read("/media/movie.mp4")).text()).toBe("ok");
+   expect(await (await read("/media/8be1a89cb529b8e0f2c10265.mp4")).text()).toBe("ok");
    expect(fetch.mock.calls.slice(-2).map(([arg])=>arg.request)).toEqual([expect.objectContaining({method:"HEAD"}),expect.objectContaining({method:"GET"})]);
-   await read("/media/movie.mp4?url&import");
-   await read("/media/movie.mp4",{headers:{range:"bytes=0-5"}});
-   await read("/media/movie.mp4",{method:"HEAD"});
+   for(const search of ["?url&import","?q","?q=1","?q=&import","?q=&q=","?q=&raw","?other="])await read("/media/8be1a89cb529b8e0f2c10265.mp4"+search);
+   await read("/media/8be1a89cb529b8e0f2c10265.mp4?q=",{headers:{"x-tsr-serverfn":"true"}});
+   await read("/media/8be1a89cb529b8e0f2c10265.mp4?q=",{headers:{range:"bytes=0-5"}});
+   await read("/media/8be1a89cb529b8e0f2c10265.mp4",{headers:{range:"bytes=0-5"}});
+   await read("/media/8be1a89cb529b8e0f2c10265.mp4",{method:"HEAD"});
    expect(resolveLargeNativePreviewMedia).toHaveBeenCalledTimes(2);
    expect(streamNativePreviewManagedMedia).not.toHaveBeenCalled();
  });
@@ -179,7 +192,7 @@ describe("native application gateway ownership and revision fences",()=>{
      vi.mocked(streamNativePreviewManagedMedia).mockResolvedValueOnce(new Response(new ReadableStream({cancel})));
      if(changed==="head")vi.mocked(requireOwnedReactPreviewHead).mockResolvedValueOnce({sourceVersion:8,commerceEnabled:false}).mockResolvedValueOnce({sourceVersion:8,commerceEnabled:false}).mockResolvedValueOnce({sourceVersion:9,commerceEnabled:false});
      else vi.mocked(touchDurablePreviewGrant).mockRejectedValueOnce(Error("revoked"));
-     expect((await read("/media/movie.mp4")).status).toBe(502);
+     expect((await read("/media/8be1a89cb529b8e0f2c10265.mp4")).status).toBe(502);
      expect(cancel).toHaveBeenCalledTimes(1);
    }
  });

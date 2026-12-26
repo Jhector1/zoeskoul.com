@@ -1,5 +1,5 @@
 import {
-  BuildExecutorContractError,
+  isPublicMediaQuery, publicMediaInventory, BuildExecutorContractError,
   classifyTanstackBrowserHostRecovery, classifyTanstackRuntimeHostRecovery,
   BUILD_EXECUTOR_HTTP_BODY_LIMIT_BYTES,
   parseTrustedBuildJobRequest,
@@ -297,12 +297,42 @@ it("classifies only failed browser host outcomes as retryable",()=>{
 });
 
 it("shares only confirmed runtime transport recovery, not health response or database failures",()=>{
+  expect(classifyTanstackRuntimeHostRecovery({state:"failed",stage:"health",healthDiagnostic:"HEALTH_TRANSPORT_UNCONFIRMED"})).toBe("recoverable-infrastructure");
   expect(classifyTanstackRuntimeHostRecovery({state:"failed",stage:"health",healthDiagnostic:"HEALTH_TRANSPORT_BUSY"})).toBe("temporary-capacity");
   expect(classifyTanstackRuntimeHostRecovery({state:"failed",stage:"health",healthDiagnostic:"HEALTH_TRANSPORT_DOCKER_UNAVAILABLE"})).toBe("recoverable-infrastructure");
   expect(classifyTanstackRuntimeHostRecovery({state:"failed",stage:"ssr",ssrDiagnostic:{code:"SSR_TRANSPORT_FAILURE",stage:"queue_capacity"}})).toBe("temporary-capacity");
   expect(classifyTanstackRuntimeHostRecovery({state:"failed",stage:"ssr",ssrDiagnostic:{code:"SSR_TRANSPORT_FAILURE",stage:"docker_exec_attach"}})).toBe("recoverable-infrastructure");
-  for(const healthDiagnostic of ["HEALTH_ENDPOINT_NOT_FOUND","HEALTH_ENDPOINT_SERVER_ERROR","HEALTH_ENDPOINT_PAYLOAD_INVALID","HEALTH_DATABASE_UNCONFIRMED","HEALTH_SSR_UNCONFIRMED","HEALTH_TRANSPORT_UNCONFIRMED","OTHER"])
+  for(const healthDiagnostic of ["HEALTH_ENDPOINT_NOT_FOUND","HEALTH_ENDPOINT_SERVER_ERROR","HEALTH_ENDPOINT_PAYLOAD_INVALID","HEALTH_DATABASE_UNCONFIRMED","HEALTH_SSR_UNCONFIRMED","OTHER"])
     expect(classifyTanstackRuntimeHostRecovery({state:"failed",stage:"health",healthDiagnostic})).toBeNull();
   expect(classifyTanstackRuntimeHostRecovery({state:"passed",stage:"health",healthDiagnostic:"HEALTH_TRANSPORT_BUSY"})).toBeNull();
   expect(classifyTanstackRuntimeHostRecovery({state:"failed",stage:"ssr",ssrDiagnostic:{code:"SSR_TRANSPORT_FAILURE",stage:"deadline"}})).toBeNull();
+});
+
+describe("public media wire contract",()=>{
+  it("admits the exact empty q value and only existing bounded cache keys",()=>{
+    for(const query of ["","?q=","?v=abc.1","?t=123","?version=a_b","?cache=foo-bar"])
+      expect(isPublicMediaQuery(query)).toBe(true);
+    for(const query of ["?q","?q=0","?q=%20","?Q=","?%71=","?q=&","?q=&q=","?q=&v=1",
+      "?import","?raw","?q=&import","?url&import","?worker","?v=","?t="+"x".repeat(129),"?other="])
+      expect(isPublicMediaQuery(query)).toBe(false);
+  });
+  it("takes required paths exclusively from admitted descriptors",()=>{
+    const files=[
+      {path:"src/app.tsx",content:[
+        '// "/media/missing.png"', 'const example = "/media/example.mp4";',
+        'if (false) play("/media/unused.mp4");', 'const src = `/media/${id}.png`;',
+        'const external = "https://example.com/media/other.jpg";',
+        'const malformed = "/media/100%zz.png";', 'const ok = "/media/a%20b.png?q=";',
+      ].join("\n")},
+      {path:"src/app.css",content:'/* url(/media/example.woff2) */'},
+      {path:"index.html",content:'<!-- <img src="/media/example.png"> -->'},
+    ];
+    const file={path:"public/media/a b.png",encoding:"base64" as const,mimeType:"image/png" as const,
+      sizeBytes:1,checksum:"sha256:"+"a".repeat(64),data:"YQ=="};
+    expect(publicMediaInventory({files}).size).toBe(0);
+    expect([...publicMediaInventory({files,binaryFiles:[file]}).keys()]).toEqual(["/media/a b.png"]);
+    for(const binaryFiles of [[file,file],[{...file,data:""}],[{...file,path:"public/media/../bad.png"}],
+      [{...file,checksum:"bad"}],[{...file,path:"public/media/a.jpg"}]])
+      expect(()=>publicMediaInventory({files,binaryFiles})).toThrow(BuildExecutorContractError);
+  });
 });

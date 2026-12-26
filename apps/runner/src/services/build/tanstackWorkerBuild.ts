@@ -1,3 +1,7 @@
+import {verifyPublicMedia} from "./tanstackPublicMedia.js";
+import {reservePrivateInstall} from "./previewWorkspaceStorage.js";
+import {reserveWorkspaceRootCapacity} from "../workspace/workspacePolicy.js";
+import {ZOEBUILD_HOSTING_LIMITS} from "@zoeskoul/build-executor-contracts";
 import { resolveToolchain, toolchainVersion } from "./zoeToolchain.js";
 import {isStandaloneRenderSmokeChecks,standaloneRenderSmokeEvidence} from "@zoeskoul/build-executor-contracts";
 import {requestCandidateCommerceAuthority} from "./tanstackSavedSourceAuthorityClient.js";
@@ -137,6 +141,8 @@ async function executeTanstackWorkerBuildCore<S extends StandaloneMigrationExecu
     dependencyLease?.release();
     throw error;
   });
+  let releaseInstall:(()=>void)|undefined;
+  let releaseOutput:(()=>void)|undefined;
   let liveContainer = false;
   let liveBrowser = false;
   let compiledToRetain: {key:string;candidate:NonNullable<Awaited<ReturnType<typeof collectStandaloneCompiledCandidate>>>}|null=null;
@@ -149,7 +155,9 @@ async function executeTanstackWorkerBuildCore<S extends StandaloneMigrationExecu
     // Never accept argv, env, Docker options or output names from the caller.
     // Strict cleanup makes a leaked build container a failed verification.
     const image = dependencyContext ? {immutableImageId:dependencyContext.immutableImageId} : {};
+    if(general)releaseOutput=await reserveWorkspaceRootCapacity(env.workspaceRoot,ZOEBUILD_HOSTING_LIMITS.publicationArtifactTotalBytes);
     const install = async () => {
+      if(general)releaseInstall=await reservePrivateInstall(env.workspaceRoot);
       const options = {workspaceDir, step:"install" as const, strictCleanup:true, tanstackRunId:runId, ...lifecycle, ...image, ...(registered ? {resourceContext:"tanstack-preview-install" as const} : {})};
       await executeBuildStep({...options,command:["pnpm", "install", "--frozen-lockfile", "--ignore-scripts"]});
       // Only the already authorized signed dependency path can prepare native tools.
@@ -232,6 +240,7 @@ async function executeTanstackWorkerBuildCore<S extends StandaloneMigrationExecu
       await ensureWorkspaceRuntimeFiles(workspaceDir,["node_modules"]);
       return restoreStandaloneCompiledCandidate(retained,workspaceDir);
     }) : await timed("artifact",()=>readTanstackWorkerArtifact(workspaceDir));
+    await verifyPublicMedia(request,artifact);
     const commerceScope=commerceVerificationId?parseCandidateCommerceScope({actorKey:ownerKey,projectId:request.buildProjectId,sourceVersion:request.sourceVersion,verificationId:commerceVerificationId,snapshotSha256}):null;
     if(commerceVerificationId&&(!general||!commerceScope||verificationRuntime?.debugNext||!hasCandidateCommerceTransport(request.files)))throw Error("Candidate commerce scope denied.");
         const verifyBrowser: Parameters<typeof runTanstackWorkerRuntimeSmoke>[0]["verifyBrowser"] =
@@ -324,6 +333,8 @@ async function executeTanstackWorkerBuildCore<S extends StandaloneMigrationExecu
       ...(runtimeDependencies && request.sourceVersion>0 && ownerKey && process.env.RUNNER_EXECUTION_POOL==="zoebuild" ? {dependencyExportTicket:mintDependencyExportTicket(ownerKey,{buildProjectId:request.buildProjectId,sourceVersion:request.sourceVersion,receipt:runtimeDependencies},env.runnerSharedSecret)} : {}) }};
   } finally {
     // A failed workspace removal must propagate: never mark the build verified.
+    releaseInstall?.();
+    releaseOutput?.();
     if (liveContainer || liveBrowser || journal?.current.containerId || journal?.current.browserContainerId) {
       throw new Error("Worker build cleanup requires Runner reconciliation.");
     }

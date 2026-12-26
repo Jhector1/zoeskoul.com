@@ -5,7 +5,7 @@ import {parseProjectSpecification,BuildSourceConflictError} from "@zoeskoul/buil
 import {prepareOwnedManagedImageReplacement} from "./managedImageReplacementServer";
 import {ManagedReplacementReadUnavailable} from "./managedImageReplacementReadRecovery";
 import {createPrismaBuildProjectSourceWriter} from "./saveBuildProjectSource";
-import {verifyTanstackWorkerEditCandidate} from "./zoeTanstackWorkerCandidate";
+import {verifyTanstackWorkerEditCandidate,verifyStaticMediaReplacement} from "./zoeTanstackWorkerCandidate";
 import {hasPassedZoeAgentRuntime} from "./zoeAgentBuildFeedback";
 import {ManagedBinaryRevisionError} from "./managedBinaryRevision";
 import {IMAGE_REPLACEMENT_PROVIDER} from "./managedImageReplacementCommand";
@@ -23,6 +23,10 @@ export async function advanceDueManagedImageReplacements(){
   if(!lock)continue;
   let execution:ImageReplacementExecution|null=null;
   let stage:"claim"|"check-base"|"prepare"|"verify"|"commit"="claim";
+  let start=performance.now();
+  const timed=(phase:string,from=start)=>{
+    console.info("[ZOE-MEDIA-REPLACEMENT-TIMING]",{phase,elapsedMs:Math.round(performance.now()-from)});
+  };
   try{
    // Session loss can leave a recoverable generation behind. Do not take
    // its saved base while the generation supervisor is rebuilding the epoch.
@@ -39,7 +43,7 @@ export async function advanceDueManagedImageReplacements(){
    const project=await prisma.buildProject.findFirst({where:{id:scope.buildProjectId,status:{not:"archived"},stackId:"tanstack-start-v1",codeProject:{ownerId:scope.ownerId,archivedAt:null,currentVersion:m.baseVersion,visibility:"private",shareToken:null}},select:{specification:true}});
    if(!project?.specification)throw new ManagedBinaryRevisionError("MANAGED_REPLACEMENT_PROMOTION_BASE_CHANGED");
    const specification=parseProjectSpecification(project.specification);
-   stage="prepare";
+   stage="prepare";start=performance.now();
    const prepared=await prepareOwnedManagedImageReplacement({scope,baseVersion:m.baseVersion,sourceAssetId:m.sourceAssetId,replacementAssetId:m.replacementAssetId,operationId:m.operationId,ensureVariant:async profileId=>{
     await check();
     const {readManagedReplacementAsset,readManagedReplacementSource}=await import("./managedImageReplacementOrganization");
@@ -47,28 +51,58 @@ export async function advanceDueManagedImageReplacements(){
     assertImageReplacementAdmission({operationId:m.operationId,source,replacement},scope,m.baseVersion,admitted);
     const {ensureZoePrivateMediaVariant}=await import("./zoeMediaOptimizationServer");
     const {localAgentImageOptimizer,localAgentImageVariantInspector}=await import("./zoeAgentImageExecution");
+    const optimizing=performance.now();
     const ready=await ensureZoePrivateMediaVariant({userId:scope.ownerId,buildProjectId:scope.buildProjectId,assetId:m.replacementAssetId,profileId,provider:localAgentImageOptimizer,inspector:localAgentImageVariantInspector,manualReplacement:{checkExecution:check}});
+    timed("optimization",optimizing);
     if(ready.state!=="ready")throw new ManagedBinaryRevisionError("MANAGED_REPLACEMENT_VARIANTS_INCOMPLETE");
    }});
    assertImageReplacementAdmission(prepared.promotion,scope,m.baseVersion,admitted);
    await check();
-   stage="verify";
-   const verification=await verifyTanstackWorkerEditCandidate({userId:scope.ownerId,buildProjectId:scope.buildProjectId,workspace:prepared.before,edits:[],specification,sourceVersion:m.baseVersion,verificationId:m.attemptId,nativeCandidateWorkspace:prepared.workspace,requireRuntimeReceipt:true,beforeDispatch:check});
-   if(verification.state!=="passed"||verification.reason!=="runner-passed"||verification.sourceVersion!==m.baseVersion||verification.verificationId!==m.attemptId||!verification.snapshotSha256||!/^[a-f0-9]{64}$/.test(verification.snapshotSha256)||!hasPassedZoeAgentRuntime(verification)){
-    await check();await failOwnedImageReplacement(scope,admitted,verification.state==="failed"?"MANAGED_REPLACEMENT_VERIFICATION_REJECTED":"MANAGED_REPLACEMENT_VERIFICATION_UNAVAILABLE");return;
+   timed("prepare");stage="verify";start=performance.now();
+   const base={buildProjectId:scope.buildProjectId,workspace:prepared.before,specification,sourceVersion:m.baseVersion};
+   const mediaProof=verifyStaticMediaReplacement({...base,ownerId:scope.ownerId,next:prepared.workspace,verified:prepared.verifiedVariants});
+   if(!mediaProof){
+     if(!m.verificationId)throw new ManagedBinaryRevisionError("MANAGED_REPLACEMENT_JOURNAL_INVALID");
+     // Operation identity survives worker loss. The rotating attempt remains
+     // the exclusive CAS fence for commit, never the verification cache key.
+     const verification=await verifyTanstackWorkerEditCandidate({userId:scope.ownerId,buildProjectId:scope.buildProjectId,workspace:prepared.before,edits:[],specification,sourceVersion:m.baseVersion,verificationId:m.verificationId,nativeCandidateWorkspace:prepared.workspace,requireRuntimeReceipt:true,beforeDispatch:check});
+     if(verification.state!=="passed"||verification.reason!=="runner-passed"||verification.sourceVersion!==m.baseVersion||verification.verificationId!==m.verificationId||!verification.snapshotSha256||!/^[a-f0-9]{64}$/.test(verification.snapshotSha256)||!hasPassedZoeAgentRuntime(verification)){
+      timed("verify-failed");
+      await check();
+      const smoke=verification.runtimeSmoke;
+      const reason=smoke?.state==="failed"?smoke.healthDiagnostic??smoke.browserDiagnostic??smoke.stage:
+        verification.operatorDiagnostic?.code??verification.capacitySource??verification.preparationCode??verification.reason;
+      const http=smoke?.state==="failed"?smoke.healthHttp:undefined;
+      const code="MANAGED_REPLACEMENT_VERIFY_"+reason.toUpperCase().replace(/-/g,"_")+(http?"_"+http.status:"");
+      console.warn("[ZOE-MEDIA-REPLACEMENT-FAILURE]",{stage,code,http,baseVersion:m.baseVersion,
+        retry:verification.recovery?.attempt,receiptStage:verification.receiptFailureStage});
+      // Correlated Runner diagnostics and exhausted recovery are terminal
+      // here. Only the shared verifier may retry a classified dispatch.
+      const retryable=verification.state==="not-run"&&!verification.recovery&&!verification.operatorDiagnostic&&
+        ["runner-service-error","runner-transport","runner-timeout","capacity","unavailable"].includes(verification.reason)&&
+        verification.capacitySource!=="local-hourly-limit";
+      if(retryable&&await deferOwnedImageReplacementRead(prisma,scope,admitted,Date.now(),code))return;
+      await failOwnedImageReplacement(scope,admitted,code);return;
+     }
    }
+   timed(mediaProof?"verify-static":"verify-runtime");
    await check();
-   stage="commit";
-   const writer=createPrismaBuildProjectSourceWriter(prisma,{verifiedManagedVariants:prepared.verifiedVariants,imageReplacement:{...prepared.promotion,execution:admitted}});
+   stage="commit";start=performance.now();
+   const writer=createPrismaBuildProjectSourceWriter(prisma,{verifiedManagedVariants:prepared.verifiedVariants,imageReplacement:{...prepared.promotion,execution:admitted,verificationScope:mediaProof?mediaProof.kind:"runtime"}});
    const saved=await writer.saveOwnedBuildProjectSource({ownerId:scope.ownerId,buildProjectId:scope.buildProjectId,baseVersion:m.baseVersion,workspace:prepared.workspace});
    if(!saved||saved.sourceVersion!==m.baseVersion+1)throw new ManagedBinaryRevisionError("MANAGED_REPLACEMENT_PROMOTION_BASE_CHANGED");
+   timed("commit");
    // The writer owns the terminal receipt in the same serializable commit.
    return;
   }catch(error){
    if(execution){
     // An ambiguous commit response cannot overwrite a successful receipt.
     // Lost locks leave running work recoverable by the next worker.
-    const code=error instanceof BuildSourceConflictError?"MANAGED_REPLACEMENT_PROMOTION_BASE_CHANGED":error instanceof ManagedBinaryRevisionError&&/^MANAGED_[A-Z0-9_]+$/.test(error.code)?error.code:"MANAGED_REPLACEMENT_UNAVAILABLE";
+    const code=error instanceof ManagedReplacementReadUnavailable?"MANAGED_REPLACEMENT_READ_UNAVAILABLE":
+      error instanceof Error&&error.message==="RESOURCE_STORAGE_CAPACITY_REQUIRED"?"MANAGED_REPLACEMENT_STORAGE_CAPACITY_REQUIRED":
+      error instanceof Error&&error.message==="RESOURCE_STORAGE_MEASUREMENT_REQUIRED"?"MANAGED_REPLACEMENT_STORAGE_MEASUREMENT_REQUIRED":
+      error instanceof BuildSourceConflictError?"MANAGED_REPLACEMENT_PROMOTION_BASE_CHANGED":
+      error instanceof ManagedBinaryRevisionError&&/^MANAGED_[A-Z0-9_]+$/.test(error.code)?error.code:"MANAGED_REPLACEMENT_UNAVAILABLE";
     console.warn("[ZOE-MEDIA-REPLACEMENT-FAILURE]",{stage,code,baseVersion:execution.record.baseVersion});
     try{
      await lock.check();

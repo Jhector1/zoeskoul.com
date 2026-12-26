@@ -114,3 +114,13 @@ describe("H10P3A finite JSON mutation transport",()=>{
    expect(()=>normalizeTanstackPreviewHttpRequest({...input,...over})).toThrow();
  });
 });
+
+it("restricts classified redirects to the isolated health probe and strips sensitive headers",()=>{
+  for(const target of ["external","same-origin"]){
+    const reply={status:307,bodyBase64:"",headers:{location:"https://example.test/?secret","set-cookie":"secret","health-redirect":target}};
+    expect(()=>normalizeTanstackPreviewHttpResponse(reply)).toThrow();
+    const safe=normalizeTanstackPreviewHttpResponse(reply,undefined,true);
+    expect(safe.headers["health-redirect"]).toBe(target);
+    expect(JSON.stringify(safe)).not.toContain("secret");
+  }
+});

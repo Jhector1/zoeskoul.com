@@ -183,6 +183,7 @@ export async function startIsolatedTanstackPreview(driver: TanstackPreviewDriver
   } catch (error) {
     endReadiness?.(opts.signal?.aborted ? "cancelled" : "error");
     endFirstSsr?.(opts.signal?.aborted ? "cancelled" : "error");
+    opts.telemetry?.enter("cleanup");
     // Cleanup is mandatory even if readiness, installation, or cancellation fails.
     const earlier = error instanceof TanstackPreviewCleanupError ? error : null;
     // An inner driver error may own a container that launch/prepare never

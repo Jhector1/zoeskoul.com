@@ -109,10 +109,14 @@ it("retains read retries in the same operation across fresh worker claims",async
  assert.equal(row.status,"queued");assert.equal(parseImageReplacementRecord(row.meta)?.readRecovery?.retries,1);
  assert.equal(await claimOwnedImageReplacement(client,scope,runId,now+29_999),null);
  const next=await claimOwnedImageReplacement(client,scope,runId,now+30_000);assert.ok(next);
+ assert.ok(first.record.verificationId);
+ assert.notEqual(first.record.verificationId,command.operationId);
+ assert.equal(next.record.verificationId,first.record.verificationId);
  assert.notEqual(next.record.attemptId,first.record.attemptId);assert.equal(next.record.operationId,first.record.operationId);
  assert.equal(await deferOwnedImageReplacementRead(client,scope,first,now+30_000),false);
- assert.equal(await deferOwnedImageReplacementRead(client,scope,next,now+30_000),true);
+ assert.equal(await deferOwnedImageReplacementRead(client,scope,next,now+30_000,"MANAGED_REPLACEMENT_VERIFY_RUNNER_TIMEOUT"),true);
  const third=await claimOwnedImageReplacement(client,scope,runId,now+90_000);assert.ok(third);
+ assert.equal(third.record.readRecovery?.code,"MANAGED_REPLACEMENT_VERIFY_RUNNER_TIMEOUT");
  assert.equal(third.record.readRecovery?.deadlineAt,now+300_000);
  assert.equal(await deferOwnedImageReplacementRead(client,scope,third,now+90_000),false);
  row.status="succeeded";assert.equal(await deferOwnedImageReplacementRead(client,scope,next,now+90_000),false);
@@ -127,5 +131,5 @@ it("expires queued read recovery without claiming another execution",async()=>{
  const execution=await claimOwnedImageReplacement(client,scope,runId,now);assert.ok(execution);
  assert.equal(await deferOwnedImageReplacementRead(client,scope,execution,now),true);
  assert.equal(await claimOwnedImageReplacement(client,scope,runId,now+300_000),null);
- assert.equal(row.status,"failed");assert.equal(row.errorCode,"MANAGED_REPLACEMENT_UNAVAILABLE");
+ assert.equal(row.status,"failed");assert.equal(row.errorCode,"MANAGED_REPLACEMENT_READ_UNAVAILABLE");
 });

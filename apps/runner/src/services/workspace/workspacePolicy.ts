@@ -458,6 +458,9 @@ export async function reserveWorkspaceRootCapacity(
     if (usage.bytes>remaining)
       throw new RunnerWorkspaceCapacityError("RUNNER_WORKSPACE_STORAGE_LIMIT", "Runner workspace root cannot reserve additional storage.");
     const capacity=await getRunnerFilesystemCapacity(key);
+    if (env.workspaceFilesystemPolicy==="shared-group-v1" && (!capacity ||
+        !Number.isSafeInteger(capacity.freeBytes)||!Number.isSafeInteger(capacity.requiredFreeBytes)||capacity.totalBytes<=0))
+      throw new RunnerWorkspaceCapacityError("RUNNER_DISK_LOW","Runner disk measurement unavailable.");
     if (capacity&&capacity.freeBytes-requested<capacity.requiredFreeBytes)
       throw new RunnerWorkspaceCapacityError("RUNNER_DISK_LOW", "Runner host disk cannot reserve additional storage.",
         {freeBytes:capacity.freeBytes,requiredFreeBytes:capacity.requiredFreeBytes,reservationBytes:requested});

@@ -295,7 +295,7 @@ const unavailableUsage:StandaloneDatabaseUsage=Object.freeze({state:"unavailable
 /** Measured physical bytes (including PostgreSQL metadata and indexes), not
  * quota settlement. Archived projects remain included. Snapshot ownership on
  * both sides of remote I/O; do not hold a platform transaction across it. */
-export async function readOwnedStandaloneDatabaseUsage(client:Pick<PrismaClient,"$queryRaw"|"buildResource">,ownerId:string,loadAdmin:()=>StandaloneDatabaseAdminConfiguration=()=>configuredStandaloneDatabaseAdmin()):Promise<StandaloneDatabaseUsage> {
+export async function readOwnedStandaloneDatabaseUsage(client:Pick<PrismaClient,"$queryRaw"|"buildResource">,ownerId:string,loadAdmin:()=>StandaloneDatabaseAdminConfiguration=()=>configuredStandaloneDatabaseAdmin(),onFailure?:(issue:"missing"|"stale"|"inconsistent"|"inaccessible")=>void):Promise<StandaloneDatabaseUsage> {
   if (!ownerId) return unavailableUsage;
   const list=()=>client.buildResource.findMany({where:{provider:PROVIDER,buildProject:{codeProject:{ownerId}}},select:{id:true,buildProjectId:true,type:true,status:true,providerRef:true,config:true},orderBy:{id:"asc"}});
   try {
@@ -323,15 +323,19 @@ export async function readOwnedStandaloneDatabaseUsage(client:Pick<PrismaClient,
       }
       if(!names.size)return 0n;
       const response=await session.query(`SELECT datname AS name,pg_database_size(oid)::text AS bytes FROM pg_database WHERE datallowconn AND datname=ANY($1::text[])`,[[...names]]);
-      requireThat(response.rows.length===names.size,"APP_DATABASE_USAGE_UNVERIFIED");
+      requireThat(response.rows.length===names.size,response.rows.length<names.size?"APP_DATABASE_USAGE_MISSING":"APP_DATABASE_USAGE_UNVERIFIED");
       const seen=new Set<string>();let total=0n;
       for(const row of response.rows){requireThat(typeof row.name==="string"&&names.has(row.name)&&!seen.has(row.name)&&typeof row.bytes==="string"&&/^(0|[1-9][0-9]{0,19})$/.test(row.bytes),"APP_DATABASE_USAGE_UNVERIFIED");seen.add(row.name);total+=BigInt(row.bytes);}
       return total;
     });
     // Do not publish bytes if the journal changed while the remote scan ran.
-    requireThat(JSON.stringify(rows)===JSON.stringify(await list()),"APP_DATABASE_USAGE_UNVERIFIED");
+    requireThat(JSON.stringify(rows)===JSON.stringify(await list()),"APP_DATABASE_USAGE_STALE");
     return names.size?{state:"measured",bytes:bytes.toString(),databaseCount:names.size}:{state:"none",bytes:"0",databaseCount:0};
-  } catch {return unavailableUsage;}
+  } catch(error) {
+    onFailure?.(error instanceof DatabaseLifecycleFault?
+      error.code==="APP_DATABASE_USAGE_MISSING"?"missing":error.code==="APP_DATABASE_USAGE_STALE"?"stale":"inconsistent":"inaccessible");
+    return unavailableUsage;
+  }
 }
 
 /** Trusted server-side cleanup only, after the migration/runtime sandbox is closed.

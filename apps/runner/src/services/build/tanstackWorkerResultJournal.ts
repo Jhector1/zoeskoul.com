@@ -49,7 +49,12 @@ function decode(raw:string,identity:TanstackWorkerResultIdentity,now:number):Rec
   if(ticket&&(typeof ticket.expiresAtMs!=="number"||!Number.isSafeInteger(ticket.expiresAtMs)))throw new TanstackWorkerResultConflict();
   return now-record.createdAt<=WORKER_RESULT_MAX_AGE_MS&&(!ticket||ticket.expiresAtMs!>now)?record as unknown as RecordV1:null;
 }
-function retryableResult(result:unknown){return classifyTanstackRuntimeHostRecovery((result as {runtimeSmoke?:unknown}|null)?.runtimeSmoke)!==null;}
+function retryableResult(result:unknown){
+  const smoke=(result as {runtimeSmoke?:Record<string,unknown>}|null)?.runtimeSmoke;
+  // Refresh legacy, status-less failures under the original identity fence.
+  return classifyTanstackRuntimeHostRecovery(smoke)!==null ||
+    (smoke?.state==="failed"&&smoke.stage==="health"&&smoke.healthDiagnostic==="HEALTH_ENDPOINT_STATUS"&&!smoke.healthHttp);
+}
 async function readRecord(target:string,identity:TanstackWorkerResultIdentity,now:number):Promise<RecordV1|null|undefined>{
   const stat=await fs.lstat(target).catch((error:NodeJS.ErrnoException)=>{if(error.code==="ENOENT")return null;throw error;});
   if(!stat)return undefined;

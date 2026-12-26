@@ -21,7 +21,15 @@ export function readReplacementStatus(value:unknown):ImageReplacementStatus{
  return {operationId:v.operationId,sourceAssetId:v.sourceAssetId,replacementAssetId:v.replacementAssetId,baseVersion:v.baseVersion,state:v.state,code:v.code,sourceVersion:v.state==="succeeded"?v.baseVersion+1:null};
 }
 export function replacementMessage(code:unknown):string{
+ if(typeof code==="string"&&code.startsWith("MANAGED_REPLACEMENT_VERIFY_")){
+  if(code.includes("HEALTH_ENDPOINT"))return "The application health check failed. The previous file is still in use.";
+  if(code.includes("LIMIT")||code.includes("BUSY"))return "Verification capacity is full. Retry later with the file already in Files.";
+  return "Application verification could not finish. Your previous file is unchanged. You can reuse the upload in Files.";
+ }
  switch(code){
+ case "MANAGED_REPLACEMENT_STORAGE_MEASUREMENT_REQUIRED":return "Storage usage could not be verified. Retry later with the same files.";
+ case "MANAGED_REPLACEMENT_READ_UNAVAILABLE":return "Storage could not confirm the selected files. Retry with the same files.";
+ case "MANAGED_REPLACEMENT_STORAGE_CAPACITY_REQUIRED":return "Free some storage before retrying. Your previous file is still in use.";
  case "MANAGED_REPLACEMENT_ALREADY_PENDING":return "This replacement is already being verified. Follow its status in Code instead of submitting again.";
  case "MANAGED_REPLACEMENT_LINKS_UNAVAILABLE":return "This asset has no eligible verified source link. No source files were changed.";
  case "MANAGED_REPLACEMENT_PROMOTION_BASE_CHANGED":return "A newer source version is available. Reopen Replace after synchronization.";

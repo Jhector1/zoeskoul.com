@@ -1,6 +1,6 @@
 import type {ZoeAgentVerificationInterruption} from "./zoeAgentCheckpointState";
 import {exactFunctionalPass,functionalFailedStep} from "./zoeAgentFunctionalVerification";
-import {isTanstackWorkerBrowserDiagnostic,type BrowserFunctionalChecks, type TanstackWorkerBrowserDiagnosticV1} from "@zoeskoul/build-executor-contracts";
+import {isHealthHttpEvidence,type HealthHttpEvidence,type TanstackWorkerHealthDiagnosticV1,isTanstackWorkerBrowserDiagnostic,type BrowserFunctionalChecks, type TanstackWorkerBrowserDiagnosticV1} from "@zoeskoul/build-executor-contracts";
 import type { RunnerBuildFeedback } from "@zoeskoul/platform-server/server/runnerClient";
 import type { TanstackCandidateBuildVerification } from "./zoeTanstackWorkerCandidate";
 
@@ -11,7 +11,7 @@ export type ZoeAgentBuildFeedback = Readonly<
   {state:"build-investigation"; evidence:RunnerBuildFeedback; globalCompilerCodes:readonly string[]} |
   {state:"runtime-repair"; diagnostic:Readonly<{code:"SSR_HTTP_500";route:"/";status:500}>} |
   {state:"browser-repair"; diagnostic:Readonly<{code:"BROWSER_PAGE_EXCEPTION";route:"/"} | {code:"BROWSER_HYDRATION_MISMATCH"}>} |
-  {state:"source-investigation"; diagnostic:Readonly<{code:"BROWSER_EXTERNAL_RESOURCE_BLOCKED"|"SSR_DOCUMENT_INCOMPLETE";route:"/"} | {code:"HEALTH_ENDPOINT_NOT_FOUND"|"HEALTH_ENDPOINT_CONTENT_TYPE"|"HEALTH_ENDPOINT_PAYLOAD_INVALID";route:"/api/health"}>} |
+  {state:"source-investigation"; diagnostic:Readonly<{code:"BROWSER_EXTERNAL_RESOURCE_BLOCKED"|"SSR_DOCUMENT_INCOMPLETE";route:"/"} | {code:TanstackWorkerHealthDiagnosticV1;route:"/api/health";http?:HealthHttpEvidence}>} |
   {state:"paused"; verificationPause?:Exclude<TanstackWorkerBrowserDiagnosticV1,"BROWSER_PAGE_EXCEPTION"|"BROWSER_HYDRATION_MISMATCH">;verificationInterruption?:ZoeAgentVerificationInterruption}
 >;
 
@@ -40,11 +40,19 @@ export function classifyZoeAgentBuildFeedback(value:TanstackCandidateBuildVerifi
   }
   // The required HTTP health contract is not optional functional testing.
   // Investigate only exact artifact-bound route/payload evidence. Transport,
-  // database, 5xx and other uncertain outcomes are not source diagnoses.
+  // database, ambiguous 5xx and other uncertain outcomes are not source diagnoses.
   if(requireRuntimeReceipt && value.state==="not-run" && value.reason==="runner-runtime-unverified" &&
     value.browser==="not-run" && digestBound && smoke?.state==="failed" && smoke.stage==="health" &&
-    (smoke.healthDiagnostic==="HEALTH_ENDPOINT_NOT_FOUND"||smoke.healthDiagnostic==="HEALTH_ENDPOINT_CONTENT_TYPE"||smoke.healthDiagnostic==="HEALTH_ENDPOINT_PAYLOAD_INVALID"))
+    smoke.healthDiagnostic?.startsWith("HEALTH_ENDPOINT_")){
+    if(smoke.healthHttp!==undefined){
+      if(isHealthHttpEvidence(smoke.healthHttp,smoke.healthDiagnostic)&&
+          [200,301,302,303,307,308,401,403,404,405,500].includes(smoke.healthHttp.status))
+        return {state:"source-investigation",diagnostic:{code:smoke.healthDiagnostic,route:"/api/health",http:smoke.healthHttp}};
+      return {state:"paused"};
+    }
+    if(smoke.healthDiagnostic==="HEALTH_ENDPOINT_NOT_FOUND"||smoke.healthDiagnostic==="HEALTH_ENDPOINT_CONTENT_TYPE"||smoke.healthDiagnostic==="HEALTH_ENDPOINT_PAYLOAD_INVALID")
     return {state:"source-investigation",diagnostic:{code:smoke.healthDiagnostic,route:"/api/health"}};
+  }
   // An explicitly upgraded task may inspect an artifact-bound source/policy
   // observation, without pretending it establishes a source location. Other
   // uncertain resource/relay/timeout failures keep the original pause behavior.

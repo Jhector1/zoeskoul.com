@@ -47,6 +47,7 @@ if [ "$POOL" = zoebuild ]; then
   # Exact digest reuse consumes no additional image; new pulls are serialized
   # and capacity-checked in the dedicated executor before Compose changes.
   [ "$(pool_preview_image_guard pull "$RUNTIME_IMAGE")" = "$RUNTIME_IMAGE" ] || exit 1
+  pool_verify_zoebuild_runtime "$RUNTIME_IMAGE"
 else
   pool_docker pull "$RUNTIME_IMAGE"
 fi

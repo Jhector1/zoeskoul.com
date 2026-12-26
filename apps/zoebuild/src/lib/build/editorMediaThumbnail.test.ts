@@ -36,3 +36,19 @@ describe("canonical bounded editor media derivatives",()=>{
     await expect(readEditorMediaThumbnail({ownerId:"owner_test",buildProjectId:"invalid_project",sha256:sha(bytes),byteLength:bytes.length,mimeType:"image/png",readVerified:async()=>bytes})).rejects.toMatchObject({status:404});
   });
 });
+
+it("backs off failed reads across remounts and never logs storage details",async()=>{
+ const log=vi.spyOn(console,"warn").mockImplementation(()=>{});
+ const readVerified=vi.fn(async()=>{throw Error("secret storage path");});
+ const input={ownerId:"owner_test",buildProjectId:"failure",sha256:"a".repeat(64),mimeType:"image/png",byteLength:5,readVerified};
+ vi.useFakeTimers();
+ try{
+  await Promise.allSettled([readEditorMediaThumbnail(input),readEditorMediaThumbnail(input)]);
+  await expect(readEditorMediaThumbnail(input)).rejects.toMatchObject({status:503});
+  expect(readVerified).toHaveBeenCalledOnce();
+  vi.advanceTimersByTime(8001);
+  await expect(readEditorMediaThumbnail(input)).rejects.toThrow();
+  expect(readVerified).toHaveBeenCalledTimes(2);
+  expect(JSON.stringify(log.mock.calls)).not.toContain("secret");
+ }finally{vi.useRealTimers();log.mockRestore();}
+});

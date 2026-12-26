@@ -14,6 +14,8 @@ def verify(config: dict, environment: dict) -> None:
     runtime = service.get("environment", {})
     if not isinstance(runtime, dict):
         raise ValueError("Invalid Runner environment")
+    if runtime.get("ZOEBUILD_PREVIEW_TOOLCHAIN") != "oj" or runtime.get("ZOEBUILD_BUILD_TOOLCHAIN") != "vite":
+        raise ValueError("ZoeBuild production toolchain drift")
     for name, actual in (
         ("runner", service.get("image")),
         ("runtime", runtime.get("RUNNER_IMAGE")),

@@ -211,6 +211,15 @@ def selftest():
             need(not valid_image(dict(row,**{k:v}),ref),'NEGATIVE_TEST:'+k)
     print('IMAGE_STAGE_SELF_TEST=PASS (4 references, 16 negative identity checks; no host access)')
 
+def check_runner_toolchains(live,rendered=None):
+    # Compare both directions. A missing Compose key can silently disappear
+    # on recreation even when every remaining key matches the live Runner.
+    expected={'ZOEBUILD_PREVIEW_TOOLCHAIN':'oj','ZOEBUILD_BUILD_TOOLCHAIN':'vite'}
+    for key,value in expected.items():
+        need((rendered is None or rendered.get(key)==value) and [v for v in live if v.startswith(key+'=')]==[key+'='+value],
+             'ZOEBUILD_RUNNER_TOOLCHAIN_DRIFT:'+key)
+
+
 def checked_config(name):
     print('CHECK_SERVICE='+name,flush=True)
     r=inspect(D,'container',name); expected=SERVICES[name]
@@ -238,6 +247,8 @@ def checked_config(name):
     actual=dict(e.split('=',1) for e in r['Config']['Env'] if '=' in e)
     env=service.get('environment') or {}
     need(isinstance(env,dict),'COMPOSE_ENV_FORMAT')
+    if name=='zoebuild-runner-runner-1':
+        check_runner_toolchains(r['Config']['Env'],env)
     differences=sorted(k for k,v in env.items() if v is not None and actual.get(k)!=str(v))
     if differences:
         print(json.dumps({'service':name,'differing_environment_keys':differences}),flush=True)

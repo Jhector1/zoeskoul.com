@@ -8,6 +8,10 @@ services:
     env_file:
     - .env
     environment:
+      # Global ZoeBuild policy. Keep compiler selection independent of the
+      # Runner image and isolated from other execution pools.
+      ZOEBUILD_PREVIEW_TOOLCHAIN: ${ZOEBUILD_PREVIEW_TOOLCHAIN:-oj}
+      ZOEBUILD_BUILD_TOOLCHAIN: ${ZOEBUILD_BUILD_TOOLCHAIN:-vite}
       JUDGE0_URL: http://127.0.0.1:9
       # Trusted package-lock bootstrap ONLY; no change to Learning sandboxes.
       RUNNER_BOOTSTRAP_MEMORY_LIMIT_MB: ${RUNNER_BOOTSTRAP_MEMORY_LIMIT_MB:-1024}

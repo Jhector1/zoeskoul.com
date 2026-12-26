@@ -178,3 +178,22 @@ describe("ZoeBuild preview observability", () => {
     expect(metrics.snapshot().developmentRouteFailures).toEqual({stale:2,database:1,transport:1});
   });
 });
+
+it("attributes each elapsed millisecond once through nested, repeated and interrupted startup phases",()=>{
+  let now=0;
+  const trace=new PreviewObservability(()=>now).beginNativeStartup();
+  now=2.4;trace.enter("source_authority");
+  now=8;const finishQueue=trace.begin("queue_wait");
+  now=14908;finishQueue("ok");trace.enter("source_recheck");
+  now=15000;const health=trace.begin("reuse_health_check");
+  now=15070;health("error");trace.enter("reuse_backoff");
+  now=15320;trace.enter("source_recheck");
+  now=15420;trace.begin("reuse_health_check");
+  now=15440;trace.finish("error");
+  const {phases,totalMs}=trace.attribution();
+  expect(totalMs).toBe(15440);
+  expect(phases.queue_wait?.ms).toBe(14900);
+  expect(phases.reuse_health_check).toEqual({ms:90,visits:2});
+  expect(phases.source_recheck?.ms).toBe(192);
+  expect(Object.values(phases).reduce((n,s)=>n+s.ms,0)).toBe(totalMs);
+});

@@ -1,5 +1,7 @@
 import {PreviewSetupError} from "./previewSetupError.js";
-import {previewWriteBytes} from "./previewWorkspaceStorage.js";
+import {env} from "../../lib/env.js";
+import {reserveWorkspaceRootCapacity} from "../workspace/workspacePolicy.js";
+import {previewWriteBudget} from "./previewWorkspaceStorage.js";
 import type { ProductionBuildJobRequestV1 } from "@zoeskoul/build-executor-contracts";
 import type { FullStackPreviewLease, SharedFullStackPreviewRegistry } from "./sharedPreviewRegistry.js";
 import { standaloneDatabaseSourceRequiresBinding } from "./standaloneDatabasePreviewBinding.js";
@@ -148,9 +150,13 @@ export async function coordinateTanstackDevelopmentPreviewUpdate(input: Readonly
       // A cancel/drain may begin during an awaited health check.
       input.registry.assertDevelopmentUpdateOpen(
         input.previewId, admission.expectedSourceVersion, lease.identity.fingerprint);
-      const storageHold=lease.reportStorage?await input.registry.holdStorage(lease.ownerKey,
-        previewWriteBytes(input.next,admission.changedPaths),lease.reportStorage):undefined;
+      const budget=previewWriteBudget(input.next,admission.changedPaths);
+      const releaseHost=lease.reportStorage?await reserveWorkspaceRootCapacity(env.workspaceRoot,budget.host):undefined;
+      let storageHold:Awaited<ReturnType<typeof input.registry.holdStorage>>|undefined;
       try{
+      // Only changed private files are prospective retained storage. The
+      // generation allowance lives on the host until the post-write scan.
+      if(lease.reportStorage)storageHold=await input.registry.holdStorage(lease.ownerKey,budget.files,lease.reportStorage);
       let completeDatabaseRevision:(()=>Promise<void>)|null=null;
       if(standaloneDatabaseSourceRequiresBinding(previous)||standaloneDatabaseSourceRequiresBinding(input.next)){
         // The update slot already fences HTTP/HMR. Suspend the exact mounted
@@ -211,6 +217,7 @@ export async function coordinateTanstackDevelopmentPreviewUpdate(input: Readonly
         changedPaths: admission.changedPaths,
       };
       }finally{
+        releaseHost?.();
         storageHold?.release();
         if(lease.reportStorage)await input.registry.syncStorage(lease.ownerKey,lease.reportStorage,false)
           .catch(()=>console.warn("PREVIEW_STORAGE_RECONCILE_PENDING"));

@@ -1,9 +1,10 @@
+import {verifyPublicMedia} from "./tanstackPublicMedia.js";
 import type { ProductionBuildJobRequestV1 } from "@zoeskoul/build-executor-contracts";
 import { createHash } from "node:crypto";
 import { performance } from "node:perf_hooks";
 import { docker } from "../docker/dockerClient.js";
 import { TrustedProductionBuildStepFailure } from "./productionBuildStepFailure.js";
-import { PreviewSetupError, storageStep } from "./previewSetupError.js";
+import { PreviewSetupError } from "./previewSetupError.js";
 import { normalizeWorkspaceEntries, RunnerWorkspaceCapacityError } from "../workspace/workspacePolicy.js";
 import { createWorkspace, completeRegisteredStarterWorkspace } from "../workspace/createWorkspace.js";
 import { env } from "../../lib/env.js";
@@ -135,7 +136,7 @@ export async function prepareTanstackPreviewDependencies(input: Readonly<{
     }
   }
   // Quota denial must never be timed or classified as a package install.
-  if(input.beforePrivateInstall)await storageStep("private_install_hold",input.beforePrivateInstall);
+  await input.beforePrivateInstall?.();
   const endDependency = input.telemetry?.begin("dependency_install");
   const endInstallMetric = previewObservability.beginDependencyInstall();
   try {
@@ -294,6 +295,7 @@ export function makeTanstackPreviewDockerDriver(
     }
   }
   async function prepareClient(workspaceDir: string) {
+    telemetry?.enter("client_prepare");
     if (!clientGeneration) return;
     await previewObservability.measureStartupDetail("native_prisma_client_prepare", async () => {
       await ensureWorkspaceWritableForShellUser(workspaceDir);
@@ -308,15 +310,17 @@ export function makeTanstackPreviewDockerDriver(
   }
   return {
     async prepare(onPhase) {
+      telemetry?.enter("recovery_journal");
       onPhase?.("recovery_journal");
       await journal.write();
+      telemetry?.enter("dependency_lookup");
       // Only the native development path overlaps the existing independent
       // read-only lookup. Capacity and authority have already been admitted.
       let starterMiss: Awaited<ReturnType<typeof registeredStarterDependencyLayer>> = null;
       let privateLookupDone = false;
       try {
         if (hmrOptions.mode === "development") {
-          const starter = await registeredStarterDependencyLayer(request, identity);
+          const starter = request.binaryFiles?.length ? null : await registeredStarterDependencyLayer(request, identity);
           if (request.binaryFiles?.length) {
             const key=await mediaPreviewDependencyKey(request,identity);
             if(key){
@@ -398,6 +402,7 @@ export function makeTanstackPreviewDockerDriver(
         throw new Error("TanStack workspace allocation was not recorded.");
       }
       try {
+        telemetry?.enter("dependencies");
         onPhase?.("dependencies");
         if (dependencyLease) {
           telemetry?.skipped("dependency_install", "cache_hit");
@@ -450,8 +455,11 @@ export function makeTanstackPreviewDockerDriver(
       }
     },
     async launch(workspaceDir) {
-      const endLaunch = telemetry?.begin("container_launch");
+      telemetry?.enter("media_verify");
+      let endLaunch:ReturnType<PreviewOperationTelemetry["begin"]>|undefined;
       try {
+        await verifyPublicMedia(request,workspaceDir);
+        endLaunch=telemetry?.begin("container_launch");
         const base = buildProductionBuildContainerOptions({ workspaceDir,
           command, step: "build" });
         const options = {

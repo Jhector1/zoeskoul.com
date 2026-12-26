@@ -165,3 +165,8 @@ it("logs the sanitized cache-read stage in production without leaking raw storag
     expect(JSON.stringify(log.mock.calls)).not.toContain("private fixture credential");
   }finally{log.mockRestore();vi.unstubAllEnvs();}
 });
+
+it("shares one authorized immutable capture and write per revision",async()=>{
+  await Promise.all([capture(),capture(),capture()]);
+  expect(mocks.put).toHaveBeenCalledOnce();expect(mocks.runner).toHaveBeenCalledOnce();
+});

@@ -466,3 +466,17 @@ it.each([true,false])("retains the exact pending attempt when local admission is
  expect(result).toMatchObject({state:"not-run",reason:available?"capacity":"unavailable",recovery:{verificationId:id,attempt:1,maxAttempts:3,deadlineAt:301000,nextEligibleAt:null}});
  expect(onRecovery).toHaveBeenCalledWith(result.recovery);expect(d.build).not.toHaveBeenCalled();expect(d.actorKey).not.toHaveBeenCalled();
 });
+
+it("retries transient health without changing the candidate, verification ID or provider work",async()=>{
+  const {healthHttpEvidence}=await import("@zoeskoul/build-executor-contracts");
+  const id="11111111-1111-4111-8111-111111111111",deps=dependencies(),sleep=vi.fn(async()=>{}),onRecovery=vi.fn(async()=>{});
+  deps.build.mockImplementationOnce(async({request})=>{
+    const good=trustedExecution(request);
+    return {...good,result:{...good.result,runtimeSmoke:{state:"failed",stage:"health",artifactSha256:good.result.artifact.sha256,
+      healthHttp:healthHttpEvidence(503,"text/plain",undefined),healthDiagnostic:"HEALTH_ENDPOINT_SERVER_ERROR"}}};
+  });
+  const result=await verifyTanstackWorkerEditCandidate({...input(),verificationId:id,onRecovery,dependencies:{...deps.injected,sleep,random:()=>0,now:()=>1000}});
+  expect(result.state).toBe("passed");expect(deps.prepare).toHaveBeenCalledOnce();
+  expect(deps.build.mock.calls.map(([call])=>call.requestId)).toEqual([id,id]);
+  expect(onRecovery).toHaveBeenCalledOnce();expect(sleep).toHaveBeenCalledWith(15000);
+});

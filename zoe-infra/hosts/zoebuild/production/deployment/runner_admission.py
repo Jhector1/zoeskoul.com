@@ -137,7 +137,10 @@ def verify_mount(row,svc,path=HOST):
     need(len(matches)==1,'RUNNER_ADMISSION_LIVE_MOUNT_COUNT')
     m=matches[0]
     need(m.get('Type')=='bind' and m.get('Source')==str(path) and m.get('RW') is False,'RUNNER_ADMISSION_LIVE_MOUNT_SCOPE')
-    need('RUNNER_EXECUTION_POOL=zoebuild' in row['Config'].get('Env',[]),'RUNNER_ADMISSION_LIVE_POOL')
+    env=row['Config'].get('Env',[])
+    need('RUNNER_EXECUTION_POOL=zoebuild' in env,'RUNNER_ADMISSION_LIVE_POOL')
+    from checks import check_runner_toolchains
+    check_runner_toolchains(env)
 
 # Use the already-authenticated Runner health endpoint. Secret is read only in
 # the container's process environment; never copied to host logs or arguments.
@@ -351,7 +354,7 @@ def selftest():
     print('RUNNER_EXISTING_ADMISSION_MOUNT_SELF_TEST=PASS (existing bind replacement, live parity, duplicate and unsupported mount rejection)')
     for edit in (lambda x:x['services']['runner']['volumes'][-1].update(read_only=False),lambda x:x['services']['runner']['volumes'][-1]['bind'].update(create_host_path=True),lambda x:x['services']['runner']['volumes'].pop(0),lambda x:x['services']['untouched'].update(image='bad'),lambda x:x['services']['runner']['environment'].update(RUNNER_EXECUTION_POOL='zoeskoul-learning'),lambda x:x['services']['runner']['volumes'].append(mount())):
         bad=copy.deepcopy(after);edit(bad);reject(lambda:check_resolved(base,bad,svc))
-    row={'Id':'cid','Image':'candidate-id','State':{'Running':True},'Config':{'Env':['RUNNER_EXECUTION_POOL=zoebuild']},'Mounts':[{'Type':'bind','Source':str(HOST),'Destination':TARGET,'RW':False}]};verify_mount(row,svc)
+    row={'Id':'cid','Image':'candidate-id','State':{'Running':True},'Config':{'Env':['RUNNER_EXECUTION_POOL=zoebuild','ZOEBUILD_PREVIEW_TOOLCHAIN=oj','ZOEBUILD_BUILD_TOOLCHAIN=vite']},'Mounts':[{'Type':'bind','Source':str(HOST),'Destination':TARGET,'RW':False}]};verify_mount(row,svc)
     for bad in (dict(row,Image='old'),dict(row,Mounts=[]),dict(row,Mounts=[dict(row['Mounts'][0],RW=True)])):
         reject(lambda:verify_mount(bad,svc))
     # On Mac local tests run unprivileged; only the stat-owner guard is mocked.

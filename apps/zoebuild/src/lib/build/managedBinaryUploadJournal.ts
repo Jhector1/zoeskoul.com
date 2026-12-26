@@ -119,14 +119,7 @@ export function createDurableManagedBinaryUploader(input: Readonly<{
     }
     // The verified PUT and journal state are settled together. An ambiguous
     // failure leaves the original durable reservation held for reconciliation.
-    await client.$transaction(async tx => {
-      await settleManagedBinaryUpload(tx,{ownerId:scope.ownerId,assetId,byteLength:bytes.length});
-      const updated = await tx.buildManagedBinaryUploadIntent.updateMany({
-        where: {assetId, ownerId: scope.ownerId, buildProjectId: scope.buildProjectId,state:"pending"},
-        data: {state:"uploaded"},
-      });
-      if (updated.count !== 1) return fail("MANAGED_UPLOAD_JOURNAL_CONFLICT");
-    },{isolationLevel:Prisma.TransactionIsolationLevel.ReadCommitted});
+    await confirmManagedUpload(client,verified);
     return verified;
   };
   return {
@@ -144,4 +137,33 @@ export function createDurableManagedBinaryUploader(input: Readonly<{
       }
     },
   };
+}
+
+/** Shared by synchronous PUT and readback after a lost acknowledgement.
+ * Exact immutable metadata, state and account settlement change together. */
+async function confirmManagedUpload(client:PrismaClient,asset:ServerVerifiedBinaryAsset){
+  const {ownerId,buildProjectId,assetId,byteLength,sha256,objectKey,mimeType}=asset;
+  await client.$transaction(async tx=>{
+    await settleManagedBinaryUpload(tx,{ownerId,assetId,byteLength});
+    const updated=await tx.buildManagedBinaryUploadIntent.updateMany({
+      where:{assetId,ownerId,buildProjectId,objectKey,sha256,mimeType,byteLength,state:"pending",
+        buildProject:{codeProject:{ownerId}}},data:{state:"uploaded"}});
+    if(updated.count!==1)fail("MANAGED_UPLOAD_JOURNAL_CONFLICT");
+  },{isolationLevel:Prisma.TransactionIsolationLevel.ReadCommitted});
+}
+
+export async function reconcilePendingUpload(client:PrismaClient,ownerId:string,read:BuildMediaPrivateObjectStore["read"]){
+  const intent=await client.buildManagedBinaryUploadIntent.findFirst({
+    where:{ownerId,state:"pending",updatedAt:{lt:new Date(Date.now()-15*60_000)},buildProject:{codeProject:{ownerId}}},
+    orderBy:[{updatedAt:"asc"},{assetId:"asc"}]});
+  if(!intent)return;
+  // Rotate even an unreachable object, without releasing its reservation.
+  const claim=await client.buildManagedBinaryUploadIntent.updateMany({where:{assetId:intent.assetId,ownerId,
+    state:"pending",updatedAt:intent.updatedAt},data:{updatedAt:new Date()}});
+  if(!claim.count)return;
+  const verified=validateServerVerifiedBinaryAsset(intent,{ownerId,buildProjectId:intent.buildProjectId});
+  const bytes=await read(verified.objectKey);
+  if(!bytes)return "missing";
+  if(bytes.length!==verified.byteLength||await sha256(bytes)!==verified.sha256)return "inconsistent";
+  await confirmManagedUpload(client,verified);
 }

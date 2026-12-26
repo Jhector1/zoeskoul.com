@@ -281,6 +281,29 @@ export function trustedInlineBinaryMime(path:string):BuildExecutorBinaryFile["mi
   const ext=/\.[^./]+$/.exec(path)?.[0]?.toLowerCase();
   return websitePassiveAssetMime(path)??(ext?IMAGE_MIME_BY_EXTENSION[ext]:undefined);
 }
+export function isPublicMediaQuery(search:string){
+  // Compare the original wire search, before URLSearchParams can turn a
+  // bare flag into an empty value. q has exactly one admitted spelling.
+  return search===""||search==="?q="||/^\?(?:v|t|version|cache)=[a-zA-Z0-9._-]{1,128}$/.test(search);
+}
+/** Execution-only inventory. Editor references are never sufficient here.
+ * Public files retain exact names in dist/client, unlike imported modules. */
+export function publicMediaInventory(source:Pick<ProductionBuildJobRequestV1,"files"|"binaryFiles">){
+  const media=new Map<string,BuildExecutorBinaryFile>();
+  for(const file of source.binaryFiles??[]){
+    if(!file.path.startsWith("public/"))continue;
+    const url=file.path.slice("public".length);
+    if(media.has(url)||safeRelativePath(file.path)!==file.path||file.path.split("/").some(part=>!part||part.startsWith("."))||
+       (detachedNativeAvMime(file.path)??trustedInlineBinaryMime(file.path))!==file.mimeType||
+       file.encoding!=="base64"||!Number.isSafeInteger(file.sizeBytes)||file.sizeBytes<1||
+       typeof file.data!=="string"||file.data.length!==4*Math.ceil(file.sizeBytes/3)||!/^sha256:[0-9a-f]{64}$/.test(file.checksum))
+      throw new BuildExecutorContractError("Invalid public media identity.");
+    media.set(url,file);
+  }
+  // Source text (even a quoted URL) cannot establish which files execute.
+  // Only the admitted manifest defines required materialization and output.
+  return media;
+}
 function parseBinaryFiles(value: unknown, text: readonly BuildExecutorTextFile[]): BuildExecutorBinaryFile[] {
   if (!Array.isArray(value) || value.length > BUILD_EXECUTOR_BINARY_LIMITS.files ||
       text.length + value.length > BUILD_EXECUTOR_LIMITS.files) {
@@ -700,6 +723,33 @@ export function isTanstackWorkerHealthDiagnostic(value:unknown):value is Tanstac
   return typeof value==="string" && TANSTACK_WORKER_HEALTH_DIAGNOSTICS.some(code=>code===value);
 }
 
+const healthTypes=["application/json","text/html","text/plain","application/problem+json","other","missing"] as const;
+export type HealthHttpEvidence=Readonly<{
+  method:"GET"; route:"/api/health"; ssrPassed:true; status:number;
+  contentType:typeof healthTypes[number]; redirect:"none"|"same-origin"|"external"|"unknown";
+  // A response proves the app was reached. Middleware may have answered
+  // before the registered handler, so never infer handler execution.
+  applicationReached:true; handler:"unconfirmed";
+}>;
+export function healthHttpEvidence(status:number,mime:string|undefined,redirect:unknown):HealthHttpEvidence {
+  const media=mime?.split(";")[0]?.trim().toLowerCase();
+  const contentType=media?healthTypes.find(t=>t===media&&t!=="missing")??"other":"missing";
+  return {method:"GET",route:"/api/health",ssrPassed:true,status,contentType,applicationReached:true,handler:"unconfirmed",
+    redirect:status<300||status>=400?"none":redirect==="same-origin"||redirect==="external"?redirect:"unknown"};
+}
+export function healthHttpFailure(e:HealthHttpEvidence):TanstackWorkerHealthDiagnosticV1 {
+  if(e.status!==200)return e.status===404?"HEALTH_ENDPOINT_NOT_FOUND":e.status>=500?"HEALTH_ENDPOINT_SERVER_ERROR":"HEALTH_ENDPOINT_STATUS";
+  return e.contentType==="application/json"?"HEALTH_ENDPOINT_PAYLOAD_INVALID":"HEALTH_ENDPOINT_CONTENT_TYPE";
+}
+export function isHealthHttpEvidence(value:unknown,code:unknown):value is HealthHttpEvidence {
+  if(!value||typeof value!=="object"||Array.isArray(value))return false;
+  const v=value as HealthHttpEvidence;
+  if(!Number.isInteger(v.status)||v.status<200||v.status>599||!healthTypes.includes(v.contentType))return false;
+  const expected=healthHttpEvidence(v.status,v.contentType==="missing"?undefined:v.contentType,v.redirect);
+  return Object.keys(v).length===Object.keys(expected).length &&
+    Object.entries(expected).every(([key,item])=>v[key as keyof HealthHttpEvidence]===item) && healthHttpFailure(expected)===code;
+}
+
 export type TanstackWorkerRuntimeSmokeV1 = Readonly<{
   state:"passed"; artifactSha256:string; homeStatus:200; healthStatus:200; verifiedClientAssets:2;
   browserSmoke?:"passed";
@@ -712,6 +762,7 @@ export type TanstackWorkerRuntimeSmokeV1 = Readonly<{
   /** Additional bounded evidence for SSR failures other than a confirmed HTTP 500. */
   ssrDiagnostic?:TanstackWorkerSsrDiagnosticV1;
   healthDiagnostic?:TanstackWorkerHealthDiagnosticV1;
+  healthHttp?:HealthHttpEvidence;
   /** Closed observations from the isolated renderer; not all are source defects. */
   browserDiagnostic?:TanstackWorkerBrowserDiagnosticV1;
   functionalVerification?:Extract<BrowserFunctionalEvidence,{failedStep:number}>;
@@ -737,6 +788,11 @@ export function classifyTanstackRuntimeHostRecovery(smoke:unknown):"temporary-ca
   const value=smoke as Record<string,unknown>;
   if(value.state!=="failed")return null;
   if(value.stage==="health"){
+    if(isHealthHttpEvidence(value.healthHttp,value.healthDiagnostic)){
+      if(value.healthHttp.status===429)return "temporary-capacity";
+      if([408,502,503,504].includes(value.healthHttp.status))return "recoverable-infrastructure";
+    }
+    if(value.healthDiagnostic==="HEALTH_TRANSPORT_UNCONFIRMED")return "recoverable-infrastructure";
     if(value.healthDiagnostic==="HEALTH_TRANSPORT_BUSY")return "temporary-capacity";
     if(value.healthDiagnostic==="HEALTH_TRANSPORT_DOCKER_UNAVAILABLE")return "recoverable-infrastructure";
   }

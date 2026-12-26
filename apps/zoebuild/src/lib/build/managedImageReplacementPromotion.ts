@@ -8,7 +8,7 @@ import {readManagedImageReplacementBindings} from "./managedBinaryNativePlacemen
 import type {FileOrganization} from "./projectFileOrganizationContract";
 
 export type ManagedReplacementAsset = Readonly<FileOrganization & {id:string;sha256:string;mimeType:string;updatedAt:string;originalFileName:string|null;native?:true}>;
-export type ManagedImageReplacementPromotion = Readonly<{operationId:string;source:ManagedReplacementAsset;replacement:ManagedReplacementAsset;execution?:import("./managedImageReplacementJournal").ImageReplacementExecution}>;
+export type ManagedImageReplacementPromotion = Readonly<{operationId:string;source:ManagedReplacementAsset;replacement:ManagedReplacementAsset;verificationScope?:"media-only"|"runtime";execution?:import("./managedImageReplacementJournal").ImageReplacementExecution}>;
 const fail=(code:string):never=>{throw new ManagedBinaryRevisionError(code);};
 
 /** The stripped snapshot must be identical except for timestamps of the exact

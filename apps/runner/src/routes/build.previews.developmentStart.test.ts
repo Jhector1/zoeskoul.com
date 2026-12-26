@@ -192,11 +192,28 @@ describe("Canonical V1 private development lease startup gate",()=>{
     try {
       const h=setup();
       expect((await h.call(id)).status).toBe(200);
-      expect(info).toHaveBeenCalledWith("RUNNER development preview timing",{
-        requestCorrelation:id,outcome:"ok",toolchain:{name:"vite",version:"lockfile"},stages:expect.objectContaining({
+      expect(info).toHaveBeenCalledWith("RUNNER development preview timing",expect.any(String));
+      const last=()=>JSON.parse(String(info.mock.calls.at(-1)![1]));
+      expect(last()).toEqual({
+        requestCorrelation:id,outcome:"ok",sourceVersion:8,path:"incomplete",workload:expect.stringMatching(/^[a-f0-9]{24}$/),
+        attribution:expect.objectContaining({phases:expect.objectContaining({
+          source_authority:expect.objectContaining({visits:1}),source_recheck:expect.objectContaining({visits:2}),
+        })}),toolchain:{name:"vite",version:"lockfile"},stages:expect.objectContaining({
           operation_total:expect.objectContaining({outcome:"ok",durationMs:expect.any(Number)}),
         }),
       });
+      const baseline=last().workload;
+      const alternate=setup({resolveIdentity:async()=>({...identity,toolchain:"oj",toolchainVersion:"0.5.20"})});
+      await alternate.call(id);
+      expect(last().workload).toBe(baseline);
+      for(const overrides of [
+        {parse:()=>({...request,buildProjectId:"another-project"})},
+        {parse:()=>({...request,sourceVersion:9})},
+        {resolveIdentity:async()=>({...identity,sourceFingerprint:"changed"})},
+      ]){
+        await setup(overrides).call(id);
+        expect(last().workload).not.toBe(baseline);
+      }
       const log=JSON.stringify(info.mock.calls);
       expect(log).not.toContain(actorKey);
       expect(log).not.toContain(request.buildProjectId);

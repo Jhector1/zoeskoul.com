@@ -1,7 +1,7 @@
 import {createHash} from "node:crypto";
 import {describe,it,expect,vi} from "vitest";
 import {splitDetachedTanstackBuildRequest,type ProductionBuildJobRequestV1} from "@zoeskoul/build-executor-contracts";
-import {resolveDetachedTanstackBuildSource,isResolvedDetachedTanstackSource,reuseDetachedTanstackLeaseMedia} from "./tanstackDetachedMedia.js";
+import {resolvedDetachedManifest,resolveDetachedTanstackBuildSource,isResolvedDetachedTanstackSource,reuseDetachedTanstackLeaseMedia} from "./tanstackDetachedMedia.js";
 import {normalizeWorkspaceEntries} from "../workspace/workspacePolicy.js";
 const bytes=Buffer.alloc(2_592_859,19);
 const source:ProductionBuildJobRequestV1={protocolVersion:1,operation:"production-build",buildProjectId:"project-test",sourceVersion:60,
@@ -16,6 +16,12 @@ describe("Runner detached media resolver",()=>{
     expect(resolved).toEqual(source);
     expect(isResolvedDetachedTanstackSource(resolved)).toBe(true);
     expect(isResolvedDetachedTanstackSource({...resolved})).toBe(false);
+    expect(resolvedDetachedManifest({...resolved})).toBeUndefined();
+    const manifest=resolvedDetachedManifest(resolved)!;
+    expect(manifest).toEqual(request);
+    expect(Object.isFrozen(manifest)).toBe(true);
+    expect(Object.isFrozen(manifest.binaryManifest[0])).toBe(true);
+    expect(Object.isFrozen(manifest.files[0])).toBe(true);
     expect(Object.isFrozen(resolved)).toBe(true);
     expect(Object.isFrozen(resolved.files)).toBe(true);
     expect(Object.isFrozen(resolved.files[0])).toBe(true);

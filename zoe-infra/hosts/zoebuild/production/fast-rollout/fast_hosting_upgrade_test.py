@@ -29,7 +29,7 @@ class FastHostingUpgradeTest(unittest.TestCase):
         c=Mock()
         wp=Mock()
         wp.identity.return_value={'id':'runner'}
-        env=['ZOEBUILD_PREVIEW_TOOLCHAIN=vite','ZOEBUILD_BUILD_TOOLCHAIN=vite','ZOEBUILD_OJ_PREVIEW_PROJECTS=fixture']
+        env=['ZOEBUILD_PREVIEW_TOOLCHAIN=oj','ZOEBUILD_BUILD_TOOLCHAIN=vite','ZOEBUILD_OJ_PREVIEW_PROJECTS=fixture']
         cfg={'Image':upgrade.LIVE_RUNNER,'Env':env,
              'Labels':{'com.docker.compose.project.config_files':str(upgrade.CANARY)}}
         runner={'Config':cfg,'State':{'Running':True,'Restarting':False},'Image':'id'}
@@ -40,8 +40,15 @@ class FastHostingUpgradeTest(unittest.TestCase):
         before=upgrade.runner_baseline(c,wp)
         env[-1]='ZOEBUILD_OJ_PREVIEW_PROJECTS=other'
         self.assertNotEqual(before,upgrade.runner_baseline(c,wp))
-        for key,value in [('Env',env[1:]),('Image','other'),('Labels',{'com.docker.compose.project.config_files':'other'})]:
-            with patch.dict(cfg,{key:value}), self.assertRaisesRegex(RuntimeError,'CANARY_DRIFT'):
+        with patch.dict(cfg,Env=env[:2],Labels={'com.docker.compose.project.config_files':'/runner/compose.yml'}):
+            with self.assertRaisesRegex(RuntimeError, 'COMPOSE_DRIFT'):
+                upgrade.runner_baseline(c,wp)
+            compose=Path(__file__).resolve().parents[3]/'runner/zoebuild/compose.yml'
+            with patch.object(c,'file_digest',return_value=upgrade.sha(compose.read_bytes())):
+                upgrade.runner_baseline(c,wp)
+        for key,value in [('Env',env[1:]),('Env',env+env[:1]),('Env',['ZOEBUILD_PREVIEW_TOOLCHAIN=vite',*env[1:]]),
+                          ('Image','other'),('Labels',{'com.docker.compose.project.config_files':'other'})]:
+            with patch.dict(cfg,{key:value}), self.assertRaisesRegex(RuntimeError,'HOSTING_RUNNER_(TOOLCHAIN|COMPOSE)_DRIFT'):
                 upgrade.runner_baseline(c,wp)
 
     def test_platform_redirect_archive_runs_with_the_retained_controller(self):

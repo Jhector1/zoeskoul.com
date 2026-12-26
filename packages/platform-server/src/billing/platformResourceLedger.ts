@@ -231,6 +231,12 @@ function retainedAdmissionEnabled(input:Scope){
 // this ledger. Retained workspaces and independent databases can grow between
 // samples. Keep the last charge but require another observation for growth.
 const measurementLifetime=15*60_000;
+export type StorageIssue="missing"|"stale"|"inaccessible"|"inconsistent";
+export function storageDiagnostic(source:"database"|"publication"|"preview"|"upload"|"inventory"|"media"|"reservation",
+  category:StorageIssue,observedAt?:Date|null){
+  console.warn("RESOURCE_STORAGE_MEASUREMENT_INCOMPLETE",{source,category,
+    ageMs:observedAt?Math.max(0,Date.now()-observedAt.getTime()):null,retry:"next-scan"});
+}
 async function retainedMeasurements(tx:Tx,input:Scope){
   const userId=input.userId;
   const row=await tx.platformResourceAccount.findUnique({where:{userId_resource:scope(input)},
@@ -258,6 +264,9 @@ async function retainedMeasurements(tx:Tx,input:Scope){
        (resources.database&&resources.database>row.applicationObservedAt)||
        row.applicationObservedAt.getTime()<cutoff)missing.push("databases");
   }
+  if(missing.includes("previews"))storageDiagnostic("preview",preview==null||pending==null||!row?.previewObservedAt?"missing":"stale",row?.previewObservedAt);
+  if(missing.includes("databases"))storageDiagnostic("database",resources.unresolved?"inconsistent":
+    database==null||!row?.applicationObservedAt?"missing":"stale",row?.applicationObservedAt);
   // Only a lower bound while missing is nonempty. Never authorize against it.
   return {used:(preview??0n)+(database??0n),reserved:pending??0n,missing};
 }
@@ -280,9 +289,23 @@ async function retainedAdmissionCapacity(tx:Tx,input:Scope,capacity:{included:bi
   const measured=await retainedMeasurements(tx,input);
   if(observation)observation.push(...measured.missing);
   else if(measured.missing.length)throw Error("RESOURCE_STORAGE_MEASUREMENT_REQUIRED");
-  const {recordedNativeStorageAdmissionFloor}=await import("./nativeStorageReconciliation");
+  const {recordedNativeStorageAdmissionFloor,publishedBundleKeys}=await import("./nativeStorageReconciliation");
   const evidence=await readRecordedStorageEvidence(tx,input.userId);
-  const floor=await recordedNativeStorageAdmissionFloor({ownerId:input.userId,snapshot:{...evidence,inventory:inventory??await observeNativeRetainedStorage(tx,input.userId),capacity:projectResourceCapacity(capacity)}});
+  // Legacy publications can predate reservations. An unpriced required
+  // bundle blocks growth until background HEAD reconciliation succeeds.
+  const bundles=publishedBundleKeys(input.userId,await publishedBundleRows(tx,input.userId));
+  const charged=new Set(evidence.reservations.filter(r=>r.state==="settled"||r.state==="reserved").map(r=>r.operationKey));
+  for(const [key,required] of bundles){
+    if(required&&!charged.has(publicationOperationKey(key))){
+      storageDiagnostic("publication","missing");
+      if(!observation)throw Error("RESOURCE_STORAGE_MEASUREMENT_REQUIRED");
+      observation.push("publications");
+      break;
+    }
+  }
+  const retained=inventory??await observeNativeRetainedStorage(tx,input.userId);
+  const floor=await recordedNativeStorageAdmissionFloor({ownerId:input.userId,snapshot:{...evidence,inventory:retained,capacity:projectResourceCapacity(capacity)}})
+    .catch(error=>{storageDiagnostic("media","inconsistent");throw error;});
   // Never reduce existing ledger commitments, even if metadata drift exists.
   return {...capacity,
     used:(floor.used>capacity.used?floor.used:capacity.used)+measured.used,
@@ -531,7 +554,7 @@ export type PreviewStorageMeasurement = Readonly<{bytes:number;pendingBytes:numb
  * Serialize it with every other allocation. A delayed callback cannot release
  * a newer hold. Remote measurement never runs under an account lock. */
 export async function reconcileAccountStorage(client:PrismaClient,userId:string,input:{
- preview?:PreviewStorageMeasurement; database?:{bytes:bigint;observedAt:Date}; admit?:boolean;
+ preview?:PreviewStorageMeasurement; databaseUnavailable?:boolean; database?:{bytes:bigint;observedAt:Date}; admit?:boolean;
  // A list request can outlive admission or cleanup. Compare its pre-fetch
  // revision under the row lock before accepting even a newer wall clock.
  expectedPreviewAt?:number|null;
@@ -564,7 +587,16 @@ export async function reconcileAccountStorage(client:PrismaClient,userId:string,
      data.applicationObservedAt=input.database.observedAt;
    }
    if(Object.keys(data).length)await tx.platformResourceAccount.update({where:{userId_resource:key},data});
-   if(input.admit)await requireRetainedStorageCapacity(tx,userId);
+   // A verified non-growing transfer (including pending -> retained)
+   // cannot spend capacity. Never infer a previous commitment from nulls.
+   const covered=p && old.previewBytes!=null && old.previewPendingBytes!=null &&
+     old.previewObservedAt && old.previewObservedAt.getTime()>=Date.now()-measurementLifetime &&
+     BigInt(p.pendingBytes)<=old.previewPendingBytes &&
+     BigInt(p.bytes)+BigInt(p.pendingBytes)<=old.previewBytes+old.previewPendingBytes;
+   if(input.admit&&!covered){
+     if(input.databaseUnavailable)throw Error("RESOURCE_DATABASE_MEASUREMENT_UNAVAILABLE");
+     await requireRetainedStorageCapacity(tx,userId);
+   }
    return true;
  },{isolationLevel:"ReadCommitted",timeout:15000});
 }
@@ -641,7 +673,10 @@ export async function reconcilePublishedStorage(client:PrismaClient,userId:strin
    if(known.has(op.operationKey))continue;
    try{
      const bytes=await stat(key);
-     if(bytes===null){if(required)complete=false;continue;}
+     if(bytes===null){
+       if(required){complete=false;storageDiagnostic("publication","missing");}
+       continue;
+     }
      units(bytes,true);
      await client.$transaction(async tx=>{
        await ensureManagedBinaryResourceAccount(tx,userId);
@@ -651,7 +686,11 @@ export async function reconcilePublishedStorage(client:PrismaClient,userId:strin
        else if(prior.maximumUnits!==bytes)throw Error("RESOURCE_OPERATION_CONFLICT");
        await finishPlatformResourceInTransaction(tx,{...op,outcome:"settled",actualUnits:bytes});
      });
-   }catch{complete=false;}
+   }catch(error){
+     complete=false;
+     const inconsistent=error instanceof Error&&["RESOURCE_OPERATION_CONFLICT","RESOURCE_INVALID_UNITS","BUILD_MEDIA_R2_HEAD_LENGTH_INVALID"].includes(error.message);
+     storageDiagnostic("publication",inconsistent?"inconsistent":"inaccessible");
+   }
  }
  const result=await client.platformResourceReservation.aggregate({where:{...where,state:"settled"},_sum:{settledUnits:true}});
  return complete?(result._sum.settledUnits??0n).toString():null;

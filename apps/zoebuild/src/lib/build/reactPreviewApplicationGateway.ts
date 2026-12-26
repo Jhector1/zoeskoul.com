@@ -1,5 +1,5 @@
 import "server-only";
-import { detachedNativeAvMime, ZOEBUILD_PREVIEW_TRANSPORT_LIMITS, ZOEBUILD_TIMING } from "@zoeskoul/build-executor-contracts";
+import { isPublicMediaQuery, detachedNativeAvMime, ZOEBUILD_PREVIEW_TRANSPORT_LIMITS, ZOEBUILD_TIMING } from "@zoeskoul/build-executor-contracts";
 import {NATIVE_PREVIEW_COMMERCE_PATH} from "@/lib/commerce/nativePreviewCommerceContract";
 import {requireOwnedReactPreviewHead,ReactPreviewRequestError} from "./reactPreviewServer";
 import {requireRunnerActorKey} from "@/lib/server/runnerActorKey";
@@ -165,9 +165,9 @@ export async function serveNativePreviewApplication(request:Request,buildProject
     const actorKey=await budget.wait(()=>requireRunnerActorKey(grant.userId));
     // A full AV GET must not be rewritten into an unsolicited partial response.
     // Use the existing verified source stream only for exact saved public media;
-    // explicit ranges, query-bearing Vite requests and other paths stay native.
+    // explicit ranges and Vite transform queries stay native.
     failureStage="media-selection";
-    const publicPath=request.method==="GET"&&search===""&&!request.headers.has("range")&&
+    const publicPath=request.method==="GET"&&isPublicMediaQuery(search)&&!request.headers.has("range")&&
       request.headers.get("x-tsr-serverfn")!=="true"?"public"+pathname.split("/").map(decodeURIComponent).join("/"):"";
     const mediaModule=detachedNativeAvMime(publicPath)?await import("./nativePreviewManagedMedia"):null;
     const media=mediaModule?await budget.wait(()=>mediaModule.resolveLargeNativePreviewMedia({ownerId:grant.userId,buildProjectId},identity.sourceVersion,publicPath)):null;
@@ -244,6 +244,8 @@ export async function serveNativePreviewApplication(request:Request,buildProject
       {name:"runner_roundtrip",durationMs:runnerMs},
       {name:"postcheck",durationMs:recheckMs},
     ]));
+    if(request.method==="GET"&&result.response.status===200&&/^(image|font)\//i.test(headers.get("content-type")??""))
+      headers.set("Content-Length",String(bytes.byteLength));
     headers.delete("Timing-Allow-Origin");
     budget.assert();
     return new Response(nativeResponseHasBody(request.method,result.response.status)?bytes:null,{status:result.response.status,headers});

@@ -12,7 +12,7 @@ import {
   type RuntimeDependencyReceiptV1,
   type TanstackWorkerSsrDiagnosticV1,
   isTanstackWorkerBrowserDiagnostic,
-  isTanstackWorkerHealthDiagnostic,
+  isTanstackWorkerHealthDiagnostic,isHealthHttpEvidence,
 } from "@zoeskoul/build-executor-contracts";
 
 /** This validator MUST be called only on a response from the service-authenticated
@@ -233,6 +233,9 @@ export function verifyTanstackWorkerBuildReceipt(input: Readonly<{
         ssrDiagnostic={code:d.code,stage:d.stage};
       }else fail("runtime-ssr-evidence-shape");
       runtimeSmoke={state:"failed",artifactSha256:artifact.sha256,stage:"ssr",ssrDiagnostic};
+    } else if(smoke.state==="failed"&&smoke.stage==="health"&&fields==="artifactSha256,healthDiagnostic,healthHttp,stage,state"&&
+        isTanstackWorkerHealthDiagnostic(smoke.healthDiagnostic)&&isHealthHttpEvidence(smoke.healthHttp,smoke.healthDiagnostic)){
+      runtimeSmoke={state:"failed",artifactSha256:artifact.sha256,stage:"health",healthDiagnostic:smoke.healthDiagnostic,healthHttp:smoke.healthHttp};
     } else if(smoke.state==="failed"&&smoke.stage==="health"&&fields==="artifactSha256,healthDiagnostic,stage,state"&&isTanstackWorkerHealthDiagnostic(smoke.healthDiagnostic)){
       runtimeSmoke={state:"failed",artifactSha256:artifact.sha256,stage:"health",healthDiagnostic:smoke.healthDiagnostic};
     } else if(smoke.state==="failed" && smoke.stage==="browser" && smoke.browserDiagnostic==="BROWSER_FUNCTIONAL_STEP_FAILED" && fields==="artifactSha256,browserDiagnostic,functionalVerification,stage,state"){

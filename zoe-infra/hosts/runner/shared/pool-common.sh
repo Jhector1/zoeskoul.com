@@ -124,3 +124,15 @@ pool_preview_image_guard() {
     sudo -u "#$uid" /usr/bin/python3 -I -B -c "$source" "$mode" "${GHCR_OWNER,,}" "$limit" "$policy_json" "$ref"
   fi
 }
+
+# The generic runtime image may lack the reviewed OJ derivative. Reject it
+# before changing the dedicated ZoeBuild pins or replacing the Runner.
+pool_verify_zoebuild_runtime() {
+  local ref="$1" identity
+  [ "$RUNNER_EXECUTION_POOL" = zoebuild ] || return 1
+  identity="$(pool_docker image inspect "$ref" --format '{{.Os}}/{{.Architecture}}/{{index .Config.Labels "com.zoeskoul.runner.oj-sha256"}}')" || return 1
+  [ "$identity" = 'linux/amd64/39bd9c65e7651aac6dbc96c9c6f08687a178da8bb2f0fb526337ae7d0f973a07' ] || {
+    echo 'ERROR: ZoeBuild runtime requires pinned OJ 0.5.20 on linux/amd64' >&2
+    return 1
+  }
+}

@@ -1,3 +1,4 @@
+import {healthHttpEvidence,healthHttpFailure} from "@zoeskoul/build-executor-contracts";
 import {candidateCommitRequestDigest} from "./zoeVerifiedCandidateEvidence";
 import { afterEach, beforeEach,describe,expect,it,vi} from "vitest";
 import {classifyZoeAgentBuildFeedback} from "./zoeAgentBuildFeedback";
@@ -146,4 +147,14 @@ it("investigates required HTTP health contract evidence without enabling optiona
   for(const code of ["HEALTH_DATABASE_UNCONFIRMED","HEALTH_SSR_UNCONFIRMED","HEALTH_ENDPOINT_SERVER_ERROR","HEALTH_ENDPOINT_STATUS","HEALTH_TRANSPORT_BUSY","HEALTH_TRANSPORT_DOCKER_UNAVAILABLE","HEALTH_TRANSPORT_UNCONFIRMED"] as const){
     expect(classifyZoeAgentBuildFeedback({...base,runtimeSmoke:{state:"failed",artifactSha256,stage:"health",healthDiagnostic:code}},2,allowed,true)).toEqual({state:"paused"});
   }
+});
+
+it.each([301,302,307,308,401,403,404,500,503])("uses only exact isolated application HTTP evidence (%s)",status=>{
+  const artifactSha256="c".repeat(64),http=healthHttpEvidence(status,"text/html; private=value","same-origin");
+  const value={...failed,state:"not-run" as const,reason:"runner-runtime-unverified" as const,artifactSha256,
+    runtimeSmoke:{state:"failed" as const,stage:"health" as const,artifactSha256,healthHttp:http,healthDiagnostic:healthHttpFailure(http)}};
+  const feedback=classifyZoeAgentBuildFeedback(value,2,allowed,true);
+  expect(feedback).toMatchObject(status===503?{state:"paused"}:{state:"source-investigation",diagnostic:{http}});
+  expect(JSON.stringify(feedback)).not.toContain("private");
+  expect(classifyZoeAgentBuildFeedback({...value,artifactSha256:"a".repeat(64)},2,allowed,true)).toEqual({state:"paused"});
 });
