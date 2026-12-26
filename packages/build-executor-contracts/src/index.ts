@@ -776,6 +776,49 @@ export function isHealthHttpEvidence(value:unknown,code:unknown):value is Health
     Object.entries(expected).every(([key,item])=>v[key as keyof HealthHttpEvidence]===item) && healthHttpFailure(expected)===code;
 }
 
+/** Disjoint development-only transport cursors. Never a CodeProject version,
+ * save target, build admission or publication identity. The durable execution
+ * maps each cursor to a private checkpoint and an exact source base. */
+export const WORKING_PREVIEW_MIN = 1_000_000_000;
+export function isWorkingPreviewCursor(value:unknown):value is number {
+  return typeof value==="number"&&Number.isSafeInteger(value)&&value>=WORKING_PREVIEW_MIN&&value<=2_147_483_647;
+}
+export function previewHeadSupersedes(previous:number,next:number){
+  return previous>next&&isWorkingPreviewCursor(previous)===isWorkingPreviewCursor(next);
+}
+
+export const SOURCE_VERIFICATION_POLICY = "v16d.3d.1" as const;
+export type SourceVerificationOutcome = "verified" | "saved-with-warnings" | "verification-blocked";
+export type MissingPassiveResource = Readonly<{
+  path:string; category:string; stage:"missing-source-asset"|"absent-from-artifact"; artifactMember:false;
+}>;
+/** Generated only by the trusted host, never accepted from renderer frames. */
+export type BrowserQualityEvidence = Readonly<{
+  policy:typeof SOURCE_VERIFICATION_POLICY; homeStatus:200; healthStatus:200; verifiedClientAssets:2;
+  complete:false; missing:readonly MissingPassiveResource[]; temporaryHostFailure?:"engine-503";
+}>;
+export function missingPassiveResource(relative:string,stage:MissingPassiveResource["stage"]):MissingPassiveResource|null {
+  const resource=publicMediaResource(relative);
+  if(!resource)return null;
+  const detail=publicResourceEvidence(resource.path);
+  return detail.path==="/"+resource.path?{...detail,stage,artifactMember:false}:null;
+}
+export function isBrowserQualityEvidence(value:unknown,code:unknown):value is BrowserQualityEvidence {
+  const v=value as BrowserQualityEvidence;
+  if(!v||typeof v!=="object"||Object.keys(v).sort().join(",")!==
+     "complete,healthStatus,homeStatus,missing,policy,"+(code==="BROWSER_RENDERER_UNAVAILABLE"?"temporaryHostFailure,":"")+"verifiedClientAssets"||
+    v.policy!==SOURCE_VERIFICATION_POLICY||v.complete!==false||v.homeStatus!==200||v.healthStatus!==200||v.verifiedClientAssets!==2||
+    !Array.isArray(v.missing)||v.missing.length>32)return false;
+  if(code==="BROWSER_RENDERER_UNAVAILABLE")return v.temporaryHostFailure==="engine-503"&&!v.missing.length;
+  if(code==="BROWSER_RENDERER_BUSY")return !v.missing.length;
+  return code==="BROWSER_RESOURCE_UNAVAILABLE"&&v.missing.length>0&&v.missing.every(m=>{
+    if(!m||typeof m.path!=="string"||m.path.length>240||m.artifactMember!==false||
+       !["missing-source-asset","absent-from-artifact"].includes(m.stage)||
+       Object.keys(m).sort().join(",")!=="artifactMember,category,path,stage")return false;
+    const expected=missingPassiveResource(m.path.slice(1),m.stage);
+    return !!expected&&expected.path===m.path&&expected.category===m.category;
+  });
+}
 export type TanstackWorkerRuntimeSmokeV1 = Readonly<{
   state:"passed"; artifactSha256:string; homeStatus:200; healthStatus:200; verifiedClientAssets:2;
   browserSmoke?:"passed";
@@ -791,6 +834,7 @@ export type TanstackWorkerRuntimeSmokeV1 = Readonly<{
   healthHttp?:HealthHttpEvidence;
   /** Closed observations from the isolated renderer; not all are source defects. */
   browserDiagnostic?:TanstackWorkerBrowserDiagnosticV1;
+  browserQuality?:BrowserQualityEvidence;
   functionalVerification?:Extract<BrowserFunctionalEvidence,{failedStep:number}>;
 }>;
 

@@ -90,7 +90,8 @@ export async function readCurrentDetachedTanstackSavedPreviewMedia(input: Readon
     const cache=mediaCache.begin({ownerId:owner.access.userId,buildProjectId:owner.buildProjectId,
       sourceVersion:submitted.sourceVersion},input.mode??"read",async key=>
         (await import("./managedBinaryR2Read")).readManagedBinaryR2Object(key));
-    const {request: saved, readBinary} = await createOwnedDetachedReactPreviewSourceFromSavedSource(owner,cache.readObject);
+    const source=await createOwnedDetachedReactPreviewSourceFromSavedSource(owner,cache.readObject);
+    const {request:saved,readBinary}=source;
     input.reportStage?.("manifest_identity");
     if (saved.buildProjectId !== submitted.buildProjectId || saved.sourceVersion !== submitted.sourceVersion ||
         saved.stackId !== submitted.stackId || saved.templateId !== submitted.templateId ||
@@ -127,7 +128,7 @@ export async function readCurrentDetachedTanstackSavedPreviewMedia(input: Readon
     }
     // Recheck current ownership and source head after potentially slow R2 reads.
     input.reportStage?.("head_recheck");
-    const head = await prisma.buildProject.findFirst({where:{id:owner.buildProjectId,
+    const head = "recheck" in source?await source.recheck():await prisma.buildProject.findFirst({where:{id:owner.buildProjectId,
       status:{not:"archived"},
       codeProject:{archivedAt:null,ownerId:owner.access.userId,currentVersion:submitted.sourceVersion}},select:{id:true}});
     if (!head) return null;

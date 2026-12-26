@@ -9,7 +9,7 @@ import {createHash} from "node:crypto";
 import type {PrismaClient} from "@zoeskoul/db";
 import {generationReservationKey} from "./generationFundingIdentity";
 import { aiCreditResultKeyring } from "./aiCreditResultCrypto";
-import { openZoeAgentCheckpoint,sealZoeAgentCheckpoint,createPrismaZoeAgentCheckpointStore } from "./zoeAgentCheckpointStore";
+import { discardOwnedCheckpoint,openZoeAgentCheckpoint,sealZoeAgentCheckpoint,createPrismaZoeAgentCheckpointStore } from "./zoeAgentCheckpointStore";
 import {reconcileVerificationCheckpoint,canUpgradeZoeAgentExistingMedia,upgradeZoeAgentExistingMediaState,type ZoeAgentCheckpointDraft,type ZoeAgentCheckpointState} from "./zoeAgentCheckpointState";
 const scope={userId:"owner-a",buildProjectId:"project-a",operationId:"zb:edit:project-a:synthetic",sourceVersion:2,requestSha256:"a".repeat(64)};
 const keyring=aiCreditResultKeyring({v1:randomBytes(32).toString("base64")});
@@ -318,4 +318,35 @@ it("retains an exact catalog-only result with functional verification enabled bu
  const d:ZoeAgentCheckpointDraft={...draft,state};const row={...scope,...sealZoeAgentCheckpoint(scope,d,keyring),nextStep:state.nextStep,phase:state.phase,stagedFileCount:0};
  expect(openZoeAgentCheckpoint(scope,row,keyring)).toEqual(d);
  for(const changed of [{proposalSummary:"Forged data mutation receipt"},{stagedEdits:draft.state.stagedEdits},{databaseSchemaBinding:undefined},{observations:[observed]}])expect(()=>sealZoeAgentCheckpoint(scope,{...d,state:{...state,...changed}},keyring)).toThrow("AGENT_CHECKPOINT_INVALID");
+});
+
+describe("explicit private draft discard",()=>{
+  const requestSha256=candidateCommitRequestDigest([draft.userRequest,draft.conversation,draft.requestedPage]);
+  const row={...record(),requestSha256,...sealZoeAgentCheckpoint({...scope,requestSha256},draft,keyring)};
+  function fixture(active=false,held=false,rows=1){
+    const write=vi.fn().mockResolvedValue(rows);
+    const tx={$queryRaw:vi.fn().mockResolvedValueOnce([{id:"project-a"}]).mockResolvedValueOnce(active?[{id:"busy"}]:[]),
+      $executeRaw:write,aiCreditReservation:{count:vi.fn().mockResolvedValue(held?1:0)}};
+    const client={$queryRaw:vi.fn().mockResolvedValue([row]),$transaction:(fn:Function)=>fn(tx)} as unknown as PrismaClient;
+    return {input:{...scope,client,keyring,checkpointSha256:row.contentSha256},write};
+  }
+  it("compacts only the exact inactive encrypted draft, preserving billing, files and the idempotency key",async()=>{
+    const {input,write}=fixture();
+    expect(await discardOwnedCheckpoint(input)).toBe(true);
+    expect(write).toHaveBeenCalledTimes(1);
+    const query=write.mock.calls[0]!;
+    expect(query[0].join(" ")).toContain('"keyId"=\'discarded\'');
+    expect(query).toContain(row.contentSha256);
+    expect(query).toContain(scope.userId);
+    expect(query).toContain(scope.operationId);
+  });
+  it("refuses stale confirmations, racing claims, ambiguous reservations and a losing CAS",async()=>{
+    const {input,write}=fixture();
+    expect(await discardOwnedCheckpoint({...input,checkpointSha256:"0".repeat(64)})).toBe(false);
+    expect(write).not.toHaveBeenCalled();
+    for(const f of [fixture(true),fixture(false,true)]){
+      expect(await discardOwnedCheckpoint(f.input)).toBe(false);expect(f.write).not.toHaveBeenCalled();
+    }
+    expect(await discardOwnedCheckpoint(fixture(false,false,0).input)).toBe(false);
+  });
 });

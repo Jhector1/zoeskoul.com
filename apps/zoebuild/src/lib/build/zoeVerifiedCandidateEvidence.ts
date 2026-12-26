@@ -1,5 +1,5 @@
 import {createHash} from "node:crypto";
-import {BROWSER_CHECK_MAX_STEPS} from "@zoeskoul/build-executor-contracts";
+import {BROWSER_CHECK_MAX_STEPS,SOURCE_VERIFICATION_POLICY,isBrowserQualityEvidence} from "@zoeskoul/build-executor-contracts";
 import type {TanstackCandidateBuildVerification} from "./zoeTanstackWorkerCandidate";
 
 /** Historical authorized read evidence, not a live browser/network grant. */
@@ -19,22 +19,40 @@ const digest=(value:unknown)=>createHash("sha256").update(JSON.stringify(value))
 // Bump the protocol epoch for changes to verification semantics. Operators can
 // independently invalidate retained evidence on Runner or policy deployment.
 export function candidateCommitPolicyDigest(native:boolean,requiredRuntime:boolean):string {
-  return digest(["zoe-candidate-commit-v5",native,requiredRuntime,
+  return digest(["zoe-candidate-commit-v6",SOURCE_VERIFICATION_POLICY,native,requiredRuntime,
     "canonical-worker-browser-functional-verification",
-    process.env.ZOEBUILD_VERIFICATION_EPOCH??""]);
+    process.env.ZOEBUILD_BUILD_TOOLCHAIN??"vite",process.env.ZOEBUILD_VERIFICATION_EPOCH??""]);
 }
 export function candidateCommitRequestDigest(request:unknown):string{return digest(request);}
+export function hasMandatoryRuntime(value:TanstackCandidateBuildVerification):boolean {
+  const smoke=value.runtimeSmoke;
+  if(!value.artifactSha256||!hex.test(value.artifactSha256)||!smoke||smoke.artifactSha256!==value.artifactSha256)return false;
+  if(value.outcome==="saved-with-warnings")return value.state==="passed"&&value.reason==="runner-passed"&&
+    value.browser==="smoke-failed"&&smoke.state==="failed"&&smoke.stage==="browser"&&
+    Object.keys(smoke).sort().join(",")==="artifactSha256,browserDiagnostic,browserQuality,stage,state"&&
+    isBrowserQualityEvidence(smoke.browserQuality,smoke.browserDiagnostic);
+  return (value.outcome===undefined||value.outcome==="verified")&&value.browser==="smoke-passed"&&
+    smoke.state==="passed"&&smoke.homeStatus===200&&smoke.healthStatus===200&&smoke.verifiedClientAssets===2&&smoke.browserSmoke==="passed";
+}
+
+export function sourceVerificationRecord(v:TanstackCandidateBuildVerification){
+  if(v.state!=="passed"||!hasMandatoryRuntime(v)||!v.snapshotSha256||!hex.test(v.snapshotSha256))throw Error("INVALID_SOURCE_EVIDENCE");
+  return {outcome:v.outcome??"verified",policy:SOURCE_VERIFICATION_POLICY,baseVersion:v.sourceVersion,
+    snapshotSha256:v.snapshotSha256,artifactSha256:v.artifactSha256,browser:v.browser,runtimeSmoke:v.runtimeSmoke,
+    verificationId:v.commitBinding?.originVerificationId??v.verificationId,verifiedAt:v.commitBinding?.verifiedAt,
+    requestSha256:v.commitBinding?.requestSha256,policySha256:v.commitBinding?.policySha256};
+}
+export type SourceVerificationRecord=ReturnType<typeof sourceVerificationRecord>;
 export function hasRetainableCandidateEvidence(value:unknown):value is TanstackCandidateBuildVerification & {commitBinding:ZoeCandidateCommitBinding} {
   if(!value||typeof value!=="object")return false;
   const v=value as TanstackCandidateBuildVerification, b=v.commitBinding, smoke=v.runtimeSmoke;
-  return v.state==="passed" && v.reason==="runner-passed" && v.browser==="smoke-passed" &&
+  return v.state==="passed" && v.reason==="runner-passed" && hasMandatoryRuntime(v) &&
     typeof v.verificationId==="string" && v.verificationId.length>0 && v.verificationId.length<=128 &&
     Number.isSafeInteger(v.sourceVersion) && v.sourceVersion>=0 &&
     typeof v.snapshotSha256==="string" && hex.test(v.snapshotSha256) &&
     typeof v.artifactSha256==="string" && hex.test(v.artifactSha256) &&
-    smoke?.state==="passed" && smoke.artifactSha256===v.artifactSha256 &&
-    smoke.homeStatus===200 && smoke.healthStatus===200 && smoke.verifiedClientAssets===2 && smoke.browserSmoke==="passed" &&
-    (smoke.functionalVerification===undefined || (smoke.functionalVerification!==null &&
+    !!smoke &&
+    (smoke.functionalVerification===undefined || (smoke.state==="passed"&&smoke.functionalVerification!==null &&
       typeof smoke.functionalVerification.planSha256==="string" && hex.test(smoke.functionalVerification.planSha256) &&
       Number.isSafeInteger(smoke.functionalVerification.stepsPassed) && smoke.functionalVerification.stepsPassed>=1 && smoke.functionalVerification.stepsPassed<=BROWSER_CHECK_MAX_STEPS)) &&
     !!b && b.format===1 && typeof b.ownerId==="string" && !!b.ownerId && typeof b.projectId==="string" && !!b.projectId &&
@@ -56,4 +74,17 @@ export function reuseCandidateEvidence(value:unknown,scope:Readonly<{ownerId:str
 export function sameCheckpointCandidateEdits(left:readonly {path:string;content:string;create?:boolean}[],right:readonly {path:string;content:string;create?:boolean}[]):boolean {
   const key=(items:typeof left)=>JSON.stringify(items.map(e=>[e.path,e.content,e.create===true]).sort((a,b)=>String(a[0]).localeCompare(String(b[0]))));
   return left.length===right.length && key(left)===key(right);
+}
+
+/** Informational revision metadata. Never a publication or replay authority. */
+export function revisionVerificationSummary(meta:unknown,version:number){
+  const v=(meta as {zoeSourceVerification?:SourceVerificationRecord}|null)?.zoeSourceVerification;
+  if(!v||v.policy!==SOURCE_VERIFICATION_POLICY||v.baseVersion!==version-1||
+     !v.artifactSha256||!hex.test(v.artifactSha256)||!hex.test(v.snapshotSha256)||
+     v.runtimeSmoke?.artifactSha256!==v.artifactSha256)return;
+  const smoke=v.runtimeSmoke;
+  if(v.outcome==="verified"&&smoke.state==="passed"&&smoke.browserSmoke==="passed")return {outcome:v.outcome};
+  if(v.outcome==="saved-with-warnings"&&smoke.state==="failed"&&smoke.stage==="browser"&&
+     isBrowserQualityEvidence(smoke.browserQuality,smoke.browserDiagnostic))
+    return {outcome:v.outcome,diagnostic:smoke.browserDiagnostic,missing:smoke.browserQuality.missing.map(m=>m.path)};
 }

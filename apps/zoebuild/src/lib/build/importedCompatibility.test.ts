@@ -364,3 +364,24 @@ it("reseals only an unchanged pending placement across a canonical revision or o
     vi.unstubAllEnvs();
   }
 });
+
+it("admits complete initial and imported batches, withholding incomplete syntax, unresolved imports and pending image edits",async()=>{
+  const {coherentWorkingBatch,exactWorkingLease}=await import("./zoeWorkingPreview");
+  const workspace=prepareCompatibleProject(await imported(),11).workspace;
+  const path="src/data/inactive.ts";
+  const state={phase:"working",nextStep:3,fullyReadPaths:[path],responseCorrections:0,inspected:[],observations:[],
+    stagedEdits:[{path,content:'export const text="ready";',create:false}]} as const;
+  for(const version of [0,1,11])expect(await coherentWorkingBatch(workspace,state,version)).toBe(true);
+  for(const content of ["","export const partial = "])
+    expect(await coherentWorkingBatch(workspace,{...state,stagedEdits:[{path,content,create:false}]},11)).toBe(false);
+  const content='import {text} from "./missing"; export const title=text;';
+  const nodes=workspace.nodes.map(n=>n.kind==="file"&&pathOf(workspace.nodes,n.id)===path?{...n,content}:n);
+  expect(await coherentWorkingBatch({...workspace,nodes},{...state,stagedEdits:[{path,content,create:false}]},11)).toBe(false);
+  expect(await coherentWorkingBatch(workspace,{...state,pendingImage:{} as never},11)).toBe(false);
+  const lease={previewId:"private",cursor:1000000003,floor:1000000002,sequence:7};
+  expect(exactWorkingLease(lease,"private",lease.cursor)).toBe(true);
+  expect(exactWorkingLease(lease,"other",lease.cursor)).toBe(false);
+  expect(exactWorkingLease(lease,"private",lease.floor)).toBe(false);
+  expect(exactWorkingLease(lease,"private",lease.floor,true)).toBe(true);
+  for(const version of [11,lease.floor-1,lease.cursor+1])expect(exactWorkingLease(lease,"private",version,true)).toBe(false);
+});

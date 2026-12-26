@@ -1,3 +1,4 @@
+import {SOURCE_VERIFICATION_POLICY,isBrowserQualityEvidence,type BrowserQualityEvidence,type MissingPassiveResource} from "@zoeskoul/build-executor-contracts";
 import {missingRenderedMedia} from "./tanstackPublicMedia.js";
 import {PublicationRuntimeAuthorityTimeout,PUBLICATION_DATABASE_PROBE_WORKER_MS} from "./publicationRuntimeAuthorityBudget.js";
 import {WEBSITE_NATIVE_BINARY_MIME_BY_EXTENSION,isStandaloneRenderSmokeChecks} from "@zoeskoul/build-executor-contracts";
@@ -58,6 +59,7 @@ export async function runTanstackWorkerRuntimeSmoke(input: Readonly<{
   let ssrDiagnostic:TanstackWorkerSsrDiagnosticV1|undefined;
   let healthHttp:HealthHttpEvidence|undefined;
   let healthDiagnostic:TanstackWorkerHealthDiagnosticV1|undefined;
+  let browserQuality:BrowserQualityEvidence|undefined;
   let browserDiagnostic:TanstackWorkerBrowserDiagnosticV1|undefined;
   const planSha256=input.browserChecks?createHash("sha256").update(JSON.stringify(parseBrowserFunctionalChecks(input.browserChecks)),"utf8").digest("hex"):undefined;
   let functionalFailure:Extract<BrowserFunctionalEvidence,{failedStep:number}>|undefined;
@@ -66,7 +68,7 @@ export async function runTanstackWorkerRuntimeSmoke(input: Readonly<{
     ...(stage==="ssr" && homeStatus===500 ? {homeStatus} : {}),
     ...(stage==="ssr" && ssrDiagnostic ? {ssrDiagnostic} : {}),
     ...(stage==="health" && healthDiagnostic ? {healthDiagnostic,...(healthHttp?{healthHttp}:{})} : {}),
-    ...(stage==="browser" && browserDiagnostic ? {browserDiagnostic} : {}),
+    ...(stage==="browser" && browserDiagnostic ? {browserDiagnostic,...(browserQuality?{browserQuality}:{})} : {}),
     ...(stage==="browser" && functionalFailure ? {functionalVerification:functionalFailure} : {})});
   let options:ReturnType<typeof workerSmokeContainerOptions>;
   if(input.browserChecks && (!input.general || !input.verifyBrowser))return failed();
@@ -222,12 +224,15 @@ export async function runTanstackWorkerRuntimeSmoke(input: Readonly<{
     }
     observed.clientAssetsPassed=true;
     if(input.verifyBrowser){
+      const missing:MissingPassiveResource[]=[];
+      await missingRenderedMedia(Buffer.from(home.bodyBase64,"base64").toString("utf8"),input.artifact,missing);
       advance("browser");
       if(!input.general)throw new Error("Browser verification admission refused.");
-      if(await missingRenderedMedia(Buffer.from(home.bodyBase64,"base64").toString("utf8"),input.artifact)){
-        browserDiagnostic="BROWSER_RESOURCE_UNAVAILABLE";privateFailure="browser-rejected";
-        throw Error("Required SSR media missing.");
-      }
+      const recordQuality=(code:TanstackWorkerBrowserDiagnosticV1,temporaryHostFailure?:"engine-503")=>{
+        const evidence={policy:SOURCE_VERIFICATION_POLICY,homeStatus:home.status,healthStatus:200,verifiedClientAssets:assets.length,complete:false,missing,...(temporaryHostFailure?{temporaryHostFailure}:{})};
+        if(!input.browserChecks&&!browserOnly&&observed.applicationHealthPassed&&observed.clientAssetsPassed&&
+          isBrowserQualityEvidence(evidence,code))browserQuality=evidence;
+      };
       // One bounded admission wait plus workload-aware browser window. The
       // renderer owns its shorter internal alarm; HTTP/compiler budgets unchanged.
       const browserWindow=input.databaseRuntime?.debug?BROWSER_DEBUG_WINDOW_MS:browserVerificationWindowMs(input.browserChecks?.length??0);
@@ -255,9 +260,21 @@ export async function runTanstackWorkerRuntimeSmoke(input: Readonly<{
             throw new Error("Invalid functional failure evidence.");
           functionalFailure={planSha256,failedStep:browser.functionalStep!,...(browser.observation?{observation:browser.observation}:{})};
         }else if(browser.functionalStep!==undefined)throw new Error("Unexpected functional failure evidence.");
+        if(browser.code==="BROWSER_RENDERER_BUSY"||browser.code==="BROWSER_RENDERER_UNAVAILABLE"&&browser.temporaryHostFailure)
+          recordQuality(browser.code,browser.temporaryHostFailure);
+        if(browser.code==="BROWSER_RESOURCE_UNAVAILABLE"&&browser.missing){
+          if(!missing.some(m=>m.path===browser.missing!.path))missing.push(browser.missing);
+          recordQuality(browser.code);
+        }
         browserDiagnostic=browser.code;privateFailure="browser-rejected";throw new Error("Candidate browser verification rejected.");
       }
       if(browser.kind!=="verified" || browser.functionalSteps!==input.browserChecks?.length){browserDiagnostic="BROWSER_RENDERER_UNAVAILABLE";throw new Error("Browser verification unavailable.");}
+      if(missing.length){
+        browserDiagnostic="BROWSER_RESOURCE_UNAVAILABLE";
+        recordQuality(browserDiagnostic);
+        privateFailure="browser-rejected";
+        throw Error("SSR media missing.");
+      }
       if(browserOnly&&!renderSmoke&&!successfulBrowserMutation){privateFailure="browser-mutation-unverified";throw Error("APP_DATABASE_BROWSER_MUTATION_UNVERIFIED");}
       if(!renderSmoke&&planSha256&&input.browserChecks)functionalSuccess={planSha256,stepsPassed:input.browserChecks.length};
       privateOutcome("browser-passed");

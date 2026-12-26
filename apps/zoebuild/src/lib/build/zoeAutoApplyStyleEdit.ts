@@ -5,7 +5,7 @@ import { isTanstackEditableSource } from "./zoeTanstackSourcePolicy";
 type Candidate = Readonly<{
   baseVersion: number;
   edits: readonly Readonly<{path: string; create?: true; beforeSha256: string; content: string; beforePreview?:string}>[];
-  buildVerification?: Readonly<{state: "passed" | "failed" | "not-run"; sourceVersion: number;
+  buildVerification?: Readonly<{outcome?:import("@zoeskoul/build-executor-contracts").SourceVerificationOutcome;state: "passed" | "failed" | "not-run"; sourceVersion: number;
     snapshotSha256?:string|null; artifactSha256?:string|null; browser?:"not-run"|"smoke-passed"|"smoke-failed"}>;
 }>;
 type AutoApplyInput = Readonly<{
@@ -87,7 +87,7 @@ export function mayAutoApplyPresentationCreation(input: AutoApplyInput): boolean
  * the version CAS on PATCH. This is never a client attestation or funding grant. */
 export function mayAutoApplyVerifiedTanstackEdit(input:AutoApplyInput):boolean {
   const receipt=input.proposal.buildVerification;
-  return receipt?.state==="passed" && receipt.browser==="smoke-passed" &&
+  return receipt?.state==="passed" && (receipt.browser==="smoke-passed"||receipt.browser==="smoke-failed"&&receipt.outcome==="saved-with-warnings") &&
     /^[a-f0-9]{64}$/.test(receipt.snapshotSha256??"") && /^[a-f0-9]{64}$/.test(receipt.artifactSha256??"") &&
     eligibleTanstackSaveScope(input);
 }

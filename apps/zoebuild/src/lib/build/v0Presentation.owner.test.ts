@@ -20,7 +20,7 @@ describe("GEN13B.4 private zero-version presentation boundaries",()=>{
   it("uses lifecycle copy and an explicit pre-save preview placeholder",()=>{
     const shell=source("../../app/[locale]/projects/[buildProjectId]/ProjectBuilderShell.tsx");
     expect(shell).toContain("initialApplicationPresentation");
-    expect(shell).toContain("Preview starts after the first verified version is saved.");
+    expect(shell).toContain("Waiting for a complete preview batch.");
     expect(shell).toContain("previewSourceVersion>0&&!pendingFileEdit");
   });
 });

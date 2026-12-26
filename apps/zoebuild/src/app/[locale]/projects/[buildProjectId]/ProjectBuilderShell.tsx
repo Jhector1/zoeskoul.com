@@ -1,4 +1,6 @@
 "use client";
+import {isWorkingPreviewCursor} from "@zoeskoul/build-executor-contracts";
+
 
 import {retainZoeComposerAttachments,readZoeComposerImageAttachments,readZoeComposerFileAttachments} from "@/lib/build/zoeComposerImageAttachments";
 import {ZOE_MEDIA_REPLACEMENT_SAVED} from "@/components/builder/projectImageReplacementClient";
@@ -362,9 +364,6 @@ export default function ProjectBuilderShell(props: {
   },[]);
   const reactPreviewEnabled =
     props.project.stackId === "tanstack-start-v1" && previewReady;
-  // The retained homepage launch owns the initial generation. Do not let the
-  // saved-source preview bootstrap change its base revision independently.
-  const initialStarterPending = previewSourceVersion === 0;
 
   const [assistantChecking, setAssistantChecking] = useState(false);
   const [applyingFileEdit, setApplyingFileEdit] = useState(false);
@@ -385,10 +384,18 @@ export default function ProjectBuilderShell(props: {
   const [autoRepairEnabled,setAutoRepairEnabled] = useState(false);
   const autoRepairEnabledRef = useRef(false);
   const platformMaintenancePaused = useZoeBuildMaintenancePreviewPause();
+  type WorkingView={projectId:string;executionId:string;baseVersion:number;cursor:number;sequence:number;latest:number;paths:string[]};
+  const [working,setWorking]=useState<WorkingView|null>(null);
+  const [restoredExecution,setRestoredExecution]=useState<string|null>(null);
+  const candidate=working?.projectId===props.project.buildProjectId&&working.baseVersion===previewSourceVersion?working:null;
+  const live=candidate&&!codeDirty&&!historySwitch&&restoredExecution!==candidate.executionId?candidate:null;
+  // Only a privately attested working batch may preview before the first save.
+  const initialStarterPending = previewSourceVersion === 0 && !live;
+  const selectedPreview=live?.cursor??previewSourceVersion;
   const reactPreview = useProjectDevelopmentPreview({
     enabled: reactPreviewEnabled && !initialStarterPending && !platformMaintenancePaused,
     buildProjectId: props.project.buildProjectId,
-    sourceVersion: previewSourceVersion,
+    sourceVersion: selectedPreview,
     workspace: previewWorkspace,
     allowDependencyBootstrap: !codeDirty && !initialStarterPending,
     onDevelopmentError: (sourceVersion,kind="vite") => {
@@ -406,7 +413,7 @@ export default function ProjectBuilderShell(props: {
     renewalPaused: () => sourceApplyInFlightRef.current || historyRestoreInFlightRef.current,
     // The server's explicit drain response activates this wait, never mere AI activity.
     maintenancePaused: () => assistantRequestInFlight.current || sourceApplyInFlightRef.current || historyRestoreInFlightRef.current || backgroundActive,
-    thumbnailsEnabled: props.thumbnailsEnabled,
+    thumbnailsEnabled: !live&&props.thumbnailsEnabled,
     thumbnailPaused: codeDirty || assistantChecking || applyingFileEdit || applyingPlan ||
       verifyingSavedBuild || Boolean(historySwitch),
     restoredDependencyPinned: restoredVersionPinned === previewSourceVersion,
@@ -421,8 +428,8 @@ export default function ProjectBuilderShell(props: {
   const warmSavedUpdate = !historySwitch && restoredVersionPinned !== previewSourceVersion && !codeDirty &&
     reactPreview?.runtimeMode === "native" && reactPreview.hmrConnection !== "reconnecting" &&
     reactPreview.state === "ready" && Boolean(reactPreview.src) &&
-    reactPreview.confirmedSourceVersion !== previewSourceVersion;
-  const visibleReactPreview = reactPreview && reactPreview.confirmedSourceVersion !== previewSourceVersion
+    reactPreview.confirmedSourceVersion !== selectedPreview;
+  const visibleReactPreview = reactPreview && (live ? reactPreview.confirmedSourceVersion !== live.cursor : reactPreview.confirmedSourceVersion !== previewSourceVersion)
     ? {...reactPreview, src:null, state:reactPreview.state === "error" || reactPreview.state === "paused" ? reactPreview.state :
         warmSavedUpdate ? "syncing" as const : "starting" as const}
     : reactPreview;
@@ -863,7 +870,7 @@ export default function ProjectBuilderShell(props: {
   // head gets an explicit lifecycle placeholder; it never attempts to connect
   // to a saved-revision preview or exposes its internal source identity.
   const fullStackPreview: RemoteWebPreviewDescriptor = initialStarterPending
-    ? {src:null,state:"starting",revision:0,initialApplication:true,title:`${editorProject.title} preview`,message:`${retainedAuthorization?"Waiting for generation authorization…":initialPresentation.activity} Preview starts after the first verified version is saved.`}
+    ? {src:null,state:"starting",revision:0,initialApplication:true,title:`${editorProject.title} preview`,message:`${retainedAuthorization?"Waiting for generation authorization…":initialPresentation.activity} Waiting for a complete preview batch.`}
     : props.project.stackId === "tanstack-start-v1"
     ? visibleReactPreview ?? {
         src: null,
@@ -925,9 +932,14 @@ export default function ProjectBuilderShell(props: {
     const statusUrl=`/api/build/projects/${encodeURIComponent(projectId)}/assistant/tasks`;
     const consume=async(value:unknown)=>{
       if(controller.signal.aborted||currentChatProjectRef.current!==projectId)return;
-      const payload=value as {ok?:boolean;tasks?:SavedGenerationTask[];sourceVersion?:number;executionState?:"idle"|"running"|"stopping";executionId?:string;executionContinuationRequested?:boolean;executionAutoApplyRequested?:boolean;executionRevision?:string|null;executionStage?:"saving"|"recovering-verification"|"waiting-authorization"|"queued"|null;initialGeneration?:unknown;initialQueued?:boolean;applicationRequested?:boolean;reauthorization?:unknown};
+      const payload=value as {working?:WorkingView;ok?:boolean;tasks?:SavedGenerationTask[];sourceVersion?:number;executionState?:"idle"|"running"|"stopping";executionId?:string;executionContinuationRequested?:boolean;executionAutoApplyRequested?:boolean;executionRevision?:string|null;executionStage?:"saving"|"recovering-verification"|"waiting-authorization"|"queued"|null;initialGeneration?:unknown;initialQueued?:boolean;applicationRequested?:boolean;reauthorization?:unknown};
       if(!payload?.ok||!Array.isArray(payload.tasks)||typeof payload.sourceVersion!=="number"||!Number.isSafeInteger(payload.sourceVersion)||payload.sourceVersion<0||!payload.executionState||!["idle","running","stopping"].includes(payload.executionState))throw Error("Generation status invalid");
       const tasks=payload.tasks;
+      const target=payload.working;
+      setWorking(payload.executionState==="running"&&isZoeOperationUuid(payload.executionId)&&target&&
+        isWorkingPreviewCursor(target.cursor)&&target.baseVersion===payload.sourceVersion&&Number.isSafeInteger(target.sequence)&&
+        Array.isArray(target.paths)&&target.paths.every(path=>typeof path==="string")
+        ?{...target,projectId,executionId:payload.executionId}:null);
       if(payload.applicationRequested===true)setApplicationRequested(true);
       setSavedTaskList({projectId,sourceVersion:payload.sourceVersion,tasks,executionState:payload.executionState,executionId:isZoeOperationUuid(payload.executionId)?payload.executionId:null,continuationRequested:payload.executionContinuationRequested===true,autoApplyRequested:payload.executionAutoApplyRequested===true,stage:payload.executionStage==="saving"?"saving":payload.executionStage==="recovering-verification"?"recovering-verification":payload.executionStage==="queued"?"queued":payload.executionStage==="waiting-authorization"?"waiting-authorization":null,initialGeneration:parseInitialBuildGeneration(payload.initialGeneration),initialQueued:payload.initialQueued===true,reauthorization:payload.executionState==="running"?readRetainedGenerationTarget(payload.reauthorization,payload.executionId,payload.sourceVersion):null});
       const view=taskWatchInput.current;
@@ -1131,6 +1143,22 @@ export default function ProjectBuilderShell(props: {
     setSettingsOpen(false);
   }
 
+  async function discardSavedDraft(task:SavedGenerationTask){
+    const projectId=props.project.buildProjectId;
+    const url=`/api/build/projects/${encodeURIComponent(projectId)}/assistant/tasks`;
+    try{
+      const response=await fetch(`${url}?operationId=${encodeURIComponent(task.id)}&resumeMetadata=1`,{cache:"no-store",credentials:"same-origin"});
+      const {resume}=await response.json();
+      if(!response.ok||resume?.sourceScope!=="ordinary"||resume.sourceVersion!==task.sourceVersion||!resume.checkpointSha256)throw Error();
+      if(currentChatProjectRef.current!==projectId||!window.confirm(`Discard the private draft based on revision ${task.sourceVersion}? You cannot resume this draft afterward. Saved revisions and managed files will stay in place.`))return;
+      const result=await fetch(url,{method:"DELETE",credentials:"same-origin",headers:{"Content-Type":"application/json"},
+        body:JSON.stringify({operationId:task.id,checkpointSha256:resume.checkpointSha256,confirmed:true})});
+      if(!result.ok||!(await result.json()).discarded)throw Error();
+      if(currentChatProjectRef.current===projectId)setSavedTaskNotice(null);
+    }catch{
+      if(currentChatProjectRef.current===projectId)setSavedTaskNotice("Discard could not be confirmed. Check for active work, pending recovery or a changed draft.");
+    }finally{if(currentChatProjectRef.current===projectId)setSavedTaskRefresh(value=>value+1);}
+  }
   async function resumeSavedGeneration(task:SavedGenerationTask,upgradeExistingMedia=false) {
     const compatibilityRetry=!upgradeExistingMedia&&task.phase==="verification-pending"&&task.sourceVersion>0&&task.sourceVersion+1===previewSourceTokenRef.current;
     if(pendingWatchHandoff||!preferencesReady||savedExecutionState===undefined||savedExecutionState==="running"||savedExecutionState==="stopping"||(!compatibilityRetry&&(!task.resumable||task.sourceVersion!==previewSourceTokenRef.current))||codeDirtyRef.current||historySwitch||
@@ -1618,7 +1646,7 @@ export default function ProjectBuilderShell(props: {
             ...(pendingFileEdit.placementAssetId?{placementAssetId:pendingFileEdit.placementAssetId,...(pendingFileEdit.placementUsage?{placementUsage:pendingFileEdit.placementUsage}:{})}:{}),
             edits: pendingFileEdit.edits.map(({path, beforeSha256, content, create}) => ({ path, beforeSha256, content, create: create === true })) }) },
       );
-      const data = await response.json().catch(() => null) as { ok?: boolean; message?: string; code?: string; sourceVersion?: number; productionBuild?: "passed" | "not-run";placement?:unknown;nativeMediaApplied?:true;chatReceiptStored?:true } | null;
+      const data = await response.json().catch(() => null) as { ok?: boolean; message?: string; code?: string; sourceVersion?: number; productionBuild?: "passed" | "not-run";verification?:{outcome?:string};placement?:unknown;nativeMediaApplied?:true;chatReceiptStored?:true } | null;
       if(data?.code==="BUILD_EDIT_ALREADY_COMMITTED" && pendingFileEdit.savedTaskId){
         discardReviewedProposal();setSavedTaskRefresh(value=>value+1);
         throw new Error(data.message??"This task was already saved. Refresh to load the newer revision.");
@@ -1646,10 +1674,10 @@ export default function ProjectBuilderShell(props: {
       try {
         progress.begin("receipt");
         await recordAppliedSourceReceipt(savedVersion, describeZoeActionReceipt({kind:"source-verified",
-          sourceVersion:savedVersion,verifiedPaths,productionBuild:data.productionBuild}),data.chatReceiptStored===true);
+          sourceVersion:savedVersion,verifiedPaths,productionBuild:data.productionBuild,browserIncomplete:data.verification?.outcome==="saved-with-warnings"}),data.chatReceiptStored===true);
         completed = true;
       } catch {
-        setApplyPlanError(data.chatReceiptStored===true?"Your edits and completion message were saved, but the conversation could not be refreshed. Do not reapply. Reload the editor.":"Your edits were saved and verified, but the completion message could not be saved. Do not reapply. Refresh to load the current conversation.");
+        setApplyPlanError(data.chatReceiptStored===true?"Your edits and completion message were saved, but the conversation could not be refreshed. Do not reapply. Reload the editor.":"Your edits were saved. The completion message could not be saved. Do not reapply. Refresh to load the current conversation.");
       }
     } catch (error) {
       setApplyPlanError(error instanceof Error ? error.message : "Edits could not be applied.");
@@ -2321,6 +2349,8 @@ export default function ProjectBuilderShell(props: {
                   title="Resume with existing project images and local optimization. Uses normal AI text credits and storage; does not authorize new image generation."
                   disabled={Boolean(pendingWatchHandoff)||!preferencesReady||savedExecutionState===undefined||savedExecutionState==="running"||savedExecutionState==="stopping"||!selectedSavedTask.resumable||selectedSavedTask.sourceVersion!==previewSourceVersion||codeDirty||assistantChecking||applyingFileEdit||applyingPlan||Boolean(historySwitch||pendingPlan||hasDeferredAssistantSubmission)}
                   onClick={()=>void resumeSavedGeneration(selectedSavedTask,true)}>Resume with existing images</button>:null}
+                {selectedSavedTask.phase!=="media-pending"?<button type="button" disabled={savedExecutionState!=="idle"||assistantChecking||applyingFileEdit||applyingPlan||!!pendingWatchHandoff}
+                  onClick={()=>void discardSavedDraft(selectedSavedTask)}>Discard draft</button>:null}
                 {selectedSavedTask.stagedFileCount>0?<a href={`/api/build/projects/${encodeURIComponent(props.project.buildProjectId)}/assistant/tasks?operationId=${encodeURIComponent(selectedSavedTask.id)}`} download aria-label="Download draft" title="Download draft"><ZoeFileGlyph name="download"/></a>:null}
               </div>
               {draftPresentation.showResume && process.env.NODE_ENV==="development" && (selectedSavedTask.phase==="working"||selectedSavedTask.phase==="verification-pending")?<span>Existing images: uses normal AI text credits and storage, without new image generation.</span>:null}
@@ -2532,8 +2562,18 @@ export default function ProjectBuilderShell(props: {
                 </div>
               </div>
             ) : null}
-            {previewSourceVersion===0?<div role="status" data-testid="zoebuild-initial-preview" style={{height:"100%",display:"grid",placeItems:"center",padding:24,textAlign:"center"}}>
-              <div><strong>{initialPresentation.activity}</strong><p>Preview starts after the first verified version is saved.</p>{initialPresentation.recoveryNotice?<p>{initialPresentation.recoveryNotice}</p>:null}</div>
+            {candidate?<details style={{position:"absolute",top:8,left:10,zIndex:35,padding:"6px 10px",borderRadius:8,
+              background:"var(--zb-surface,var(--background,#fff))",boxShadow:"0 1px 8px #0002",maxHeight:"50%",overflow:"auto",fontSize:13}}>
+              <summary style={{cursor:"pointer"}}>Preview checkpoint {candidate.sequence} · {candidate.paths.length} files · {!live?"Showing saved source":reactPreview?.confirmedSourceVersion!==candidate.cursor?"Preparing preview":
+                reactPreview.applicationRuntime==="hydrated"||reactPreview.applicationRuntime==="interactive"?"Application ready":"Synchronized · waiting for application"}</summary>
+              {candidate.latest>candidate.sequence?<p role="status">Newer work saved at step {candidate.latest}. Preparing the next complete preview.</p>:null}
+              <p>{previewSourceVersion?`Based on saved revision ${previewSourceVersion}`:"Private initial draft"} · Final verification pending · Unpublished</p>
+              <ul>{candidate.paths.map(path=><li key={path}><code>{path}</code></li>)}</ul>
+              <button type="button" disabled={codeDirty||!!historySwitch} onClick={()=>setRestoredExecution(live?candidate.executionId:null)}>
+                {live?previewSourceVersion?"Restore committed preview":"Hide draft preview":"Watch live changes"}</button>
+            </details>:null}
+            {previewSourceVersion===0&&!live?<div role="status" data-testid="zoebuild-initial-preview" style={{height:"100%",display:"grid",placeItems:"center",padding:24,textAlign:"center"}}>
+              <div><strong>{initialPresentation.activity}</strong><p>Waiting for a complete preview batch.</p>{initialPresentation.recoveryNotice?<p>{initialPresentation.recoveryNotice}</p>:null}</div>
             </div>:<PersistentReactPreviewSlot
               buildProjectId={props.project.buildProjectId}
               slotId="project-preview"

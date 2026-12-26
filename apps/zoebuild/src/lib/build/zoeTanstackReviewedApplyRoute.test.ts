@@ -70,7 +70,9 @@ beforeEach(()=>{
   // This port simulates successful verification and exercises the actual PATCH persistence callback.
   m.commit.mockImplementation(async (_input:unknown,ports:{persist:(request:{workspace:typeof workspace;baseVersion:number;verifiedVariants:typeof pins})=>Promise<{sourceVersion:number}>})=>{
     const result=await ports.persist({workspace,baseVersion:2,verifiedVariants:pins});
-    return {kind:"saved",sourceVersion:result.sourceVersion,verification:{state:"passed"}};
+    return {kind:"saved",sourceVersion:result.sourceVersion,verification:{state:"passed",reason:"runner-passed",browser:"smoke-passed",outcome:"verified",
+      sourceVersion:2,verificationId:"fixture",artifactSha256:"a".repeat(64),snapshotSha256:"b".repeat(64),
+      runtimeSmoke:{state:"passed",homeStatus:200,healthStatus:200,verifiedClientAssets:2,browserSmoke:"passed",artifactSha256:"a".repeat(64)}}};
   });
 });
 afterEach(()=>vi.unstubAllEnvs());

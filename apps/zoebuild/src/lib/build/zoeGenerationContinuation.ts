@@ -5,14 +5,16 @@ export type ZoeGenerationPause = Readonly<{
   nextStep:number; stagedFiles:number; madeProgress:boolean; message:string;
 }>;
 /** A committed result is distinct from a proposal. It never authorizes another save. */
-export type ZoeGenerationCommit=Readonly<{baseVersion:number;sourceVersion:number;productionBuild:"passed";chatReceiptStored:true}>;
+export type ZoeGenerationCommit=Readonly<{baseVersion:number;sourceVersion:number;productionBuild:"passed";chatReceiptStored:true;outcome?:"verified"|"saved-with-warnings"}>;
 export function readZoeGenerationCommit(value:unknown):ZoeGenerationCommit|null {
   if(!value||typeof value!=="object")return null;
   const v=value as Record<string,unknown>;
   if(typeof v.baseVersion!=="number"||!Number.isSafeInteger(v.baseVersion)||v.baseVersion<0||
     typeof v.sourceVersion!=="number"||!Number.isSafeInteger(v.sourceVersion)||v.sourceVersion!==v.baseVersion+1||
     v.productionBuild!=="passed"||v.chatReceiptStored!==true)return null;
-  return {baseVersion:v.baseVersion,sourceVersion:v.sourceVersion,productionBuild:"passed",chatReceiptStored:true};
+  const outcome=(v.verification as {outcome?:unknown}|undefined)?.outcome??v.outcome;
+  return {baseVersion:v.baseVersion,sourceVersion:v.sourceVersion,productionBuild:"passed",chatReceiptStored:true,
+    ...(outcome==="verified"||outcome==="saved-with-warnings"?{outcome}:{})};
 }
 /** Both existing session choices must be explicitly carried by this request. */
 export function requestedZoeBackgroundSave(autoContinue:unknown,autoApplyVerified:unknown):boolean {

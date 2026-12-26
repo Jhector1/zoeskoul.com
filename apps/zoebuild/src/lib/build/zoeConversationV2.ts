@@ -20,7 +20,7 @@ export type ZoeActionReceipt =
   | Readonly<{kind:"source-proposed";summary:string;fileCount:number}>
   | Readonly<{kind:"source-saved";sourceVersion:number}>
   | Readonly<{kind:"agent-commit-verified";sourceVersion:number}>
-  | Readonly<{kind:"source-verified";sourceVersion:number;verifiedPaths:readonly string[];productionBuild?:"passed"|"not-run"}>
+  | Readonly<{kind:"source-verified";sourceVersion:number;verifiedPaths:readonly string[];browserIncomplete?:boolean;productionBuild?:"passed"|"not-run"}>
   | Readonly<{kind:"source-sync-unverified"}>
   | Readonly<{kind:"plan-applied";sourceVersion:number}>;
 
@@ -38,6 +38,7 @@ export function describeZoeActionReceipt(receipt: ZoeActionReceipt):string {
     case "agent-commit-verified":
       return `Verified changes saved as version ${receipt.sourceVersion}. Live preview updates separately. This does not publish the site.`;
     case "source-verified":
+      if(receipt.browserIncomplete)return `Version ${receipt.sourceVersion} saved with warnings. Browser verification is incomplete. Review the details in revision history before publishing.`;
       if (receipt.productionBuild === "not-run")
         return `Verified ${receipt.verifiedPaths.length} saved ${receipt.verifiedPaths.length===1?"file":"files"} in version ${receipt.sourceVersion}. Live preview updates separately. Production build not run.`;
       return `Verified ${receipt.verifiedPaths.length} saved ${receipt.verifiedPaths.length===1?"file":"files"} in version ${receipt.sourceVersion}. Preview has the updated source; the visual result still needs checking.`;

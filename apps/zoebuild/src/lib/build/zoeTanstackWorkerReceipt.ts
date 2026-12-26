@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import {
+  isBrowserQualityEvidence,
   BUILD_EXECUTOR_PROTOCOL_VERSION,
   parseBrowserFunctionalChecks,
   hasValidBoundedBase64Syntax,
@@ -242,6 +243,13 @@ export function verifyTanstackWorkerBuildReceipt(input: Readonly<{
       const f=record(smoke.functionalVerification);
       if(!planSha256||!plan||!f||Object.keys(f).sort().join(",")!=="failedStep,planSha256"||f.planSha256!==planSha256||typeof f.failedStep!=="number"||!Number.isSafeInteger(f.failedStep)||f.failedStep<0||f.failedStep>=plan.length)fail("functional-failure-binding");
       runtimeSmoke={state:"failed",artifactSha256:artifact.sha256,stage:"browser",browserDiagnostic:smoke.browserDiagnostic,functionalVerification:{planSha256,failedStep:f.failedStep}};
+    } else if(smoke.state==="failed"&&smoke.stage==="browser"&&
+      fields==="artifactSha256,browserDiagnostic,browserQuality,stage,state"&&
+      isTanstackWorkerBrowserDiagnostic(smoke.browserDiagnostic)&&isBrowserQualityEvidence(smoke.browserQuality,smoke.browserDiagnostic)){
+      if(plan||smoke.browserQuality.missing.some(m=>used.has("client"+m.path)||
+        request.binaryFiles?.some(f=>f.path==="public"+m.path)||request.files.some(f=>f.path==="public"+m.path)))
+        fail("browser-quality-binding");
+      runtimeSmoke={state:"failed",artifactSha256:artifact.sha256,stage:"browser",browserDiagnostic:smoke.browserDiagnostic,browserQuality:smoke.browserQuality};
     } else if(smoke.state==="failed" && smoke.stage==="browser" && isTanstackWorkerBrowserDiagnostic(smoke.browserDiagnostic) && smoke.browserDiagnostic!=="BROWSER_FUNCTIONAL_STEP_FAILED" &&
       fields==="artifactSha256,browserDiagnostic,stage,state"){
       runtimeSmoke={state:"failed",artifactSha256:artifact.sha256,stage:"browser",browserDiagnostic:smoke.browserDiagnostic};

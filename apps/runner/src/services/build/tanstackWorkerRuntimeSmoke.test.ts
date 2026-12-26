@@ -310,3 +310,37 @@ it("separates private process and listener readiness from an application 406",as
     processStarted:true,listenerReady:true,httpReached:true,ssrPassed:true,applicationHealthPassed:false,clientAssetsPassed:false}));
  }finally{log.mockRestore();}
 });
+
+describe("source quality evidence",()=>{
+ const smoke=(verifyBrowser:Parameters<typeof runTanstackWorkerRuntimeSmoke>[0]["verifyBrowser"])=>runTanstackWorkerRuntimeSmoke({
+   workspaceDir:"/workspaces/fixture",artifact,runId:"run",onContainerCreated:async()=>{},onContainerRemoved:async()=>{},general:true,verifyBrowser});
+ const page=(additional="")=>m.fetch.mockImplementationOnce(async()=>reply(
+   '<html><head><link href="/assets/app.css"></head><body><script src="/assets/app.js"></script><img src="/media/older.jpg?q=">'+additional+'</body></html>',"text/html"));
+ it("attempts isolated rendering despite historical SSR omissions and retains all eager failures",async()=>{
+   page('<video preload="auto" src="/media/movie.mp4"></video><audio preload="auto" src="/media/song.mp3"></audio>');
+   const renderer=vi.fn(async()=>({kind:"verified" as const}));
+   const result=await smoke(renderer);
+   expect(renderer).toHaveBeenCalledOnce();
+   expect(result).toMatchObject({state:"failed",stage:"browser",browserDiagnostic:"BROWSER_RESOURCE_UNAVAILABLE",
+     browserQuality:{homeStatus:200,healthStatus:200,verifiedClientAssets:2,complete:false,
+       missing:expect.arrayContaining(["older.jpg","movie.mp4","song.mp3"].map(name=>expect.objectContaining({path:"/media/"+name,artifactMember:false})))}});
+ });
+ it("requires every declared entry chunk even with a working first script",async()=>{
+   page('<script src="/assets/absent.js"></script>');
+   const renderer=vi.fn(async()=>({kind:"verified" as const}));
+   expect(await smoke(renderer)).toMatchObject({state:"failed",stage:"client-assets"});
+   expect(renderer).not.toHaveBeenCalled();
+ });
+ it.each(["BROWSER_POLICY_ENDPOINT","BROWSER_POLICY_METHOD","BROWSER_EXTERNAL_RESOURCE_BLOCKED","BROWSER_PAGE_EXCEPTION","BROWSER_RELAY_FAILURE","BROWSER_RENDERER_UNAVAILABLE","BROWSER_RESOURCE_UNAVAILABLE"] as const)("does not mask %s with an earlier missing image",async code=>{
+   page();
+   const result=await smoke(async()=>({kind:"verification-rejected",code}));
+   expect(result).toMatchObject({state:"failed",browserDiagnostic:code});
+   expect(result).not.toHaveProperty("browserQuality");
+ });
+ it("distinguishes bounded renderer capacity from an unexplained exception",async()=>{
+   expect(await smoke(async()=>({kind:"verification-rejected",code:"BROWSER_RENDERER_UNAVAILABLE",temporaryHostFailure:"engine-503"})))
+     .toMatchObject({state:"failed",browserQuality:{temporaryHostFailure:"engine-503",complete:false,missing:[]}});
+   expect(await smoke(async()=>({kind:"verification-rejected",code:"BROWSER_RENDERER_BUSY"}))).toMatchObject({state:"failed",browserQuality:{complete:false,missing:[]}});
+   expect(await smoke(async()=>{throw Error();})).not.toHaveProperty("browserQuality");
+ });
+});

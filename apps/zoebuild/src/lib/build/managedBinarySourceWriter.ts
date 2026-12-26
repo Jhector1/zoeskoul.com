@@ -32,7 +32,7 @@ import type {ManagedImageReplacementPromotion} from "./managedImageReplacementPr
 import type {VerifiedManagedVariantNode} from "./managedBinaryStaging";
 
 /** Trusted server constructor options, never serialized into an API request. */
-export type ManagedSourceWriterOptions = Readonly<{createRevision?:boolean; verifiedManagedVariants?:readonly VerifiedManagedVariantNode[];agentCommit?:ZoeAgentCommitScope;imageReplacement?:ManagedImageReplacementPromotion;supportActor?:QuickSupportActor;retainedBinaryBase?:VerifiedRetainedBinaryBase}>;
+export type ManagedSourceWriterOptions = Readonly<{createRevision?:boolean; verifiedManagedVariants?:readonly VerifiedManagedVariantNode[];agentCommit?:ZoeAgentCommitScope;sourceVerification?:import("./zoeVerifiedCandidateEvidence").SourceVerificationRecord;imageReplacement?:ManagedImageReplacementPromotion;supportActor?:QuickSupportActor;retainedBinaryBase?:VerifiedRetainedBinaryBase}>;
 
 async function requireManagedWriteLane(client:PrismaClient,projectId:string,ownerId:string) {
   void client;
@@ -97,7 +97,7 @@ export async function saveManagedBinarySource(
   if (parsed.language !== head.codeProject.language) throw new BuildWorkspaceMutationError([
     "Workspace language cannot change during a ZoeBuild source save.",
   ]);
-  const port = createPrismaManagedBinaryPort(client, {internalDependencyPreparation: trustedDependencyMode === "automatic", general,allowCatalogVariants,...(options.agentCommit?{agentCommit:options.agentCommit}:{}),...(options.imageReplacement?{imageReplacement:options.imageReplacement}:{}),...(options.supportActor?{supportActor:options.supportActor}:{})});
+  const port = createPrismaManagedBinaryPort(client, {internalDependencyPreparation: trustedDependencyMode === "automatic", general,allowCatalogVariants,...(options.sourceVerification?{sourceVerification:options.sourceVerification}:{}),...(options.agentCommit?{agentCommit:options.agentCommit}:{}),...(options.imageReplacement?{imageReplacement:options.imageReplacement}:{}),...(options.supportActor?{supportActor:options.supportActor}:{})});
   const initialWorkspace=initialPromotion?await readOwnedUncommittedBuildWorkspace({client,...scope}):null;
   const existing = initialPromotion ? (initialWorkspace ? {kind:"legacy" as const,workspace:initialWorkspace} : null) : await port.readOwnedRevision({scope,sourceVersion:input.baseVersion});
   if (!existing) throw Error("MANAGED_PILOT_BASE_NOT_FOUND");

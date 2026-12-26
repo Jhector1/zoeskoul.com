@@ -350,3 +350,13 @@ it("adopts a verified AI save once after a lost reply and duplicate task observa
     expect(f.controller.restart).not.toHaveBeenCalled();
   }finally{f.lifecycle.dispose();}
 });
+it("requires fresh admission for working and saved transitions but uses updates within an execution",async()=>{
+  const {lifecycle,controller}=make();
+  for(const cursor of [11,1000000001,1000000003,11]){
+    lifecycle.savedRevision(cursor,true);await flush();
+    expect(lifecycle.readyDocument()?.sourceVersion).toBe(cursor);
+  }
+  expect(controller.restart.mock.calls).toEqual([[1000000001],[11]]);
+  expect(controller.update.mock.calls).toEqual([[1000000003]]);
+  lifecycle.dispose();
+});

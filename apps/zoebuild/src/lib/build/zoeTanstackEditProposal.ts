@@ -180,7 +180,9 @@ export function prepareTanstackReviewedEdit(input: Readonly<{
   if(!verified || verified.state!=="passed" || verified.reason!=="runner-passed" || verified.sourceVersion!==baseVersion)
     return previewZoeEdits(baseVersion, workspace,
       `${summary} Production build and browser rendering are not verified.`, checked);
-  const verifiedMessage=verified?.runtimeSmoke?.state==="passed" && verified.runtimeSmoke.functionalVerification
+  const verifiedMessage=verified.outcome==="saved-with-warnings"
+    ? "Build and required runtime checks passed. Browser verification is incomplete. Review warnings before publishing."
+    : verified?.runtimeSmoke?.state==="passed" && verified.runtimeSmoke.functionalVerification
     ? `Isolated candidate build, HTTP runtime, browser smoke and ${verified.runtimeSmoke.functionalVerification.stepsPassed} selected functional steps passed. Other interactions are not verified.`
     : verified?.browser==="smoke-passed"
     ? "Isolated candidate build, HTTP runtime and home-page browser smoke passed. Functional interactions are not verified."
@@ -189,7 +191,7 @@ export function prepareTanstackReviewedEdit(input: Readonly<{
     : "Isolated candidate build passed. Browser behavior is not verified.";
   // Reserve space for the server result even when the model supplied a long summary.
   return {...previewZoeEdits(baseVersion,workspace,`${summary.slice(0,599-verifiedMessage.length)} ${verifiedMessage}`,checked),
-    buildVerification:{state:"passed",sourceVersion:verified.sourceVersion,snapshotSha256:verified.snapshotSha256,
+    buildVerification:{state:"passed",...(verified.outcome?{outcome:verified.outcome}:{}),sourceVersion:verified.sourceVersion,snapshotSha256:verified.snapshotSha256,
       artifactSha256:verified.artifactSha256,reason:verified.reason,message:verifiedMessage,browser:verified.browser}};
 }
 

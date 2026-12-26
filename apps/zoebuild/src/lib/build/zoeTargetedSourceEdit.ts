@@ -66,7 +66,7 @@ export type ZoeSourceEditProposal = Readonly<{
   savedTaskId?: string;
   summary: string;
   edits: readonly (ZoeSourceEdit & { beforePreview: string; afterPreview: string })[];
-  buildVerification?: Readonly<{
+  buildVerification?: Readonly<{outcome?:import("@zoeskoul/build-executor-contracts").SourceVerificationOutcome;
     state: "passed" | "failed" | "not-run";
     sourceVersion: number;
     snapshotSha256: string | null;

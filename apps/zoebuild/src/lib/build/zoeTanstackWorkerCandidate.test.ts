@@ -484,3 +484,55 @@ it("retries transient health without changing the candidate, verification ID or 
   expect(deps.build.mock.calls.map(([call])=>call.requestId)).toEqual([id,id]);
   expect(onRecovery).toHaveBeenCalledOnce();expect(sleep).toHaveBeenCalledWith(15000);
 });
+
+import {SOURCE_VERIFICATION_POLICY,missingPassiveResource} from "@zoeskoul/build-executor-contracts";
+import {hasRetainableCandidateEvidence,sourceVerificationRecord} from "./zoeVerifiedCandidateEvidence";
+import {classifyZoeAgentBuildFeedback} from "./zoeAgentBuildFeedback";
+import {commitVerifiedTanstackReviewedEdit} from "./zoeTanstackReviewedCommit";
+describe("version-bound source warnings",()=>{
+ function scenario(name:string,historical=true,diagnostic="BROWSER_RESOURCE_UNAVAILABLE"){
+   const url="/media/"+name;
+   const src=input(),d=dependencies();
+   const withImage=(content:string)=>content.replace("</main>",'<img src="'+url+'?q="/></main>');
+   const prior=historical?withImage(original):original;
+   const base={...src.workspace,nodes:src.workspace.nodes.map(n=>n.kind==="file"&&n.name==="index.tsx"?{...n,content:prior}:n)};
+   const files=[{path:"src/routes/index.tsx",content:withImage(updated)},...supportFiles];
+   const params={...src,workspace:base,edits:[{...edits[0]!,beforeSha256:sha256(prior),content:withImage(updated)}]};
+   const request={buildProjectId:src.buildProjectId,sourceVersion:7,files};
+   const reply=trustedExecution(request);
+   const missing=diagnostic==="BROWSER_RENDERER_BUSY"?[]:[missingPassiveResource("media/"+name,"missing-source-asset")];
+   const runtimeSmoke={state:"failed",stage:"browser",artifactSha256:reply.result.artifact.sha256,browserDiagnostic:diagnostic,
+     browserQuality:{policy:SOURCE_VERIFICATION_POLICY,complete:false,homeStatus:200,healthStatus:200,verifiedClientAssets:2,missing}};
+   const build=vi.fn(async()=>({...reply,result:{...reply.result,runtimeSmoke}}));
+   return {params,build,deps:{...d.injected,build,prepare:()=>({...request,stackId:"tanstack-start-v1",templateId:"tanstack-start-v1",protocolVersion:1,operation:"production-build"})} as unknown as Dependencies};
+ }
+ it.each(["old.jpg","movie.mp4","song.mp3","face.woff"])("promotes only a historical absent %s with incomplete evidence",async name=>{
+   const {params,build,deps}=scenario(name);
+   const verification=await verifyTanstackWorkerEditCandidate({...params,dependencies:deps});
+   expect(verification).toMatchObject({outcome:"saved-with-warnings",browser:"smoke-failed",runtimeSmoke:{state:"failed"}});
+   expect(hasRetainableCandidateEvidence(verification)).toBe(true);
+   expect(classifyZoeAgentBuildFeedback(verification,7,new Set(),true)).toEqual({state:"passed"});
+   const persist=vi.fn(async()=>({sourceVersion:8}));
+   const result=await commitVerifiedTanstackReviewedEdit({...params,baseVersion:7,verificationId:"save"},
+     {verify:input=>verifyTanstackWorkerEditCandidate({...input,retainedVerification:verification,dependencies:deps}),persist});
+   expect(result.kind).toBe("saved");expect(persist).toHaveBeenCalledOnce();expect(build).toHaveBeenCalledOnce();
+   expect(JSON.parse(JSON.stringify(sourceVerificationRecord(verification)))).toMatchObject({baseVersion:7,outcome:"saved-with-warnings",runtimeSmoke:{browserQuality:{complete:false}}});
+ });
+ it("blocks new references, script substitution, policy failures and generic failures",async()=>{
+   for(const [name,code] of [["hero.jpg","BROWSER_RESOURCE_UNAVAILABLE"],["script.js","BROWSER_RESOURCE_UNAVAILABLE"],["old.jpg","BROWSER_POLICY_ENDPOINT"],["old.jpg","BROWSER_RENDERER_UNAVAILABLE"]]){
+     const {params,deps}=scenario(name!,name!=="hero.jpg",code);
+     const v=await verifyTanstackWorkerEditCandidate({...params,dependencies:deps});
+     expect(v.outcome).toBe("verification-blocked");expect(hasRetainableCandidateEvidence(v)).toBe(false);
+   }
+ });
+ it("does not apply edit warnings to a saved inspection or mandatory database checks",async()=>{
+   const {params,deps}=scenario("old.jpg");
+   expect((await verifyTanstackWorkerEditCandidate({...params,sourceKind:"saved",edits:[],dependencies:deps})).outcome).toBe("verification-blocked");
+   expect((await verifyTanstackWorkerEditCandidate({...params,specification:{requirements:{database:true}} as Params["specification"],dependencies:deps})).outcome).toBe("verification-blocked");
+ });
+ it("saves with a warning on confirmed renderer saturation without replaying the build",async()=>{
+   const {params,deps,build}=scenario("old.jpg",true,"BROWSER_RENDERER_BUSY");
+   expect((await verifyTanstackWorkerEditCandidate({...params,dependencies:deps})).outcome).toBe("saved-with-warnings");
+   expect(build).toHaveBeenCalledOnce();
+ });
+});

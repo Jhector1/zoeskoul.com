@@ -30,7 +30,15 @@ describe("image placement Worker verification",()=>{
     expect(prepareTanstackWorkerEditCandidate(input,deps("ok").prepare).snapshotSha256).toBe(snapshotSha256);
   });
   it("accepts a matching candidate and artifact image",async()=>{
-    const value=await verifyTanstackWorkerEditCandidate({...input,dependencies:deps("ok")});expect(value).toMatchObject({state:"passed",snapshotSha256});
+    const dependencies=deps("ok");
+    const value=await verifyTanstackWorkerEditCandidate({...input,dependencies});
+    expect(value).toMatchObject({state:"passed",snapshotSha256,outcome:"verified"});
+    const retry={...input,dependencies,verificationId:"placement-2",retainedVerification:value};
+    expect((await verifyTanstackWorkerEditCandidate(retry)).commitBinding?.originVerificationId).toBe(input.verificationId);
+    expect(dependencies.build).toHaveBeenCalledOnce();
+    const changed=await verifyTanstackWorkerEditCandidate({...retry,requiredPublicAsset:{path,checksum:"sha256:"+"f".repeat(64)}});
+    expect(changed.outcome).toBe("verification-blocked");
+    expect(dependencies.build).toHaveBeenCalledTimes(2);
   });
   it("rejects missing or mismatching snapshot and missing emitted image",async()=>{
     for(const mode of ["no-snapshot","wrong-snapshot","no-image","wrong-path"] as const)

@@ -1,3 +1,4 @@
+import type {SourceVerificationRecord} from "./zoeVerifiedCandidateEvidence";
 import type {InitialWorkerPromotionProof} from "./initialWorkerPromotion";
 import type {StandalonePromotionProof} from "./standaloneVerifiedSourcePromotion";
 import {createHash} from "node:crypto";
@@ -8,8 +9,8 @@ import {describeZoeActionReceipt} from "./zoeConversationV2";
 import {lockZoeAgentCommitExecution,completeZoeAgentCommitExecution} from "./zoeAgentExecution";
 
 const hex=/^[a-f0-9]{64}$/;
-export type ZoeAgentCommitScope=Readonly<{ownerId:string;buildProjectId:string;operationId:string;baseVersion:number;editsSha256:string;checkpointContentSha256:string;nativeMediaApplied:boolean;executionId?:string;standalonePromotion?:StandalonePromotionProof;initialWorkerPromotion?:InitialWorkerPromotionProof;repairProvenance?:ZoeRepairProvenance}>;
-export type ZoeAgentCommitOutcome=Readonly<{format:1;sourceVersion:number;editsSha256:string;nativeMediaApplied:boolean;chatReceiptStored?:true;repairProvenance?:ZoeRepairProvenance}>;
+export type ZoeAgentCommitScope=Readonly<{ownerId:string;buildProjectId:string;operationId:string;baseVersion:number;editsSha256:string;checkpointContentSha256:string;nativeMediaApplied:boolean;executionId?:string;standalonePromotion?:StandalonePromotionProof;initialWorkerPromotion?:InitialWorkerPromotionProof;verification?:SourceVerificationRecord;repairProvenance?:ZoeRepairProvenance}>;
+export type ZoeAgentCommitOutcome=Readonly<{format:1;sourceVersion:number;editsSha256:string;nativeMediaApplied:boolean;chatReceiptStored?:true;verification?:SourceVerificationRecord;repairProvenance?:ZoeRepairProvenance}>;
 
 /** Stable identity for the one server-owned final reply in the existing chat. */
 export function agentCommitChatTurnId(commit:Pick<ZoeAgentCommitScope,"ownerId"|"buildProjectId"|"operationId">):string {
@@ -54,7 +55,7 @@ export async function recordAgentCommitOutcome(tx:Prisma.TransactionClient,commi
   const phase=commit.standalonePromotion?"working":"proposal-ready";
   const repairProvenance=commit.repairProvenance===undefined?null:readZoeRepairProvenance(commit.repairProvenance,sourceVersion);
   if(commit.repairProvenance!==undefined&&(!repairProvenance||commit.baseVersion===0))throw new ZoeAgentCheckpointError("AGENT_CHECKPOINT_CONFLICT");
-  const outcome:ZoeAgentCommitOutcome={format:1,sourceVersion,editsSha256:commit.editsSha256,nativeMediaApplied:commit.nativeMediaApplied,chatReceiptStored:true,...(repairProvenance?{repairProvenance}:{})};
+  const outcome:ZoeAgentCommitOutcome={format:1,sourceVersion,editsSha256:commit.editsSha256,nativeMediaApplied:commit.nativeMediaApplied,chatReceiptStored:true,...(commit.verification?{verification:commit.verification}:{}),...(repairProvenance?{repairProvenance}:{})};
   // The durable outcome is sufficient for exact idempotent replay. Remove the
   // now-promoted private draft and its historical failure observations in the
   // same transaction as the source write; unfinished checkpoints are never
@@ -74,7 +75,9 @@ export async function recordAgentCommitOutcome(tx:Prisma.TransactionClient,commi
   // Never skip an unexpected collision or rely on the browser to write a reply.
   await tx.zoeBuildChatMessage.create({data:{buildProjectId:commit.buildProjectId,
     savedVersion:sourceVersion,clientTurnId:agentCommitChatTurnId(commit),role:"assistant",createdAt:new Date(),
-    text:describeZoeActionReceipt({kind:"agent-commit-verified",sourceVersion})}});
+    text:commit.verification?.outcome==="saved-with-warnings"&&commit.verification.runtimeSmoke?.state==="failed"
+      ? `Version ${sourceVersion} saved with warnings. Build and required runtime checks passed. Browser verification is incomplete (${commit.verification.runtimeSmoke.browserDiagnostic}). ${commit.verification.runtimeSmoke.browserQuality?.missing.slice(0,3).map(m=>m.path).join(", ")??""} Review the preview before publishing. Your published site is unchanged.`
+      :describeZoeActionReceipt({kind:"agent-commit-verified",sourceVersion})}});
   if(commit.executionId!==undefined)await completeZoeAgentCommitExecution(tx,{...commit,executionId:commit.executionId},sourceVersion);
 }
 /** Read only the outcome of the authenticated owner, even if the saved head has

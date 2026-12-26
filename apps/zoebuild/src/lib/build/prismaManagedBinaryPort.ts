@@ -87,7 +87,7 @@ function assertStrippedWorkspace(
  * finalization all occur in ONE Prisma transaction. The object bytes were
  * already uploaded privately and durably journaled by the staging adapter.
  */
-type ManagedBinaryPortOptions = Readonly<{internalDependencyPreparation?:boolean; historicalRestoreVersion?:number;general?:boolean;allowCatalogVariants?:boolean;agentCommit?:ZoeAgentCommitScope;imageReplacement?:ManagedImageReplacementPromotion;supportActor?:QuickSupportActor}>;
+type ManagedBinaryPortOptions = Readonly<{internalDependencyPreparation?:boolean; historicalRestoreVersion?:number;general?:boolean;allowCatalogVariants?:boolean;agentCommit?:ZoeAgentCommitScope;sourceVerification?:import("./zoeVerifiedCandidateEvidence").SourceVerificationRecord;imageReplacement?:ManagedImageReplacementPromotion;supportActor?:QuickSupportActor}>;
 /** Same CAS writer for a standalone source save and a caller-owned Serializable
  * catalog transaction. No nested transaction, no second source implementation. */
 export async function commitManagedBinaryRevisionInTransaction(tx:Prisma.TransactionClient,prepared:Parameters<ManagedBinaryAtomicSourcePort<WorkspaceStateV2>["commitOwnedRevision"]>[0],options:ManagedBinaryPortOptions={}):ReturnType<ManagedBinaryAtomicSourcePort<WorkspaceStateV2>["commitOwnedRevision"]> {
@@ -266,6 +266,7 @@ export async function commitManagedBinaryRevisionInTransaction(tx:Prisma.Transac
             ...record(project.codeProject.meta),
             baseVersion: prepared.expectedBaseVersion,
             ...managedBinaryRevisionDigestMetadata(revision),
+            ...(options.sourceVerification?{zoeSourceVerification:options.sourceVerification}:{}),
             ...(options.imageReplacement?{managedImageReplacement:{operationId:options.imageReplacement.operationId,sourceAssetId:options.imageReplacement.source.id,replacementAssetId:options.imageReplacement.replacement.id,
               ...(options.imageReplacement.verificationScope?{verificationScope:options.imageReplacement.verificationScope}:{})}}:{}),
           }),

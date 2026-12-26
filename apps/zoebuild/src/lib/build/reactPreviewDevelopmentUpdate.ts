@@ -1,3 +1,4 @@
+import {isWorkingPreviewCursor} from "@zoeskoul/build-executor-contracts";
 import "server-only";
 
 import type { getBuildProjectCommand } from "@zoeskoul/build-application";
@@ -30,6 +31,9 @@ export async function updateOwnedReactDevelopmentPreviewFromSavedSource(input: R
   const savedInput = {access: input.access, buildProjectId: input.buildProjectId,
     sourceVersion: input.sourceVersion};
   const request=(await createOwnedDetachedReactPreviewSourceFromSavedSource(savedInput)).request;
+  const working=isWorkingPreviewCursor(request.sourceVersion)?await import("./zoeWorkingPreview"):null;
+  const scope={userId,buildProjectId:input.buildProjectId};
+  if(working)await working.assertWorkingUpdate(scope,previewId,request.sourceVersion);
   const prepared = performance.now();
   const actorKey = await requireRunnerActorKey(userId);
   const actorReady = performance.now();
@@ -41,6 +45,7 @@ export async function updateOwnedReactDevelopmentPreviewFromSavedSource(input: R
       response.sourceVersion !== request.sourceVersion)
     throw new ReactPreviewRequestError("BUILD_PREVIEW_RUNNER_FAILED",
       "Development preview revision was not confirmed.", 502);
+  if(working)await working.acknowledgeWorkingPreview(scope,previewId,request.sourceVersion);
   if (process.env.NODE_ENV === "development") {
     const finished = performance.now();
     console.info("[ZOE-HMR-UPDATE]", JSON.stringify({sourceVersion:request.sourceVersion,

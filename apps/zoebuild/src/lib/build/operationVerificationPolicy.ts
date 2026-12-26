@@ -1,3 +1,6 @@
+import {projectRequiresDatabase} from "@zoeskoul/build-preparation";
+import {pathOf} from "@zoeskoul/learner-workspace/ide/fsTree";
+import {isBrowserQualityEvidence,publicMediaResource,type TanstackWorkerRuntimeSmokeV1} from "@zoeskoul/build-executor-contracts";
 import "server-only";
 import {createHash} from "node:crypto";
 import {isDeepStrictEqual} from "node:util";
@@ -25,7 +28,49 @@ type Replacement = Readonly<{
   verified:readonly VerifiedManagedVariantNode[];
 }>;
 
-type Input = Replacement |
+type QualityReview = Readonly<{
+  boundary:"browser-quality"; before:WorkspaceStateV2; request:ProductionBuildJobRequestV1;
+  smoke:TanstackWorkerRuntimeSmokeV1; database:boolean; commerce:boolean;
+  requiredPath?:string;
+}>;
+
+// Compare actual references per file and occurrence. Moving an old URL to a new
+// file, duplicating it or admitting bytes at that URL requires a new check.
+function historicalMissingMedia(input:QualityReview){
+  const {smoke,request,before}=input;
+  if(smoke.state!=="failed"||smoke.stage!=="browser"||smoke.functionalVerification||
+    !isBrowserQualityEvidence(smoke.browserQuality,smoke.browserDiagnostic)||
+    input.commerce||request.browserChecks||projectRequiresDatabase(input.database,request.files))return false;
+  const admitted=new Set(request.binaryFiles?.map(f=>f.path));
+  const historical=new Set<string>();
+  const original=new Map<string,string>();
+  for(const node of before.nodes)if(node.kind==="file"){
+    const path=pathOf(before.nodes,node.id);
+    if(node.binary)admitted.add(path);
+    else original.set(path,node.content);
+  }
+  const refs=(content:string)=>{
+    const counts=new Map<string,number>();
+    for(const match of content.matchAll(/\/media\/[^"'\s`<>)]{1,512}/g)){
+      const resource=publicMediaResource(match[0].slice(1));
+      if(resource)counts.set("/"+resource.path,(counts.get("/"+resource.path)??0)+1);
+    }
+    return counts;
+  };
+  for(const file of request.files){
+    if(!file.content.includes("/media/"))continue;
+    const prior=refs(original.get(file.path)??"");
+    for(const [url,count] of refs(file.content)){
+      if(admitted.has("public"+url))continue;
+      if((prior.get(url)??0)<count||request.sourceVersion===0)return false;
+      historical.add(url);
+    }
+  }
+  return smoke.browserQuality.missing.every(item=>historical.has(item.path)&&
+    !admitted.has("public"+item.path)&&input.requiredPath!=="public"+item.path);
+}
+
+type Input = QualityReview | Replacement |
   {boundary:"catalog"; removed:ReadonlySet<string>; restored:ReadonlyMap<string,number>} |
   {boundary:"review"; before:WorkspaceStateV2; after:WorkspaceStateV2; allowLocalStyle:boolean} |
   {boundary:"draft"|"candidate"|"recovery"|"publication"|"preview"; sourceVersion:number;
@@ -92,6 +137,8 @@ function validDelta(input:Replacement):boolean {
  * assertions. Saving an editor draft or opening a preview grants no receipt. */
 export function resolveVerificationPolicy(input:Input){
   switch(input.boundary){
+    case "browser-quality":
+      return historicalMissingMedia(input)?{kind:"advisory"} as const:{kind:"blocked"} as const;
     case "catalog":
       return !input.removed.size&&!input.restored.size
         ? {kind:"catalog",runtimeVerification:"not-run"} as const

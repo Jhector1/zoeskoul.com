@@ -1,3 +1,4 @@
+import {missingPassiveResource,type MissingPassiveResource} from "@zoeskoul/build-executor-contracts";
 import {isStandaloneRenderSmokeChecks,ZOEBUILD_RENDERER_LIMITS as limits,ZOEBUILD_TIMING as timing} from "@zoeskoul/build-executor-contracts";
 import {parseCandidateCommerceFrame,parseCandidateCommerceReply,type CandidateCommerceFrame,type CandidateCommerceReply} from "@zoeskoul/build-executor-contracts";
 import { publicMediaResource,publicResourceEvidence, PROJECT_THUMBNAIL_MAX_BYTES, assertProjectThumbnailJpeg, type TanstackWorkerArtifactV1, isTanstackWorkerBrowserDiagnostic, type TanstackWorkerBrowserDiagnosticV1, type BrowserFunctionalChecks, BROWSER_CHECK_MAX_STEPS, parseBrowserFunctionalChecks, parseBrowserFailureObservation, type BrowserFailureObservation, type BrowserProgressStep,parseBrowserDebugCommand,parseBrowserDebugMessage,type BrowserDebugCommand,type BrowserDebugObservation,type BrowserDebugClosed } from "@zoeskoul/build-executor-contracts";
@@ -50,7 +51,8 @@ export function thumbnailContainerOptions(image:string) {
   };
 }
 
-export type BrowserTerminal = {kind:"verified";functionalSteps?:number}|{kind:"verification-rejected";code:TanstackWorkerBrowserDiagnosticV1;functionalStep?:number;observation?:BrowserFailureObservation};
+class TemporaryEngineFailure extends Error {}
+export type BrowserTerminal = {kind:"verified";functionalSteps?:number}|{kind:"verification-rejected";code:TanstackWorkerBrowserDiagnosticV1;missing?:MissingPassiveResource;temporaryHostFailure?:"engine-503";functionalStep?:number;observation?:BrowserFailureObservation};
 // One shared contract for Runner and the metered application agent.
 export {parseBrowserDebugCommand,parseBrowserDebugMessage} from "@zoeskoul/build-executor-contracts";
 export type {BrowserDebugCommand,BrowserDebugObservation} from "@zoeskoul/build-executor-contracts";
@@ -438,7 +440,12 @@ async function runIsolatedRenderer(input:RendererInput):Promise<RendererResult> 
     hostStage="container-start";await container.start();
     hostStage="renderer-protocol";return await result;
   } catch(error){
-    console.info("[ZOE-RENDERER-HOST]",{mode:input.mode,stage:hostStage,code:rendererFailureCode(error),dockerStatus:dockerStatus(error)??null,lastPhase,protocolFailure,completedReads,relayBytes,responseBytes,replyFrameBytes,maxRelayBytes});throw error;
+    console.info("[ZOE-RENDERER-HOST]",{mode:input.mode,stage:hostStage,code:rendererFailureCode(error),dockerStatus:dockerStatus(error)??null,lastPhase,protocolFailure,completedReads,relayBytes,responseBytes,replyFrameBytes,maxRelayBytes});
+    // Before container creation there is no ambiguous application execution,
+    // relay, network denial or cleanup to classify as a service interruption.
+    if((hostStage==="engine-inspect"||hostStage==="image-inspect")&&dockerStatus(error)===503)
+      throw new TemporaryEngineFailure();
+    throw error;
   } finally {
     if(timer)clearTimeout(timer);
     try {(stream as (NodeJS.ReadWriteStream & {destroy?:()=>void})|undefined)?.destroy?.();}catch{/* Docker removal remains mandatory. */}
@@ -479,6 +486,7 @@ export function createCandidateBrowserReader(artifact:TanstackWorkerArtifactV1,
     !f.path.split("/").some(s=>s==="."||s==="..")).map(f=>[f.path.slice(7),f] as const));
   let homeSeen=false,scriptSeen=false,mutationSeen=false,commerceSeen=false;
   let denied:TanstackWorkerBrowserDiagnosticV1|undefined;
+  let missing:MissingPassiveResource|null=null;
   return {
     read:async(path:string,accept:"*/*"|"text/css"):Promise<RendererReply>=>{
       const resource=publicMediaResource(path);
@@ -493,6 +501,7 @@ export function createCandidateBrowserReader(artifact:TanstackWorkerArtifactV1,
         denied="BROWSER_POLICY_ENDPOINT";throw new Error("Candidate browser read denied.");
       }
       if(!document && !asset) {
+        missing=!denied&&homeSeen&&resource&&!members.has(key)?missingPassiveResource(path,"absent-from-artifact"):null;
         denied="BROWSER_RESOURCE_UNAVAILABLE";
         const detail=evidence();
         console.info("[ZOE-WORKER-BROWSER-RESOURCE]",{...detail,stage:detail.artifactMember?"relay-policy":"absent-from-artifact"});
@@ -543,6 +552,7 @@ export function createCandidateBrowserReader(artifact:TanstackWorkerArtifactV1,
       }catch{denied="BROWSER_RELAY_FAILURE";throw Error("Candidate commerce relay denied.");}
     },
     failureCode:()=>denied,
+    missing:()=>missing,
     verifyTerminal:(message:RendererTerminal)=>{
       // Positive and repair-authorizing results still require actual script
       // delivery. Non-repair failure evidence only needs the bound home document.
@@ -580,7 +590,10 @@ export async function verifyTanstackWorkerBrowser(input:Readonly<{
       if(cleanupUnverified)throw error;
       const classification=code??rendererFailureCode(error);
       console.info("[ZOE-WORKER-BROWSER-FAILURE]",{code:classification});
-      return {kind:"verification-rejected",code:classification} as const;
+      const missing=reader.missing();
+      return {kind:"verification-rejected",code:classification,
+        ...(error instanceof TemporaryEngineFailure?{temporaryHostFailure:"engine-503" as const}:{}),
+        ...(classification==="BROWSER_RESOURCE_UNAVAILABLE"&&missing?{missing}:{})} as const;
     });
   if(result.kind==="jpeg"||result.kind==="debug-closed")throw new Error("Candidate browser receipt mismatch.");
   return result;

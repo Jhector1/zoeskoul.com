@@ -1,3 +1,4 @@
+import {hasMandatoryRuntime} from "./zoeVerifiedCandidateEvidence";
 import {verificationFailure} from "./verificationFailure";
 import type {ZoeAgentVerificationInterruption} from "./zoeAgentCheckpointState";
 import {exactFunctionalPass,functionalFailedStep} from "./zoeAgentFunctionalVerification";
@@ -18,11 +19,7 @@ export type ZoeAgentBuildFeedback = Readonly<
 
 /** Bounded artifact-bound evidence. Browser smoke does not establish functional correctness. */
 export function hasPassedZoeAgentRuntime(value:TanstackCandidateBuildVerification):boolean {
-  const smoke=value.runtimeSmoke;
-  return !!value.artifactSha256 && /^[a-f0-9]{64}$/.test(value.artifactSha256) &&
-    smoke?.state==="passed" && smoke.artifactSha256===value.artifactSha256 &&
-    smoke.homeStatus===200 && smoke.healthStatus===200 && smoke.verifiedClientAssets===2 &&
-    smoke.browserSmoke==="passed" && value.browser==="smoke-passed";
+  return hasMandatoryRuntime(value);
 }
 
 /** Only source-scoped evidence from the existing authenticated Runner verifier.

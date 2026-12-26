@@ -1,3 +1,4 @@
+import {isWorkingPreviewCursor} from "@zoeskoul/build-executor-contracts";
 import "server-only";
 import { isPublicMediaQuery, detachedNativeAvMime, ZOEBUILD_PREVIEW_TRANSPORT_LIMITS, ZOEBUILD_TIMING } from "@zoeskoul/build-executor-contracts";
 import {NATIVE_PREVIEW_COMMERCE_PATH} from "@/lib/commerce/nativePreviewCommerceContract";
@@ -38,8 +39,8 @@ export function normalizeNativePreviewRequestTarget(pathname:string,search:strin
   return pathname+search;
 }
 
-async function exactProject(input:Readonly<{userId:string;buildProjectId:string;sourceVersion:number}>) {
-  const project=await requireOwnedReactPreviewHead({access:{userId:input.userId,entitlements:[]},buildProjectId:input.buildProjectId});
+async function exactProject(input:Readonly<{userId:string;buildProjectId:string;previewId:string;sourceVersion:number}>) {
+  const project=await requireOwnedReactPreviewHead({...(isWorkingPreviewCursor(input.sourceVersion)?{working:{previewId:input.previewId,cursor:input.sourceVersion}}:{}),access:{userId:input.userId,entitlements:[]},buildProjectId:input.buildProjectId});
   if(project.sourceVersion!==input.sourceVersion)throw new ReactPreviewRequestError("BUILD_PREVIEW_SOURCE_CONFLICT","Preview source is stale.",409);
 }
 
@@ -118,8 +119,10 @@ export async function serveNativePreviewApplication(request:Request,buildProject
   let grant:Awaited<ReturnType<typeof lookupDurablePreviewGrant>>;
   try{grant=await budget.wait(()=>lookupDurablePreviewGrant(token));}catch(error){return authorityFailure(error,"grant");}
   if(!grant||grant.buildProjectId!==buildProjectId)return healthProbe?healthFailure(403,"grant-denied"):new Response("Preview access denied.",{status:403,headers:{"Cache-Control":"no-store"}});
+  const working=isWorkingPreviewCursor(grant.sourceVersionFloor)
+    ?{working:{previewId:grant.previewId,cursor:grant.sourceVersionFloor,floor:true}}:{};
   let project:Awaited<ReturnType<typeof requireOwnedReactPreviewHead>>;
-  try{project=await budget.wait(()=>requireOwnedReactPreviewHead({access:{userId:grant.userId,entitlements:[]},buildProjectId,...(pathname===NATIVE_PREVIEW_COMMERCE_PATH?{shopifyPreview:true as const}:{})}));}catch(error){return authorityFailure(error,"project");}
+  try{project=await budget.wait(()=>requireOwnedReactPreviewHead({...working,access:{userId:grant.userId,entitlements:[]},buildProjectId,...(pathname===NATIVE_PREVIEW_COMMERCE_PATH?{shopifyPreview:true as const}:{})}));}catch(error){return authorityFailure(error,"project");}
   if(!project||project.sourceVersion<grant.sourceVersionFloor)return healthProbe?healthFailure(404,"project-denied"):new Response("Preview unavailable.",{status:404,headers:{"Cache-Control":"no-store"}});
   const identity={userId:grant.userId,buildProjectId,previewId:grant.previewId,sourceVersion:project.sourceVersion};
   try{await budget.wait(()=>checkDurablePreviewGrant(token,identity));}catch(error){return authorityFailure(error,"grant-check");}
@@ -135,7 +138,7 @@ export async function serveNativePreviewApplication(request:Request,buildProject
       const {serveNativePreviewCommerce}=await import("@/lib/commerce/nativePreviewCommerce");
       const {prepareNativeCheckoutReceipt}=await import("@/lib/commerce/nativePreviewCheckoutReceipt");
       const recheck=async(preflight:boolean)=>{
-        const readHead=()=>requireOwnedReactPreviewHead({access:{userId:grant.userId,entitlements:[]},buildProjectId,shopifyPreview:true});
+        const readHead=()=>requireOwnedReactPreviewHead({...working,access:{userId:grant.userId,entitlements:[]},buildProjectId,shopifyPreview:true});
         const head=preflight?await budget.wait(readHead):await readHead();
         if(!head.commerceEnabled||head.sourceVersion!==identity.sourceVersion)throw new Error("stale");
         const check=()=>checkDurablePreviewGrant(token,identity);
@@ -170,7 +173,15 @@ export async function serveNativePreviewApplication(request:Request,buildProject
     const publicPath=request.method==="GET"&&isPublicMediaQuery(search)&&!request.headers.has("range")&&
       request.headers.get("x-tsr-serverfn")!=="true"?"public"+pathname.split("/").map(decodeURIComponent).join("/"):"";
     const mediaModule=detachedNativeAvMime(publicPath)?await import("./nativePreviewManagedMedia"):null;
-    const media=mediaModule?await budget.wait(()=>mediaModule.resolveLargeNativePreviewMedia({ownerId:grant.userId,buildProjectId},identity.sourceVersion,publicPath)):null;
+    const media=mediaModule?await budget.wait(async()=>{
+      const scope={ownerId:grant.userId,buildProjectId};
+      if(!isWorkingPreviewCursor(identity.sourceVersion))return mediaModule.resolveLargeNativePreviewMedia(scope,identity.sourceVersion,publicPath);
+      const {workingLargeAsset}=await import("./zoeWorkingPreview");
+      const pinned=await workingLargeAsset({userId:grant.userId,buildProjectId},grant.previewId,identity.sourceVersion,publicPath);
+      if(!pinned)return null;
+      const saved=await mediaModule.resolveLargeNativePreviewMedia(scope,pinned.baseVersion,publicPath);
+      return saved&&saved.binding.byteLength===pinned.sizeBytes&&"sha256:"+saved.binding.sha256===pinned.checksum?saved:null;
+    }):null;
     failureStage="runner-fetch";
     const runnerStarted=performance.now();
     const fetchNative=(method:string)=>proxyNativeDevelopmentApplicationAtRunner({actorKey,previewId:grant.previewId,buildProjectId,
@@ -214,7 +225,7 @@ export async function serveNativePreviewApplication(request:Request,buildProject
     failureStage="runner-revision";
     if(result.sourceVersion!==project.sourceVersion)throw new Error("stale");
     failureStage="saved-head";
-    const after=await budget.wait(()=>requireOwnedReactPreviewHead({access:{userId:grant.userId,entitlements:[]},buildProjectId}));
+    const after=await budget.wait(()=>requireOwnedReactPreviewHead({...working,access:{userId:grant.userId,entitlements:[]},buildProjectId}));
     if(after.sourceVersion!==project.sourceVersion)throw new Error("stale");
     if(healthProbe&&(result.response.status<200||result.response.status>=400))return healthFailure(503,"runner-health");
     failureStage="grant-touch";

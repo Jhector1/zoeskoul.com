@@ -44,7 +44,8 @@ describe("Reviewed apply receipt scope", () => {
   });
   it("keeps post-commit recovery warnings visible after proposals are cleared", () => {
     expect(shell).toContain("!pendingFileEdit && !pendingPlan && applyPlanError");
-    expect(shell).toContain("Your edits were saved and verified, but the completion message could not be saved. Do not reapply.");
+    expect(shell).toContain('browserIncomplete:data.verification?.outcome==="saved-with-warnings"');
+    expect(shell).toContain("Your edits were saved. The completion message could not be saved. Do not reapply.");
     expect(shell).toContain("The plan was saved and loaded, but the completion message could not be saved. Do not reapply.");
   });
 });

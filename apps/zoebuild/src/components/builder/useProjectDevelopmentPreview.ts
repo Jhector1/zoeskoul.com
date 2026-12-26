@@ -1,4 +1,6 @@
 "use client";
+import {isWorkingPreviewCursor} from "@zoeskoul/build-executor-contracts";
+
 
 import type { WorkspaceStateV2 } from "@zoeskoul/learner-workspace/ide/types";
 import { registeredTanstackWorkspaceRoutes } from "@/lib/build/tanstackPreviewPageCatalog";
@@ -23,12 +25,13 @@ export function useProjectDevelopmentPreview(input: Readonly<{
   /** Called ONLY after a verified server dependency-bootstrap success. */
   onDependencyPrepared?: (attemptedSourceVersion: number) => Promise<boolean>;
 }>) : ReturnType<typeof useReactDevelopmentPreview> {
+  const working=isWorkingPreviewCursor(input.sourceVersion);
   const preparation = useSharedPreviewDependencyPreparation(input);
   const development = useReactDevelopmentPreview({
     enabled: input.enabled && !preparation.blocked,
     buildProjectId: input.buildProjectId,
     sourceVersion: input.sourceVersion,
-    savedSourceReady: input.allowDependencyBootstrap,
+    savedSourceReady: working||input.allowDependencyBootstrap,
     thumbnailsEnabled: input.thumbnailsEnabled,
     thumbnailPaused: input.thumbnailPaused,
     renewalPaused: input.renewalPaused,

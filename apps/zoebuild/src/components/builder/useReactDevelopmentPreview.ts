@@ -1,4 +1,6 @@
 "use client";
+import {isWorkingPreviewCursor} from "@zoeskoul/build-executor-contracts";
+
 
 import { ZOEBUILD_TIMING as timing } from "@zoeskoul/build-executor-contracts";
 
@@ -87,7 +89,7 @@ export function useReactDevelopmentPreview(input: Readonly<{
   recoveryCircuitRef.current.bindProject(input.buildProjectId);
   const nativeHmrEnabled=true;
   const [hmrStatus,setHmrStatus]=useState<{projectId:string;url:string;state:"connecting"|"live"|"reconnecting"}|null>(null);
-  const [applicationStatus,setApplicationStatus]=useState<{projectId:string;url:string;state:"loading"|"hydrated"|"interactive"}|null>(null);
+  const [applicationStatus,setApplicationStatus]=useState<{projectId:string;url:string;observedAt?:number|null;state:"loading"|"hydrated"|"interactive"}|null>(null);
   const [startup,setStartup]=useState<{projectId:string;sourceVersion:number;percent:number}|null>(null);
   const [result, setResult] = useState<{
     projectId: string;
@@ -103,11 +105,12 @@ export function useReactDevelopmentPreview(input: Readonly<{
   const recovering = recoveryPlan?.projectId === input.buildProjectId;
   const blocked = isNativePreviewTerminal(resultForProject?.preview?.state);
   const active = input.enabled && !recovering && !blocked;
-  // Only a newer authoritative saved revision clears a stopped startup.
+  // A different preview domain or a newer source can clear a stopped startup.
   // Capacity and unrelated admission errors retain their existing behavior.
   useEffect(() => {
     if (resultForProject?.preview?.state !== "error" || !input.savedSourceReady || resultForProject?.attempted == null ||
-        input.sourceVersion <= resultForProject.attempted) return;
+        (isWorkingPreviewCursor(input.sourceVersion)===isWorkingPreviewCursor(resultForProject.attempted)&&
+         input.sourceVersion <= resultForProject.attempted)) return;
     recoveryCircuitRef.current?.resetForRetry(input.buildProjectId);
     setResult(current => current === resultForProject ? null : current);
   }, [blocked,input.savedSourceReady,input.sourceVersion,input.buildProjectId,resultForProject]);
@@ -255,7 +258,7 @@ export function useReactDevelopmentPreview(input: Readonly<{
           selectedRef.current.savedSourceReady && selectedRef.current.sourceVersion===version &&
           admissionCallbacksRef.current.buildProjectId===buildProjectId &&
           admissionCallbacksRef.current.sourceVersion===version && admissionCallbacksRef.current.savedSourceReady;
-        if(!current()) return "failed";
+        if(!current()||isWorkingPreviewCursor(version)) return "failed";
         // Reuse the editor's authoritative refresh and unsaved-edit fences.
         if(await admissionCallbacksRef.current.onSourceConflict?.(version)) return "advanced";
         if(error.code!=="DEPENDENCY_PREPARATION_REQUIRED" || !current()) return "failed";
@@ -463,7 +466,7 @@ export function useReactDevelopmentPreview(input: Readonly<{
       onApplicationState:state=>{
         if(disposed||activeRef.current!==recoveryOwner)return;
         applicationHydrated=state!=="loading";
-        setApplicationStatus({projectId:input.buildProjectId,url:currentDocumentUrl,state});
+        setApplicationStatus({projectId:input.buildProjectId,url:currentDocumentUrl,state,observedAt:readyVersion()});
         diagnostic(`iframe_application_${state}`);
         markMeaningfulRecovery();
       },
@@ -782,7 +785,8 @@ export function useReactDevelopmentPreview(input: Readonly<{
       runtimeMode:"native",
       thumbnailStatus:thumbnailReady && thumbnailState?.key===thumbnailKey ? thumbnailState.status : undefined,
       hmrConnection:!nativeHmrEnabled?"disabled":active && ready && hmrStatus?.projectId===input.buildProjectId && hmrStatus.url===preview.src ? hmrStatus.state : recovering?"reconnecting":"connecting",
-      applicationRuntime:applicationStatus?.projectId===input.buildProjectId&&applicationStatus.url===preview.src
+      applicationRuntime:applicationStatus?.projectId===input.buildProjectId&&applicationStatus.url===preview.src&&
+        (!isWorkingPreviewCursor(input.sourceVersion)||applicationStatus.observedAt===input.sourceVersion)
         ? applicationStatus.state : "loading",
       nativeOpenPreviewAction: active && ready && preview.state==="ready" && resultForProject.previewId
         ? externalPreviewOpenAction(input.buildProjectId,resultForProject.previewId) : undefined,

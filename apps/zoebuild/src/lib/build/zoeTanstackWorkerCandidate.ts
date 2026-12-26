@@ -24,6 +24,7 @@ type Specification = Parameters<typeof createRegisteredProductionBuildJob>[0]["s
 type Prepare = typeof createRegisteredProductionBuildJob;
 
 export type TanstackCandidateBuildVerification = Readonly<{
+  outcome?:import("@zoeskoul/build-executor-contracts").SourceVerificationOutcome;
   state: "passed" | "failed" | "not-run";
   reason: "runner-passed" | "runner-build-rejected" | "runner-runtime-rejected" | "runner-runtime-unverified" | "preparation-unavailable" |
     "capacity" | "unavailable" | "runner-unauthorized" | "runner-not-found" |
@@ -206,7 +207,7 @@ export async function verifyTanstackWorkerEditCandidate(input: Readonly<{
     snapshotSha256: string | null = null,
     artifactSha256: string | null = null,
     capacitySource: TanstackCandidateBuildVerification["capacitySource"] = null): TanstackCandidateBuildVerification => ({
-      state, reason, verificationId, sourceVersion: input.sourceVersion,
+      outcome:state==="passed"?"verified":"verification-blocked",state, reason, verificationId, sourceVersion: input.sourceVersion,
       snapshotSha256, artifactSha256, capacitySource, browser:"not-run",
     });
   const deps = input.dependencies ?? {
@@ -307,15 +308,19 @@ export async function verifyTanstackWorkerEditCandidate(input: Readonly<{
     try{await callback?.();}catch(error){authorityFailure={error};throw error;}
   };
   const commitScope={ownerId:input.userId,projectId:input.buildProjectId,sourceVersion:input.sourceVersion,
-    requestSha256:candidateCommitRequestDigest({request,specification:input.specification}),policySha256:candidateCommitPolicyDigest(!!nativeWorkspace,policy.requireRuntimeReceipt),
+    requestSha256:candidateCommitRequestDigest({request,specification:input.specification,
+      ...(input.requiredPublicAsset?{requiredPublicAsset:{path:input.requiredPublicAsset.path,checksum:input.requiredPublicAsset.checksum}}:{})}),policySha256:candidateCommitPolicyDigest(!!nativeWorkspace,policy.requireRuntimeReceipt),
     snapshotSha256:createHash("sha256").update(JSON.stringify({files:request.files,binaryFiles:request.binaryFiles??[]}),"utf8").digest("hex")};
   const commerceCandidate=requiresCandidateCommerceVerification(request.files,input.specification.requirements?.commerce===true);
   if(commerceCandidate&&!hasCandidateCommerceTransport(request.files))return {...response("not-run","preparation-unavailable",snapshotSha256),preparationCode:"BUILD_COMMERCE_TRANSPORT_MISSING"};
-  if(input.sourceKind!=="saved" && !input.requiredPublicAsset && input.retainedVerification){
+  const advisory=(smoke:TanstackCandidateBuildVerification["runtimeSmoke"])=>!!smoke&&input.sourceKind!=="saved"&&
+    resolveVerificationPolicy({boundary:"browser-quality",request,before:input.workspace,smoke,
+      commerce:commerceCandidate,database:input.specification.requirements?.database===true,requiredPath:input.requiredPublicAsset?.path}).kind==="advisory";
+  if(input.sourceKind!=="saved" && input.retainedVerification){
     const reused=reuseCandidateEvidence(input.retainedVerification,{...commitScope,verificationId,now:Date.now()});
     const retainedFunctional=reused?.runtimeSmoke?.state==="passed"?reused.runtimeSmoke.functionalVerification:undefined;
     const exactFunctional=browserChecks?!!retainedFunctional && retainedFunctional.planSha256===candidateCommitRequestDigest(browserChecks) && retainedFunctional.stepsPassed===browserChecks.length:retainedFunctional===undefined;
-    if(reused && exactFunctional && reused.commitBinding){
+    if(reused && exactFunctional && reused.commitBinding && (reused.outcome!=="saved-with-warnings"||advisory(reused.runtimeSmoke))){
       const evidence=reused.commitBinding.commerce;
       // Commerce observations are deliberately short-lived. The same encrypted
       // checkpoint receipt can authorize immediate reviewed save, but only with
@@ -387,7 +392,7 @@ export async function verifyTanstackWorkerEditCandidate(input: Readonly<{
           const execution=await dispatchOnce(),receipt=validateReceipt(execution);
           // Never retry an untrusted/mismatched receipt, or an actual app or
           // policy failure. Saved-source inspection still reports one result.
-          classification=input.sourceKind!=="saved"?classifyTanstackRuntimeHostRecovery(receipt.runtimeSmoke):null;
+          classification=input.sourceKind!=="saved"&&!advisory(receipt.runtimeSmoke)?classifyTanstackRuntimeHostRecovery(receipt.runtimeSmoke):null;
           if(!classification)return {execution,receipt};
           browserFailure={execution,receipt};lastBrowserFailure=browserFailure;
         }catch(error){
@@ -418,16 +423,18 @@ export async function verifyTanstackWorkerEditCandidate(input: Readonly<{
     if(commerceCandidate&&runtimeSmoke?.state==="passed"&&(!authorized||authorized.successfulReads<1||!authorized.commerceEvidence))
       return response("not-run","runner-runtime-unverified",snapshotSha256,receipt.artifactSha256);
     const runtimeSnapshot=runtimeSmoke ? createHash("sha256").update(JSON.stringify({files:request.files,binaryFiles:request.binaryFiles ?? []}),"utf8").digest("hex") : snapshotSha256;
-    // Preserve the artifact digest for diagnosis. A failed smoke cannot
-    // authorize either saved-source acceptance or a proposed edit.
+    // Preserve the artifact digest for diagnosis. Only a source edit with
+    // complete mandatory evidence can receive a quality warning.
     const browser = runtimeSmoke?.state==="passed" && runtimeSmoke.browserSmoke==="passed" ? "smoke-passed" as const :
       runtimeSmoke?.state==="failed" && runtimeSmoke.stage==="browser" && (runtimeSmoke.browserDiagnostic==="BROWSER_PAGE_EXCEPTION" || runtimeSmoke.browserDiagnostic==="BROWSER_HYDRATION_MISMATCH") ? "smoke-failed" as const : "not-run" as const;
-    if(runtimeSmoke?.state==="failed") {
+    const warning=advisory(runtimeSmoke);
+    if(runtimeSmoke?.state==="failed"&&!warning) {
       const repairable=(runtimeSmoke.stage==="ssr" && runtimeSmoke.homeStatus===500) || browser==="smoke-failed";
       return {...response(repairable?"failed":"not-run",repairable?"runner-runtime-rejected":"runner-runtime-unverified",
         runtimeSnapshot,receipt.artifactSha256),runtimeSmoke,browser,...(recovery?{recovery}:{})};
     }
     const verified = {...response("passed", "runner-passed", runtimeSnapshot, receipt.artifactSha256),browser,
+      ...(warning?{outcome:"saved-with-warnings" as const,browser:"smoke-failed" as const}:{}),
       ...(runtimeSmoke ? {runtimeSmoke} : {})};
     const retained:TanstackCandidateBuildVerification={...verified,commitBinding:{format:1,ownerId:commitScope.ownerId,projectId:commitScope.projectId,
       requestSha256:commitScope.requestSha256,policySha256:commitScope.policySha256,verifiedAt:Date.now(),originVerificationId:verificationId,
@@ -435,7 +442,7 @@ export async function verifyTanstackWorkerEditCandidate(input: Readonly<{
     return input.sourceKind === "saved" ? {...verified, savedArtifactEvidence: {
       artifactBytes: receipt.artifactBytes, artifactFiles: receipt.artifactFiles,
       binaryAssets: receipt.binaryAssets ?? [],
-    }} : !input.requiredPublicAsset && hasRetainableCandidateEvidence(retained) ? retained : verified;
+    }} : hasRetainableCandidateEvidence(retained) ? retained : verified;
   } catch (error) {
     if(authorityFailure)throw (authorityFailure as {error:unknown}).error;
     if(error instanceof CandidateCommerceAuthorityError){

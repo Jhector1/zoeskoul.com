@@ -1,3 +1,4 @@
+import {isWorkingPreviewCursor} from "@zoeskoul/build-executor-contracts";
 import "server-only";
 import {hasReactCommerceCapability} from "./reactCommerceCapability";
 import {boundShopifyPreviewRouting} from "@/lib/commerce/shopifyBoundPreviewRouting";
@@ -108,7 +109,7 @@ async function requireOwnedPreviewProject<T extends BuildProjectMetadataRecord>(
 /** Current owner/stack/revision fence for control and data-plane reads.
  * Never select workspace, history snapshots or managed binary bytes. No cached
  * authorization: callers re-run this check after upstream reads as needed. */
-export async function requireOwnedReactPreviewHead(args: Parameters<typeof requireOwnedReactPreviewProject>[0]&Readonly<{shopifyPreview?:true}>): Promise<{sourceVersion:number;commerceEnabled:boolean}> {
+export async function requireOwnedReactPreviewHead(args: Parameters<typeof requireOwnedReactPreviewProject>[0]&Readonly<{shopifyPreview?:true;revokeOnly?:true;working?:{previewId:string;cursor:number;floor?:boolean}}>): Promise<{sourceVersion:number;commerceEnabled:boolean}> {
   let ownerId: string;
   try { ownerId = assertAuthenticatedBuildUser(args.access); }
   catch (error) {
@@ -125,7 +126,14 @@ export async function requireOwnedReactPreviewHead(args: Parameters<typeof requi
   const specification = row.specification == null ? null : parseProjectSpecification(row.specification);
   if (row.stackId !== "tanstack-start-v1" || specification?.stackId !== "tanstack-start-v1")
     throw new ReactPreviewRequestError("BUILD_PREVIEW_UNSUPPORTED","Trusted live preview requires a registered TanStack Start project.",409);
+  if(args.working){
+    const {previewId,cursor,floor}=args.working;
+    const {workingLeaseHead}=await import("./zoeWorkingPreview");
+    const sourceVersion=await workingLeaseHead({userId:ownerId,buildProjectId:projectId},previewId,cursor,floor);
+    return {sourceVersion,commerceEnabled:false};
+  }
   const sourceVersion=row.codeProject.currentVersion;
+  if(args.revokeOnly&&sourceVersion===0)return {sourceVersion,commerceEnabled:false};
   if (!Number.isSafeInteger(sourceVersion) || sourceVersion<1)
     throw new ReactPreviewRequestError("BUILD_PREVIEW_SOURCE_CONFLICT","Preview source is stale.",409);
   return {sourceVersion,commerceEnabled:hasReactCommerceCapability({stackId:row.stackId,specification}) || (args.shopifyPreview===true && await boundShopifyPreviewRouting(prisma,projectId))};
@@ -306,6 +314,11 @@ export async function createOwnedReactPreviewBuildRequestFromSavedSource(args: S
 /** Metadata-only control plane. All raw binary delivery remains behind the
  * authenticated authority endpoint and its exact manifest/head checks. */
 export async function createOwnedDetachedReactPreviewSourceFromSavedSource(args: SavedPreviewInput, readObject?: (key:string)=>Promise<Uint8Array|null>) {
+  if(isWorkingPreviewCursor(args.sourceVersion)){
+    const {workingPreviewSource}=await import("./zoeWorkingPreview");
+    try{return await workingPreviewSource({...args,sourceVersion:args.sourceVersion},readObject);}
+    catch{throw new ReactPreviewRequestError("BUILD_PREVIEW_SOURCE_CONFLICT","Working checkpoint changed.",409);}
+  }
   const project=await requireOwnedPreviewProject(args,createPrismaBuildProjectReader(prisma,{metadataOnly:true}));
   if(!Number.isSafeInteger(args.sourceVersion)||args.sourceVersion!==project.sourceVersion)
     throw new ReactPreviewRequestError("BUILD_PREVIEW_SOURCE_CONFLICT",`Preview source is stale. Reload source v${project.sourceVersion}.`,409);

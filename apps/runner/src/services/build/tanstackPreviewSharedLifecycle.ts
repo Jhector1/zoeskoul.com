@@ -1,3 +1,4 @@
+import {previewHeadSupersedes} from "@zoeskoul/build-executor-contracts";
 import {reserveWorkspaceRootCapacity} from "../workspace/workspacePolicy.js";
 import {reportPreviewStorage} from "./tanstackSavedSourceAuthorityClient.js";
 import {PreviewSetupError,storageStep} from "./previewSetupError.js";
@@ -176,7 +177,7 @@ async function startAdmittedPreviewWithMode(
             await input.authorize(ownerKey,request);
             prior=sharedFullStackPreviews.get(prior.id)??undefined;
           }
-          if(prior && prior.sourceVersion>request.sourceVersion)
+          if(prior && previewHeadSupersedes(prior.sourceVersion,request.sourceVersion))
             throw new Error("Preview source is stale.");
           if(prior) {
             const reused=await reattachExactDevelopmentLease(input,prior,false);
@@ -201,7 +202,7 @@ async function startAdmittedPreviewWithMode(
       input.onPhase?.("lease_admission");
       const projectLeases = sharedFullStackPreviews.list().filter(prior =>
         prior.ownerKey === ownerKey && prior.buildProjectId === request.buildProjectId);
-      if(projectLeases.some(prior=>prior.sourceVersion>request.sourceVersion))
+      if(projectLeases.some(prior=>previewHeadSupersedes(prior.sourceVersion,request.sourceVersion)))
         throw new Error("Preview source is stale.");
       const closeAfterFreshAuthority=async (leaseId:string) => {
         // An update may begin while authority is being re-read. Loop until the
@@ -223,7 +224,7 @@ async function startAdmittedPreviewWithMode(
           if(!current)return;
           if(current.ownerKey!==ownerKey || current.buildProjectId!==request.buildProjectId)
             throw new Error("Preview ownership changed.");
-          if(current.sourceVersion>request.sourceVersion)
+          if(previewHeadSupersedes(current.sourceVersion,request.sourceVersion))
             throw new Error("Preview source is stale.");
           if(current.mode==="development" &&
               sharedFullStackPreviews.developmentUpdatePending(leaseId))continue;
@@ -256,7 +257,7 @@ async function startAdmittedPreviewWithMode(
               await input.authorize(ownerKey,request);
             }
             const current=sharedFullStackPreviews.get(prior.id);
-            if(current?.sourceVersion && current.sourceVersion>request.sourceVersion)
+            if(current?.sourceVersion && previewHeadSupersedes(current.sourceVersion,request.sourceVersion))
               throw new Error("Preview source is stale.");
             if(current && await sharedFullStackPreviews.checkLive(current.id,checkLeaseHealth))
               throw new Error("Healthy development preview owns this project lifecycle.");

@@ -1,3 +1,4 @@
+import {isWorkingPreviewCursor,previewHeadSupersedes} from "@zoeskoul/build-executor-contracts";
 import { ZOEBUILD_TIMING as timing } from "@zoeskoul/build-executor-contracts";
 /**
  * Phase 4E3B — opt-in editor orchestration around the saved-source-only
@@ -117,7 +118,7 @@ export function createDevelopmentPreviewEditorLifecycle(input: Readonly<{
         }
         let session: DevelopmentBrowserSession;
         if(retryVersion!==null) {
-          const eligibleRetry=version>=retryVersion;
+          const eligibleRetry=version>=retryVersion&&isWorkingPreviewCursor(version)===isWorkingPreviewCursor(retryVersion);
           retryVersion=null;
           phase=eligibleRetry?"retrying-update":"reconciling";
           attemptedAction=eligibleRetry?"update":"restart";
@@ -132,6 +133,10 @@ export function createDevelopmentPreviewEditorLifecycle(input: Readonly<{
           session = await input.controller.start(version);
         } else if (version === current.sourceVersion) {
           session = current;
+        } else if(isWorkingPreviewCursor(version)!==isWorkingPreviewCursor(current.sourceVersion)){
+          phase="reconciling";
+          attemptedAction="restart";
+          session=await input.controller.restart(version);
         } else if (version > current.sourceVersion) {
           phase="updating";
           attemptedAction="update";
@@ -189,11 +194,11 @@ export function createDevelopmentPreviewEditorLifecycle(input: Readonly<{
         // The Runner completed an unsuccessful admission. Do not repeat the
         // expensive operation or automatically switch to an immutable build.
         // A newer saved head can still be admitted; do not poison that head.
-        if (selectedReady && version !== null && attemptedVersion !== null && version > attemptedVersion) {
+        if (selectedReady && version !== null && attemptedVersion !== null && version!==attemptedVersion && !previewHeadSupersedes(attemptedVersion,version)) {
           pending=version; recovering=false; retryVersion=null; recoveryAttempts=0;
           return;
         }
-        if (!selectedReady && version !== null && attemptedVersion !== null && version > attemptedVersion) {
+        if (!selectedReady && version !== null && attemptedVersion !== null && version!==attemptedVersion && !previewHeadSupersedes(attemptedVersion,version)) {
           recovering=false; retryVersion=null; recoveryAttempts=0;
           return;
         }
@@ -203,7 +208,7 @@ export function createDevelopmentPreviewEditorLifecycle(input: Readonly<{
           (error.code === "START_CONFLICT" || error.code === "DEPENDENCY_PREPARATION_REQUIRED")) {
         // No blind restart/fallback on a deterministic admission rejection.
         if (disposed || failed) return;
-        if (selectedReady && version !== null && attemptedVersion !== null && version > attemptedVersion) {
+        if (selectedReady && version !== null && attemptedVersion !== null && version!==attemptedVersion && !previewHeadSupersedes(attemptedVersion,version)) {
           pending=version;
           return;
         }
@@ -216,7 +221,7 @@ export function createDevelopmentPreviewEditorLifecycle(input: Readonly<{
         input.onWaiting();
         const outcome=await input.recoverAdmission(attemptedVersion,error).catch(()=>"failed" as const);
         if (disposed || failed) return;
-        if (selectedReady && selectedVersion !== null && selectedVersion > attemptedVersion) {
+        if (selectedReady && selectedVersion !== null && selectedVersion!==attemptedVersion && !previewHeadSupersedes(attemptedVersion,selectedVersion)) {
           pending=selectedVersion; return;
         }
         if (outcome === "failed") {fail(error); return;}
@@ -252,7 +257,7 @@ export function createDevelopmentPreviewEditorLifecycle(input: Readonly<{
         // mutation failure that may be replayed. Transport loss, post-write
         // failure and generic 5xx responses must use proof-based restart /
         // durable-grant reconciliation instead.
-        const retryable=attemptedVersion!==null && version>=attemptedVersion && error instanceof DevelopmentBrowserSessionError &&
+        const retryable=attemptedVersion!==null && version>=attemptedVersion && isWorkingPreviewCursor(version)===isWorkingPreviewCursor(attemptedVersion) && error instanceof DevelopmentBrowserSessionError &&
           error.code==="RETRYABLE_UPDATE";
         retryVersion=retryable?attemptedVersion:null;
         recovering=!retryable;

@@ -363,15 +363,20 @@ export async function stopZoeAgentExecution(scope:Scope):Promise<"stopping"|"sto
 
 /** The owner can stop this exact execution from a newly opened editor. */
 export async function readZoeAgentExecution(input:Omit<Scope,"executionId">) {
-  const rows=await input.client.$queryRaw<Array<{id:string;errorCode:string|null;status:string;updatedAt:Date;continuationRequested:boolean;autoApplyRequested:boolean;progressRevision:string;progressStage:string|null;queueOperationId:string|null}>>`
-    SELECT r.id,r."errorCode",r.status::text AS status,r."updatedAt",COALESCE(r.meta->>'progressRevision','0') AS "progressRevision",r.meta->>'progressStage' AS "progressStage",COALESCE(r.meta->>'continuationRequested'='true',false) AS "continuationRequested",COALESCE(r.meta->>'autoApplyRequested'='true',false) AS "autoApplyRequested",NULL::text AS "queueOperationId"
+  const rows=await input.client.$queryRaw<Array<{id:string;errorCode:string|null;status:string;updatedAt:Date;continuationRequested:boolean;autoApplyRequested:boolean;progressRevision:string;progressStage:string|null;working:{cursor:number;sequence:number;latest:number;paths:string[];baseVersion:number}|null;queueOperationId:string|null}>>`
+    SELECT r.id,r."errorCode",r.status::text AS status,r."updatedAt",COALESCE(r.meta->>'progressRevision','0') AS "progressRevision",r.meta->>'progressStage' AS "progressStage",COALESCE(r.meta->>'continuationRequested'='true',false) AS "continuationRequested",COALESCE(r.meta->>'autoApplyRequested'='true',false) AS "autoApplyRequested",NULL::text AS "queueOperationId",
+      CASE WHEN r.status='running' AND r."errorCode" IS NULL AND r.meta->>'sourceVersion'=c."currentVersion"::text AND r.meta ? 'workingTarget'
+        THEN jsonb_build_object('cursor',r.meta->'workingTarget'->'cursor','sequence',r.meta->'workingTarget'->'sequence',
+          'paths',r.meta->'workingTarget'->'paths','baseVersion',c."currentVersion",
+          'latest',(SELECT d."nextStep" FROM "ZoeBuildAgentCheckpoint" d WHERE d."buildProjectId"=b.id AND d."userId"=c."ownerId"
+            AND d."operationId"=r.meta->>'operationId' AND d."sourceVersion"=c."currentVersion" AND d."commitOutcome" IS NULL)) END AS working
     FROM "BuildRun" r JOIN "BuildProject" b ON b.id=r."buildProjectId" JOIN "CodeProject" c ON c.id=b."codeProjectId"
     WHERE b.id=${input.buildProjectId} AND c."ownerId"=${input.userId} AND c."archivedAt" IS NULL AND b.status<>'archived' AND r.operation='ai_edit' AND r.meta->>'kind'=${KIND} AND r.meta->>'userId'=${input.userId}
     AND (r.status='running' OR r.id=(SELECT recent.id FROM "BuildRun" recent WHERE recent."buildProjectId"=b.id AND recent.operation='ai_edit' AND recent.meta->>'kind'=${KIND} AND recent.meta->>'userId'=${input.userId} ORDER BY recent."createdAt" DESC,recent.id DESC LIMIT 1))
     UNION ALL
     SELECT r.id,r."errorCode",r.status::text,r."updatedAt",'0','queued',true,
       CASE WHEN r.provider='zoebuild-initial-generation-v1' THEN true ELSE COALESCE(r.meta->>'autoApplyRequested'='true',false) END,
-      CASE WHEN r.provider='zoebuild-initial-generation-v1' THEN COALESCE(r.meta->>'queueExecutionId',r.meta->>'operationId') ELSE substring(r.meta->>'operationId' from char_length('zb:edit:'||b.id||':')+1) END
+      CASE WHEN r.provider='zoebuild-initial-generation-v1' THEN COALESCE(r.meta->>'queueExecutionId',r.meta->>'operationId') ELSE substring(r.meta->>'operationId' from char_length('zb:edit:'||b.id||':')+1) END,NULL::jsonb
     FROM "BuildRun" r JOIN "BuildProject" b ON b.id=r."buildProjectId" JOIN "CodeProject" c ON c.id=b."codeProjectId"
     WHERE b.id=${input.buildProjectId} AND c."ownerId"=${input.userId} AND c."archivedAt" IS NULL AND b.status<>'archived' AND r.operation='generate' AND r.status='queued' AND r."errorCode" IS NULL AND r.meta->>'userId'=${input.userId} AND r.meta ? 'continuationGrant'
       AND ((r.provider='zoebuild-initial-generation-v1' AND c."currentVersion"=0 AND b.status='draft') OR (r.provider=${GENERATION_SUBMISSION_KIND} AND r.meta->>'kind'=${GENERATION_SUBMISSION_KIND} AND c."currentVersion">0 AND r.meta->>'sourceVersion'=c."currentVersion"::text AND starts_with(r.meta->>'operationId','zb:edit:'||b.id||':')))
@@ -387,7 +392,7 @@ export async function readZoeAgentExecution(input:Omit<Scope,"executionId">) {
   }
   const current=active.length===1&&isZoeOperationUuid(active[0]?.id)?active[0]:undefined;
   const latest=current??rows.find(row=>row.status!=="running")??rows[0];
-  return {state,executionId:current?.id??null,continuationRequested:current?.continuationRequested??false,autoApplyRequested:current?.autoApplyRequested??false,
+  return {state,...(current?.working?{working:current.working}:{}),executionId:current?.id??null,continuationRequested:current?.continuationRequested??false,autoApplyRequested:current?.autoApplyRequested??false,
     stage:current?.progressStage==="saving"?"saving":current?.progressStage==="recovering-verification"?"recovering-verification":current?.progressStage==="waiting-authorization"?"waiting-authorization":null,
     revision:latest?`${latest.id}:${latest.status}:${latest.errorCode??""}:${latest.progressRevision}:${latest.progressStage??""}:${latest.updatedAt.toISOString()}`:null} as const;
 }

@@ -18,7 +18,7 @@ const workerIcons = {
 } as const satisfies Record<WorkerProgress["stage"], ZoeActivityIconName>;
 const evidenceIcons = {
   "build-passed": "success", "worker-rejected": "warning", "runtime-passed": "success",
-  "runtime-failed": "warning", "browser-passed": "success", "browser-failed": "warning",
+  "runtime-failed": "warning", "browser-passed": "success", "browser-failed": "warning", "browser-warning":"warning",
   "functional-passed": "success", "functional-failed": "warning", "verification-unconfirmed": "warning", "database-passed":"success",
 } as const satisfies Record<ZoeVerificationActivityCheck, ZoeActivityIconName>;
 

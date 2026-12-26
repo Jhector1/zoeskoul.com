@@ -1,4 +1,5 @@
 "use client";
+import {isWorkingPreviewCursor} from "@zoeskoul/build-executor-contracts";
 import {useCallback,useEffect,useLayoutEffect,useRef,useState} from "react";
 import type {WorkspaceStateV2} from "@zoeskoul/learner-workspace/ide/types";
 import {needsCanonicalRuntimeCutover,needsSharedPreviewDependencyPreparation,prepareSharedPreviewDependencies,savedDependencySelectionKey} from "@/lib/build/sharedPreviewDependencyPreparation";
@@ -19,7 +20,7 @@ export function useSharedPreviewDependencyPreparation(input: Input) {
     restoredDependencyPinned:input.restoredDependencyPinned === true,canonicalRuntimeCutover:cutover};
   const key = savedDependencySelectionKey(selection);
   const [approvedCutover,setApprovedCutover] = useState<string|null>(null);
-  const blocked = input.enabled && (cutover || needsSharedPreviewDependencyPreparation(input.workspace.nodes));
+  const blocked = input.enabled && !isWorkingPreviewCursor(input.sourceVersion) && (cutover || needsSharedPreviewDependencyPreparation(input.workspace.nodes));
   const canPrepare = blocked && input.allowDependencyBootstrap && (!cutover || approvedCutover === key);
   const current = useRef({input,key,canPrepare});
   const mounted = useRef(false);

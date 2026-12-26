@@ -1,3 +1,4 @@
+import {isWorkingPreviewCursor} from "@zoeskoul/build-executor-contracts";
 import {publicMediaInventory} from "@zoeskoul/build-executor-contracts";
 import { resolveToolchain } from "./zoeToolchain.js";
 import type { ProductionBuildJobRequestV1 } from "@zoeskoul/build-executor-contracts";
@@ -47,6 +48,7 @@ export function assessTanstackDevelopmentPreviewUpdate(input: Readonly<{
       previous.sourceVersion !== lease.sourceVersion ||
       next.buildProjectId !== lease.buildProjectId ||
       !Number.isSafeInteger(next.sourceVersion) ||
+      isWorkingPreviewCursor(next.sourceVersion)!==isWorkingPreviewCursor(lease.sourceVersion)||
       next.sourceVersion <= lease.sourceVersion)
     throw new Error("Preview source is stale.");
 

@@ -1,3 +1,4 @@
+import {isWorkingPreviewCursor} from "@zoeskoul/build-executor-contracts";
 import "server-only";
 import {previewSetupFailures} from "@zoeskoul/build-executor-contracts";
 
@@ -5,7 +6,7 @@ import { RunnerHttpError } from "@zoeskoul/platform-server/server/runnerClient";
 
 import type { getBuildProjectCommand } from "@zoeskoul/build-application";
 import { requireRunnerActorKey } from "@/lib/server/runnerActorKey";
-import { createOwnedDetachedReactPreviewSourceFromSavedSource,
+import { parseReactPreviewId,createOwnedDetachedReactPreviewSourceFromSavedSource,
   ReactPreviewRequestError } from "@/lib/build/reactPreviewServer";
 import { startTrustedReactDevelopmentPreviewAtRunner } from
   "@/lib/build/reactPreviewRunnerClient";
@@ -49,6 +50,11 @@ export async function startOwnedReactDevelopmentPreviewFromSavedSource(input: Re
     stage="runner";
     const result=await startTrustedReactDevelopmentPreviewAtRunner({actorKey, request,
       ...(input.requestId === undefined ? {} : {requestId:input.requestId})});
+    if(isWorkingPreviewCursor(request.sourceVersion)){
+      if(result.buildProjectId!==input.buildProjectId||result.sourceVersion!==request.sourceVersion)throw Error("WORKING_PREVIEW_STALE");
+      const {acknowledgeWorkingPreview}=await import("./zoeWorkingPreview");
+      await acknowledgeWorkingPreview({userId,buildProjectId:input.buildProjectId},parseReactPreviewId(result.previewId),request.sourceVersion);
+    }
     success=true;
     return result;
   } catch(error) {

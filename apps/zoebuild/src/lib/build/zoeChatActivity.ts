@@ -10,6 +10,7 @@ export const ZOE_VERIFICATION_ACTIVITY_LABELS={
   "runtime-passed":"Runtime HTTP checks passed",
   "runtime-failed":"Runtime verification did not pass",
   "browser-passed":"Browser smoke passed",
+  "browser-warning":"Browser check incomplete · review warnings",
   "browser-failed":"Browser verification did not pass",
   "functional-passed":"Requested functional checks passed",
   "functional-failed":"A functional check did not pass",
@@ -22,12 +23,13 @@ function isVerificationCheck(value:unknown):value is ZoeVerificationActivityChec
 }
 /** Do not infer runtime or browser success from a successful compilation. No raw
  * diagnostics, source, hashes, test plans or simulated sub-stage durations. */
-export function verificationActivityChecks(result:Readonly<{reason:string;artifactSha256:string|null;runtimeSmoke?:Readonly<{state:string;stage?:string;browserSmoke?:string;functionalVerification?:unknown;browserDiagnostic?:string}>}>):ZoeVerificationActivityCheck[] {
+export function verificationActivityChecks(result:Readonly<{outcome?:string;reason:string;artifactSha256:string|null;runtimeSmoke?:Readonly<{state:string;stage?:string;browserSmoke?:string;functionalVerification?:unknown;browserDiagnostic?:string}>}>):ZoeVerificationActivityCheck[] {
   const checks:ZoeVerificationActivityCheck[]=[];
   if(result.artifactSha256&&["runner-passed","runner-runtime-rejected","runner-runtime-unverified"].includes(result.reason)){
     checks.push("build-passed");
     const smoke=result.runtimeSmoke;
-    if(smoke?.state==="passed"){
+    if(result.outcome==="saved-with-warnings"&&smoke?.stage==="browser")checks.push("runtime-passed","browser-warning");
+    else if(smoke?.state==="passed"){
       checks.push("runtime-passed");
       if(smoke.browserSmoke==="passed"){
         checks.push("browser-passed");

@@ -6,6 +6,7 @@ import {prepareOwnedManagedImageReplacement} from "./managedImageReplacementServ
 import {ManagedReplacementReadUnavailable} from "./managedImageReplacementReadRecovery";
 import {createPrismaBuildProjectSourceWriter} from "./saveBuildProjectSource";
 import {verifyTanstackWorkerEditCandidate,verifyManagedReplacement} from "./zoeTanstackWorkerCandidate";
+import {sourceVerificationRecord} from "./zoeVerifiedCandidateEvidence";
 import {hasPassedZoeAgentRuntime} from "./zoeAgentBuildFeedback";
 import {ManagedBinaryRevisionError} from "./managedBinaryRevision";
 import {IMAGE_REPLACEMENT_PROVIDER} from "./managedImageReplacementCommand";
@@ -90,7 +91,7 @@ export async function advanceDueManagedImageReplacements(){
    timed(proof.kind==="media-only"?"verify-static":"verify-runtime");
    await check();
    stage="commit";start=performance.now();
-   const writer=createPrismaBuildProjectSourceWriter(prisma,{verifiedManagedVariants:prepared.verifiedVariants,imageReplacement:{...prepared.promotion,execution:admitted,verificationScope:proof.kind}});
+   const writer=createPrismaBuildProjectSourceWriter(prisma,{...(proof.kind==="runtime"?{sourceVerification:sourceVerificationRecord(proof.verification)}:{}),verifiedManagedVariants:prepared.verifiedVariants,imageReplacement:{...prepared.promotion,execution:admitted,verificationScope:proof.kind}});
    const saved=await writer.saveOwnedBuildProjectSource({ownerId:scope.ownerId,buildProjectId:scope.buildProjectId,baseVersion:m.baseVersion,workspace:prepared.workspace});
    if(!saved||saved.sourceVersion!==m.baseVersion+1)throw new ManagedBinaryRevisionError("MANAGED_REPLACEMENT_PROMOTION_BASE_CHANGED");
    timed("commit");

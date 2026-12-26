@@ -60,3 +60,25 @@ it("requires exact final execution transition after writing checkpoint and chat"
   execute.mockReset().mockResolvedValue(1);create.mockRejectedValueOnce(Error("CHAT_WRITE_FAILED"));
   await expect(recordAgentCommitOutcome(tx,fenced,3)).rejects.toThrow("CHAT_WRITE_FAILED");expect(execute).toHaveBeenCalledTimes(1);
 });
+
+it("keeps the failed browser check in the same transaction as the revision and warning message",async()=>{
+  const {SOURCE_VERIFICATION_POLICY,missingPassiveResource}=await import("@zoeskoul/build-executor-contracts");
+  const {sourceVerificationRecord}=await import("./zoeVerifiedCandidateEvidence");
+  const {readZoeGenerationCommit}=await import("./zoeGenerationContinuation");
+  const artifactSha256="c".repeat(64);
+  const verification=sourceVerificationRecord({state:"passed",reason:"runner-passed",outcome:"saved-with-warnings",
+    verificationId:"attempt",capacitySource:null,sourceVersion:2,artifactSha256,snapshotSha256:"d".repeat(64),browser:"smoke-failed",
+    runtimeSmoke:{state:"failed",artifactSha256,stage:"browser",browserDiagnostic:"BROWSER_RESOURCE_UNAVAILABLE",
+      browserQuality:{policy:SOURCE_VERIFICATION_POLICY,homeStatus:200,healthStatus:200,verifiedClientAssets:2,
+        complete:false,missing:[missingPassiveResource("media/older.jpg","missing-source-asset")!]}}});
+  const {revisionVerificationSummary}=await import("./zoeVerifiedCandidateEvidence");
+  expect(revisionVerificationSummary({zoeSourceVerification:verification},3)).toMatchObject({outcome:"saved-with-warnings",missing:["/media/older.jpg"]});
+  expect(revisionVerificationSummary({zoeSourceVerification:verification},4)).toBeUndefined();
+  const execute=vi.fn().mockResolvedValue(1),create=vi.fn().mockResolvedValue({});
+  const tx={$executeRaw:execute,zoeBuildChatMessage:{create}} as unknown as Prisma.TransactionClient;
+  await recordAgentCommitOutcome(tx,{...fenced,executionId:undefined,verification},3);
+  expect(JSON.parse(execute.mock.calls[0]![1])).toMatchObject({sourceVersion:3,verification:JSON.parse(JSON.stringify(verification))});
+  expect(create.mock.calls[0]![0].data.text).toContain("/media/older.jpg");
+  const response=readZoeGenerationCommit({sourceVersion:3,baseVersion:2,verification,productionBuild:"passed",chatReceiptStored:true});
+  expect(readZoeGenerationCommit(response)?.outcome).toBe("saved-with-warnings");
+});

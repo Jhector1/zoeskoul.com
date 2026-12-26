@@ -13,7 +13,7 @@ export async function revokeOwnedDevelopmentPreviewGrants(input:Readonly<{
 }>):Promise<void> {
   if(!input.access.userId)
     throw new ReactPreviewRequestError("BUILD_AUTH_REQUIRED","Unauthorized.",401);
-  await requireOwnedReactPreviewHead({access:input.access,buildProjectId:input.buildProjectId});
+  await requireOwnedReactPreviewHead({revokeOnly:true,access:input.access,buildProjectId:input.buildProjectId});
   await revokeDurablePreviewGrants({
     userId:input.access.userId,
     buildProjectId:input.buildProjectId,

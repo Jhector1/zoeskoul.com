@@ -1,3 +1,4 @@
+import {revisionVerificationSummary} from "@/lib/build/zoeVerifiedCandidateEvidence";
 import { NextResponse } from "next/server";
 import { Prisma } from "@zoeskoul/db";
 import {
@@ -157,7 +158,7 @@ export async function GET(req: Request, ctx: Context) {
     const appliedRevision=before===null?await readOwnedCurrentAgentAppliedRevision(prisma,{userId:access.userId,projectId:project.buildProjectId,sourceVersion:currentSource.currentVersion}):null;
     return reply(requestId,{ok:true, currentVersion:currentSource.currentVersion, activeVersion,appliedRevision,
       hasMore:records.length > 50,
-      revisions:records.slice(0,50).map(r => ({version:r.version, note:r.note, createdAt:r.createdAt.toISOString(),
+      revisions:records.slice(0,50).map(r => ({version:r.version, verification:revisionVerificationSummary(r.meta,r.version), note:r.note, createdAt:r.createdAt.toISOString(),
         workspaceHash:r.workspaceHash?.slice(0,12) ?? null,
         restoreAvailable:ordinaryRestore.has(r.version) || (managedRestore && eligible.has(r.version) && r.version < currentSource.currentVersion &&
           hasManagedBinaryRevisionMarker(r.meta))}))});

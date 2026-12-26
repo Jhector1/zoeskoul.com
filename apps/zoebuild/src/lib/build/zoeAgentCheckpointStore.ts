@@ -366,7 +366,7 @@ export function createPrismaZoeAgentCheckpointStore(input:Readonly<{
               "contentSha256"=EXCLUDED."contentSha256","updatedAt"=(clock_timestamp() AT TIME ZONE 'UTC')
             WHERE "ZoeBuildAgentCheckpoint"."sourceVersion"=EXCLUDED."sourceVersion"
               AND "ZoeBuildAgentCheckpoint"."requestSha256"=EXCLUDED."requestSha256"
-              AND "ZoeBuildAgentCheckpoint"."commitOutcome" IS NULL
+              AND "ZoeBuildAgentCheckpoint"."commitOutcome" IS NULL AND "ZoeBuildAgentCheckpoint"."keyId"<>'discarded'
               AND (("ZoeBuildAgentCheckpoint"."phase"='working'
                     AND "ZoeBuildAgentCheckpoint"."nextStep"+1=EXCLUDED."nextStep" AND ${previousDigest}::text IS NULL)
                 OR ("ZoeBuildAgentCheckpoint"."phase"=${previousVerification?.phase??null}::text
@@ -513,7 +513,7 @@ export function createPrismaZoeAgentCheckpointStore(input:Readonly<{
         const rows=await input.client.$queryRaw<Stored[]>`SELECT d.* FROM "ZoeBuildAgentCheckpoint" d
           JOIN "BuildProject" b ON b.id=d."buildProjectId" JOIN "CodeProject" c ON c.id=b."codeProjectId"
           WHERE d."buildProjectId"=${scope.buildProjectId} AND d."userId"=${scope.userId} AND d."operationId"=${scope.operationId}
-            AND d."commitOutcome" IS NULL
+            AND d."commitOutcome" IS NULL AND d."keyId"<>'discarded'
             AND c."ownerId"=${scope.userId} AND c."archivedAt" IS NULL AND b.status<>'archived'`;
         if(rows.length===0)return null;
         if(rows.length!==1)throw new ZoeAgentCheckpointError("AGENT_CHECKPOINT_CONFLICT");
@@ -532,7 +532,7 @@ export async function listOwnedZoeAgentCheckpoints(input:Readonly<{client:Prisma
     JOIN "CodeProject" c ON c.id=b."codeProjectId"
     WHERE d."buildProjectId"=${input.buildProjectId} AND d."userId"=${input.userId}
       AND c."ownerId"=${input.userId} AND c."archivedAt" IS NULL AND b.status<>'archived'
-      AND d."commitOutcome" IS NULL
+      AND d."commitOutcome" IS NULL AND d."keyId"<>'discarded'
       AND (d.phase IN ('working','media-pending') OR d."stagedFileCount">0)
     ORDER BY d."updatedAt" DESC,d."operationId" DESC LIMIT 20`;
 }
@@ -545,7 +545,7 @@ export async function readOwnedZoeAgentCheckpoint(input:Readonly<{
   const rows=await input.client.$queryRaw<Stored[]>`SELECT d.* FROM "ZoeBuildAgentCheckpoint" d
     JOIN "BuildProject" b ON b.id=d."buildProjectId" JOIN "CodeProject" c ON c.id=b."codeProjectId"
     WHERE d."buildProjectId"=${input.buildProjectId} AND d."userId"=${input.userId} AND d."operationId"=${input.operationId}
-      AND d."commitOutcome" IS NULL
+      AND d."commitOutcome" IS NULL AND d."keyId"<>'discarded'
       AND c."ownerId"=${input.userId} AND c."archivedAt" IS NULL AND b.status<>'archived'`;
   if(rows.length===0)return null;
   if(rows.length!==1)throw new ZoeAgentCheckpointError("AGENT_CHECKPOINT_CONFLICT");
@@ -598,4 +598,34 @@ export async function rebindCompatibilityCheckpoint(tx:Prisma.TransactionClient,
       AND "sourceVersion"=${checkpoint.sourceVersion} AND "requestSha256"=${requestSha256}
       AND phase='verification-pending' AND "commitOutcome" IS NULL AND "contentSha256"=${checkpoint.contentSha256}`;
   if(changed!==1)throw conflict();
+}
+
+/** Explicit owner discard serializes with admission, checkpoint writes and
+ * source commits. Keep the idempotency key occupied and all accounting rows.
+ * Changing the digest also invalidates any in-flight reviewed save. */
+export async function discardOwnedCheckpoint(input:{client:PrismaClient;userId:string;buildProjectId:string;operationId:string;checkpointSha256:string;keyring?:AiCreditResultKeyring}){
+  const {client,userId,buildProjectId,operationId,checkpointSha256}=input;
+  const owned=await readOwnedZoeAgentCheckpoint(input);
+  if(!owned||owned.contentSha256!==checkpointSha256)return false;
+  const {state}=owned.draft;
+  if(state.sourceScope||state.pendingImage||state.shopifyDiscoveryBinding||state.databaseSchemaBinding||
+      state.phase==="media-pending"||state.observations.some(o=>o.action==="shopify_content_approval"))return false;
+  return client.$transaction(async tx=>{
+    const project=await tx.$queryRaw<Array<{id:string}>>`SELECT b.id FROM "BuildProject" b JOIN "CodeProject" c ON c.id=b."codeProjectId"
+      WHERE b.id=${buildProjectId} AND c."ownerId"=${userId} AND c."archivedAt" IS NULL AND b.status='draft'
+      FOR UPDATE OF b FOR SHARE OF c`;
+    if(project.length!==1)return false;
+    const active=await tx.$queryRaw<Array<{id:string}>>`SELECT id FROM "BuildRun" WHERE "buildProjectId"=${buildProjectId}
+      AND operation IN ('ai_edit','generate') AND status IN ('queued','running') LIMIT 1 FOR UPDATE`;
+    if(active.length)return false;
+    const freeKeys=[`${operationId}:edit`,`${operationId}:intent`,`${operationId}:answer`,
+      ...Array.from({length:state.nextStep+1},(_,i)=>`${operationId}:edit:step:${i}`)].map(k=>generationReservationKey(userId,k,"free_generation"));
+    if(await tx.aiCreditReservation.count({where:{userId,status:"reserved",OR:[
+      {idempotencyKey:{startsWith:`${operationId}:`}},{idempotencyKey:{in:freeKeys}}]}}))return false;
+    const count=await tx.$executeRaw`UPDATE "ZoeBuildAgentCheckpoint" SET "keyId"='discarded',"stagedFileCount"=0,
+      nonce='',tag='',ciphertext='', "contentSha256"='', "updatedAt"=(clock_timestamp() AT TIME ZONE 'UTC')
+      WHERE "buildProjectId"=${buildProjectId} AND "userId"=${userId} AND "operationId"=${operationId}
+        AND "sourceVersion"=${owned.sourceVersion} AND "contentSha256"=${checkpointSha256} AND "commitOutcome" IS NULL`;
+    return count===1;
+  });
 }

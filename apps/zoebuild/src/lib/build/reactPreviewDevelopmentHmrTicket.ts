@@ -1,3 +1,4 @@
+import {isWorkingPreviewCursor} from "@zoeskoul/build-executor-contracts";
 import "server-only";
 import { ZOEBUILD_TIMING as timing } from "@zoeskoul/build-executor-contracts";
 
@@ -50,7 +51,7 @@ export async function issueOwnedDevelopmentPreviewHmrTicket(input: Readonly<{
   const previewId = parseReactPreviewId(input.previewId);
   if (!PREVIEW.test(previewId) || !Number.isSafeInteger(input.sourceVersion) || input.sourceVersion < 1)
     throw new ReactPreviewRequestError("BUILD_PREVIEW_INVALID", "Invalid HMR request.", 400);
-  const project = await deps.requireProject({ access: input.access, buildProjectId: input.buildProjectId });
+  const project = await deps.requireProject({ ...(isWorkingPreviewCursor(input.sourceVersion)?{working:{previewId,cursor:input.sourceVersion}}:{}),access: input.access, buildProjectId: input.buildProjectId });
   if (project.sourceVersion !== input.sourceVersion)
     throw new ReactPreviewRequestError("BUILD_PREVIEW_SOURCE_CONFLICT", "Preview source is stale.", 409);
   const actorKey = await deps.actorKey(input.access.userId);

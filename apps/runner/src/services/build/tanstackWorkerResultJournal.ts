@@ -1,7 +1,7 @@
 import {createHash,randomUUID} from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
-import {ZOEBUILD_WORKER_RESULT_LIMITS as limits,classifyTanstackRuntimeHostRecovery,isHealthHttpEvidence,type ProductionBuildJobRequestV1} from "@zoeskoul/build-executor-contracts";
+import {SOURCE_VERIFICATION_POLICY,ZOEBUILD_WORKER_RESULT_LIMITS as limits,classifyTanstackRuntimeHostRecovery,isHealthHttpEvidence,type ProductionBuildJobRequestV1} from "@zoeskoul/build-executor-contracts";
 
 const DIRECTORY=".zoebuild-worker-results-v1";
 const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -19,9 +19,13 @@ export const WORKER_RESULT_MAX_AGE_MS=10*60_000;
 export type TanstackWorkerResultIdentity=Readonly<{
   requestId:string;actorSha256:string;requestSha256:string;
 }>;
-type RecordV1=Readonly<{format:1;negotiated?:true;requestId:string;actorSha256:string;requestSha256:string;resultSha256:string;createdAt:number;result:unknown}>;
+type RecordV1=Readonly<{format:1;runtimePolicy?:string;negotiated?:true;requestId:string;actorSha256:string;requestSha256:string;resultSha256:string;createdAt:number;result:unknown}>;
 
 function digest(value:string){return createHash("sha256").update(value,"utf8").digest("hex");}
+function runtimePolicy(){
+  return digest(JSON.stringify([SOURCE_VERIFICATION_POLICY,process.version,process.env.ZOEBUILD_BUILD_TOOLCHAIN??"vite",
+    process.env.ZOEBUILD_THUMBNAIL_RENDERER_IMAGE_ID??"",process.env.ZOEBUILD_VERIFICATION_EPOCH??""]));
+}
 function validateIdentity(identity:TanstackWorkerResultIdentity){
   if(!UUID.test(identity.requestId)||!SHA256.test(identity.actorSha256)||!SHA256.test(identity.requestSha256))throw Error("Invalid Worker result identity.");
 }
@@ -44,7 +48,9 @@ function decode(raw:string,identity:TanstackWorkerResultIdentity,now:number):Rec
   const value:unknown=JSON.parse(raw);
   if(!value||typeof value!=="object"||Array.isArray(value))throw Error("Invalid Worker result journal.");
   const record=value as Record<string,unknown>;
-  if(("negotiated" in record&&(record.negotiated!==true||!negotiationFailure(record.result)))||Object.keys(record).filter(k=>k!=="negotiated").sort().join(",")!=="actorSha256,createdAt,format,requestId,requestSha256,result,resultSha256"||record.format!==1||record.requestId!==identity.requestId||record.actorSha256!==identity.actorSha256||record.requestSha256!==identity.requestSha256||typeof record.resultSha256!=="string"||!SHA256.test(record.resultSha256)||typeof record.createdAt!=="number"||!Number.isSafeInteger(record.createdAt)||record.createdAt<1||record.createdAt>now+60_000||digest(JSON.stringify(record.result))!==record.resultSha256)throw new TanstackWorkerResultConflict();
+  if("runtimePolicy" in record&&(typeof record.runtimePolicy!=="string"||!SHA256.test(record.runtimePolicy)))
+    throw new TanstackWorkerResultConflict();
+  if(("negotiated" in record&&(record.negotiated!==true||!negotiationFailure(record.result)))||Object.keys(record).filter(k=>k!=="negotiated"&&k!=="runtimePolicy").sort().join(",")!=="actorSha256,createdAt,format,requestId,requestSha256,result,resultSha256"||record.format!==1||record.requestId!==identity.requestId||record.actorSha256!==identity.actorSha256||record.requestSha256!==identity.requestSha256||typeof record.resultSha256!=="string"||!SHA256.test(record.resultSha256)||typeof record.createdAt!=="number"||!Number.isSafeInteger(record.createdAt)||record.createdAt<1||record.createdAt>now+60_000||digest(JSON.stringify(record.result))!==record.resultSha256)throw new TanstackWorkerResultConflict();
   const ticket=(record.result as {dependencyExportTicket?:{expiresAtMs?:number}}|null)?.dependencyExportTicket;
   if(ticket&&(typeof ticket.expiresAtMs!=="number"||!Number.isSafeInteger(ticket.expiresAtMs)))throw new TanstackWorkerResultConflict();
   return now-record.createdAt<=WORKER_RESULT_MAX_AGE_MS&&(!ticket||ticket.expiresAtMs!>now)?record as unknown as RecordV1:null;
@@ -53,8 +59,11 @@ function negotiationFailure(result:unknown){
   const s=(result as {runtimeSmoke?:Record<string,unknown>}|null)?.runtimeSmoke;
   return s?.state==="failed"&&s.stage==="health"&&isHealthHttpEvidence(s.healthHttp,s.healthDiagnostic)&&s.healthHttp.status===406;
 }
-function retryableResult({result,negotiated}:RecordV1){
+function retryableResult({result,negotiated,runtimePolicy:observedPolicy}:RecordV1){
   const smoke=(result as {runtimeSmoke?:Record<string,unknown>}|null)?.runtimeSmoke;
+  // Old runtime receipts lack proof under the current policy. Retain the
+  // original actor and request fence until a fresh attempt replaces them.
+  if(smoke&&observedPolicy!==runtimePolicy())return true;
   // Refresh legacy, status-less failures under the original identity fence.
   return classifyTanstackRuntimeHostRecovery(smoke)!==null ||
     (smoke?.state==="failed"&&smoke.stage==="health"&&smoke.healthDiagnostic==="HEALTH_ENDPOINT_STATUS"&&
@@ -85,7 +94,7 @@ export async function readTanstackWorkerResult(workspaceRoot:string,identity:Tan
 export async function writeTanstackWorkerResult(workspaceRoot:string,identity:TanstackWorkerResultIdentity,result:unknown,now=Date.now()):Promise<void>{
   validateIdentity(identity);
   const resultJson=JSON.stringify(result);if(resultJson===undefined||Buffer.byteLength(resultJson,"utf8")>limits.payloadBytes)throw Error("Worker result exceeds journal limit.");
-  const header=JSON.stringify({format:1,...identity,...(negotiationFailure(result)?{negotiated:true}:{}),resultSha256:digest(resultJson),createdAt:now});
+  const header=JSON.stringify({format:1,...identity,...((result as {runtimeSmoke?:unknown}|null)?.runtimeSmoke?{runtimePolicy:runtimePolicy()}:{}),...(negotiationFailure(result)?{negotiated:true}:{}),resultSha256:digest(resultJson),createdAt:now});
   const directory=await root(workspaceRoot,true);if(!directory)throw Error("Worker result journal unavailable.");
   const target=path.join(directory,`${identity.requestId}.json`),temporary=path.join(directory,`.tmp-${identity.requestId}-${randomUUID()}`);
   try{

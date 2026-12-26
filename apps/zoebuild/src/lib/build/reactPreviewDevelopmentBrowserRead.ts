@@ -1,3 +1,4 @@
+import {isWorkingPreviewCursor} from "@zoeskoul/build-executor-contracts";
 import "server-only";
 import { ZOEBUILD_TIMING as timing } from "@zoeskoul/build-executor-contracts";
 
@@ -24,7 +25,7 @@ export async function issueOwnedDevelopmentPreviewBrowserRead(input:Readonly<{
     throw new ReactPreviewRequestError("BUILD_PREVIEW_INVALID","Invalid preview route.",400);
   if(!input.access.userId)
     throw new ReactPreviewRequestError("BUILD_AUTH_REQUIRED","Unauthorized.",401);
-  const project=await requireOwnedReactPreviewHead({access:input.access,buildProjectId:input.buildProjectId});
+  const project=await requireOwnedReactPreviewHead({...(isWorkingPreviewCursor(input.sourceVersion)?{working:{previewId:input.previewId,cursor:input.sourceVersion}}:{}),access:input.access,buildProjectId:input.buildProjectId});
   if(!Number.isSafeInteger(input.sourceVersion) || input.sourceVersion<1 || project.sourceVersion!==input.sourceVersion)
     throw new ReactPreviewRequestError("BUILD_PREVIEW_SOURCE_CONFLICT","Preview source is stale.",409);
   const config=tryResolveNativePreviewOriginConfig();

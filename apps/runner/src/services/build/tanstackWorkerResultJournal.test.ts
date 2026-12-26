@@ -107,3 +107,18 @@ it("refreshes a legacy 406 once while keeping subsequent negotiated failures ter
   await writeTanstackWorkerResult(root,identity,failure,1002);
   expect(await readTanstackWorkerResult(root,identity,1003)).toEqual(failure);
 });
+
+it("refreshes a legacy browser result under the exact actor and request without inventing a warning",async()=>{
+  const identity=tanstackWorkerResultIdentity(actor,requestId,request);
+  const result={runtimeSmoke:{state:"failed",stage:"browser",browserDiagnostic:"BROWSER_RESOURCE_UNAVAILABLE"}};
+  await writeTanstackWorkerResult(root,identity,result,10_000);
+  const file=path.join(root,".zoebuild-worker-results-v1",requestId+".json");
+  const record=JSON.parse(await fs.readFile(file,"utf8"));
+  expect(record.runtimePolicy).toMatch(/^[a-f0-9]{64}$/);
+  delete record.runtimePolicy;
+  await fs.writeFile(file,JSON.stringify(record));
+  expect(await readTanstackWorkerResult(root,identity,10_001)).toBeNull();
+  await expect(readTanstackWorkerResult(root,{...identity,actorSha256:"f".repeat(64)},10_001)).rejects.toThrow("identity mismatch");
+  await writeTanstackWorkerResult(root,identity,result,10_002);
+  expect(await readTanstackWorkerResult(root,identity,10_003)).toEqual(result);
+});

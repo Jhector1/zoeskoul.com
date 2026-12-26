@@ -1,3 +1,4 @@
+import {missingPassiveResource,type MissingPassiveResource} from "@zoeskoul/build-executor-contracts";
 import {createHash} from "node:crypto";
 import {lstat,realpath,readFile,mkdir,writeFile} from "node:fs/promises";
 import {resolve,sep} from "node:path";
@@ -112,8 +113,12 @@ export function recoverPublicMedia(request:NativeApplicationHttpRequest,source:S
 /** Only unambiguous eager resources in the actual SSR document. Do not
  * infer reachability from source literals, alternate sources, lazy elements,
  * scripts, templates or CSS. Uncertain cases stay with the isolated browser. */
-export async function missingRenderedMedia(html:string,artifact:TanstackWorkerArtifactV1){
-  if(!html.includes("/media/")||html.length>512*1024)return false;
+export async function missingRenderedMedia(html:string,artifact:TanstackWorkerArtifactV1,missing?:MissingPassiveResource[]){
+  if(html.length>512*1024){
+    if(missing)throw Error("SSR asset inventory exceeds inspection limit.");
+    return false;
+  }
+  if(!missing&&!html.includes("/media/"))return false;
   const {parse}=await import("parse5");
   const pending:import("parse5").DefaultTreeAdapterTypes.Node[]=[parse(html)];
   const members=new Set(artifact.files.map(f=>f.path));
@@ -122,6 +127,11 @@ export async function missingRenderedMedia(html:string,artifact:TanstackWorkerAr
     if("tagName" in node){
       if(["template","noscript","picture","svg","math"].includes(node.tagName))continue;
       const attrs=new Map(node.attrs.map(a=>[a.name,a.value]));
+      const executable=node.tagName==="script"?attrs.get("src"):
+        node.tagName==="link"&&attrs.get("rel")==="modulepreload"?attrs.get("href"):undefined;
+      // A first successful script probe must not hide a missing entry chunk.
+      if(missing&&executable?.startsWith("/")&&!members.has("client"+executable.split("?",1)[0]))
+        throw Error("Required client script missing.");
       if(attrs.get("loading")?.toLowerCase()!=="lazy"&&!attrs.has("srcset")){
         const urls=[];
         if(node.tagName==="img")urls.push(attrs.get("src"));
@@ -132,12 +142,15 @@ export async function missingRenderedMedia(html:string,artifact:TanstackWorkerAr
           if(resource&&!members.has("client/"+resource.path)){
             console.info("[ZOE-WORKER-BROWSER-RESOURCE]",{...publicResourceEvidence(resource.path),
               stage:"missing-source-asset",artifactMember:false,artifactSha256:artifact.sha256});
-            return true;
+            if(!missing)return true;
+            const item=missingPassiveResource(resource.path,"missing-source-asset");
+            if(!item||missing.length>=32)throw Error("Unclassified missing resource.");
+            if(!missing.some(m=>m.path===item.path))missing.push(item);
           }
         }
       }
     }
     if("childNodes" in node)for(const child of node.childNodes)pending.push(child);
   }
-  return false;
+  return !!missing?.length;
 }

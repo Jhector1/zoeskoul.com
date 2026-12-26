@@ -1,3 +1,4 @@
+import {hasRetainableCandidateEvidence,candidateCommitPolicyDigest} from "./zoeVerifiedCandidateEvidence";
 import {prepareCompatibleProject} from "@zoeskoul/build-preparation";
 import {resolveVerificationPolicy} from "./operationVerificationPolicy";
 import type { WorkspaceStateV2 } from "@zoeskoul/learner-workspace/ide/types";
@@ -118,12 +119,15 @@ export async function commitVerifiedTanstackReviewedEdit(
         verification.sourceVersion !== input.sourceVersion ||
         verification.verificationId !== input.verificationId ||
         !hasPassedZoeAgentRuntime(verification) ||
+        (verification.outcome==="saved-with-warnings"&&(!hasRetainableCandidateEvidence(verification)||
+          verification.commitBinding.ownerId!==input.userId||verification.commitBinding.projectId!==input.buildProjectId||
+          verification.commitBinding.policySha256!==candidateCommitPolicyDigest(!!native,true))) ||
         !verification.snapshotSha256 || !SHA256_HEX.test(verification.snapshotSha256) ||
         !verification.artifactSha256 || !SHA256_HEX.test(verification.artifactSha256)) {
       // A malformed success-shaped receipt must never surface as a "passed"
       // verification in the HTTP response, even though persistence is blocked.
       const rejected:TanstackCandidateBuildVerification=verification.state === "passed"
-        ? {...verification,state:"not-run",reason:"runner-response-mismatch",artifactSha256:null}
+        ? {...verification,outcome:"verification-blocked",state:"not-run",reason:"runner-response-mismatch",artifactSha256:null}
         : verification;
       report(false,rejected);
       return {kind:"not-verified",verification:rejected};

@@ -156,6 +156,16 @@ export function createPrismaBuildProjectSourceWriter(
             clientDraftUpdatedAt: input.clientDraftUpdatedAt ?? null,
           });
 
+          if(options.sourceVerification){
+            const proof=options.sourceVerification;
+            if(!saved.workspaceChanged||saved.version!==proof.baseVersion+1)throw Error("SOURCE_VERIFICATION_REVISION_CONFLICT");
+            const rows=await tx.$executeRaw`UPDATE "CodeProjectRevision" SET meta=jsonb_set(
+              CASE WHEN jsonb_typeof(meta)='object' THEN meta ELSE '{}'::jsonb END,
+              '{zoeSourceVerification}',${JSON.stringify(proof)}::jsonb)
+              WHERE "projectId"=${buildProject.codeProject.id} AND version=${saved.version}
+              AND (meta IS NULL OR jsonb_typeof(meta) IN ('object','null'))`;
+            if(rows!==1)throw Error("SOURCE_VERIFICATION_REVISION_CONFLICT");
+          }
           if(saved.workspaceChanged)await requireRetainedStorageCapacity(tx,userId);
           if(options.agentCommit)await recordAgentCommitOutcome(tx,options.agentCommit,saved.version);
           return {

@@ -24,7 +24,7 @@ import {prisma} from "@zoeskoul/platform-server/prisma";
 import {rateLimit} from "@zoeskoul/platform-server/security/ratelimit";
 import {loadCurrentBuildAccessSnapshot} from "@/lib/build/currentBuildAccess";
 import {createPrismaBuildProjectReader} from "@/lib/build/readBuildProjects";
-import {listOwnedZoeAgentCheckpoints,readOwnedZoeAgentCheckpoint,readProviderRecoveryConsent} from "@/lib/build/zoeAgentCheckpointStore";
+import {discardOwnedCheckpoint,listOwnedZoeAgentCheckpoints,readOwnedZoeAgentCheckpoint,readProviderRecoveryConsent} from "@/lib/build/zoeAgentCheckpointStore";
 import {requireZoeAiBillingOperationId,ZoeAiOperationIdentityError} from "@/lib/build/aiBillingOperationIdentity";
 export const runtime="nodejs";
 export const dynamic="force-dynamic";
@@ -51,7 +51,7 @@ export async function GET(req:Request,ctx:{params:Promise<{buildProjectId:string
     if(id!==null){
       const operationId=requireZoeAiBillingOperationId({supplied:id,purpose:"edit",projectId:buildProjectId});
       const committed=await readOwnedAgentCommitOutcome({client:prisma,ownerId:access.userId,buildProjectId,operationId});
-      if(committed)return reply({ok:true,commit:{sourceVersion:committed.outcome.sourceVersion,productionBuild:"passed",nativeMediaApplied:committed.outcome.nativeMediaApplied}});
+      if(committed)return reply({ok:true,commit:{sourceVersion:committed.outcome.sourceVersion,productionBuild:"passed",...(committed.outcome.verification?{verification:committed.outcome.verification}:{}),nativeMediaApplied:committed.outcome.nativeMediaApplied}});
       const owned=await readOwnedZoeAgentCheckpoint({...scope,operationId});
       if(!owned)return reply({ok:false,code:"AGENT_CHECKPOINT_NOT_FOUND"},404);
       const state=owned.draft.state;
@@ -96,7 +96,9 @@ export async function GET(req:Request,ctx:{params:Promise<{buildProjectId:string
       const latestVerification=state.observations.filter(item=>typeof item.arguments.draftSha256==="string").at(-1);
       const verificationCode=latestVerification?.response && typeof latestVerification.response==="object" ? (latestVerification.response as Record<string,unknown>).code : null;
       const evidence={
+        ...(state.verificationInterruption?{outcome:"verification-blocked"}:{}),
         retainedVerification:state.verifiedCandidate?{
+          outcome:state.verifiedCandidate.outcome,browserFailure:state.verifiedCandidate.runtimeSmoke?.state==="failed"?state.verifiedCandidate.runtimeSmoke.browserQuality:undefined,
           sourceVersion:state.verifiedCandidate.sourceVersion,verifiedAt:state.verifiedCandidate.commitBinding?.verifiedAt,
           browser:state.verifiedCandidate.browser,runtime:state.verifiedCandidate.runtimeSmoke?.state,
         }:null,
@@ -120,7 +122,7 @@ export async function GET(req:Request,ctx:{params:Promise<{buildProjectId:string
         initialQueued:execution.state==="idle"&&!!receipt?.queued,applicationRequested:receipt?.applicationRequested===true};
     };
     const recoveryTarget=(sourceVersion:number,execution:Awaited<ReturnType<typeof readZoeAgentExecution>>)=>execution.state==="running"&&execution.stage!=="queued"&&execution.continuationRequested&&execution.executionId?readRetainedGenerationReauthorization(prisma,{userId:scope.userId,projectId:buildProjectId,executionId:execution.executionId,sourceVersion}):Promise.resolve(null);
-    const snapshot=(sourceVersion:number,tasks:Awaited<ReturnType<typeof taskRows>>,execution:Awaited<ReturnType<typeof readZoeAgentExecution>>,initial:Awaited<ReturnType<typeof initialRequest>>,reauthorization:Awaited<ReturnType<typeof recoveryTarget>>)=>({ok:true,tasks,sourceVersion,...initial,executionState:execution.state,executionId:execution.executionId,executionContinuationRequested:execution.continuationRequested,executionAutoApplyRequested:execution.autoApplyRequested,executionRevision:execution.revision,executionStage:execution.stage,reauthorization});
+    const snapshot=(sourceVersion:number,tasks:Awaited<ReturnType<typeof taskRows>>,execution:Awaited<ReturnType<typeof readZoeAgentExecution>>,initial:Awaited<ReturnType<typeof initialRequest>>,reauthorization:Awaited<ReturnType<typeof recoveryTarget>>)=>({ok:true,tasks,sourceVersion,...initial,...("working" in execution?{working:execution.working}:{}),executionState:execution.state,executionId:execution.executionId,executionContinuationRequested:execution.continuationRequested,executionAutoApplyRequested:execution.autoApplyRequested,executionRevision:execution.revision,executionStage:execution.stage,reauthorization});
     if(watch){
       const release=acquireZoeTaskWatch(`${access.userId}:${buildProjectId}`);
       if(!release){const response=reply({ok:false,code:"BUILD_RATE_LIMITED"},429);response.headers.set("Retry-After","15");return response;}
@@ -188,4 +190,30 @@ export async function PATCH(req:Request,ctx:{params:Promise<{buildProjectId:stri
   const result=await executeShopifyOwnerMutation(prisma,mutationScope,{write});
   return reply({ok:true,...result});
  }catch(error){if(error instanceof ShopifyMutationJournalError)return reply({ok:false,code:error.code,operationId:error.operationId},error.code==="SHOPIFY_OPERATION_JOURNAL_UNAVAILABLE"?503:409);if(error instanceof ZoeAiOperationIdentityError)return reply({ok:false,code:error.code},400);const code=error instanceof Error?error.message:"";return reply({ok:false,code:["SHOPIFY_CONTENT_SCOPE_REQUIRED","SHOPIFY_CONTENT_TARGET_CHANGED"].includes(code)?code:"SHOPIFY_APPROVAL_UNAVAILABLE"},409);}
+}
+
+export async function DELETE(req:Request,ctx:{params:Promise<{buildProjectId:string}>}){
+ if(req.headers.get("sec-fetch-site")!=="same-origin"||!process.env.APP_ORIGIN||req.headers.get("origin")!==process.env.APP_ORIGIN||!enforceSameOriginPost(req)||req.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase()!=="application/json")return reply({ok:false,code:"BUILD_FORBIDDEN"},403);
+ try{
+  const {buildProjectId}=await ctx.params;
+  const access=await loadCurrentBuildAccessSnapshot(req,{requireAuthority:true});
+  const userId=access.userId;if(!userId)return reply({ok:false,code:"BUILD_AUTH_REQUIRED"},401);
+
+  const body=await readBoundedRequestBody(req,512);
+  const invalid=()=>reply({ok:false,code:"AGENT_CHECKPOINT_INVALID"},400);
+  if(!body)return invalid();
+  let value:Record<string,unknown>;
+  try{value=JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(body));}catch{return invalid();}
+  if(!value||Object.keys(value).sort().join(",")!=="checkpointSha256,confirmed,operationId"||value.confirmed!==true||
+    typeof value.checkpointSha256!=="string"||!/^[a-f0-9]{64}$/.test(value.checkpointSha256)||typeof value.operationId!=="string")return invalid();
+  const operationId=requireZoeAiBillingOperationId({supplied:value.operationId,purpose:"edit",projectId:buildProjectId});
+  const budget=await rateLimit(`zoebuild-agent-discard:${buildProjectId}:${userId}`,{bucket:"zoebuild-agent-discard",limit:30,window:"1 h"});
+  if(!budget.ok)return reply({ok:false,code:"BUILD_RATE_LIMITED"},429);
+  const project=await getBuildProjectCommand({access,buildProjectId,reader:createPrismaBuildProjectReader(prisma,{allowUncommitted:true,metadataOnly:true})});
+  if(!project||project.status!=="draft")return reply({ok:false,code:"BUILD_PROJECT_NOT_FOUND"},404);
+  return await discardOwnedCheckpoint({client:prisma,userId,buildProjectId,operationId,checkpointSha256:value.checkpointSha256})?
+    reply({ok:true,discarded:true}):reply({ok:false,code:"AGENT_CHECKPOINT_CONFLICT"},409);
+ }catch(error){
+  return error instanceof ZoeAiOperationIdentityError?reply({ok:false,code:"AGENT_CHECKPOINT_INVALID"},400):reply({ok:false,code:"BUILD_SERVICE_UNAVAILABLE"},503);
+ }
 }
