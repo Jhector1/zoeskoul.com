@@ -1,3 +1,4 @@
+import {candidateCommitPolicyDigest} from "./zoeVerifiedCandidateEvidence";
 import {createHash} from "node:crypto";
 import type {ZoeAgentCheckpointState} from "./zoeAgentCheckpointState";
 import {createStandaloneRenderSmokePlan,readStandaloneDraftVerificationPlan} from "./standaloneDraftVerificationPlan";
@@ -20,4 +21,48 @@ export function prepareStandaloneVerificationRecovery(previous:ZoeAgentCheckpoin
  return {...rest,sourceScope:"standalone-draft",standaloneFunctionalTesting:false,phase:"working",observations:[...previous.observations,
   {action:"standalone-verification-recovered",arguments:{draftSha256:verificationRetryDraftDigest(previous)},response:{previousPhase:previous.phase,verificationInterruption:verificationInterruption??null,verificationPause:verificationPause??null,previousMediaReuse:mediaReuse??false,previousMediaGeneration:mediaGeneration??false,previousMediaOptimization:mediaOptimization??false,previousVerificationPurpose:verificationPurpose??"final"}},
   {action:"standalone-draft-prepared",arguments:{draftSha256:verificationRetryDraftDigest(previous)},response:{state:"unverified-draft",summary:proposalSummary,stagedFileCount:previous.stagedEdits.length,verificationPlan:createStandaloneRenderSmokePlan()}}]};
+}
+
+/** Only the exact additions produced from the historical authoritative
+ * workspace may bridge a revision. Compare node identities and bytes as well
+ * as manifest bindings (including asset IDs and variant provenance). */
+export function matchesCompatibilityRevision(
+  expected:import("./editorReferenceWorkspace").EditorReferenceWorkspace,
+  current:import("./editorReferenceWorkspace").EditorReferenceWorkspace,
+  originalIds:ReadonlySet<string>,
+){
+  const before=expected.workspace,after=current.workspace;
+  if(expected.sourceVersion<1||current.sourceVersion!==expected.sourceVersion+1||
+    before.nodes.length===originalIds.size||before.nodes.length!==after.nodes.length||
+    before.language!==after.language||before.entryFileId!==after.entryFileId||before.stdin!==after.stdin)return false;
+  const actual=new Map(after.nodes.map(n=>[n.id,n]));
+  const added=after.nodes.filter(n=>!originalIds.has(n.id));
+  return before.nodes.every(n=>{
+    const target=originalIds.has(n.id)?actual.get(n.id):added.find(a=>a.name===n.name&&a.parentId===n.parentId);
+    return target?.kind===n.kind&&target.name===n.name&&target.parentId===n.parentId&&
+      (n.kind==="folder"||target.kind==="file"&&target.content===n.content&&
+        target.binary?.data===n.binary?.data&&target.binary?.mimeType===n.binary?.mimeType&&
+        target.binary?.checksum===n.binary?.checksum&&target.binary?.sizeBytes===n.binary?.sizeBytes);
+  });
+}
+
+/** A completed rejection can be replayed by the Runner journal. Only rotate
+ * that correlation at a policy boundary, never for an in-flight dispatch,
+ * transport uncertainty or a bounded automatic retry. */
+function completedCompatibilityRejection(state:ZoeAgentCheckpointState){
+  const previous=state.verificationInterruption;
+  return state.phase==="verification-pending"&&!state.sourceScope&&!state.verificationPurpose&&
+    !state.functionalVerification&&!state.shopifyDiscoveryBinding&&!state.databaseSchemaBinding&&
+    previous?.reason==="runner-runtime-unverified"&&previous.attempt===undefined&&
+    (previous.failureKind==="platform-contract"||state.verificationPause==="BROWSER_RESOURCE_UNAVAILABLE")&&
+    previous;
+}
+export function obsoleteCompatibilityResult(state:ZoeAgentCheckpointState){
+  const result=completedCompatibilityRejection(state);
+  return !!result&&result.policySha256!==candidateCommitPolicyDigest(false,true);
+}
+export function unchangedCompatibilityRejection(state:ZoeAgentCheckpointState){
+  const result=completedCompatibilityRejection(state);
+  return result&&result.policySha256===candidateCommitPolicyDigest(false,true)
+    ?state.verificationPause==="BROWSER_RESOURCE_UNAVAILABLE"?"resource":"health":null;
 }

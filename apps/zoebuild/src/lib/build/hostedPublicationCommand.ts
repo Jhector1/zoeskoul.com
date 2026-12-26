@@ -3,7 +3,7 @@ import "server-only";
 import {publicationPhaseSummary,readPublicationPhase,type PublicationPhase,parsePublicationRetry,schedulePublicationRetry,PUBLICATION_RETRY_PENDING_SUMMARY,PUBLICATION_RETRY_DELAYS_MS,type PublicationRetry,type PublicationRetryView} from "./publicationProgress";
 import {createHash,randomUUID} from "node:crypto";
 import type {PrismaClient} from "@zoeskoul/db";
-import {createRegisteredProductionBuildJob} from "@zoeskoul/build-preparation";
+import {createRegisteredProductionBuildJob,prepareCompatibleProject,inspectProjectCompatibility} from "@zoeskoul/build-preparation";
 import type {BuildAccessSnapshot} from "@zoeskoul/build-application";
 import type {QuickSupportActor} from "./quickSupport";
 import {classifyTanstackRuntimeHostRecovery,isTanstackWorkerHealthDiagnostic,isTanstackWorkerBrowserDiagnostic,type TanstackWorkerBuildExecutionResponseV1} from "@zoeskoul/build-executor-contracts";
@@ -66,7 +66,7 @@ async function savedRequest(client:PrismaClient,s:Scope,verificationOnly=false){
  const request=createRegisteredProductionBuildJob({workspace:p.workspace,buildProjectId:s.projectId,specification:p.specification,sourceVersion:p.sourceVersion},{detachedTransport:true});
  const databaseRequired=hostedPublicationRequiresDatabase(p.specification.requirements.database,request.files);
  if(databaseRequired)need(!await checkV1Feature(s.ownerId,"database"));
- return {request,sourceVersion:p.sourceVersion,snapshotSha256:hash(JSON.stringify({files:request.files,binaryFiles:request.binaryFiles??[]})),databaseRequired,commerceRequired:p.specification.requirements.commerce===true};
+ return {request,needsRepair:!databaseRequired&&inspectProjectCompatibility(p.workspace,p.sourceVersion,p.stackId).restore.length>0,sourceVersion:p.sourceVersion,snapshotSha256:hash(JSON.stringify({files:request.files,binaryFiles:request.binaryFiles??[]})),databaseRequired,commerceRequired:p.specification.requirements.commerce===true};
 }
 // Only closed diagnostic categories may enter a customer-visible journal.
 const buildPrefix="HOSTED_PUBLICATION_PRODUCTION_BUILD_";
@@ -194,9 +194,9 @@ type PublicationRepairAccess=BuildAccessSnapshot & {supportActor?:QuickSupportAc
  * draft. Use the normal owner/support audited CAS writer; the newly saved draft
  * still needs the entire production build and runtime verification. No changes
  * are made during worker admission, retry or provider reconciliation. */
-async function repairMissingFirstPublicationHealthRoute(client:PrismaClient,s:Scope,saved:Awaited<ReturnType<typeof savedRequest>>,access:PublicationRepairAccess){
+async function repairFirstPublicationContracts(client:PrismaClient,s:Scope,saved:Awaited<ReturnType<typeof savedRequest>>,access:PublicationRepairAccess){
  need(access.userId===s.ownerId);
- if(saved.databaseRequired||saved.request.templateId!=="tanstack-start-v1"||saved.request.files.some(f=>f.path==="src/routes/api.health.ts"))return saved;
+ if(saved.databaseRequired||saved.request.templateId!=="tanstack-start-v1"||!saved.needsRepair)return saved;
  const {acquireZoeGenerationOwnership}=await import("@zoeskoul/db/zoe-generation-ownership");
  const ownership=await acquireZoeGenerationOwnership(s.projectId);
  need(ownership);
@@ -215,9 +215,8 @@ async function repairMissingFirstPublicationHealthRoute(client:PrismaClient,s:Sc
   const current=createRegisteredProductionBuildJob({workspace:p.workspace,buildProjectId:s.projectId,specification:p.specification,sourceVersion:p.sourceVersion},{detachedTransport:true});
   need(hash(JSON.stringify({files:current.files,binaryFiles:current.binaryFiles??[]}))===saved.snapshotSha256);
   if(hostedPublicationRequiresDatabase(p.specification.requirements.database,current.files))return saved;
-  const {prepareMissingTanstackHealthRoute}=await import("@zoeskoul/build-preparation");
-  const workspace=prepareMissingTanstackHealthRoute(p.workspace,randomUUID(),Date.now());
-  if(!workspace)return saved;
+  const {workspace}=prepareCompatibleProject(p.workspace,p.sourceVersion,p.stackId);
+  if(workspace===p.workspace)return saved;
   const {saveBuildProjectSourceCommand}=await import("@zoeskoul/build-application");
   const {createPrismaBuildProjectSourceWriter}=await import("./saveBuildProjectSource");
   // Validate registered build admission before saving the deterministic change.
@@ -228,7 +227,7 @@ async function repairMissingFirstPublicationHealthRoute(client:PrismaClient,s:Sc
   need(result?.sourceVersion===p.sourceVersion+1&&result.workspaceChanged);
   const repaired=await savedRequest(client,s);
   need(repaired.sourceVersion===result.sourceVersion&&repaired.snapshotSha256===hash(JSON.stringify({files:expected.files,binaryFiles:expected.binaryFiles??[]})));
-  console.info("[ZOE-HOSTED-SOURCE-REPAIR]",{projectId:s.projectId,sourceVersion:repaired.sourceVersion,code:"CANONICAL_HEALTH_ROUTE_RESTORED"});
+  console.info("[ZOE-HOSTED-SOURCE-REPAIR]",{projectId:s.projectId,sourceVersion:repaired.sourceVersion,code:"CANONICAL_PLATFORM_FILES_RESTORED"});
   return repaired;
  }finally{await ownership.close();}
 }
@@ -238,7 +237,7 @@ export async function enqueueHostedPublication(client:PrismaClient,s:Scope,repai
  need(await client.buildProject.findFirst({where:{id:s.projectId,stackId:"tanstack-start-v1",status:{not:"archived"},codeProject:{ownerId:s.ownerId,archivedAt:null}},select:{id:true}}));
  const old=await readHostedPublicationCommand(client,s);if(old&&["queued","running"].includes(old.status))return old;
  const saved=await savedRequest(client,s);
- const {sourceVersion,snapshotSha256}=repairAccess?await repairMissingFirstPublicationHealthRoute(client,s,saved,repairAccess):saved;
+ const {sourceVersion,snapshotSha256}=repairAccess?await repairFirstPublicationContracts(client,s,saved,repairAccess):saved;
  for(let attempt=0;attempt<3;attempt++){
   try{return await client.$transaction(async tx=>{
    const p=await tx.buildProject.findFirst({where:ownedWhere(s,sourceVersion),select:{hostedActivation:{select:{generation:true}}}});

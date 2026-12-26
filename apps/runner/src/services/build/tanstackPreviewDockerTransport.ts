@@ -1,4 +1,4 @@
-import { ZOEBUILD_PREVIEW_TRANSPORT_LIMITS, ZOEBUILD_RENDERER_LIMITS, ZOEBUILD_TIMING, ZOEBUILD_PREVIEW_CAPACITY } from "@zoeskoul/build-executor-contracts";
+import { publicMediaResource, ZOEBUILD_PREVIEW_TRANSPORT_LIMITS, ZOEBUILD_RENDERER_LIMITS, ZOEBUILD_TIMING, ZOEBUILD_PREVIEW_CAPACITY } from "@zoeskoul/build-executor-contracts";
 import {DATABASE_PROBE_WORKER_MS,PUBLICATION_DATABASE_PROBE_WORKER_MS} from "./publicationRuntimeAuthorityBudget.js";
 import {parseStandalonePrivateApiChecks,standalonePrivateApiPlanSha256,type StandalonePrivateApiCheck,type StandalonePrivateApiEvidence} from "./standalonePrivateApiChecks.js";
 import {parseStandaloneBrowserRequest,parseStandaloneBrowserReply,type StandaloneBrowserRequest} from "./standaloneBrowserTransport.js";
@@ -466,7 +466,9 @@ async function requestPrivateVerification(containerId:string,request:Omit<Statef
  * only after the actual HTTP representation has been verified. No public API. */
 export async function verifyCompiledAssetHttpInsideSandbox(containerId:string,path:string,accept:string,bodyBase64:string){
   const limits=ZOEBUILD_RENDERER_LIMITS,byteLength=decodedAssetBytes(bodyBase64);
-  if(!/^[a-f0-9]{64}$/.test(containerId)||path.length>4096||!/^\/(?:[A-Za-z0-9_.-]+\/)*[A-Za-z0-9_.-]+$/.test(path)||path.split("/").some(p=>p==="."||p==="..")||
+  const media=publicMediaResource(path.slice(1));
+  const canonicalMedia=media&&path==="/"+media.wire;
+  if(!/^[a-f0-9]{64}$/.test(containerId)||path.length>4096||(!canonicalMedia&&!/^\/(?:[A-Za-z0-9_.-]+\/)*[A-Za-z0-9_.-]+$/.test(path))||path.split("/").some(p=>p==="."||p==="..")||
     /^(?:\/api|\/_serverfn|\/\.well-known)(?:\/|$)/i.test(path)||(accept!=="*/*"&&accept!=="text/css")||
     byteLength<=limits.responseBodyBytes||byteLength>limits.compiledAssetBytes)throw new TanstackPreviewTransportError("worker_protocol");
   const hash=createHash("sha256");

@@ -1,3 +1,4 @@
+import {inspectProjectCompatibility} from "@zoeskoul/build-preparation";
 import "server-only";
 import {scopeForCodeProject,type ZoeVersionChatScope} from "./zoeVersionChatScope";
 import { committedPublishedSourceVersion } from "./committedPublicationSummary";
@@ -209,6 +210,8 @@ export async function readOwnedEditorProject(client:PrismaClient,access:BuildAcc
     : await getBuildProjectCommand({access,buildProjectId,
         reader:createPrismaBuildProjectReader(client,{allowUncommitted:true})});
   if(!project||project.status==="archived"||metadata.codeProjectId!==project.codeProjectId)return null;
-  return {project,referenceMode,editorReferences:editor?.references,
+  const compatibility=project.stackId==="tanstack-start-v1"
+    ?inspectProjectCompatibility(project.workspace,project.sourceVersion,project.stackId,editor?.references):undefined;
+  return {project,compatibility,referenceMode,editorReferences:editor?.references,
     initialScope:metadata.sourceVersion===project.sourceVersion?metadata.chatScope:undefined};
 }

@@ -1,5 +1,5 @@
 import {describe,it,expect} from "vitest";
-import {canRetryVerificationOnly,prepareStandaloneVerificationRecovery,verificationRetryCheckpointCurrent,verificationRetryDraftDigest} from "./zoeVerificationRetryPolicy";
+import {unchangedCompatibilityRejection,canRetryVerificationOnly,prepareStandaloneVerificationRecovery,verificationRetryCheckpointCurrent,verificationRetryDraftDigest} from "./zoeVerificationRetryPolicy";
 import {readStandaloneDraftVerificationPlan} from "./standaloneDraftVerificationPlan";
 import type {ZoeAgentCheckpointState} from "./zoeAgentCheckpointState";
 const ordinary:ZoeAgentCheckpointState={phase:"verification-pending",nextStep:14,stagedEdits:[{path:"src/styles.css",content:".row { display: grid; }",create:false}],fullyReadPaths:["src/styles.css"],inspected:[["src/styles.css",[{start:0,end:23}]]],observations:[{action:"candidate-build-rejected",arguments:{draftSha256:"a".repeat(64)},response:{reason:"ISOLATED_COMPILER_ERRORS"}}],responseCorrections:0,proposalSummary:"Align the table",mediaReuse:true,mediaGeneration:true,publicProgress:true};
@@ -24,4 +24,15 @@ describe("canonical model-free standalone candidate recovery",()=>{
   expect(canRetryVerificationOnly({...next,observations:[]})).toBe(false);
   expect(canRetryVerificationOnly({...next,observations:[...next.observations,{action:"standalone-compiler-preflight-rejected",arguments:{},response:{}}]})).toBe(false);
  });
+});
+
+
+import {candidateCommitPolicyDigest} from "./zoeVerifiedCandidateEvidence";
+it("stops an unchanged confirmed resource failure without exhausting transport or old-policy recovery",()=>{
+  const pending={...ordinary,verificationPause:"BROWSER_RESOURCE_UNAVAILABLE",verificationInterruption:{
+    verificationId:"11111111-1111-4111-8111-111111111111",reason:"runner-runtime-unverified",verifierState:"not-run",
+    failureKind:"browser-resource",policySha256:candidateCommitPolicyDigest(false,true)}} as const;
+  expect(unchangedCompatibilityRejection(pending)).toBe("resource");
+  expect(unchangedCompatibilityRejection({...pending,verificationInterruption:{...pending.verificationInterruption,policySha256:undefined}})).toBeNull();
+  expect(unchangedCompatibilityRejection({...pending,verificationInterruption:{...pending.verificationInterruption,reason:"runner-transport"}})).toBeNull();
 });

@@ -1,3 +1,5 @@
+import {inspectProjectCompatibility} from "@zoeskoul/build-preparation";
+import {pathOf} from "@zoeskoul/learner-workspace/ide/fsTree";
 import {resolveVerificationPolicy} from "@/lib/build/operationVerificationPolicy";
 import { readBoundedRequestBody } from "@/lib/commerce/readBoundedRequestBody";
 import { NextResponse } from "next/server";
@@ -185,6 +187,8 @@ export async function PATCH(
       workspaceValue=resolved.workspace;retainedBinaryBase=resolved.verifiedBase;
     }
     const workspace = parseBuildWorkspaceMutation(workspaceValue,retainedBinaryBase?.references);
+    const references=Array.from(retainedBinaryBase?.references??[],([nodeId,ref])=>({...ref,nodeId,path:pathOf(workspace.nodes,nodeId)}));
+    const compatibility=inspectProjectCompatibility(workspace,Number(baseVersion)+1,"tanstack-start-v1",references);
     const result = await saveBuildProjectSourceCommand({
       access,
       buildProjectId,
@@ -216,6 +220,7 @@ export async function PATCH(
     return json(requestId, {
       ok: true,
       source: result,
+      compatibility,
       verification:resolveVerificationPolicy({boundary:"draft",sourceVersion:result.sourceVersion}),
     });
   } catch (error) {

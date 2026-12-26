@@ -1,10 +1,11 @@
+import {REGISTERED_FULLSTACK_MANIFEST} from "@zoeskoul/build-preparation";
 import assert from "node:assert/strict";
 import {createHash} from "node:crypto";
 import {beforeEach,afterEach,test,vi} from "vitest";
 import type {PrismaClient} from "@zoeskoul/db";
 const h=vi.hoisted(()=>({saved:vi.fn(),build:vi.fn(),feature:vi.fn(),begin:vi.fn(),admin:vi.fn(),preflight:vi.fn(),provision:vi.fn(),binding:vi.fn(),apply:vi.fn(),online:vi.fn(),journal:vi.fn(),provider:vi.fn(),runtime:vi.fn(),credential:vi.fn(),admit:vi.fn()}));
 vi.mock("server-only",()=>({}));
-vi.mock("@zoeskoul/build-preparation",()=>({REGISTERED_FULLSTACK_MANIFEST:"fixture-fullstack",createRegisteredProductionBuildJob:h.build}));
+vi.mock("@zoeskoul/build-preparation",async importOriginal=>({...await importOriginal<typeof import("@zoeskoul/build-preparation")>(),createRegisteredProductionBuildJob:h.build}));
 vi.mock("@zoeskoul/platform-server/projects/standaloneDatabaseCoordinator",()=>({configuredStandaloneDatabaseAdmin:h.admin,verifyStandaloneDatabaseAdmission:h.preflight,ensureProductionDatabase:h.provision,readOwnedProductionDatabaseBinding:h.binding,createStandaloneDatabaseJournal:h.journal,createStandaloneDatabaseCredentialResolver:()=>({withProductionRuntimeCredential:h.credential})}));
 vi.mock("../billing/v1FeatureAccess",()=>({checkV1Feature:h.feature}));
 vi.mock("./readBuildProjects",()=>({createPrismaBuildProjectReader:()=>({getOwnedBuildProject:h.saved})}));
@@ -70,8 +71,8 @@ test("a revoked publication cannot record database readiness",async()=>{h.apply.
 test("a database-free saved project needs no allocation, and incomplete full-stack source is denied",async()=>{
  const staticFiles=[{path:"src/routes/index.tsx",content:"fixture"}];
  h.saved.mockResolvedValue({buildProjectId:intent.projectId,sourceVersion:1,status:"draft",stackId:"tanstack-start-v1",workspace:{},specification:{requirements:{database:false}}});
- h.build.mockReturnValue({files:[{path:"package.json",content:"fixture-fullstack"}]});
- await assert.rejects(prepare(client,intent,{...ref,snapshotSha256:hash([{path:"package.json",content:"fixture-fullstack"}])},env));assert.deepEqual(events,[]);
+ h.build.mockReturnValue({files:[{path:"package.json",content:REGISTERED_FULLSTACK_MANIFEST}]});
+ await assert.rejects(prepare(client,intent,{...ref,snapshotSha256:hash([{path:"package.json",content:REGISTERED_FULLSTACK_MANIFEST}])},env));assert.deepEqual(events,[]);
  h.build.mockReturnValue({files:staticFiles});await prepare(client,intent,{...ref,snapshotSha256:hash(staticFiles)},env);
  assert.deepEqual(events,["publication","claim","complete"]);assert.equal(h.admin.mock.calls.length,0);
 });

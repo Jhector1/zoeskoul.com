@@ -305,13 +305,25 @@ def native_application_http(item):
         connection.close()
 
 
+def canonical_media_path(path):
+    from urllib.parse import unquote, quote
+    if not path.startswith("/media/"):
+        return False
+    for part in path[1:].split("/"):
+        decoded = unquote(part, errors="strict")
+        if (not decoded or decoded.startswith(".") or quote(decoded, safe="-_.!~*'()") != part
+                or any(c in "/\\%?#:" or ord(c) < 32 or ord(c) == 127 for c in decoded)):
+            return False
+    return True
+
+
 def verify_compiled_asset(item):
     # Trusted, internal-only GET of an already admitted immutable client asset.
     # Return identity evidence, never the large body or upstream error content.
     if set(item) != {"id", "operation", "path", "accept", "byteLength", "sha256", "deadlineMs"}:
         raise ValueError("compiled asset request")
     path, accept, size, expected, deadline = (item[k] for k in ("path", "accept", "byteLength", "sha256", "deadlineMs"))
-    if (not isinstance(path, str) or len(path) > 4096 or not re.fullmatch(r"/(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+", path)
+    if (not isinstance(path, str) or len(path) > 4096 or not (re.fullmatch(r"/(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+", path) or canonical_media_path(path))
         or any(part in (".", "..") for part in path.split("/"))
         or path.split("/")[1].lower() in ("api", "_serverfn", ".well-known")
         or accept not in ("*/*", "text/css") or type(size) is not int or not MAX_RESPONSE < size <= MAX_COMPILED_ASSET

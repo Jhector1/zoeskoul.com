@@ -1,3 +1,4 @@
+import {tanstackRuntimeProfile} from "@zoeskoul/build-preparation";
 import { BuildExecutorContractError, parseTrustedBuildJobRequest, type ProductionBuildJobRequestV1 } from "@zoeskoul/build-executor-contracts";
 import { resolvedDetachedManifest } from "./tanstackDetachedMedia.js";
 
@@ -13,8 +14,7 @@ export function assertTanstackWorkerBuildRequest(
     throw new BuildExecutorContractError("TanStack Worker build requires the canonical registered stack.");
   }
   const files = new Map(request.files.map((file) => [file.path, file.content]));
-  for (const required of ["package.json", "pnpm-lock.yaml", "vite.config.ts",
-    "tsconfig.json", "src/router.tsx", "src/routes/__root.tsx"]) {
+  for (const required of tanstackRuntimeProfile.requiredBuildFiles) {
     if (!files.get(required)?.trim()) {
       throw new BuildExecutorContractError(`TanStack Worker build is missing required source: ${required}.`);
     }
@@ -34,8 +34,8 @@ export function assertTanstackWorkerBuildRequest(
     throw new BuildExecutorContractError("Legacy Worker source requires a canonical Node source revision.");
   }
   const scripts = manifest.scripts as Record<string, unknown> | undefined;
-  if (scripts?.build !== "vite build && tsc --noEmit" ||
-    manifest.packageManager !== "pnpm@10.33.0") {
+  if (scripts?.build !== tanstackRuntimeProfile.buildScript ||
+    manifest.packageManager !== tanstackRuntimeProfile.packageManager) {
     throw new BuildExecutorContractError("TanStack Worker build requires the canonical scripts and package manager.");
   }
   // Registered versions and user dependencies remain governed by canonical

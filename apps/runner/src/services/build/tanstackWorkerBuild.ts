@@ -1,4 +1,4 @@
-import {verifyPublicMedia} from "./tanstackPublicMedia.js";
+import {verifyPublicMedia,completePublicMedia} from "./tanstackPublicMedia.js";
 import {reservePrivateInstall} from "./previewWorkspaceStorage.js";
 import {reserveWorkspaceRootCapacity} from "../workspace/workspacePolicy.js";
 import {ZOEBUILD_HOSTING_LIMITS} from "@zoeskoul/build-executor-contracts";
@@ -214,6 +214,7 @@ async function executeTanstackWorkerBuildCore<S extends StandaloneMigrationExecu
         });
       }
     }
+    await verifyPublicMedia(request,workspaceDir);
     await timed("vite-build",()=>executeBuildStep({ workspaceDir,
       command: compiler.build,
       step: "build", strictCleanup: true, tanstackRunId: runId, ...lifecycle, ...image, ...dependencyMount }));
@@ -221,6 +222,7 @@ async function executeTanstackWorkerBuildCore<S extends StandaloneMigrationExecu
       command: ["pnpm", "exec", "tsc", "--noEmit"],
       step: "build", strictCleanup: true, tanstackRunId: runId, ...lifecycle, ...image, ...dependencyMount }));
     }
+    if(!retained)await completePublicMedia(request,workspaceDir);
     // Compiler-only evidence cannot start SSR, claim DB credentials or attest runtime.
     if(compilerScope){
       if(compiledKey){

@@ -15,6 +15,7 @@ import type {
 import {
   BuildBootstrapOutputError,
   BuildPreparationError,
+  prepareCompatibleProject,
   applyDependencyLockBootstrapExecution,
   createRegisteredDependencyLockBootstrapJob,
   sealProjectDependencies,
@@ -256,6 +257,7 @@ export async function bootstrapOwnedBuildProjectDependencyLock(input: Readonly<{
       throw error;
     }
   }
+  sourceWorkspace=prepareCompatibleProject(sourceWorkspace,project.sourceVersion,project.specification.stackId).workspace;
   const sealedWorkspace = await prepareDependencyLockWorkspace(project, sourceWorkspace, input);
 
   if (input.canonicalRuntimeCutover && await input.canonicalRuntimeCutover.verify({workspace:sealedWorkspace,

@@ -1,3 +1,4 @@
+import {missingRenderedMedia} from "./tanstackPublicMedia.js";
 import {PublicationRuntimeAuthorityTimeout,PUBLICATION_DATABASE_PROBE_WORKER_MS} from "./publicationRuntimeAuthorityBudget.js";
 import {WEBSITE_NATIVE_BINARY_MIME_BY_EXTENSION,isStandaloneRenderSmokeChecks} from "@zoeskoul/build-executor-contracts";
 import type {StandaloneBrowserRequest,StandaloneBrowserReply} from "./standaloneBrowserTransport.js";
@@ -14,6 +15,7 @@ import type { DependencyLayerLease } from "./previewDependencyLayerStore.js";
 import { verifyCompiledAssetHttpInsideSandbox, fetchStandaloneBrowserInsideSandbox, fetchTanstackHttpInsideSandbox, probeStandaloneDatabaseInsideSandbox, probeTanstackListenerInsideSandbox, retireTanstackHttpWorker } from "./tanstackPreviewDockerTransport.js";
 import { diagnoseTanstackSsrResponse, TANSTACK_PREVIEW_OFFLINE_ENV } from "./tanstackPreviewRuntimePolicy.js";
 import {ZOEBUILD_RENDERER_LIMITS,healthHttpEvidence,healthHttpFailure,type HealthHttpEvidence} from "@zoeskoul/build-executor-contracts";
+import {publicMediaResource} from "@zoeskoul/build-executor-contracts";
 import {decodedAssetBytes} from "./compiledAssetRelay.js";
 import { APPLICATION_HEALTH_ACCEPT, workerSmokeCommand, selectWorkerSmokeAssets } from "./tanstackWorkerRuntimePolicy.js";
 import { readTanstackWorkerArtifact } from "./tanstackWorkerArtifact.js";
@@ -151,7 +153,7 @@ export async function runTanstackWorkerRuntimeSmoke(input: Readonly<{
     const largeClientAssets=new Map(input.artifact.files.filter(asset=>asset.path.startsWith("client/")&&decodedAssetBytes(asset.data)>ZOEBUILD_RENDERER_LIMITS.responseBodyBytes).map(asset=>["/"+asset.path.slice(7),asset.data] as const));
     const get=(path:string,accept:string)=>{
       if(performance.now()>=hardDeadline) throw new Error("Worker smoke deadline.");
-      const large=(accept==="*/*"||accept==="text/css")?largeClientAssets.get(path):undefined;
+      const large=(accept==="*/*"||accept==="text/css")?largeClientAssets.get("/"+(publicMediaResource(path.slice(1))?.path??path.slice(1))):undefined;
       return bounded(large!==undefined?verifyCompiledAssetHttpInsideSandbox(container.id,path,accept,large):fetchTanstackHttpInsideSandbox(container.id,{method:"GET",path,headers:{accept},bodyBase64:""}),hardDeadline);
     };
     advance("ssr");
@@ -222,6 +224,10 @@ export async function runTanstackWorkerRuntimeSmoke(input: Readonly<{
     if(input.verifyBrowser){
       advance("browser");
       if(!input.general)throw new Error("Browser verification admission refused.");
+      if(await missingRenderedMedia(Buffer.from(home.bodyBase64,"base64").toString("utf8"),input.artifact)){
+        browserDiagnostic="BROWSER_RESOURCE_UNAVAILABLE";privateFailure="browser-rejected";
+        throw Error("Required SSR media missing.");
+      }
       // One bounded admission wait plus workload-aware browser window. The
       // renderer owns its shorter internal alarm; HTTP/compiler budgets unchanged.
       const browserWindow=input.databaseRuntime?.debug?BROWSER_DEBUG_WINDOW_MS:browserVerificationWindowMs(input.browserChecks?.length??0);

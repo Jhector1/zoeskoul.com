@@ -286,6 +286,32 @@ export function isPublicMediaQuery(search:string){
   // bare flag into an empty value. q has exactly one admitted spelling.
   return search===""||search==="?q="||/^\?(?:v|t|version|cache)=[a-zA-Z0-9._-]{1,128}$/.test(search);
 }
+/** Single decoding boundary for passive public media. Never normalize a
+ * module transform, endpoint, encoded separator or traversal into a static read. */
+export function publicMediaResource(relative:string){
+  if(!relative.startsWith("media/")||relative.length>4096)return null;
+  const raw=relative.split("?",1)[0]!;
+  if(!isPublicMediaQuery(relative.slice(raw.length)))return null;
+  try{
+    const parts=raw.split("/").map(part=>decodeURIComponent(part));
+    if(parts.some(p=>!p||p.startsWith(".")||/[\x00-\x1f\x7f%?#:\\/]/.test(p)))return null;
+    const path=parts.join("/");
+    const mime=detachedNativeAvMime("public/"+path)??trustedInlineBinaryMime("public/"+path);
+    if(!mime||! /^(image|audio|video|font)\//.test(mime))return null;
+    return {path,mime,wire:parts.map(p=>encodeURIComponent(p)).join("/")};
+  }catch{return null;}
+}
+
+/** Operator evidence only. Never log arbitrary request URLs, tokens, or keys. */
+export function publicResourceEvidence(relative:string){
+  const raw=relative.split(/[?#]/,1)[0]!;
+  const resource=publicMediaResource(raw);
+  const path=resource?.path??raw;
+  const safe=/^(?:media|assets)\/[a-zA-Z0-9_ .@/-]{1,220}\.[a-zA-Z0-9]{1,8}$/.test(path)&&
+    path.split("/").every(p=>p&&!p.startsWith("."));
+  return {path:safe?"/"+path:"[redacted]",category:resource?.mime.split("/")[0]??(/\.m?js$/i.test(path)?"script":/\.css$/i.test(path)?"stylesheet":"other")};
+}
+
 /** Execution-only inventory. Editor references are never sufficient here.
  * Public files retain exact names in dist/client, unlike imported modules. */
 export function publicMediaInventory(source:Pick<ProductionBuildJobRequestV1,"files"|"binaryFiles">){

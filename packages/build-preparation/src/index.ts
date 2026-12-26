@@ -1,3 +1,6 @@
+import {randomUUID} from "node:crypto";
+import {inspectProjectFiles,addPlatformFiles} from "./projectCompatibility";
+export {normalizeImportDependencies,projectRequiresDatabase,tanstackRuntimeProfile} from "./projectCompatibility";
 import { firstInvalidImportedJson } from "@zoeskoul/build-contracts";
 import type {
   BuildArtifactDefinition,
@@ -355,27 +358,24 @@ function workspaceBuildFiles(
   return {text: files, binary, manifest};
 }
 
-/** A missing platform health route is a recoverable source omission, not a
- * runtime success receipt. Only add the exact registered template file; never
- * replace an existing route, guess a parent folder or overwrite user source.
- * The caller must establish owner/version authority and the database-free lane. */
+export function inspectProjectCompatibility(workspace:WorkspaceStateV2,revision:number,
+  declaredStack="tanstack-start-v1",references:readonly TrustedBuildBinaryReference[]=[]){
+  const {text,manifest}=workspaceBuildFiles(workspace,references);
+  return inspectProjectFiles(text,manifest,revision,declaredStack);
+}
+
+/** Pure candidate preparation. Persist only through the caller's normal
+ * audited revision CAS. An editor read must never mutate a customer's head. */
+export function prepareCompatibleProject(workspace:WorkspaceStateV2,revision:number,
+  declaredStack="tanstack-start-v1",references:readonly TrustedBuildBinaryReference[]=[]){
+  const inspection=inspectProjectCompatibility(workspace,revision,declaredStack,references);
+  return {inspection,workspace:addPlatformFiles(workspace,inspection.restore,randomUUID,Date.now())};
+}
+
 export function prepareMissingTanstackHealthRoute(workspace:WorkspaceStateV2,nodeId:string,now:number):WorkspaceStateV2|null {
-  const template=requireBuildTemplate("tanstack-start-v1");
-  const health=template.files.find(f=>f.path==="src/routes/api.health.ts");
-  if(!health||workspace.language!=="web"||!nodeId||workspace.nodes.some(n=>n.id===nodeId)||!Number.isSafeInteger(now)||now<=0)return null;
-  const {text,binary}=workspaceBuildFiles(workspace);
-  if(!text.has("src/router.tsx")||!text.has("src/routes/__root.tsx")||text.has("src/main.tsx")||text.has("src/App.tsx"))return null;
-  // An alternate route or an existing health-related route belongs to the
-  // application's route graph; do not introduce an ambiguous second handler.
-  if([...text.keys(),...binary.map(f=>f.path)].some(path=>path.toLowerCase().startsWith("src/routes/")&&/[./_-]health(?:[./_-]|$)/i.test(path)))return null;
-  if([...text].some(([path,content])=>path.startsWith("src/routes/")&&content.includes("/api/health")))return null;
-  const src=workspace.nodes.filter(n=>n.parentId===null&&n.name.toLowerCase()==="src");
-  if(src.length!==1||src[0]?.kind!=="folder"||src[0].name!=="src")return null;
-  const routes=workspace.nodes.filter(n=>n.parentId===src[0]!.id&&n.name.toLowerCase()==="routes");
-  if(routes.length!==1||routes[0]?.kind!=="folder"||routes[0].name!=="routes")return null;
-  const parentId=routes[0].id;
-  if(workspace.nodes.some(n=>n.parentId===parentId&&n.name.toLowerCase()==="api.health.ts"))return null;
-  return {...workspace,nodes:[...workspace.nodes,{id:nodeId,kind:"file",name:"api.health.ts",parentId,content:health.content,createdAt:now,updatedAt:now}]};
+  const {restore}=inspectProjectCompatibility(workspace,0);
+  const next=addPlatformFiles(workspace,restore.filter(p=>p==="src/routes/api.health.ts"),()=>nodeId,now);
+  return next===workspace?null:next;
 }
 
 function workspaceTextFiles(workspace: WorkspaceStateV2): ReadonlyMap<string,string> {
@@ -749,7 +749,8 @@ function prepareRegisteredProductionBuildSource(
   input: CreateProductionBuildJobInput,
   allowUncommitted = false,
 ): ProductionBuildJobRequestV1 {
-  const {text,binary}=workspaceBuildFiles(input.workspace);
+  const {text,binary,manifest}=workspaceBuildFiles(input.workspace);
+  inspectProjectFiles(text,manifest,input.sourceVersion,input.specification.stackId);
   return {...prepareRegisteredProductionTextSource(input,text,allowUncommitted),...(binary.length?{binaryFiles:binary}:{})};
 }
 
@@ -914,6 +915,7 @@ export function createRegisteredDetachedProductionBuildJob(input: CreateProducti
  * not proof of object availability. Runner still independently verifies bytes. */
 export function createRegisteredDetachedProductionBuildManifest(input:CreateProductionBuildJobInput,references:readonly TrustedBuildBinaryReference[]) {
   const {text,binary,manifest}=workspaceBuildFiles(input.workspace,references);
+  inspectProjectFiles(text,manifest,input.sourceVersion,input.specification.stackId);
   const source=prepareRegisteredProductionTextSource(input,text);
   try {
     const inline=splitDetachedTanstackBuildRequest({...source,binaryFiles:binary});

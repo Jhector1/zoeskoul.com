@@ -22,7 +22,7 @@ WORKER = ROOT / "apps/runner/src/services/build/tanstackPreviewHttpWorker.ts"
 POLICY = ROOT / "packages/build-contracts/src/zoebuildResourcePolicy.ts"
 LIMITS = json.loads(subprocess.check_output([
     "node", "--experimental-strip-types", "--input-type=module", "-e",
-    f'import {{ZOEBUILD_RENDERER_LIMITS as r}} from {json.dumps(POLICY.as_uri())};console.log(JSON.stringify(r))',
+    f'import {{ZOEBUILD_RENDERER_LIMITS as r,ZOEBUILD_TIMING as timing}} from {json.dumps(POLICY.as_uri())};console.log(JSON.stringify({{...r,compiledAssetMs:timing.privateVerification.compiledAssetMs}}))',
 ], text=True))
 
 
@@ -41,7 +41,8 @@ def worker_namespace():
     # Execute the actual embedded Python function (not a reimplementation).
     text = WORKER.read_text()
     code = text[text.index("class WorkerFailure(Exception):"):text.index("# Internal-only synthetic API verification.")]
-    code += text[text.index("def verify_compiled_asset(item):"):text.index("def perform(item):")]
+    code += text[text.index("def canonical_media_path(path):"):text.index("def perform(item):")]
+    code = code.replace("${ZOEBUILD_TIMING.privateVerification.compiledAssetMs / 1000}", str(LIMITS["compiledAssetMs"] / 1000))
     ns = dict(http=http, re=re, hashlib=hashlib, time=time,
               MAX_RESPONSE=LIMITS["responseBodyBytes"], MAX_COMPILED_ASSET=LIMITS["compiledAssetBytes"],
               COMPILED_ASSET_CHUNK=LIMITS["compiledAssetChunkBytes"])
@@ -113,7 +114,8 @@ class ActualHttpIdentity(unittest.TestCase):
             with patch.object(http.client, "HTTPConnection", local_connection):
                 receipt = ns["verify_compiled_asset"](request)
                 self.assertEqual(receipt, dict(id=1, status=200, contentType="image/png", byteLength=len(payload), sha256=request["sha256"]))
-                for change in [dict(sha256="0"*64), dict(path="/extra.png"), dict(path="/short.png"),
+                self.assertEqual(ns["verify_compiled_asset"]({**request, "path":"/media/hero%20image.png"}), receipt)
+                for change in [dict(path="/media/%2e%2e/foo.jpg"), dict(path="/media/%252F.jpg"),dict(sha256="0"*64), dict(path="/extra.png"), dict(path="/short.png"),
                                dict(path="/redirect.png"), dict(path="/../image.png"), dict(path="/api/private"),
                                dict(byteLength=LIMITS["compiledAssetBytes"]+1), dict(deadlineMs=0)]:
                     with self.subTest(change=change), self.assertRaises((ns["WorkerFailure"], ValueError)):

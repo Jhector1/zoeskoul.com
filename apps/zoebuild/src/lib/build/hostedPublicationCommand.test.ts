@@ -1,3 +1,4 @@
+import {REGISTERED_FULLSTACK_MANIFEST} from "@zoeskoul/build-preparation";
 import assert from "node:assert/strict";
 import {isDeepStrictEqual} from "node:util";
 import {beforeEach,afterEach,test,vi} from "vitest";
@@ -5,7 +6,10 @@ import {createHash} from "node:crypto";
 import type {PrismaClient} from "@zoeskoul/db";
 const h=vi.hoisted(()=>({saved:vi.fn(),build:vi.fn(),feature:vi.fn(),compile:vi.fn(),databaseCompile:vi.fn(),databaseRecovery:vi.fn(),stage:vi.fn(),read:vi.fn(),hostname:vi.fn(),publish:vi.fn(),recover:vi.fn(),stream:vi.fn(),media:vi.fn(),predecessor:vi.fn(),quiescent:vi.fn(),restoreHealth:vi.fn(),acquire:vi.fn(),check:vi.fn(),close:vi.fn(),sourceWriter:vi.fn(),saveSource:vi.fn(),retainedDependency:vi.fn()}));
 vi.mock("server-only",()=>({}));
-vi.mock("@zoeskoul/build-preparation",()=>({createRegisteredProductionBuildJob:h.build,REGISTERED_FULLSTACK_MANIFEST:"fixture-fullstack",prepareMissingTanstackHealthRoute:h.restoreHealth}));
+vi.mock("@zoeskoul/build-preparation",async importOriginal=>({...await importOriginal<typeof import("@zoeskoul/build-preparation")>(),
+ createRegisteredProductionBuildJob:h.build,
+ inspectProjectCompatibility:(w:unknown)=>({restore:h.build({workspace:w}).files.some((f:{path:string})=>f.path==="src/routes/api.health.ts")?[]:["src/routes/api.health.ts"]}),
+ prepareCompatibleProject:(w:unknown)=>({workspace:h.restoreHealth(w)??w})}));
 vi.mock("@zoeskoul/db/zoe-generation-ownership",()=>({acquireZoeGenerationOwnership:h.acquire}));
 vi.mock("./saveBuildProjectSource",()=>({createPrismaBuildProjectSourceWriter:h.sourceWriter}));
 vi.mock("@zoeskoul/platform-server/server/runnerClient",()=>({openRunnerRuntimeDependencyStream:h.stream}));
@@ -342,7 +346,7 @@ test("saved Prisma source overrides stale false planning metadata and uses the i
  assert.equal(row?.status,"succeeded");assert.equal(h.databaseCompile.mock.calls.length,1);assert.equal(h.compile.mock.calls.length,0);
 });
 test("database entitlement is still required for a stale false full-stack specification",async()=>{
- h.build.mockReturnValue({...request,files:[...request.files,{path:"package.json",content:"fixture-fullstack"}]});
+ h.build.mockReturnValue({...request,files:[...request.files,{path:"package.json",content:REGISTERED_FULLSTACK_MANIFEST}]});
  h.feature.mockImplementation(async(_owner,feature)=>feature==="database"?{code:"denied"}:null);
  await assert.rejects(enqueueHostedPublication(client,s));
  assert.equal(row,null);assert.equal(h.compile.mock.calls.length,0);assert.equal(h.databaseCompile.mock.calls.length,0);

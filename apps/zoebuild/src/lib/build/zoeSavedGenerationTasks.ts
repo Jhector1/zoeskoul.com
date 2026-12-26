@@ -41,7 +41,7 @@ export function groupSavedGenerationTasks(tasks:readonly SavedGenerationTask[],s
  * prompt for an active execution remains a separate control. */
 export function savedDraftPresentation(input:Readonly<{executionState?:"idle"|"running"|"stopping";busy:boolean;admin:boolean;current:readonly SavedGenerationTask[];older:readonly SavedGenerationTask[];selected?:SavedGenerationTask}>){
  const idle=input.executionState==="idle"&&!input.busy;
- const older=idle&&input.admin?input.older:[];
+ const older=idle?input.older.filter(t=>input.admin||t.sourceVersion>0&&t.phase==="verification-pending"):[];
  return {show:idle&&(input.current.length>0||older.length>0),older,showResume:idle&&input.selected?.resumable===true};
 }
 

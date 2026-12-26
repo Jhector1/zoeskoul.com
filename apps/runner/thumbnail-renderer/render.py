@@ -317,7 +317,7 @@ def mark_browser_step(index, state):
 
 def relay_path(url, method, is_navigation, verification=False, document_paths=None):
     u = urlsplit(url)
-    if (u.scheme, u.netloc) != ("http", "preview.invalid") or method != "GET":
+    if (u.scheme, u.netloc) != ("http", "preview.invalid") or method != "GET" or u.path.startswith("//"):
         return None
     navigation_url = ORIGIN + ("/" if verification else BASE)
     if is_navigation and url != navigation_url:
@@ -643,7 +643,9 @@ async def render():
                         fail_browser("BROWSER_POLICY_METHOD" if req.method != "GET" else "BROWSER_POLICY_NAVIGATION")
                         await route.abort(); return
                     relative = relative if stateful or commerce else relay_path(req.url, req.method, req.is_navigation_request(), verification, document_paths)
-                    if relative is None:
+                    # Preserve the exact raw search (including ?q=) for the
+                    # host's shared public-media policy. Never fold // into /.
+                    if relative is None or urlsplit(req.url).path.startswith("//"):
                         if verification: fail_browser(blocked_request_code(req.url, req.method, req.is_navigation_request()))
                         await route.abort(); return
                     try:

@@ -6,7 +6,7 @@ import JSZip from "jszip";
 import { Readable } from "node:stream";
 import { createHash, randomUUID } from "node:crypto";
 import { resolveWorkspaceFileCapability, isSafeWorkspaceRelativePath } from "@zoeskoul/code-contracts";
-import { canonicalProjectDependencyManifest, PROJECT_DEPENDENCY_APPROVAL_PATH, assertNoUntrustedInstallControls } from "@zoeskoul/build-preparation";
+import { prepareCompatibleProject,normalizeImportDependencies, canonicalProjectDependencyManifest, PROJECT_DEPENDENCY_APPROVAL_PATH, assertNoUntrustedInstallControls } from "@zoeskoul/build-preparation";
 import type { WorkspaceStateV2 } from "@zoeskoul/learner-workspace/ide/types";
 import { assertBuildMediaImageSignature } from "@zoeskoul/build-application";
 import { BUILD_SOURCE_WORKSPACE_POLICY, parseBuildWorkspaceMutation } from "./buildWorkspaceMutation";
@@ -155,15 +155,22 @@ export async function parseQuickImportZip(bytes: Buffer): Promise<{workspace: Wo
   const textFiles = new Map([...ids].flatMap(([path,id])=>{const node=nodesById.get(id);return node?.kind==="file"&&!node.binary?[[path,node.content] as const]:[];}));
   try { assertNoUntrustedInstallControls(textFiles); } catch { fail("ZIP contains unsupported package-manager controls."); }
   const manifest = nodes.find(node => node.id === ids.get("package.json"));
-  const entryFileId = ids.get("src/router.tsx");
+  const entryFileId = ids.get("src/router.tsx")??ids.get("src/routes/__root.tsx");
   const activeFileId = ids.get("src/routes/index.tsx") ?? entryFileId;
-  if (manifest?.kind !== "file" || manifest.binary || !entryFileId || !activeFileId || !seen.has("src/routes/__root.tsx") || !seen.has("vite.config.ts")) fail("Expected a TanStack Start project with router, root route and Vite configuration.");
+  if (manifest?.kind !== "file" || manifest.binary || !entryFileId || !activeFileId || !seen.has("src/routes/__root.tsx")) fail("Expected a TanStack Start project with router, root route and Vite configuration.");
   let name: string;
   try {
+    const normalized=normalizeImportDependencies(textFiles);
+    if(normalized)manifest.content=normalized;
     const pkg = JSON.parse(manifest.content);
     if (!pkg.dependencies?.["@tanstack/react-start"] || !pkg.dependencies?.["@tanstack/react-router"]) fail("TanStack Start dependencies are required.");
     canonicalProjectDependencyManifest(manifest.content);
     name = typeof pkg.name === "string" ? pkg.name.trim().slice(0,80) : "";
   } catch (error) { return fail(error instanceof Error ? error.message : "Invalid package manifest."); }
-  return {title:name || "Imported project",workspace:parseBuildWorkspaceMutation({version:2,language:"web",nodes,openTabs:[activeFileId],activeFileId,entryFileId,stdin:"",expanded:[],leftPct:26})};
+  const imported=parseBuildWorkspaceMutation({version:2,language:"web",nodes,openTabs:[activeFileId],activeFileId,entryFileId,stdin:"",expanded:[],leftPct:26});
+  const {workspace,inspection}=prepareCompatibleProject(imported,1);
+  const entry=workspace.nodes.find(n=>n.kind==="file"&&n.name==="router.tsx"&&n.parentId===ids.get("src"));
+  if(!inspection.profile||!entry||!workspace.nodes.some(n=>n.kind==="file"&&n.parentId===null&&n.name==="vite.config.ts"))
+    fail("The source needs a supported TanStack router and Vite configuration.");
+  return {title:name || "Imported project",workspace:parseBuildWorkspaceMutation({...workspace,entryFileId:entry!.id})};
 }

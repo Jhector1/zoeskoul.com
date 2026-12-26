@@ -1,3 +1,5 @@
+import {candidateCommitPolicyDigest} from "./zoeVerifiedCandidateEvidence";
+import {prepareCompatibleProject} from "@zoeskoul/build-preparation";
 import {verificationFailure} from "./verificationFailure";
 import {savedRepairAllowsEdits} from "./zoeSavedRepairScope";
 import {readStandaloneDraftVerificationPlan} from "./standaloneDraftVerificationPlan";
@@ -64,6 +66,7 @@ export async function generateTanstackAgentProposal(input: Readonly<{
   if (input.project.stackId !== "tanstack-start-v1") {
     throw new ZoeEditInputError("BUILD_EDIT_STACK_UNSUPPORTED", "Only registered TanStack Start projects can be edited.");
   }
+  input={...input,workspace:prepareCompatibleProject(input.workspace,input.project.sourceVersion,input.project.stackId).workspace};
   const paths = new Set(input.workspace.nodes.filter(n => n.kind === "file")
     .map(n => pathOf(input.workspace.nodes, n.id)));
   if (!isTanstackSourceWorkspace(paths)) {
@@ -115,7 +118,10 @@ export async function generateTanstackAgentProposal(input: Readonly<{
         new Set([...editablePaths,...reviewed.edits.map(edit=>edit.path)]),input.requireRuntimeReceipt===true,input.mediaOptimization===true,candidate.browserChecks);
       if(feedback.state==="passed" && candidate.verificationPurpose!=="intermediate")observed.passed=result;
       if(feedback.state==="paused" && result.sourceVersion===input.project.sourceVersion){
-        const interruption={failureKind:verificationFailure(result),verificationId:result.verificationId,reason:result.reason,verifierState:result.state,...(result.preparationCode?{preparationCode:result.preparationCode}:{}),...(result.recovery?{attempt:result.recovery.attempt,maxAttempts:result.recovery.maxAttempts,nextEligibleAt:result.recovery.nextEligibleAt,deadlineAt:result.recovery.deadlineAt,...(result.recovery.stage==="preparation"?{recoveryStage:result.recovery.stage}:{})}:{})};
+        const failureKind=verificationFailure(result);
+        const stamp=result.reason==="runner-runtime-unverified"&&!result.recovery&&
+          (failureKind==="platform-contract"||failureKind==="browser-resource");
+        const interruption={failureKind,...(stamp?{policySha256:candidateCommitPolicyDigest(false,true)}:{}),verificationId:result.verificationId,reason:result.reason,verifierState:result.state,...(result.preparationCode?{preparationCode:result.preparationCode}:{}),...(result.recovery?{attempt:result.recovery.attempt,maxAttempts:result.recovery.maxAttempts,nextEligibleAt:result.recovery.nextEligibleAt,deadlineAt:result.recovery.deadlineAt,...(result.recovery.stage==="preparation"?{recoveryStage:result.recovery.stage}:{})}:{})};
         if(isZoeAgentVerificationInterruption(interruption))return {...feedback,verificationInterruption:interruption};
       }
       return feedback;
@@ -161,7 +167,8 @@ type StandaloneDraftInput = Pick<Parameters<typeof runZoeProjectAgent>[0],
   "workspace"|"project"|"userRequest"|"conversation"|"generate"|"capabilityEvidence"|"contextPayloadBytes"|"recoverModelStep"|"restoreCheckpoint"|"resumeCheckpoint"|"maxSteps"|"publicProgress"|"requireStandaloneVerificationPlan"|"standaloneFunctionalTesting"> &
   Readonly<{checkpoint:NonNullable<Parameters<typeof runZoeProjectAgent>[0]["checkpoint"]>;requestedPage?:string|null}>;
 export async function generateStandaloneApplicationDraft(input:StandaloneDraftInput) {
-  const {workspace,project}=input;
+  const project=input.project;
+  const {workspace}=prepareCompatibleProject(input.workspace,project.sourceVersion,project.stackId??"");
   if(project.stackId!=="tanstack-start-v1" || !isTanstackSourceWorkspace(new Set(workspace.nodes.filter(n=>n.kind==="file").map(n=>pathOf(workspace.nodes,n.id)))))
     throw new ZoeEditInputError("BUILD_EDIT_STACK_UNSUPPORTED","Standalone drafts require canonical TanStack source.");
   const sourceScope="standalone-draft" as const;

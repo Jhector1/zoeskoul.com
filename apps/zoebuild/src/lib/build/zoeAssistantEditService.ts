@@ -1,3 +1,4 @@
+import {prepareCompatibleProject} from "@zoeskoul/build-preparation";
 import {verificationFailure} from "./verificationFailure";
 import {checkV1DatabaseAuthoring} from "@/lib/billing/v1DatabaseAuthoringAccess";
 import {canRetryVerificationOnly,verificationRetryCheckpointCurrent,verificationRetryDraftDigest} from "./zoeVerificationRetryPolicy";
@@ -359,7 +360,10 @@ export async function executeZoeEdit(req: Request, ctx: { params: Promise<{build
   }
   const creditShortageMessage = () => aiCreditShortageMessage(checkpointFiles);
   try {
-    const project = await getBuildProjectCommand({ access, buildProjectId, reader: createPrismaBuildProjectReader(prisma,{allowUncommitted:true}) });
+    const savedProject = await getBuildProjectCommand({ access, buildProjectId, reader: createPrismaBuildProjectReader(prisma,{allowUncommitted:true}) });
+    const project=savedProject?.stackId==="tanstack-start-v1"&&savedProject.status!=="archived"
+      ?{...savedProject,workspace:prepareCompatibleProject(savedProject.workspace,savedProject.sourceVersion,savedProject.stackId).workspace}
+      :savedProject;
     if (!project) return result(requestId, { ok: false, code: "BUILD_PROJECT_NOT_FOUND" }, 404);
     if (project.sourceVersion !== baseVersion) return result(requestId, { ok: false, code: "BUILD_EDIT_STALE", message: "Source version changed. Reload before requesting an edit." }, 409);
     if (project.status === "archived") return result(requestId, { ok: false, code: "BUILD_PROJECT_ARCHIVED" }, 409);
@@ -1778,7 +1782,10 @@ async function applyReviewedEdit(req:Request,ctx:{params:Promise<{buildProjectId
     editsSha256=taskOperation?agentCommitEditsDigest(body.edits):null;
     if(taskOperation&&!editsSha256)return result(requestId,{ok:false,code:"BUILD_EDIT_INPUT_INVALID"},400);
     const replay=await recoverCommit();if(replay)return replay;
-    const project = await getBuildProjectCommand({ access, buildProjectId, reader: createPrismaBuildProjectReader(prisma,{allowUncommitted:true}) });
+    const savedProject = await getBuildProjectCommand({ access, buildProjectId, reader: createPrismaBuildProjectReader(prisma,{allowUncommitted:true}) });
+    const project=savedProject?.stackId==="tanstack-start-v1"&&savedProject.status!=="archived"
+      ?{...savedProject,workspace:prepareCompatibleProject(savedProject.workspace,savedProject.sourceVersion,savedProject.stackId).workspace}
+      :savedProject;
     if (!project) return result(requestId, { ok: false, code: "BUILD_PROJECT_NOT_FOUND" }, 404);
     if (project.status === "archived") return result(requestId, { ok: false, code: "BUILD_PROJECT_ARCHIVED" }, 409);
     // Eligible local presentation saves use the same CAS writer as Code.

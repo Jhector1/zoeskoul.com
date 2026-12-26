@@ -1,8 +1,9 @@
+import {isDeepStrictEqual} from "node:util";
 import {requireRetainedStorageCapacity} from "@zoeskoul/platform-server/billing/platformResourceLedger";
 import {isSimpleFrontendRequest,hasFrontendOnlyBase,prepareFrontendVerificationRecovery} from "./zoeFrontendRecoveryPolicy";
 import type {WorkspaceStateV2} from "@zoeskoul/learner-workspace/ide/types";
 import {hasDatabaseSchemaCompletion,readDatabaseSchemaCompletion} from "./zoeDatabaseSchemaCompletion";
-import {prepareStandaloneVerificationRecovery,verificationRetryDraftDigest} from "./zoeVerificationRetryPolicy";
+import {obsoleteCompatibilityResult,matchesCompatibilityRevision,prepareStandaloneVerificationRecovery,verificationRetryDraftDigest} from "./zoeVerificationRetryPolicy";
 import {assertSavedRepairCheckpoint} from "./zoeSavedRepairScope";
 import {assertDurablePlacementDraft,placementCheckpointRequestParts} from "./zoeDurableMediaPlacement";
 import {pendingShopifyContentApproval,SHOPIFY_APPROVAL_ACTION} from "./zoeShopifyApproval";
@@ -554,4 +555,47 @@ export async function readOwnedZoeAgentCheckpoint(input:Readonly<{
   if(sha256(JSON.stringify(checkpointRequestParts(draft)))!==row.requestSha256)
     throw new ZoeAgentCheckpointError("AGENT_CHECKPOINT_INVALID");
   return {sourceVersion:row.sourceVersion,contentSha256:row.contentSha256,draft};
+}
+
+/** Called only inside verification-only admission, with ownership, current
+ * head and exact pending checkpoint locked. Reseal changed AAD and discard
+ * the old Runner correlation in the same transaction as the new claim. */
+export async function rebindCompatibilityCheckpoint(tx:Prisma.TransactionClient,input:{
+  userId:string;buildProjectId:string;operationId:string;sourceVersion:number;
+  checkpoint:NonNullable<Awaited<ReturnType<typeof readOwnedZoeAgentCheckpoint>>>;
+}){
+  const {checkpoint,userId,buildProjectId,operationId,sourceVersion}=input;
+  const {draft}=checkpoint;
+  const {verificationPause,verificationInterruption,...state}=draft.state;
+  const conflict=()=>new ZoeAgentCheckpointError("AGENT_CHECKPOINT_CONFLICT");
+  if(state.phase!=="verification-pending"||state.sourceScope||state.verificationPurpose||state.functionalVerification||
+    state.shopifyDiscoveryBinding||state.databaseSchemaBinding||draft.savedRepair||checkpoint.sourceVersion<1||
+    (sourceVersion!==checkpoint.sourceVersion+1&&
+      (sourceVersion!==checkpoint.sourceVersion||!obsoleteCompatibilityResult(draft.state))))throw conflict();
+  if(checkpoint.sourceVersion!==sourceVersion){
+    const {readManagedBinaryRevisionInTransaction}=await import("./readManagedBinaryRevisionInTransaction");
+    const {projectEditorReferenceWorkspace}=await import("./projectEditorReferenceWorkspace");
+    const {prepareCompatibleProject}=await import("@zoeskoul/build-preparation");
+    const scope={ownerId:userId,buildProjectId};
+    const read=async(version:number)=>{
+      const record=await readManagedBinaryRevisionInTransaction(tx,{scope,sourceVersion:version});
+      if(!record)throw conflict();
+      const bindings=record.kind==="managed"?[...record.revision.bindings].sort((a,b)=>a.nodeId.localeCompare(b.nodeId)):null;
+      return {bindings,editor:projectEditorReferenceWorkspace({scope,sourceVersion:version,record})};
+    };
+    const base=await read(checkpoint.sourceVersion),head=await read(sourceVersion);
+    if(!isDeepStrictEqual(base.bindings,head.bindings))throw conflict();
+    const {workspace,inspection}=prepareCompatibleProject(base.editor.workspace,checkpoint.sourceVersion,"tanstack-start-v1",base.editor.references);
+    if(state.stagedEdits.some(e=>inspection.restore.includes(e.path))||
+      !matchesCompatibilityRevision({...base.editor,workspace},head.editor,new Set(base.editor.workspace.nodes.map(n=>n.id))))throw conflict();
+  }
+  const requestSha256=sha256(JSON.stringify(checkpointRequestParts(draft)));
+  const sealed=sealZoeAgentCheckpoint({userId,buildProjectId,operationId,requestSha256,sourceVersion},{...draft,state},checkpointKeyring());
+  const changed=await tx.$executeRaw`UPDATE "ZoeBuildAgentCheckpoint" SET "sourceVersion"=${sourceVersion},
+    "keyId"=${sealed.keyId},nonce=${sealed.nonce},tag=${sealed.tag},ciphertext=${sealed.ciphertext},
+    "contentSha256"=${sealed.contentSha256},"updatedAt"=(clock_timestamp() AT TIME ZONE 'UTC')
+    WHERE "buildProjectId"=${buildProjectId} AND "userId"=${userId} AND "operationId"=${operationId}
+      AND "sourceVersion"=${checkpoint.sourceVersion} AND "requestSha256"=${requestSha256}
+      AND phase='verification-pending' AND "commitOutcome" IS NULL AND "contentSha256"=${checkpoint.contentSha256}`;
+  if(changed!==1)throw conflict();
 }

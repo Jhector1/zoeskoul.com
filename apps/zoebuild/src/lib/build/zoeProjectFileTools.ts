@@ -137,6 +137,7 @@ export function createZoeProjectFileTools(workspace: WorkspaceStateV2, scope?:Ta
 
   return {
     count: entries.length,
+    canInspect(path:string){return contents.has(path);},
     // Internal draft classification only; never expose a protected inventory.
     hasFile(path: string): boolean { return occupiedFiles.has(path); },
     // Path listing is paginated, not truncated. Call again with nextOffset.

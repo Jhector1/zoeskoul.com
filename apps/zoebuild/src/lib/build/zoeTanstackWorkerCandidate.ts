@@ -1,3 +1,4 @@
+import {prepareCompatibleProject} from "@zoeskoul/build-preparation";
 import {resolveVerificationPolicy} from "./operationVerificationPolicy";
 import "server-only";
 import {candidateCommitPolicyDigest,candidateCommitRequestDigest,hasRetainableCandidateEvidence,reuseCandidateEvidence,type ZoeCandidateCommitBinding} from "./zoeVerifiedCandidateEvidence";
@@ -108,8 +109,11 @@ export function prepareTanstackWorkerEditCandidate(input: Readonly<{
   const workspace = input.sourceKind === "saved" || binaryOnly
     ? parseBuildWorkspaceMutation(input.workspace)
     : applyZoeEditsToWorkspace(input.workspace, input.edits);
+  const assembled=nativeWorkspace ? parseBuildWorkspaceMutation(nativeWorkspace) : workspace;
+  const compatible=input.sourceKind==="saved"||binaryOnly?assembled:
+    prepareCompatibleProject(assembled,input.sourceVersion,input.specification.stackId).workspace;
   const request = prepare({
-    workspace:nativeWorkspace ? parseBuildWorkspaceMutation(nativeWorkspace) : workspace,
+    workspace:compatible,
     buildProjectId: input.buildProjectId,
     specification: input.specification,
     sourceVersion: input.sourceVersion,

@@ -123,7 +123,11 @@ describe("draft control presentation",()=>{
   for(const executionState of ["running","stopping",undefined] as const){expect(savedDraftPresentation({...base,executionState,admin:true})).toEqual({show:false,older:[],showResume:false});}
   expect(savedDraftPresentation({...base,busy:true})).toEqual({show:false,older:[],showResume:false});
  });
- it("restores current resume after stop or failure but never presents old drafts to regular accounts",()=>{
+ it.each([true,false])("makes pending repair verification visible to an idle owner, admin=%s",admin=>{
+  const pending={...task,sourceVersion:10,phase:"verification-pending",resumable:false};
+  expect(savedDraftPresentation({...base,admin,current:[],selected:undefined,older:[pending]})).toEqual({show:true,older:[pending],showResume:false});
+ });
+ it("restores current resume after stop or failure while keeping private initial drafts hidden",()=>{
   expect(savedDraftPresentation(base)).toEqual({show:true,older:[],showResume:true});
   expect(savedDraftPresentation({...base,current:[],selected:undefined})).toEqual({show:false,older:[],showResume:false});
   expect(savedDraftPresentation({...base,admin:true,current:[],selected:undefined})).toEqual({show:true,older:[older],showResume:false});

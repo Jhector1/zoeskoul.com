@@ -1,5 +1,6 @@
+import {prepareCompatibleProject} from "@zoeskoul/build-preparation";
 import {prepareTanstackReviewedEdit} from "@/lib/build/zoeTanstackEditProposal";
-import {canRetryVerificationOnly,verificationRetryDraftDigest} from "@/lib/build/zoeVerificationRetryPolicy";
+import {unchangedCompatibilityRejection,canRetryVerificationOnly,verificationRetryDraftDigest} from "@/lib/build/zoeVerificationRetryPolicy";
 import {pendingShopifyContentApproval,readShopifyApprovalReceipt,shopifyApprovalScopes,shopifyApprovalFileRequest,readShopifyApprovalAsset,matchesShopifyApprovalSource} from "@/lib/build/zoeShopifyApproval";
 import {shopifyAgentPreviewRoutingMatches} from "@/lib/build/zoeShopifyDiscoveryTool";
 import {observeShopifyOwnerDiscovery} from "@/lib/commerce/shopifyOwnerContent";
@@ -77,12 +78,13 @@ export async function GET(req:Request,ctx:{params:Promise<{buildProjectId:string
         // Only the explicit proposal inspection needs the full saved source.
         const full=await getBuildProjectCommand({access,buildProjectId,reader:createPrismaBuildProjectReader(prisma,{allowUncommitted:true})});
         if(!full||full.status==="archived"||full.sourceVersion!==project.sourceVersion)return reply({ok:false,code:"AGENT_CHECKPOINT_CONFLICT"},409);
-        const proposal=prepareTanstackReviewedEdit({workspace:full.workspace,baseVersion:project.sourceVersion,requestedPage:owned.draft.requestedPage,summary:state.proposalSummary,drafts:state.stagedEdits,fullyInspectedPaths:state.fullyReadPaths,verification:state.verifiedCandidate});
+        const proposal=prepareTanstackReviewedEdit({workspace:prepareCompatibleProject(full.workspace,project.sourceVersion,project.stackId).workspace,baseVersion:project.sourceVersion,requestedPage:owned.draft.requestedPage,summary:state.proposalSummary,drafts:state.stagedEdits,fullyInspectedPaths:state.fullyReadPaths,verification:state.verifiedCandidate});
         return reply({ok:true,proposal:{...proposal,savedTaskId:id}});
       }
       if(query.get("resumeMetadata")==="1"){
         const recovery=project.status==="draft"&&owned.sourceVersion===project.sourceVersion?await readProviderRecoveryConsent(prisma,{userId:access.userId,operationId,draft:owned.draft}):null;
-        return reply({ok:true,resume:{checkpointSha256:owned.contentSha256,sourceVersion:owned.sourceVersion,sourceScope:state.sourceScope==="standalone-draft"?"standalone-draft":"ordinary",...(owned.draft.savedRepair?{savedRepair:true}:{}),...(canRetryVerificationOnly(state)?{verificationCheckpointSha256:owned.contentSha256}:{}),...(recovery?{providerRecovery:{nextStep:recovery.nextStep,draftSha256:recovery.draftSha256}}:{})}});
+        const unchanged=owned.sourceVersion>0&&owned.sourceVersion===project.sourceVersion?unchangedCompatibilityRejection(state):null;
+        return reply({ok:true,resume:{...(unchanged?{unchanged}:{}),checkpointSha256:owned.contentSha256,sourceVersion:owned.sourceVersion,sourceScope:state.sourceScope==="standalone-draft"?"standalone-draft":"ordinary",...(owned.draft.savedRepair?{savedRepair:true}:{}),...(canRetryVerificationOnly(state)?{verificationCheckpointSha256:owned.contentSha256}:{}),...(recovery?{providerRecovery:{nextStep:recovery.nextStep,draftSha256:recovery.draftSha256}}:{})}});
       }
       const actionCounts:Record<string,number>={};
       for(const item of state.observations)actionCounts[item.action]=(actionCounts[item.action]??0)+1;

@@ -9,7 +9,7 @@
  * bindings directly to generated application source or browser clients.
  */
 
-import {detachedNativeAvMime,isNativeAvMime,websitePassiveAssetMime,isWebsitePassiveAssetMime,WEBSITE_PASSIVE_ASSET_MIME_BY_EXTENSION,NATIVE_AV_MIME_BY_EXTENSION} from "@zoeskoul/build-executor-contracts";
+import {publicResourceEvidence,detachedNativeAvMime,isNativeAvMime,websitePassiveAssetMime,isWebsitePassiveAssetMime,WEBSITE_PASSIVE_ASSET_MIME_BY_EXTENSION,NATIVE_AV_MIME_BY_EXTENSION} from "@zoeskoul/build-executor-contracts";
 import {createHash} from "node:crypto";
 import {parseZoeMediaPreviewReference} from "./zoeMediaPreviewReference";
 import { ZOEBUILD_PROJECT_LIMITS } from "@zoeskoul/build-executor-contracts";
@@ -283,11 +283,14 @@ export function createVerifiedManagedBinaryReader(input:Readonly<{
   return async nodeId=>{
     const binding=bindings.get(nodeId);
     if(!binding)return fail("MANAGED_BINARY_NOT_FOUND");
-    const bytes=await input.readObject(binding.objectKey);
+    const report=(stage:string)=>console.info("[ZOE-MANAGED-RESOURCE]",{...publicResourceEvidence(binding.path.replace(/^public\//,"")),stage,revision:input.sourceVersion,admitted:true});
+    const bytes=await input.readObject(binding.objectKey).catch(error=>{report("storage-read-failed");throw error;});
+    if(bytes===null)report("managed-object-missing");
+    else if(bytes.byteLength!==binding.byteLength)report("managed-size-mismatch");
     if(!(bytes instanceof Uint8Array)||bytes.byteLength!==binding.byteLength)return fail("MANAGED_BINARY_OBJECT_INTEGRITY_FAILURE");
     const copy=Uint8Array.from(bytes);
     const actual=createHash("sha256").update(copy).digest("hex");
-    if(actual!==binding.sha256)return fail("MANAGED_BINARY_OBJECT_INTEGRITY_FAILURE");
+    if(actual!==binding.sha256){report("managed-digest-mismatch");return fail("MANAGED_BINARY_OBJECT_INTEGRITY_FAILURE");}
     return copy;
   };
 }

@@ -19,6 +19,7 @@ export type ZoeAgentVerificationInterruption=Readonly<{
   recoveryStage?:"preparation";
   preparationCode?:string;
   failureKind?:VerificationFailureKind;
+  policySha256?:string;
 }>;
 const verificationReasons:readonly TanstackCandidateBuildVerification["reason"][]=["runner-passed","runner-build-rejected","runner-runtime-rejected","runner-runtime-unverified","preparation-unavailable","capacity","unavailable","runner-unauthorized","runner-not-found","runner-timeout","runner-service-error","runner-transport","runner-response-mismatch","runner-configuration","commerce-authority-unavailable"];
 export function isZoeAgentVerificationInterruption(value:unknown):value is ZoeAgentVerificationInterruption {
@@ -27,7 +28,9 @@ export function isZoeAgentVerificationInterruption(value:unknown):value is ZoeAg
   if(Object.hasOwn(v,"preparationCode")&&(v.reason!=="preparation-unavailable"||!isPreparationDiagnosticCode(v.preparationCode)))return false;
   if(Object.hasOwn(v,"recoveryStage")&&(v.recoveryStage!=="preparation"||!isPreparationDiagnosticCode(v.preparationCode)))return false;
   if(Object.hasOwn(v,"failureKind")&&(!v.failureKind||!failureKinds.includes(v.failureKind)))return false;
-  const keys=Object.keys(v).filter(k=>k!=="failureKind"&&k!=="preparationCode"&&k!=="recoveryStage").sort().join(","),withRecovery=keys==="attempt,deadlineAt,maxAttempts,nextEligibleAt,reason,verificationId,verifierState";
+  if(Object.hasOwn(v,"policySha256")&&(v.reason!=="runner-runtime-unverified"||
+    typeof v.policySha256!=="string"||!/^[a-f0-9]{64}$/.test(v.policySha256)))return false;
+  const keys=Object.keys(v).filter(k=>k!=="policySha256"&&k!=="failureKind"&&k!=="preparationCode"&&k!=="recoveryStage").sort().join(","),withRecovery=keys==="attempt,deadlineAt,maxAttempts,nextEligibleAt,reason,verificationId,verifierState";
   if(v.recoveryStage!==undefined&&!withRecovery)return false;
   return (keys==="reason,verificationId,verifierState"||withRecovery) && typeof v.verificationId==="string" && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(v.verificationId) &&
     verificationReasons.includes(v.reason as TanstackCandidateBuildVerification["reason"]) &&

@@ -207,18 +207,18 @@ it("returns bounded browser evidence to the same agent and preserves its working
   expect(JSON.stringify(w)).toBe(before);
 });
 
-it.each(["transport","platform-contract"] as const)("retains %s and resumes its same candidate without a model call",async(failureKind)=>{
+it.each(["transport","platform-contract","browser-resource"] as const)("retains %s and resumes its same candidate without a model call",async(failureKind)=>{
   vi.stubEnv("ZOEBUILD_AGENT_BROWSER_VERIFICATION","1");
   type State=import("./zoeAgentCheckpointState").ZoeAgentCheckpointState;
   const saved:State[]=[];let calls=0;
   const base={workspace:workspace(),project,userRequest:"Edit home",conversation:[],requestedPage:"/",system:"Implement",checkpoint:async(state:State)=>{saved.push(structuredClone(state));}};
   const common={verificationId:"11111111-1111-4111-8111-111111111111",sourceVersion:project.sourceVersion,snapshotSha256:"a".repeat(64),capacitySource:null,browser:"not-run" as const};
-  await expect(generateTanstackAgentProposal({...base,generate:async()=>{calls++;return{text:action([{path:"src/routes/index.tsx",content:page("/","New"),create:false}])};},
-    verifyBuild:async()=>failureKind==="transport"?{...common,state:"not-run",reason:"runner-transport",artifactSha256:null}:
+  await expect(generateTanstackAgentProposal({...base,generate:async()=>{calls++;return{text:action([{path:"src/routes/index.tsx",content:page("/","/media/hero.jpg?q="),create:false}])};},
+    verifyBuild:async()=>failureKind==="browser-resource"?{...common,state:"not-run",reason:"runner-runtime-unverified",artifactSha256:"b".repeat(64),runtimeSmoke:{state:"failed",stage:"browser",artifactSha256:"b".repeat(64),browserDiagnostic:"BROWSER_RESOURCE_UNAVAILABLE"}}:failureKind==="transport"?{...common,state:"not-run",reason:"runner-transport",artifactSha256:null}:
       {...common,state:"not-run",reason:"runner-runtime-unverified",artifactSha256:"b".repeat(64),runtimeSmoke:{state:"failed",stage:"health",artifactSha256:"b".repeat(64),healthDiagnostic:"HEALTH_ENDPOINT_STATUS",healthHttp:healthHttpEvidence(406,"application/json",null)}}})).rejects.toMatchObject({code:"AGENT_BUILD_PAUSED"});
-  const paused=saved.at(-1)!;expect(paused.verificationInterruption).toEqual({verificationId:common.verificationId,failureKind,reason:failureKind==="transport"?"runner-transport":"runner-runtime-unverified",verifierState:"not-run"});
+  const paused=saved.at(-1)!;expect(paused.verificationInterruption).toEqual({...(failureKind==="transport"?{}:{policySha256:expect.stringMatching(/^[a-f0-9]{64}$/)}),verificationId:common.verificationId,failureKind,reason:failureKind==="transport"?"runner-transport":"runner-runtime-unverified",verifierState:"not-run"});
   expect(paused.stagedEdits).toEqual(saved.at(-2)!.stagedEdits);expect(paused.nextStep).toBe(saved.at(-2)!.nextStep);
-  const result=await generateTanstackAgentProposal({...base,restoreCheckpoint:paused,resumeCheckpoint:true,generate:async()=>{throw Error("unexpected provider call");},
+  const result=await generateTanstackAgentProposal({...base,restoreCheckpoint:paused,resumeCheckpoint:true,verificationOnly:true,generate:async()=>{throw Error("unexpected provider call");},
     verifyBuild:async()=>({...common,state:"passed",reason:"runner-passed",artifactSha256:"b".repeat(64),browser:"smoke-passed",runtimeSmoke:{state:"passed",artifactSha256:"b".repeat(64),homeStatus:200,healthStatus:200,verifiedClientAssets:2,browserSmoke:"passed"}})});
   expect(calls).toBe(1);expect(result.kind).toBe("proposal");expect(saved.at(-1)?.verificationInterruption).toBeUndefined();
 });

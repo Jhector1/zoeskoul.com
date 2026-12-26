@@ -1132,9 +1132,10 @@ export default function ProjectBuilderShell(props: {
   }
 
   async function resumeSavedGeneration(task:SavedGenerationTask,upgradeExistingMedia=false) {
-    if(pendingWatchHandoff||!preferencesReady||savedExecutionState===undefined||savedExecutionState==="running"||savedExecutionState==="stopping"||!task.resumable||task.sourceVersion!==previewSourceTokenRef.current||codeDirtyRef.current||historySwitch||
+    const compatibilityRetry=!upgradeExistingMedia&&task.phase==="verification-pending"&&task.sourceVersion>0&&task.sourceVersion+1===previewSourceTokenRef.current;
+    if(pendingWatchHandoff||!preferencesReady||savedExecutionState===undefined||savedExecutionState==="running"||savedExecutionState==="stopping"||(!compatibilityRetry&&(!task.resumable||task.sourceVersion!==previewSourceTokenRef.current))||codeDirtyRef.current||historySwitch||
       historyRestoreInFlightRef.current||assistantRequestInFlight.current||sourceApplyInFlightRef.current||applyingPlan||applyingFileEdit||pendingFileEdit||pendingPlan||hasDeferredAssistantSubmission)return;
-    const projectId=props.project.buildProjectId,version=task.sourceVersion;
+    const projectId=props.project.buildProjectId,version=compatibilityRetry?task.sourceVersion+1:task.sourceVersion;
     const stillCurrent=()=>currentChatProjectRef.current===projectId&&previewSourceTokenRef.current===version&&
       chatScopeRef.current?.sourceVersion===version&&!codeDirtyRef.current;
     assistantRequestInFlight.current=true;
@@ -1152,9 +1153,12 @@ export default function ProjectBuilderShell(props: {
       control.check();
       if(!stillCurrent())throw Error("The saved source changed. Your private draft is preserved.");
       if(metadataResponse.status===401)setAssistantAuthNeeded(true);
-      const resumeOptions=metadataResponse.ok?savedGenerationResumeOptions(metadata,version,{autoContinue:true,autoApply:autoApplyStyles,upgradeExistingMedia}):null;
+      const resumeOptions=metadataResponse.ok?savedGenerationResumeOptions(metadata,task.sourceVersion,{autoContinue:true,autoApply:autoApplyStyles,upgradeExistingMedia}):null;
       if(!resumeOptions)throw Error("This saved task cannot resume with the selected options. Refresh Saved generation work or resume without media upgrade. No generation was started.");
-      const providerRecovery=metadataResponse.ok?readSavedProviderRecovery(metadata,version,task.nextStep):null;
+      if(compatibilityRetry&&(!metadata||typeof metadata!=="object"||!("resume" in metadata)||!metadata.resume||typeof metadata.resume!=="object"||
+        !("sourceScope" in metadata.resume)||metadata.resume.sourceScope!=="ordinary"||!("verificationCheckpointSha256" in metadata.resume)))
+        throw Error("Only a pending application verification can be recovered across a platform repair.");
+      const providerRecovery=!compatibilityRetry&&metadataResponse.ok?readSavedProviderRecovery(metadata,version,task.nextStep):null;
       if(providerRecovery){
         if(upgradeExistingMedia)throw Error("Resolve the interrupted provider step before changing media options. No new AI request was sent.");
         if(!window.confirm("The previous provider request has an unresolved credit reservation. It will remain under financial review. Continue from the saved draft using a new metered model step? This can use additional AI credits."))return;
@@ -1166,13 +1170,17 @@ export default function ProjectBuilderShell(props: {
       }
       if(!upgradeExistingMedia&&metadata&&typeof metadata==="object"&&"resume" in metadata){
         const m=metadata.resume;
+        if(m&&typeof m==="object"&&"unchanged" in m&&m.unchanged==="resource")
+          throw Error("This draft already failed on a required browser resource. Check the media path and saved file before retrying. Your draft is preserved.");
+        if(m&&typeof m==="object"&&"unchanged" in m&&m.unchanged==="health")
+          throw Error("This draft already failed the application health check. Check /api/health and any redirect or middleware before retrying. Your draft is preserved.");
         if(m&&typeof m==="object"&&"sourceScope" in m&&((m.sourceScope==="ordinary"&&task.phase==="verification-pending")||(m.sourceScope==="standalone-draft"&&"verificationCheckpointSha256" in m))){
           if(!("verificationCheckpointSha256" in m)||typeof m.verificationCheckpointSha256!=="string"||!/^[a-f0-9]{64}$/.test(m.verificationCheckpointSha256))throw Error("This candidate is not eligible for verification-only retry. Refresh Saved generation work.");
           const receipt=await fetch(`/api/build/projects/${encodeURIComponent(projectId)}/assistant/submissions`,{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},signal:control.signal,body:JSON.stringify({command:"retry_verification",confirmed:true,operationId:task.id,sourceVersion:version,checkpointSha256:m.verificationCheckpointSha256,autoApplyVerified:resumeOptions.autoApplyVerified===true})}).catch(()=>null);
           const accepted=await receipt?.json().catch(()=>null);
           if(receipt?.status===202&&accepted?.ok===true&&accepted.receipt?.verificationOnly===true&&isZoeOperationUuid(accepted.receipt.executionId))
             acknowledgeDurableCommand(projectId,accepted.receipt.executionId,"verification");
-          else setSavedTaskNotice("Verification receipt not confirmed. The saved candidate is preserved. Refresh task status before retrying.");
+          else setSavedTaskNotice(compatibilityRetry?"Recovery requires an exact platform-only revision with unchanged customer files and media. Your draft is preserved.":"Verification receipt not confirmed. The saved candidate is preserved. Refresh task status before retrying.");
           return;
         }
       }
@@ -2321,9 +2329,13 @@ export default function ProjectBuilderShell(props: {
             </>:null}
             {draftPresentation.older.length>0?<details className={actionStyles.olderDrafts}>
               <summary>Older drafts ({draftPresentation.older.length})</summary>
-              <span>From another source revision. Kept for download only.</span>
+              <span>Verification can resume across a platform-only repair. Customer edits and media must be unchanged.</span>
+              {!selectedSavedTask&&savedTaskNotice?<p role="status">{savedTaskNotice}</p>:null}
               {draftPresentation.older.map(task=><div key={task.id} className={actionStyles.draftActions}>
                 <span>{task.stagedFileCount} file(s) · {task.sourceVersion===0?"Initial draft":`v${task.sourceVersion}`}</span>
+                {task.phase==="verification-pending"&&task.sourceVersion>0&&task.sourceVersion+1===previewSourceVersion?
+                  <button type="button" disabled={codeDirty||assistantChecking||applyingFileEdit||applyingPlan||savedExecutionState!=="idle"}
+                    onClick={()=>void resumeSavedGeneration(task)}>Verify after repair</button>:null}
                 {task.stagedFileCount>0?<a href={`/api/build/projects/${encodeURIComponent(props.project.buildProjectId)}/assistant/tasks?operationId=${encodeURIComponent(task.id)}`} download aria-label="Download draft" title="Download draft"><ZoeFileGlyph name="download"/></a>:null}
               </div>)}
             </details>:null}

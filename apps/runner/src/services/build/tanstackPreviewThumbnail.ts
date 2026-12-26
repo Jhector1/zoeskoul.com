@@ -1,6 +1,6 @@
 import {isStandaloneRenderSmokeChecks,ZOEBUILD_RENDERER_LIMITS as limits,ZOEBUILD_TIMING as timing} from "@zoeskoul/build-executor-contracts";
 import {parseCandidateCommerceFrame,parseCandidateCommerceReply,type CandidateCommerceFrame,type CandidateCommerceReply} from "@zoeskoul/build-executor-contracts";
-import { PROJECT_THUMBNAIL_MAX_BYTES, assertProjectThumbnailJpeg, type TanstackWorkerArtifactV1, isTanstackWorkerBrowserDiagnostic, type TanstackWorkerBrowserDiagnosticV1, type BrowserFunctionalChecks, BROWSER_CHECK_MAX_STEPS, parseBrowserFunctionalChecks, parseBrowserFailureObservation, type BrowserFailureObservation, type BrowserProgressStep,parseBrowserDebugCommand,parseBrowserDebugMessage,type BrowserDebugCommand,type BrowserDebugObservation,type BrowserDebugClosed } from "@zoeskoul/build-executor-contracts";
+import { publicMediaResource,publicResourceEvidence, PROJECT_THUMBNAIL_MAX_BYTES, assertProjectThumbnailJpeg, type TanstackWorkerArtifactV1, isTanstackWorkerBrowserDiagnostic, type TanstackWorkerBrowserDiagnosticV1, type BrowserFunctionalChecks, BROWSER_CHECK_MAX_STEPS, parseBrowserFunctionalChecks, parseBrowserFailureObservation, type BrowserFailureObservation, type BrowserProgressStep,parseBrowserDebugCommand,parseBrowserDebugMessage,type BrowserDebugCommand,type BrowserDebugObservation,type BrowserDebugClosed } from "@zoeskoul/build-executor-contracts";
 import {parseStandaloneBrowserRequest,isStandaloneBrowserRpc,type StandaloneBrowserRequest,type StandaloneBrowserReply} from "./standaloneBrowserTransport.js";
 import { PassThrough } from "node:stream";
 import { performance } from "node:perf_hooks";
@@ -474,25 +474,41 @@ export function createCandidateBrowserReader(artifact:TanstackWorkerArtifactV1,
   const checks=browserChecks?parseBrowserFunctionalChecks(browserChecks):undefined;
   if(readOnlySmoke&&(!statefulGet||!isStandaloneRenderSmokeChecks(checks)))throw Error("Invalid standalone rendering plan.");
   const documents=new Set(["",...(checks??[]).flatMap(s=>s.op==="navigate"||s.op==="assert-route"?[s.path.slice(1)]:[])]);
+  const members=new Map(artifact.files.filter(f=>f.path.startsWith("client/")).map(f=>[f.path.slice(7),f] as const));
   const assets=new Map(artifact.files.filter(f=>/^client\/(?:[A-Za-z0-9_.-]+\/)*[A-Za-z0-9_.-]+$/.test(f.path) &&
     !f.path.split("/").some(s=>s==="."||s==="..")).map(f=>[f.path.slice(7),f] as const));
   let homeSeen=false,scriptSeen=false,mutationSeen=false,commerceSeen=false;
   let denied:TanstackWorkerBrowserDiagnosticV1|undefined;
   return {
     read:async(path:string,accept:"*/*"|"text/css"):Promise<RendererReply>=>{
-      const asset=assets.get(path);
+      const resource=publicMediaResource(path);
+      const key=resource?.path??path;
+      const asset=resource?members.get(key):assets.get(key);
+      const evidence=()=>({...publicResourceEvidence(path),artifactSha256:artifact.sha256,
+        artifactMember:members.has(publicMediaResource(path.split("?",1)[0]!)?.path??path.split("?",1)[0]!)});
+
       const document=documents.has(path);
       // Defense in depth even when called outside the line protocol.
       if(path!=="" && /^(?:api|_serverfn)(?:\/|$)/i.test(path)) {
         denied="BROWSER_POLICY_ENDPOINT";throw new Error("Candidate browser read denied.");
       }
-      if(!document && !asset) {denied="BROWSER_RESOURCE_UNAVAILABLE";throw new Error("Candidate browser read denied.");}
-      const reply=await get("/"+path,document?"text/html":accept);
+      if(!document && !asset) {
+        denied="BROWSER_RESOURCE_UNAVAILABLE";
+        const detail=evidence();
+        console.info("[ZOE-WORKER-BROWSER-RESOURCE]",{...detail,stage:detail.artifactMember?"relay-policy":"absent-from-artifact"});
+        throw new Error("Candidate browser read denied.");
+      }
+      const reply=await get("/"+(resource?.wire??path),document?"text/html":accept).catch(error=>{
+        denied="BROWSER_RELAY_FAILURE";
+        console.info("[ZOE-WORKER-BROWSER-RESOURCE]",{...evidence(),stage:"relay-transport"});
+        throw error;
+      });
       const mime=reply.headers["content-type"]??"";
       if(reply.status!==200||!mime||mime.length>180||/[^\x20-\x7e]/.test(mime)||
+        (resource && mime.split(";",1)[0]!.trim().toLowerCase()!==resource.mime) ||
         (asset && reply.bodyBase64!==asset.data) || (document && !/^text\/html(?:\s*;|$)/i.test(mime))) {
         denied="BROWSER_RELAY_FAILURE";
-        console.info("[ZOE-WORKER-BROWSER-RELAY-MISMATCH]",{lane:"get",resource:document?"document":"asset",status:reply.status,mimePresent:!!mime,mimeSafe:!!mime&&mime.length<=180&&!/[^\x20-\x7e]/.test(mime),htmlMime:/^text\/html(?:\s*;|$)/i.test(mime),assetBytesMatch:asset?reply.bodyBase64===asset.data:null});
+        console.info("[ZOE-WORKER-BROWSER-RELAY-MISMATCH]",{...evidence(),lane:"get",resource:document?"document":"asset",status:reply.status,mimePresent:!!mime,mimeSafe:!!mime&&mime.length<=180&&!/[^\x20-\x7e]/.test(mime),htmlMime:/^text\/html(?:\s*;|$)/i.test(mime),assetBytesMatch:asset?reply.bodyBase64===asset.data:null});
         throw new Error("Candidate browser asset mismatch.");
       }
       if(path==="")homeSeen=true;

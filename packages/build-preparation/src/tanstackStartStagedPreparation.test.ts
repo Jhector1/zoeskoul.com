@@ -93,3 +93,48 @@ describe("canonical missing health route restoration",()=>{
     expect(prepareMissingTanstackHealthRoute(w,"repair-id",0)).toBeNull();
   });
 });
+
+import {inspectProjectCompatibility,prepareCompatibleProject,normalizeImportDependencies} from "./index";
+describe("revision-bound inspection and atomic normalization",()=>{
+  it("recognizes the profile before adding platform files and leaves a working app alone",()=>{
+    const w=fresh().workspace;
+    const first=inspectProjectCompatibility(w,10);
+    expect(first.profile).toBe(specification.stackId);
+    expect(prepareCompatibleProject(w,10).workspace).toBe(w);
+    expect(inspectProjectCompatibility(w,10)).toBe(first);
+    expect(inspectProjectCompatibility(w,11)).not.toBe(first);
+    const missing={...w,nodes:w.nodes.filter(n=>!["src/router.tsx","src/routes/api.health.ts","tsconfig.json"].includes(n.id))};
+    expect(prepareCompatibleProject(missing,10,"other").workspace).toBe(missing);
+    const {inspection,workspace}=prepareCompatibleProject(missing,10);
+    expect(inspection.restore).toEqual(["src/router.tsx","tsconfig.json","src/routes/api.health.ts"]);
+    expect(prepareCompatibleProject(workspace,10).workspace).toBe(workspace);
+    expect(missing.nodes.length+3).toBe(workspace.nodes.length);
+  });
+  it("reports repair targets without overwriting a custom route or trusting inactive source URLs",()=>{
+    const w=fresh().workspace;
+    const custom={...w,nodes:w.nodes.map(n=>n.id==="src/routes/api.health.ts"&&n.kind==="file"?{...n,content:"export const custom = 1"}:n)
+      .concat([{id:"tree",kind:"file",name:"routeTree.gen.ts",parentId:"src",createdAt:1,updatedAt:1,content:"broken"},
+        {id:"data",kind:"file",name:"legacy.ts",parentId:"src",createdAt:1,updatedAt:1,content:'import x from "./lost"; const unused="/media/gone.jpg?q="; const config=process.env.PAYMENT_KEY;'}])};
+    const {workspace,inspection}=prepareCompatibleProject(custom,10);
+    expect(workspace).toBe(custom);
+    expect(inspection.media.unresolved).toBe(1);
+    expect(inspection.diagnostics.map(d=>d.code)).toEqual(expect.arrayContaining(["HEALTH_HANDLER_REVIEW","LOCAL_IMPORT_UNRESOLVED","GENERATED_ROUTE_TREE_STALE","ENV_DECLARATION_REVIEW"]));
+  });
+  it("only fills registry pins for an unsigned compatible manifest",()=>{
+    const files=new Map<string,string>(TANSTACK_START_TEMPLATE_V1.files.map(f=>[f.path,f.content]));
+    const pkg=JSON.parse(files.get("package.json")!);
+    delete pkg.dependencies.react;
+    delete pkg.packageManager;
+    files.set("package.json",JSON.stringify(pkg));
+    expect(JSON.parse(normalizeImportDependencies(files)!).dependencies.react).toBe("19.2.3");
+    files.set("pnpm-lock.yaml","existing");
+    expect(normalizeImportDependencies(files)).toBeNull();
+    files.delete("pnpm-lock.yaml");
+    pkg.dependencies["@tanstack/react-start"]="2.0.0";
+    files.set("package.json",JSON.stringify(pkg));
+    expect(normalizeImportDependencies(files)).toBeNull();
+    const w=fresh().workspace;
+    const altered={...w,nodes:w.nodes.map(n=>n.id==="package.json"&&n.kind==="file"?{...n,content:files.get(n.id)!}:n)};
+    expect(inspectProjectCompatibility(altered,11).diagnostics.map(d=>d.code)).toEqual(expect.arrayContaining(["DEPENDENCY_VERSION_REVIEW","DEPENDENCY_MISSING"]));
+  });
+});

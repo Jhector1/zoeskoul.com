@@ -19,7 +19,7 @@ const digest=(value:unknown)=>createHash("sha256").update(JSON.stringify(value))
 // Bump the protocol epoch for changes to verification semantics. Operators can
 // independently invalidate retained evidence on Runner or policy deployment.
 export function candidateCommitPolicyDigest(native:boolean,requiredRuntime:boolean):string {
-  return digest(["zoe-candidate-commit-v4",native,requiredRuntime,
+  return digest(["zoe-candidate-commit-v5",native,requiredRuntime,
     "canonical-worker-browser-functional-verification",
     process.env.ZOEBUILD_VERIFICATION_EPOCH??""]);
 }

@@ -138,3 +138,69 @@ describe.each(["oj","vite"] as const)("%s native media delivery",compiler=>{
   }
  });
 });
+
+import {completePublicMedia,missingRenderedMedia} from "./tanstackPublicMedia.js";
+import {createCandidateBrowserReader} from "./tanstackPreviewThumbnail.js";
+import {readTanstackWorkerArtifact} from "./tanstackWorkerArtifact.js";
+import {readFile} from "node:fs/promises";
+
+describe("imported public resources through production verification",()=>{
+  it("binds detached editor originals to dist before hashing, then verifies exact reads",async()=>{
+    const root=await mkdtemp(join(tmpdir(),"app-import-"));
+    const selected=[".jpg",".mp4",".wav",".woff2"].map(ext=>({
+      ...binaryFiles.find(f=>f.path.endsWith(ext))!,path:"public/media/hero image"+ext,
+    }));
+    const request={protocolVersion:1 as const,operation:"production-build" as const,buildProjectId:"imported",sourceVersion:11,
+      templateId:"tanstack-start-v1",stackId:"tanstack-start-v1",files:[...source.files,{path:"package.json",content:"{}"},{path:"pnpm-lock.yaml",content:"lock"}],binaryFiles:selected};
+    const detached=splitDetachedTanstackBuildRequest(request);
+    const resolved=await resolveDetachedTanstackBuildSource(detached.request,async(_,file)=>
+      Buffer.from(selected.find(f=>f.path===file.path)!.data,"base64"));
+    try{
+      await mkdir(join(root,"dist/client/assets"),{recursive:true});
+      await mkdir(join(root,"dist/server"));
+      await mkdir(join(root,"public/media"),{recursive:true});
+      await writeFile(join(root,"dist/server/server.js"),"export default {}");
+      await writeFile(join(root,"dist/client/assets/main.js"),"export {}");
+      for(const f of selected)await writeFile(join(root,f.path),Buffer.from(f.data,"base64"));
+      await verifyPublicMedia(resolved,root);
+      const omitted=await readTanstackWorkerArtifact(root);
+      await expect(verifyPublicMedia(resolved,omitted)).rejects.toThrow("OUTPUT");
+      expect(await missingRenderedMedia('<img src="/media/hero%20image.jpg?q=">',omitted)).toBe(true);
+      expect(await missingRenderedMedia('<script>const unused=\'<img src="/media/old.jpg">\'</script><template><img src="/media/old.jpg"></template><img src="/media/old.jpg" loading="lazy">',omitted)).toBe(false);
+      await completePublicMedia(resolved,root);
+      const built=await readTanstackWorkerArtifact(root);
+      expect(built.sha256).not.toBe(omitted.sha256);
+      await verifyPublicMedia(resolved,built);
+      const get=vi.fn(async(path:string)=>{
+        const f=selected.find(f=>f.path==="public"+decodeURIComponent(path))!;
+        return {status:200,headers:{"content-type":f.mimeType},bodyBase64:(await readFile(join(root,"dist/client",decodeURIComponent(path)))).toString("base64")};
+      });
+      for(const file of selected){
+        const wire=file.path.slice(7).replace(" ","%20");
+        for(const suffix of ["?q=","?cache=a-1","?v=2","?version=1","?t=0",""]){
+          const reader=createCandidateBrowserReader(built,get);
+          expect((await reader.read(wire+suffix,"*/*")).bodyBase64).toBe(file.data);
+          expect(get).toHaveBeenLastCalledWith("/"+wire,"*/*");
+        }
+      }
+      const count=get.mock.calls.length;
+      for(const invalid of ["hero%20image.jpg?import","hero%20image.jpg?q","hero%20image.jpg?q=&v=1","..%2Fhero%20image.jpg","hero%2520image.jpg","missing.jpg"]){
+        await expect(createCandidateBrowserReader(built,get).read("media/"+invalid,"*/*")).rejects.toThrow();
+      }
+      expect(get).toHaveBeenCalledTimes(count);
+      const wrong=createCandidateBrowserReader(built,async()=>({status:200,headers:{"content-type":"text/html"},bodyBase64:selected[0]!.data}));
+      await expect(wrong.read("media/hero%20image.jpg?q=","*/*")).rejects.toThrow();
+      expect(wrong.failureCode()).toBe("BROWSER_RELAY_FAILURE");
+      await completePublicMedia(resolved,root);
+      expect((await readTanstackWorkerArtifact(root)).sha256).toBe(built.sha256);
+      const collision=join(root,"dist/client/media/hero image.jpg");
+      const changed=Buffer.alloc(selected[0]!.sizeBytes,0x12);
+      await writeFile(collision,changed);
+      await expect(completePublicMedia(resolved,root)).rejects.toThrow("OUTPUT");
+      expect(await readFile(collision)).toEqual(changed);
+      await rm(join(root,"dist/client/media"),{recursive:true});
+      await symlink(join(root,"public/media"),join(root,"dist/client/media"));
+      await expect(completePublicMedia(resolved,root)).rejects.toThrow("OUTPUT");
+    }finally{await rm(root,{recursive:true,force:true});}
+  });
+});

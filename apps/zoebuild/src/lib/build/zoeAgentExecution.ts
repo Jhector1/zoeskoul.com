@@ -32,7 +32,7 @@ export async function checkZoeAgentExecution(scope:Scope & {sourceVersion:number
   if(active[0]!.errorCode===STOP)throw new ZoeAgentExecutionError("AGENT_EXECUTION_STOPPED");
   if(active[0]!.errorCode!==null)throw new ZoeAgentExecutionError("AGENT_EXECUTION_SCOPE_CHANGED");
 }
-export async function claimZoeAgentExecution(scope:Scope & {sourceVersion:number; operationId:string;supportActor?:import("./quickSupport").QuickSupportActor;continuationRequested?:boolean;autoApplyRequested?:boolean;ownership?:ZoeGenerationOwnership;supervisorOwned?:boolean;continuationGrant?:SealedGenerationGrant;recoveryOf?:string;queueOf?:string;prepareRetainedExecutionAdmission?:(tx:Prisma.TransactionClient)=>Promise<void>;connectorHandoff?:ConnectorHandoff;initialGeneration?:Readonly<{operationId:string;prompt:string;funding?:"paid"|"free_generation"}>}) {
+export async function claimZoeAgentExecution(scope:Scope & {sourceVersion:number; operationId:string;supportActor?:import("./quickSupport").QuickSupportActor;continuationRequested?:boolean;autoApplyRequested?:boolean;ownership?:ZoeGenerationOwnership;supervisorOwned?:boolean;continuationGrant?:SealedGenerationGrant;recoveryOf?:string;queueOf?:string;readsHistoricalRevisions?:true;prepareRetainedExecutionAdmission?:(tx:Prisma.TransactionClient)=>Promise<void>;connectorHandoff?:ConnectorHandoff;initialGeneration?:Readonly<{operationId:string;prompt:string;funding?:"paid"|"free_generation"}>}) {
   const {client,userId,buildProjectId,executionId,sourceVersion,operationId}=scope;
   let recoveryRoot=executionId;
   try{
@@ -88,7 +88,9 @@ export async function claimZoeAgentExecution(scope:Scope & {sourceVersion:number
     // revision reference; temporary runs must not pin source history.
     await tx.buildRun.create({data:{id:executionId,buildProjectId,operation:"ai_edit",status:"running",startedAt:new Date(),createdAt:new Date(),meta:{kind:KIND,userId,operationId,sourceVersion,...(scope.initialGeneration?.funding?{initialFunding:scope.initialGeneration.funding,initialHandoffStarted:false,initialCheckpointFence:1}:{}),...(scope.connectorHandoff?{connectorHandoff:JSON.parse(JSON.stringify(scope.connectorHandoff))}: {}),...(scope.continuationRequested?{continuationRequested:true,autoApplyRequested:scope.autoApplyRequested===true}:{}),...(scope.continuationGrant?{continuationGrant:scope.continuationGrant,recoveryRoot}:{})}}});
     if(scope.prepareRetainedExecutionAdmission){await scope.ownership!.check();await scope.prepareRetainedExecutionAdmission(tx);await scope.ownership!.check();}
-  },{isolationLevel:"ReadCommitted"});
+  // A compatibility rebase reads two immutable revision manifests and
+  // their variant pins. Keep them in one snapshot under the head lock.
+  },{isolationLevel:scope.readsHistoricalRevisions?"RepeatableRead":"ReadCommitted"});
   }catch(error){if(!scope.supervisorOwned)await scope.ownership?.close();throw error;}
   async function appendChatRow(clientTurnId:string,role:"activity"|"assistant",text:string,activity?:ZoeChatActivity,waitForAuthorization?:ConnectorHandoff) {
       return client.$transaction(tx=>appendChatRowInTransaction(tx,sourceVersion,clientTurnId,role,text,activity,waitForAuthorization),{isolationLevel:"ReadCommitted"});

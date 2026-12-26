@@ -266,6 +266,9 @@ class RenderTest(unittest.TestCase):
     def test_candidate_root_route_policy(self):
         origin = "http://preview.invalid"
         self.assertEqual(relay_path(origin + "/", "GET", True, True), "")
+        self.assertEqual(relay_path(origin + "/media/hero%20photo.jpg?q=", "GET", False, True), "media/hero%20photo.jpg?q=")
+        self.assertIsNone(relay_path(origin + "//media/photo.jpg", "GET", False, True))
+        self.assertIsNone(relay_path(origin + "/media/photo.jpg?q=", "GET", True, True))
         self.assertEqual(relay_path(origin + "/assets/app.js", "GET", False, True), "assets/app.js")
         self.assertIsNone(relay_path(origin + BASE, "GET", True, True))
         self.assertIsNone(relay_path(origin + "/", "POST", True, True))

@@ -1,3 +1,4 @@
+import {prepareCompatibleProject} from "@zoeskoul/build-preparation";
 import {resolveVerificationPolicy} from "./operationVerificationPolicy";
 import type { WorkspaceStateV2 } from "@zoeskoul/learner-workspace/ide/types";
 import type { createRegisteredProductionBuildJob } from "@zoeskoul/build-preparation";
@@ -70,7 +71,7 @@ export async function commitVerifiedTanstackReviewedEdit(
   }
   const started = performance.now();
   const validatedEdits = validateZoeEdits(input.workspace, input.edits);
-  const edited = applyZoeEditsToWorkspace(input.workspace, validatedEdits);
+  const edited = prepareCompatibleProject(applyZoeEditsToWorkspace(input.workspace, validatedEdits),input.sourceVersion,input.specification.stackId).workspace;
   const native=await dependencies.prepareNative?.(edited) ?? null;
   if(native && !native.verifiedVariants.length)throw new ZoeEditInputError("BUILD_EDIT_INVALID","No verified native media bindings were prepared.");
   const candidate=input.baseVersion===0?await dependencies.prepareInitialCandidate!(native?.workspace??edited):native?.workspace??edited;

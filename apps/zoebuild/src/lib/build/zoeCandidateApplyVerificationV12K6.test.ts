@@ -37,7 +37,7 @@ describe("V12K6 server-authoritative candidate compilation and edit-save gates",
     expect(tanstackApply).toContain("edits:body.edits, specification:project.specification,");
     expect(reviewedCommit).toContain("edits:unknown;");
     const validated = "const validatedEdits = validateZoeEdits(input.workspace, input.edits);";
-    const edited = "const edited = applyZoeEditsToWorkspace(input.workspace, validatedEdits);";
+    const edited = "const edited = prepareCompatibleProject(applyZoeEditsToWorkspace(input.workspace, validatedEdits),input.sourceVersion,input.specification.stackId).workspace;";
     const native = "const native=await dependencies.prepareNative?.(edited) ?? null;";
     const candidate = "const candidate=input.baseVersion===0?await dependencies.prepareInitialCandidate!(native?.workspace??edited):native?.workspace??edited;";
     const verified = "const verification = await dependencies.verify({";
