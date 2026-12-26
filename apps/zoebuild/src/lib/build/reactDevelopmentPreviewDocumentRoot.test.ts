@@ -10,6 +10,7 @@ describe("ZoeBuild-only development document root", () => {
     for (const path of [durable]) {
       expect(isTrustedDevelopmentPreviewRoot(path)).toBe(true);
       expect(developmentPreviewDocumentUrl(path, "/")).toBe(path);
+      expect(developmentPreviewDocumentUrl(path, "/about?q=1#h")).toBe(path+"about?q=1#h");
       expect(developmentPreviewDocumentUrl(path, "/about")).toBe(path + "about");
     }
     for (const value of [
@@ -21,7 +22,7 @@ describe("ZoeBuild-only development document root", () => {
     }
   });
   it("never turns browser navigation into external or traversal requests", () => {
-    for (const page of ["//evil", "/../x", "/%2e%2e/x", "/x?hi=1", "/x#h", "/a\\b", "http://evil", "/a//b", "/a/."]) {
+    for (const page of ["//evil", "/../x", "/%2e%2e/x", "/api?hi=1", "/%2f#h", "/a\\b", "http://evil", "/a//b", "/a/."]) {
       expect(() => developmentPreviewDocumentUrl(durable, page)).toThrow();
     }
   });

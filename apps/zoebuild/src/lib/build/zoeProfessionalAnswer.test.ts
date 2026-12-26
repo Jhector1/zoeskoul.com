@@ -15,7 +15,8 @@ describe("E17L.5 professional answer architecture",()=>{
     const shell=source("../../app/[locale]/projects/[buildProjectId]/ProjectBuilderShell.tsx");
     expect(intent).toContain('intent.action==="answer"');
     expect(intent).toContain('readZoeAnswerEventStream(answerResponse)');
-    expect(intent).toContain('await execution.appendAnswer(text)');
+    expect(intent).toContain('let reply=text;');
+    expect(intent).toContain('await execution!.appendAnswer(reply)');
     expect(shell).not.toContain("/assistant/answer");
   });
   it("handles a professional length answer and unicode without truncation",async()=>{

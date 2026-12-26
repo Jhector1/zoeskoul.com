@@ -8,7 +8,7 @@ import {HOSTED_RUNTIME_GRANT_MS} from "./hostedProductionRuntimeGrant";
 import {isValidReservation} from "./hostedHostname";
 import {isPublicSocialImagePath} from "./projectSeoSettings";
 import {customDomainRedirectTarget,hostedCustomHostnameSetAllowed,isCustomDomainPair} from "./hostedCustomDomainPair";
-import {projectDomainRedirects,validateDomainRedirects,type DomainRedirect} from "./hostedDomainRedirectPolicy";
+import {effectiveDomainRedirects,validateDomainRedirects,type DomainRedirect} from "./hostedDomainRedirectPolicy";
 const ID=/^[A-Za-z0-9_-]{4,128}$/;
 const SHA=/^[a-f0-9]{64}$/;
 const TOKEN=/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}\+00:00$/;
@@ -74,7 +74,7 @@ export async function projectHostedProductionRouteGrants(client:PrismaClient,env
    if(env.ZOEBUILD_HOSTED_GRANT_RENEWAL_PROCESS==="1"&&denial?.status===503)throw Error("HOSTED_RENEWAL_POLICY_UNAVAILABLE");
    return Boolean(denial);
   };
-  const projectedRules=redirectsEnabled&&row.projectDomainRedirects!=null?projectDomainRedirects(row.projectDomainRedirects,row.hostname,row.customHostnames,productionHostedConfig(env)!.domain):undefined;
+  const projectedRules=redirectsEnabled?effectiveDomainRedirects(row.projectDomainRedirects,row.hostname,row.customHostnames,productionHostedConfig(env)!.domain,row.primaryCustomHostname,row.redirectCustomDomains):undefined;
   const checked=validateHostedRouteGrant({...row,domainRedirects:projectedRules},started,Date.now(),env);
   if(await denied("publish")||checked.databaseRequired&&await denied("database"))return null;
   const domainAccess=domainsEnabled&&(checked.customHostnames.length>0||redirectsEnabled)&&!await denied("custom_domain");

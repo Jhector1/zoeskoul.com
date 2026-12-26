@@ -12,7 +12,7 @@ const fail=(code:string):never=>{throw new ManagedBinaryRevisionError(code);};
 /** Single owner-scoped metadata reader. Call in an existing RepeatableRead or
  * Serializable transaction. Omit sourceVersion only for a current-head read.
  * No R2 access, storage accounting, or browser-visible object keys. */
-export async function readManagedBinaryRevisionInTransaction(tx:Prisma.TransactionClient,input:Readonly<{scope:ManagedBinaryScope;sourceVersion?:number}>):Promise<(ManagedBinaryCommittedRead<WorkspaceStateV2>&Readonly<{nativeAssetIds:readonly string[];replacement?:{sourceAssetId:string;replacementAssetId:string}}>)|ManagedBinaryLegacyRead<WorkspaceStateV2>|null>{
+export async function readManagedBinaryRevisionInTransaction(tx:Prisma.TransactionClient,input:Readonly<{scope:ManagedBinaryScope;sourceVersion?:number}>):Promise<(ManagedBinaryCommittedRead<WorkspaceStateV2>&Readonly<{nativeAssetIds:readonly string[];missingCatalogIds?:readonly string[];replacement?:{sourceAssetId:string;replacementAssetId:string}}>)|ManagedBinaryLegacyRead<WorkspaceStateV2>|null>{
   const scope=input.scope;
   const project = await tx.buildProject.findFirst({
     where: {id: scope.buildProjectId, status: {not: "archived"},
@@ -61,7 +61,7 @@ export async function readManagedBinaryRevisionInTransaction(tx:Prisma.Transacti
     scope, sourceVersion,
   );
   if(hasVersionedManagedBinaryRevisionDigest(metadata)&&!matchesManagedBinaryRevisionDigest(metadata,revision))return fail("MANAGED_DB_MANIFEST_INTEGRITY_FAILED");
-  const {nativeIds}=await readManagedOriginalAuthorityInTransaction(tx,revision,"read",true);
+  const {nativeIds,missingCatalogIds}=await readManagedOriginalAuthorityInTransaction(tx,revision,"read",true);
   if (revision.bindings.some(item=>item.variant !== undefined)) {
     const pins = await tx.buildManagedBinaryVariantPin.findMany({where:{
       ownerId:scope.ownerId,buildProjectId:scope.buildProjectId,sourceVersion:sourceVersion,
@@ -73,7 +73,7 @@ export async function readManagedBinaryRevisionInTransaction(tx:Prisma.Transacti
     typeof promotion.sourceAssetId==="string"&&typeof promotion.replacementAssetId==="string"&&typeof promotion.operationId==="string"
     ?{sourceAssetId:promotion.sourceAssetId,replacementAssetId:promotion.replacementAssetId}:undefined;
   return {kind: "managed" as const,...(replacement?{replacement}:{}),
-    revision,nativeAssetIds:nativeIds,
+    revision,nativeAssetIds:nativeIds,...(missingCatalogIds?{missingCatalogIds}:{}),
     snapshot: {format: "zoebuild-r2-binary-snapshot-v1" as const,
       sourceVersion: sourceVersion,
       workspace: workspace as unknown as WorkspaceStateV2},

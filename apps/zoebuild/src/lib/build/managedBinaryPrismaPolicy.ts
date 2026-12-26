@@ -50,7 +50,7 @@ export function assertCommittedManagedBinaryIntents(
  * library original; neither digest matching nor a client key establishes it.
  * Historical reads must never accept an uncommitted native upload. */
 export type ManagedLibraryOriginal = Readonly<{
-  id:string; ownerId:string; buildProjectId:string; objectKey:string;
+  id:string; ownerId:string; buildProjectId:string; objectKey:string; origin?:string;
   sha256:string; mimeType:string; byteLength:bigint; visibility:string; state:string;
 }>;
 export function assertManagedOriginalBindings(input:Readonly<{
@@ -69,7 +69,12 @@ export function assertManagedOriginalBindings(input:Readonly<{
     if(binding.variant||binding.ownerId!==scope.ownerId||binding.buildProjectId!==scope.buildProjectId)
       return fail("MANAGED_DB_ORIGINAL_AUTHORITY_INVALID");
     const intent=byIntent.get(binding.assetId),original=byOriginal.get(binding.assetId);
-    if(intent&&original)return fail("MANAGED_DB_ORIGINAL_AUTHORITY_AMBIGUOUS");
+    if(original?.origin==="managed"){
+      if(intent?.state!=="committed"||original.ownerId!==scope.ownerId||original.buildProjectId!==scope.buildProjectId||
+         original.visibility!=="private"||original.state!=="ready"||original.objectKey!==binding.objectKey||
+         original.sha256!==binding.sha256||original.mimeType!==binding.mimeType||original.byteLength!==BigInt(binding.byteLength))
+        return fail("MANAGED_DB_ORIGINAL_AUTHORITY_INVALID");
+    }else if(intent&&original)return fail("MANAGED_DB_ORIGINAL_AUTHORITY_AMBIGUOUS");
     if(intent){
       if(!Number.isSafeInteger(intent.plannedBaseVersion)||intent.plannedBaseVersion<0||intent.plannedBaseVersion>=sourceVersion||
         (mode==="read"&&intent.state!=="committed"))return fail("MANAGED_DB_ASSET_INTENT_UNVERIFIED");

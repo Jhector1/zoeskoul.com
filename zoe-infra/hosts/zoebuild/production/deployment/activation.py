@@ -406,6 +406,16 @@ def v154_controller_policy(value):
     return value
 
 
+# Three separately authenticated controller inventories exceed the original
+# two-inventory file budget. Keep all other policies at their historical cap.
+REDIRECT_REFRESH_POLICY_BYTES=16*1024
+def reviewed_policy_size(value,size):
+    runtime_policy(value)
+    renewal=value.get('hosted_renewal',{})
+    limit=REDIRECT_REFRESH_POLICY_BYTES if renewal.get('refresh_service') and renewal.get('retained_redirect_controller_pins') else 4096
+    need(0<size<=limit,'RUNTIME_POLICY_FILE')
+    return value
+
 def runtime_policy(value):
     need(isinstance(value,dict) and bool(value) and set(value)<=RUNTIME_POLICY_KEYS,'UPDATE_RUNTIME_POLICY_SCOPE')
     for k,v in value.items():
@@ -461,6 +471,13 @@ def runtime_policy(value):
         need(value['rpc_transport_transition'] is True and value.get('coordinated_release') is True and value.get('hosted_renewal',{}).get('retained_redirect_controller_pins')==RPC_TRANSPORT_PRIOR_PINS,'RPC_TRANSPORT_RELEASE_SCOPE')
     if value.get('hosted_renewal',{}).get('retained_redirect_controller_pins'):
         need('redirect_transition' not in value,'RETAINED_REDIRECT_NO_REPLAY')
+        if value['hosted_renewal'].get('refresh_service'):
+            # Only a separate static paired refresh with the already enrolled
+            # redirect controller and the current signer. No DB/ACL cutover.
+            need(value.get('custom_domains') is True and retained_ingress_ref(value) is not None and
+                 not any(k in value for k in ('database_rollout','retain_published_runtimes','coordinated_release',
+                        'rpc_transport_transition','v154_controller_transition','shared_web')),
+                 'RENEWAL_REDIRECT_REFRESH_SCOPE')
     return value
 
 def v154_database_activation_scope(cfg):
@@ -479,7 +496,7 @@ def v154_database_activation_scope(cfg):
 RECOVERED_GATEWAY_SHA256='437866a7aa05d8f219c988f10fdba6daba1a5353de27a573615a99e867dcc00c'
 def renewal_handoff_policy(value):
     required={'bundle_sha256','compose_sha256','compatibility'}
-    need(isinstance(value,dict) and set(value) in (required,required|{'retained_gateway_sha256'},required|{'retained_gateway_sha256','paired_domains'},required|{'retained_gateway_sha256','refresh_service'},required|{'retained_gateway_sha256','paired_domains','refresh_service'},required|{'retained_gateway_sha256','paired_domains','refresh_service','billing_acl_upgrade'},required|{'retained_gateway_sha256','paired_domains','retained_redirect_controller_pins'}) and all(isinstance(value[k],str) and re.fullmatch('[a-f0-9]{64}',value[k]) for k in ('bundle_sha256','compose_sha256')),'RENEWAL_HANDOFF_POLICY_SCOPE')
+    need(isinstance(value,dict) and set(value) in (required,required|{'retained_gateway_sha256'},required|{'retained_gateway_sha256','paired_domains'},required|{'retained_gateway_sha256','refresh_service'},required|{'retained_gateway_sha256','paired_domains','refresh_service'},required|{'retained_gateway_sha256','paired_domains','refresh_service','billing_acl_upgrade'},required|{'retained_gateway_sha256','paired_domains','retained_redirect_controller_pins'},required|{'retained_gateway_sha256','paired_domains','retained_redirect_controller_pins','refresh_service'}) and all(isinstance(value[k],str) and re.fullmatch('[a-f0-9]{64}',value[k]) for k in ('bundle_sha256','compose_sha256')),'RENEWAL_HANDOFF_POLICY_SCOPE')
     if 'paired_domains' in value:need(value['paired_domains'] is True,'RENEWAL_PAIRED_POLICY_MODE')
     if 'refresh_service' in value:need(value['refresh_service'] is True,'RENEWAL_REFRESH_POLICY_MODE')
     if 'billing_acl_upgrade' in value:need(value['billing_acl_upgrade'] is True and value.get('paired_domains') is True and value.get('refresh_service') is True,'RENEWAL_BILLING_ACL_POLICY_MODE')
@@ -1655,6 +1672,16 @@ def runtime_policy_selftest():
     assert reviewed['retained_ingress_signer_image']==signer and 'shared_web' not in reviewed and 'ingress_signer_image' not in reviewed and reviewed['preview_budget']==budget['preview_budget'] and reviewed['hosted_renewal']['refresh_service'] is True
     assert 'shared_web' in previous and 'ingress_signer_image' in previous and 'refresh_service' not in previous['hosted_renewal']
     assert coordinator.refresh_runtime_policy(retention,pins)==paired_refresh
+    redirect_pins={**candidate,**{names[i]:'e'*64 for i in (0,2,3)}}
+    redirect_retention={**retention,'hosted_renewal':{**renewal,'retained_redirect_controller_pins':redirect_pins}}
+    refreshed=coordinator.refresh_runtime_policy(redirect_retention,pins)
+    assert refreshed['hosted_renewal']=={**redirect_retention['hosted_renewal'],'refresh_service':True}
+    assert reviewed_policy_size(refreshed,8192)==refreshed
+    reject(lambda:reviewed_policy_size(paired_refresh,4097))
+    reject(lambda:reviewed_policy_size(refreshed,REDIRECT_REFRESH_POLICY_BYTES+1))
+    assert runtime_environment(refreshed,'zoebuild-generation-worker')['ZOEBUILD_HOSTED_DOMAIN_REDIRECTS_ENABLED']=='1'
+    reject(lambda:coordinator.refresh_runtime_policy(redirect_retention,pins,billing_acl_upgrade=True))
+    reject(lambda:coordinator.refresh_runtime_policy({**redirect_retention,'hosted_renewal':{**renewal,'retained_redirect_controller_pins':candidate}},pins))
     assert runtime_environment(reviewed,'zoebuild')['ZOEBUILD_HOSTED_BRANDING_ENABLED']=='0' and runtime_environment(reviewed,'zoebuild-generation-worker')['ZOEBUILD_HOSTED_BRANDING_ENABLED']=='0'
     for invoke in (lambda:coordinator.refresh_runtime_policy(previous,pins,True,False),lambda:coordinator.refresh_runtime_policy(previous,pins,False,True),lambda:coordinator.refresh_runtime_policy(previous,pins,False,False,budget),lambda:coordinator.refresh_runtime_policy(previous,{**pins,'bundle_sha256':'e'*64},True,True),lambda:coordinator.refresh_runtime_policy(previous,pins,True,True,{'preview_budget':{}})):reject(invoke)
     print('RENEWAL_REFRESH_POLICY_SELF_TEST=PASS (original bundle and compose binding, explicit retained scopes, reviewed preview budget, branding disabled; no host access)')

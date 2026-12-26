@@ -132,6 +132,11 @@ def reviewed_domain_redirect_plan(root,before,candidate,delta):
                                     SUPPORT_SESSIONS_MIGRATION,git_support_sessions_migration_plan,
                                     MANAGED_BINARY_SIZE_MIGRATION,git_managed_binary_size_migration_plan,
                                     HOSTED_BUNDLE_IDENTITY_MIGRATION,git_hosted_bundle_identity_migration_plan)
+    import application_update as app
+    if app.ACCOUNT_STORAGE_MIGRATION in delta['added']:
+        need(delta=={'added':[app.ACCOUNT_STORAGE_MIGRATION],'removed':[],'modified':[]},'PREFLIGHT_ACCOUNT_STORAGE_SCOPE')
+        subprocess.run(['git','merge-base','--is-ancestor',before,candidate],cwd=root,check=True)
+        return app.account_storage_migration_plan(before,candidate,app.git_migration_inventory(root,before),app.git_migration_inventory(root,candidate))
     if HOSTED_BUNDLE_IDENTITY_MIGRATION in delta['added']:
         need(delta=={'added':[HOSTED_BUNDLE_IDENTITY_MIGRATION],'removed':[],'modified':[]},
              'PREFLIGHT_HOSTED_BUNDLE_IDENTITY_MIGRATION_SCOPE')
@@ -178,13 +183,11 @@ def observation(identity, images, web, resource, hosting, delta, reviewed_plan):
         result['reviewed_source_migration_plan']=reviewed_plan
         # A source plan is not proof of database state, permission, renewal
         # compatibility or gateway activation. The existing guards remain.
-        # Only a column-adding migration (the domain redirect) requires the
-        # separate redirect-coordination transition; a pure additive migration
-        # (created tables only) has no reader-compatibility or redirect concern.
-        from application_update import hosted_bundle_identity_plan_matches
+        # Use the same reviewed transition policy as rehearsal and activation.
+        from application_update import hosted_bundle_identity_plan_matches,requires_redirect_transition
         if hosted_bundle_identity_plan_matches(reviewed_plan):
             result['activation_blockers'].append('HOSTED_BUNDLE_IDENTITY_COORDINATED_TRANSITION_REQUIRED')
-        if reviewed_plan.get('added_columns'):
+        if requires_redirect_transition(reviewed_plan):
             result['activation_blockers'].append('DOMAIN_REDIRECT_COORDINATOR_TRANSITION_REQUIRED')
         result['activation_blockers'].sort()
     return result

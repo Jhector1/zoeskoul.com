@@ -22,7 +22,7 @@ afterEach(async()=>{
 describe("private owner preview sessions",()=>{
   it("returns only the requesting actor's minimal lease metadata",async()=>{
     register();register(other,"preview_22222222-2222-4222-8222-222222222222","foreign");
-    expect(await call({action:"list"})).toEqual({status:200,payload:{ok:true,limit:2,pendingStarts:0,otherSessions:0,sessions:[{buildProjectId:"project-a",previewId:id,state:"ready"}]}});
+    expect(await call({action:"list"})).toEqual({status:200,payload:{ok:true,limit:2,pendingStarts:0,otherSessions:0,storage:null,sessions:[{buildProjectId:"project-a",previewId:id,state:"ready",storageBytes:null}]}});
     expect((await call({action:"list"},"operator")).status).toBe(403);
   });
   it("checks owner and project before publishing a stop",async()=>{

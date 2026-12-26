@@ -25,6 +25,8 @@ import type { ManagedBinaryAtomicSourcePort } from "./managedBinaryCommit";
 import type { ManagedBinaryStoredSnapshot } from "./managedBinaryWorkspace";
 import {generalManagedProjectEligible} from "./managedBinaryPrismaPolicy";
 import {readManagedOriginalAuthorityInTransaction} from "./managedOriginalAuthorityInTransaction";
+import {requireRetainedStorageCapacity} from "@zoeskoul/platform-server/billing/platformResourceLedger";
+import {registerManagedCatalogEntries} from "./managedCatalogProjection";
 import {managedVariantIdentity,assertManagedVariantCatalog,assertManagedVariantPins} from "./managedBinaryVariantPins";
 import {assertAgentCommitScope,lockAgentCommitExecution,recordAgentCommitOutcome,type ZoeAgentCommitScope} from "./zoeAgentCommitOutcome";
 import {initialOperationAuthorized,initialWorkspaceWhere} from "./initialWorkspaceAuthority";
@@ -145,7 +147,7 @@ export async function commitManagedBinaryRevisionInTransaction(tx:Prisma.Transac
         if (variants.length && (!options.allowCatalogVariants || !generalManagedProjectEligible(project))) {
           return fail("MANAGED_DB_VARIANT_COMMIT_NOT_ENABLED");
         }
-        const {newIds} = await readManagedOriginalAuthorityInTransaction(tx,revision,"commit",
+        const {newIds,missingCatalogIds} = await readManagedOriginalAuthorityInTransaction(tx,revision,"commit",
           options.allowCatalogVariants===true&&generalManagedProjectEligible(project));
         const catalogRows = variants.length ? await tx.buildMediaVariant.findMany({where:{
           ownerId:scope.ownerId,buildProjectId:scope.buildProjectId,
@@ -294,6 +296,8 @@ export async function commitManagedBinaryRevisionInTransaction(tx:Prisma.Transac
             await finishImageReplacementInTransaction(tx,scope,options.imageReplacement.execution);
           }
         }
+        if(missingCatalogIds)await registerManagedCatalogEntries(tx,revision,missingCatalogIds);
+        await requireRetainedStorageCapacity(tx,scope.ownerId);
         if(options.agentCommit)await recordAgentCommitOutcome(tx,options.agentCommit,prepared.sourceVersion);
         return {kind: "committed" as const, sourceVersion: prepared.sourceVersion};
 

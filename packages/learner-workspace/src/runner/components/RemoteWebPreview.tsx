@@ -8,7 +8,7 @@ import type {
     RemoteWebPreviewRoute,
 } from "@zoeskoul/learner-workspace/runner/remotePreview";
 import { withPreviewDocumentRevision } from "../previewDocumentUrl";
-import { canNavigatePreviewRoute, isPreviewRouteTemplate, searchPreviewRoutes } from "../remotePreview";
+import { previewRouteLabel,previewParameters,resolvePreviewTemplate,canNavigatePreviewRoute, isPreviewRouteTemplate, searchPreviewRoutes } from "../remotePreview";
 
 type FrameIndex = 0 | 1;
 const NAV_CHANNEL = "zoebuild.preview.navigation.v1";
@@ -49,20 +49,23 @@ export function PreviewAddressBar({routes,path,visibleUrl=path,disabled=false,hi
     const [pickerOpen,setPickerOpen]=useState(false);
     const [pageSearch,setPageSearch]=useState("");
     const [highlight,setHighlight]=useState(-1);
+    const [values,setValues]=useState<Record<number,string>>({});
     const query=pageSearch.trim().toLowerCase();
     const typedRoute=pageSearch.trim();
     const availableRoutes=searchPreviewRoutes(routes,typedRoute).filter(item=>!hideCatchAll || !item.parameterized || !item.path.endsWith("/*"));
+    const template=routes.find(item=>item.parameterized&&previewRouteLabel(item)===typedRoute.split(/[?#]/,1)[0]);
+    const concrete=template&&resolvePreviewTemplate(template,values,typedRoute.slice(previewRouteLabel(template).length));
     const index=highlight>=0 && highlight<availableRoutes.length ? highlight : -1;
     function select(item:RemoteWebPreviewRoute) {
         if(disabled)return;
         if(isPreviewRouteTemplate(item)) {
             // A template is a prompt for a real parameter, not a URL to load.
-            setPageSearch(item.path);setHighlight(-1);return;
+            setValues({});setPageSearch(previewRouteLabel(item)+(typedRoute.match(/[?#].*$/)?.[0]??""));setHighlight(-1);return;
         }
         if(!canNavigatePreviewRoute(routes,item.path))return;
         setPickerOpen(false);setPageSearch("");setHighlight(-1);onNavigate(item.path);
     }
-    function open() {if(!pickerOpen){setPageSearch("");setHighlight(-1);setPickerOpen(true);}}
+    function open() {if(!pickerOpen){setValues({});setPageSearch("");setHighlight(-1);setPickerOpen(true);}}
     return <div className="relative min-w-0 flex-1" onBlur={event=>{
         if(!event.currentTarget.contains(event.relatedTarget as Node|null))setPickerOpen(false);
     }}>
@@ -79,6 +82,7 @@ export function PreviewAddressBar({routes,path,visibleUrl=path,disabled=false,hi
                 }
                 if(event.key==="Enter"&&pickerOpen){
                     event.preventDefault();
+                    if(template&&index<0){if(concrete)select({path:concrete,label:"Open"});return;}
                     const selected=availableRoutes[index]??availableRoutes.find(item=>item.path===pageSearch.trim() || item.label.toLowerCase()===query)??(availableRoutes.length===1?availableRoutes[0]:undefined);
                     if(selected)select(selected);
                 }
@@ -86,12 +90,21 @@ export function PreviewAddressBar({routes,path,visibleUrl=path,disabled=false,hi
             className="w-full truncate rounded-md border border-neutral-200 bg-white px-2 py-1 font-mono text-[11px] text-neutral-600 outline-none focus:ring-1 focus:ring-neutral-400 disabled:opacity-60 dark:border-white/10 dark:bg-neutral-900 dark:text-white/70"/>
         {pickerOpen&&!disabled?<div id={id} role="listbox" aria-label="Available project pages"
             className="absolute left-0 right-0 top-full z-50 mt-1 max-h-56 overflow-y-auto rounded-lg border border-neutral-200 bg-white p-1 shadow-lg dark:border-white/20 dark:bg-neutral-900">
-            {routes.some(item=>isPreviewRouteTemplate(item)&&item.path===typedRoute)?<div className="px-3 py-2 text-xs text-neutral-500">Replace route parameters with actual values, then press Enter.</div>:null}
-            {availableRoutes.length===0?<div className="px-3 py-2 text-xs text-neutral-500">No matching pages</div>:null}
+            {template?<div className="grid gap-2 p-2 text-xs" onKeyDown={event=>{
+                if(event.key==="Enter"){event.preventDefault();if(concrete)select({path:concrete,label:"Open"});}
+            }}>
+                <code className="break-all">{previewRouteLabel(template)}</code>
+                {previewParameters(template).map(p=><label key={p.index}>{p.name}{p.optional?" (optional)":""}
+                    <input className="w-full rounded border px-2 py-1" value={values[p.index]??""} maxLength={512}
+                      placeholder={p.splat?"path/to/page":p.name} onChange={event=>setValues({...values,[p.index]:event.target.value})}/>
+                </label>)}
+                <button type="button" disabled={!concrete} onClick={()=>concrete&&select({path:concrete,label:"Open"})}>Open page</button>
+            </div>:null}
+            {!template&&availableRoutes.length===0?<div className="px-3 py-2 text-xs text-neutral-500">No matching pages</div>:null}
             {availableRoutes.map((item,i)=><button key={item.path} id={`${id}-${i}`} type="button" role="option"
                 aria-selected={index>=0?i===index:path===item.path} onMouseDown={event=>event.preventDefault()}
                 onClick={()=>select(item)} className={`flex w-full items-center justify-between gap-2 rounded-md px-3 py-2 text-left text-xs text-neutral-700 hover:bg-neutral-100 dark:text-white/80 dark:hover:bg-neutral-800 ${i===index?"bg-neutral-100 dark:bg-neutral-800":""}`}>
-                <span className="truncate">{path===item.path?"✓ ":""}{item.path}</span><span className="truncate text-neutral-400">{item.label}</span>
+                <span className="break-all">{path===item.path?"✓ ":""}{previewRouteLabel(item)}</span><span className="truncate text-neutral-400">{item.label}</span>
             </button>)}
         </div>:null}
     </div>;

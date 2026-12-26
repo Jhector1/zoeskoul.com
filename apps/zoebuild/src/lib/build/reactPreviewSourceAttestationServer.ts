@@ -24,7 +24,7 @@ function equal(a: string, b: string): boolean {
  * is trusted. This function is safe to invoke repeatedly (before AND after a
  * potential write), and deliberately never returns source or user data.
  */
-async function resolveSavedPreviewOwner(input: Readonly<{
+export async function resolveSavedPreviewOwner(input: Readonly<{
   actorKey: unknown;
   request: unknown;
 }>) {

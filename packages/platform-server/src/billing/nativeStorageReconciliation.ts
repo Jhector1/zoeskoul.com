@@ -1,5 +1,5 @@
 import {createHash} from "node:crypto";
-import {METERED_MEDIA_ORIGINAL_MAX_BYTES,meteredMediaOriginalOperationKey,METERED_MEDIA_VARIANT_MAX_BYTES,meteredMediaVariantOperation,type readNativeStorageReconciliationSnapshot} from "./platformResourceLedger";
+import {publicationOperationKey,METERED_MEDIA_ORIGINAL_MAX_BYTES,meteredMediaOriginalOperationKey,METERED_MEDIA_VARIANT_MAX_BYTES,meteredMediaVariantOperation,type readNativeStorageReconciliationSnapshot} from "./platformResourceLedger";
 
 type Snapshot = Awaited<ReturnType<typeof readNativeStorageReconciliationSnapshot>>;
 type Stat = (key: string) => Promise<bigint | null>;
@@ -34,6 +34,11 @@ async function reconcileRecordedStorage(input: {ownerId:string;snapshot:Recorded
   // reconciliation only, not in verified remote bytes or the candidate a second time.
   let expectedUsed=0n, expectedReserved=0n, verifiedUsed=0n, verifiedPending=0n, observedRemote=0n, galleryOnly=0n, retainedFloor=0n;
   const matchedReserved = new Set<string>();
+  for(const r of reservations.values()){
+    if(!/^publication:[0-9a-f]{64}$/.test(r.operationKey))continue;
+    if(r.state==="reserved")matchedReserved.add(r.operationKey);
+    if(r.state==="settled"&&r.settledUnits===r.maximumUnits){expectedUsed+=r.maximumUnits;retainedFloor+=r.maximumUnits;}
+  }
   // A credit-funded original is bound to the globally unique job and exact
   // asset path; a hold before catalog import remains reserved without an object.
   const originals=new Map<string,{job:Snapshot["mediaJobs"][number];operationKey:string}>();
@@ -192,25 +197,15 @@ async function reconcileRecordedStorage(input: {ownerId:string;snapshot:Recorded
  * the artifact catalog and several publication operations; count it once. */
 export async function inspectNativeSupplementalStorage(input: {
   ownerId:string;
-  snapshot:Pick<Snapshot,"publishedBundles"|"thumbnailVersions">;
+  snapshot:Pick<Snapshot,"publishedBundles"|"thumbnailVersions">&Partial<Pick<Snapshot,"reservations">>;
   publishStat:Stat;
   thumbnailStat:Stat;
   mediaReport:Awaited<ReturnType<typeof inspectNativeStorageReconciliation>>;
 }) {
   const {ownerId,snapshot,mediaReport}=input;
   const id=/^[A-Za-z0-9_-]{4,128}$/;
-  const hex=/^[0-9a-f]{64}$/;
   const validVersion=(v:number)=>Number.isSafeInteger(v)&&v>0;
-  if(!id.test(ownerId))throw Error("NATIVE_STORAGE_OWNER_INVALID");
-  const published=new Map<string,boolean>();
-  for(const row of snapshot.publishedBundles){
-    const parts=row.objectKey.split("/");
-    if(!id.test(row.buildId)||!validVersion(row.sourceVersion)||!hex.test(row.artifactHash)||
-      typeof row.required!=="boolean"||parts.length!==6||parts[0]!=="published-artifacts"||parts[1]!==ownerId||
-      parts[2]!==row.buildId||parts[3]!==String(row.sourceVersion)||parts[4]!==row.artifactHash||!hex.test(parts[5]))
-      throw Error("NATIVE_STORAGE_PUBLISH_SCOPE_INVALID");
-    published.set(row.objectKey,(published.get(row.objectKey)??false)||row.required);
-  }
+  const published=publishedBundleKeys(ownerId,snapshot.publishedBundles);
   const thumbnails=new Set<string>();
   const ownerDigest=createHash("sha256").update(ownerId).digest("hex");
   for(const row of snapshot.thumbnailVersions){
@@ -228,12 +223,23 @@ export async function inspectNativeSupplementalStorage(input: {
       return value;
     }catch{issue(kind+"_METADATA_UNAVAILABLE");return null;}
   }
-  for(const [key,required] of published){const bytes=await stat(key,input.publishStat,"PUBLISH",required);if(bytes!==null){publishedBytes+=bytes;publishedPresent++;}}
+  const holds=new Map(snapshot.reservations?.map(r=>[r.operationKey,r]));
+  let alreadyCounted=0n,pending=0n;
+  for(const [key,required] of published){
+    const bytes=await stat(key,input.publishStat,"PUBLISH",required);
+    if(bytes===null)continue;
+    publishedBytes+=bytes;publishedPresent++;
+    const hold=holds.get(publicationOperationKey(key));
+    if(hold?.maximumUnits===bytes){
+      if(hold.state==="settled"&&hold.settledUnits===bytes)alreadyCounted+=bytes;
+      if(hold.state==="reserved"){pending+=bytes;alreadyCounted+=bytes;}
+    }
+  }
   for(const key of thumbnails){const bytes=await stat(key,input.thumbnailStat,"THUMBNAIL",false);if(bytes!==null){thumbnailBytes+=bytes;thumbnailPresent++;}}
-  const candidateUsed=unsigned(mediaReport.candidateUsedBytes)+publishedBytes+thumbnailBytes;
+  const candidateUsed=unsigned(mediaReport.candidateUsedBytes)+publishedBytes-pending+thumbnailBytes;
   const candidateCommitted=candidateUsed+unsigned(mediaReport.existingReservedBytes);
   const limit=unsigned(mediaReport.limitBytes);
-  const conservativeUsed=unsigned(mediaReport.conservativeUsedBytes)+publishedBytes+thumbnailBytes;
+  const conservativeUsed=unsigned(mediaReport.conservativeUsedBytes)+publishedBytes-alreadyCounted+thumbnailBytes;
   const conservativeReserved=unsigned(mediaReport.conservativeReservedBytes);
   const conservativeCommitted=conservativeUsed+conservativeReserved;
   return {accounting:"read_only_known_retained_objects" as const,
@@ -249,4 +255,22 @@ export async function inspectNativeSupplementalStorage(input: {
     // Unknown orphan objects and required bundles with missing HEAD metadata
     // have no proved size. Even a clean known-object scan is not admission.
     limitBytes:limit.toString(),quotaActivationAuthorized:false};
+}
+
+
+export function publishedBundleKeys(ownerId:string,rows:Snapshot["publishedBundles"]){
+  const id=/^[A-Za-z0-9_-]{4,128}$/;
+  const hex=/^[0-9a-f]{64}$/;
+  const validVersion=(v:number)=>Number.isSafeInteger(v)&&v>0;
+  if(!id.test(ownerId))throw Error("NATIVE_STORAGE_OWNER_INVALID");
+  const published=new Map<string,boolean>();
+  for(const row of rows){
+    const parts=row.objectKey.split("/");
+    if(!id.test(row.buildId)||!validVersion(row.sourceVersion)||!hex.test(row.artifactHash)||
+      typeof row.required!=="boolean"||parts.length!==6||parts[0]!=="published-artifacts"||parts[1]!==ownerId||
+      parts[2]!==row.buildId||parts[3]!==String(row.sourceVersion)||parts[4]!==row.artifactHash||!hex.test(parts[5]))
+      throw Error("NATIVE_STORAGE_PUBLISH_SCOPE_INVALID");
+    published.set(row.objectKey,(published.get(row.objectKey)??false)||row.required);
+  }
+  return published;
 }

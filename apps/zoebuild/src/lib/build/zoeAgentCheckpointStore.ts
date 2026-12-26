@@ -1,3 +1,4 @@
+import {requireRetainedStorageCapacity} from "@zoeskoul/platform-server/billing/platformResourceLedger";
 import {isSimpleFrontendRequest,hasFrontendOnlyBase,prepareFrontendVerificationRecovery} from "./zoeFrontendRecoveryPolicy";
 import type {WorkspaceStateV2} from "@zoeskoul/learner-workspace/ide/types";
 import {hasDatabaseSchemaCompletion,readDatabaseSchemaCompletion} from "./zoeDatabaseSchemaCompletion";
@@ -378,6 +379,7 @@ export function createPrismaZoeAgentCheckpointStore(input:Readonly<{
               saved.nextStep<state.nextStep || ((previousVerification || state.pendingImage) && saved.nextStep!==state.nextStep) ||
               (saved.nextStep===state.nextStep && saved.contentSha256!==sealed.contentSha256))
             throw new ZoeAgentCheckpointError("AGENT_CHECKPOINT_CONFLICT");
+          if(saved.contentSha256===sealed.contentSha256)await requireRetainedStorageCapacity(tx,scope.userId);
           // An older exact-task replay cannot roll the durable draft backward.
         });
       } catch(error) {if(error instanceof ZoeAgentCheckpointError) throw error; throw new ZoeAgentCheckpointError("AGENT_CHECKPOINT_UNAVAILABLE");}
@@ -461,6 +463,7 @@ export function createPrismaZoeAgentCheckpointStore(input:Readonly<{
           const changed=await tx.$executeRaw`UPDATE "ZoeBuildAgentCheckpoint" SET "nextStep"=${state.nextStep},"keyId"=${sealed.keyId},nonce=${sealed.nonce},tag=${sealed.tag},ciphertext=${sealed.ciphertext},"contentSha256"=${sealed.contentSha256},"updatedAt"=(clock_timestamp() AT TIME ZONE 'UTC')
             WHERE "buildProjectId"=${scope.buildProjectId} AND "userId"=${scope.userId} AND "operationId"=${scope.operationId} AND "sourceVersion"=${scope.sourceVersion} AND "requestSha256"=${scope.requestSha256} AND phase='working' AND "commitOutcome" IS NULL AND "nextStep"=${previous.nextStep} AND "contentSha256"=${previousDigest}`;
           if(changed!==1)throw new ZoeAgentCheckpointError("AGENT_CHECKPOINT_CONFLICT");
+          await requireRetainedStorageCapacity(tx,scope.userId);
         };
         if(admissionTx)await prepare(admissionTx);
         else await input.client.$transaction(prepare,{isolationLevel:"ReadCommitted"});

@@ -1,7 +1,7 @@
 /** Stored and leased redirect policy. The canonical address uses its private
  * reservation key, never a client-supplied platform host. A destination is a
  * hostname, not an arbitrary URL or proxy/fetch instruction. */
-import {HOSTED_DOMAIN_REDIRECT_LIMIT} from "./hostedCustomDomainPair";
+import {customDomainRedirectTarget,effectivePrimaryCustomHostname,HOSTED_DOMAIN_REDIRECT_LIMIT} from "./hostedCustomDomainPair";
 export type DomainRedirect = [source:string,target:string,kind:"project"|"external"];
 const LABEL="[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?";
 const HOST=new RegExp("^"+LABEL+"(?:\\."+LABEL+")+$");
@@ -61,4 +61,19 @@ export function setDomainRedirect(raw:unknown,canonical:string,custom:readonly s
 export function publicDomainRedirects(rows:readonly DomainRedirect[],canonical:string,domain:string){
  const platform=platformPublicHostname(canonical,domain);
  return rows.map(([source,target,kind])=>({source:source===canonical?platform:source,destination:"https://"+(target===canonical?platform:target)+"/",kind}));
+}
+
+/** Build the effective leased rules afresh on every renewal. Never persist
+ * inferred redirects. Only an admitted, serving custom origin can be primary. */
+export function effectiveDomainRedirects(raw:unknown,canonical:string,ready:readonly string[],domain:string,preferred:string|null,legacyPair:boolean){
+ const pair=customDomainRedirectTarget(ready,preferred,legacyPair);
+ const rules:DomainRedirect[]=raw==null
+   ? pair?ready.filter(host=>host!==pair).map(host=>[host,pair,"project"]):[]
+   : projectDomainRedirects(raw,canonical,ready,domain);
+ const explicit=rules.find(([source,,kind])=>source===canonical&&kind==="project");
+ const custom=rules.filter(([source,target])=>source!==canonical&&target!==canonical&&source!==preferred);
+ const serving=ready.filter(host=>!custom.some(([source])=>source===host));
+ const primary=effectivePrimaryCustomHostname(serving,preferred??explicit?.[1]??null);
+ if(primary)custom.push([canonical,primary,"project"]);
+ return validateDomainRedirects(custom,canonical,ready,domain);
 }

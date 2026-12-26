@@ -47,7 +47,7 @@ export function createDurableBuildMediaCatalog(port:DurableMediaCatalogPort): Re
   function fromRow(row:MediaCatalogRecord, scope:BuildMediaProjectScope):BuildMediaAsset {
     return parseBuildMediaAsset({
       id:row.id,scope:{buildProjectId:row.buildProjectId,ownerId:row.ownerId},
-      objectKey:row.objectKey,sha256:row.sha256,kind:row.kind,origin:row.origin,
+      objectKey:row.objectKey,sha256:row.sha256,kind:row.kind,...(row.origin==="managed"?{origin:"uploaded",managedOriginal:true}:{origin:row.origin}),
       visibility:row.visibility,state:row.state,mimeType:row.mimeType,
       byteLength:row.byteLength,width:row.width,height:row.height,
       durationMs:row.durationMs,altText:row.altText,providerId:row.providerId,modelId:row.modelId,
@@ -64,6 +64,7 @@ export function createDurableBuildMediaCatalog(port:DurableMediaCatalogPort): Re
   function toRow(asset:BuildMediaAsset):MediaCatalogRecord {
     const trusted=parseBuildMediaScope(asset.scope);
     const safe=parseBuildMediaAsset(asset,trusted);
+    if(safe.managedOriginal)throw new BuildMediaStorageError("BUILD_MEDIA_IMMUTABLE_CONFLICT");
     return {
       id:safe.id,buildProjectId:trusted.buildProjectId,ownerId:trusted.ownerId,
       objectKey:safe.objectKey,sha256:safe.sha256,kind:safe.kind,origin:safe.origin,

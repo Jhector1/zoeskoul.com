@@ -8,11 +8,11 @@ export class MediaHttpError extends Error {
 }
 export function publicMediaMetadata(asset:Readonly<{
   id:string;kind:string;origin:string;mimeType:string;
-  width:number|null;height:number|null;byteLength:number;altText:string|null;originalFileName?:string;
+  width:number|null;height:number|null;byteLength:number;altText:string|null;managedOriginal?:true;originalFileName?:string;
 }>,buildProjectId:string) {
   return {id:asset.id,kind:asset.kind,origin:asset.origin,mimeType:asset.mimeType,
     width:asset.width,height:asset.height,byteLength:asset.byteLength,
-    altText:asset.altText,
+    altText:asset.altText,...(asset.managedOriginal?{managedOriginal:true}:{}),
     ...(asset.originalFileName!==undefined?{originalFileName:asset.originalFileName}:{}),
     previewPath:`/api/build/projects/${encodeURIComponent(buildProjectId)}/media/${encodeURIComponent(asset.id)}`};
 }

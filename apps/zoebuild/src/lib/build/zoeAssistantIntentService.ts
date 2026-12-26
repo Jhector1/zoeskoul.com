@@ -51,6 +51,7 @@ import { buildZoeImageReferenceEvidence,zoeAttachedImageIds } from "@/lib/build/
 import { authorizeBuildMediaOwner } from "@zoeskoul/build-application";
 import { createPrismaBuildMediaCatalog } from "@/lib/build/prismaBuildMediaCatalog";
 import { requirePrivateMediaReadBudget } from "@/lib/build/privateBuildMediaHttp";
+import {parseExplicitPreviewCommand} from "./previewOwnerSessions";
 import {listOwnedProjectFilePage,formatOwnedProjectFileInventory} from "./projectFileInventory";
 import {readZoeComposerFileAttachments} from "./zoeComposerImageAttachments";
 import {parseExplicitProjectFileRead,parseExplicitProjectFileCommand,projectFileCommandGuidance} from "./zoeProjectFileCommandContract";
@@ -314,6 +315,17 @@ export async function executeZoeIntent(req: Request, ctx: {params: Promise<{buil
           authorityUnavailable=true;
           return result(requestId,{ok:false,code:"DATABASE_COMMAND_UNCONFIRMED",message:databaseRecordOutcomeText(command.action,"unconfirmed",command.environment)},503);
         }
+      }
+      const previewCommand=parseExplicitPreviewCommand(prompt,buildProjectId);
+      if(previewCommand&&execution&&binding&&!connectorResume){
+        if(typeof binding.grant.body.prompt!=="string"||binding.grant.body.prompt.trim()!==prompt)throw new ZoeAgentExecutionError("AGENT_EXECUTION_SCOPE_CHANGED");
+        await checkMediaExecution();
+        const {explicitPreviewReply}=await import("./controlOwnedPreviews");
+        const reply=await explicitPreviewReply(userId,buildProjectId,previewCommand).catch(()=>null);
+        await checkMediaExecution();
+        if(!reply)return result(requestId,{ok:false,code:"BUILD_PREVIEW_CONTROL_UNCONFIRMED",message:"Preview status could not be confirmed. Refresh Manage storage."},503);
+        const storedReply=await execution.appendAnswer(reply);
+        return result(requestId,{ok:true,intent:{action:"answer",pagePath:"none",provider:"",reply:""},storedReply});
       }
       const fileCommand=parseExplicitProjectFileCommand(prompt);
       if(fileCommand&&execution&&binding){

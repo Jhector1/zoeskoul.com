@@ -7,6 +7,7 @@ import {largeOriginalMime,multipartOriginalMime} from "@/lib/build/originalMulti
 import {uploadMultipartProjectOriginal,type ProjectUploadProgress} from "./projectMultipartClient";
 export type PrivateProjectImage = Readonly<{
   id:string;
+  managedOriginal?:true;
   kind:"image";
   origin:"uploaded"|"generated";
   mimeType:"image/png"|"image/jpeg"|"image/webp"|"image/avif";
@@ -20,9 +21,9 @@ export type PrivateProjectImage = Readonly<{
 
 export type PrivateProjectVideo=Readonly<Omit<PrivateProjectImage,"kind"|"origin"|"mimeType">&{kind:"video";origin:"generated"|"uploaded";mimeType:"video/mp4";originalFileName?:string}>;
 export type PrivateProjectFile=Readonly<Omit<PrivateProjectImage,"kind"|"origin"|"mimeType"|"width"|"height"|"altText">&{kind:"file";origin:"uploaded";mimeType:ProjectFileMime;originalFileName:string;width:null;height:null;altText:null}>;
-export type PrivateProjectMedia=(PrivateProjectImage|PrivateProjectVideo|PrivateProjectFile)&Readonly<{organization?:FileOrganization;trashedAt?:string;sourceLinkCount?:number}>;
+export type PrivateProjectMedia=(PrivateProjectImage|PrivateProjectVideo|PrivateProjectFile)&Readonly<{organization?:FileOrganization;trashedAt?:string;sourceLinkCount?:number;sourcePaths?:string[]}>;
 export function isOriginalOnlyImage(asset:PrivateProjectMedia|PrivateProjectImage):boolean {
-  return asset.kind==="image"&&asset.origin==="uploaded"&&!isBuildMediaRasterProcessingEligible(asset.width,asset.height);
+  return !asset.managedOriginal&&asset.kind==="image"&&asset.origin==="uploaded"&&!isBuildMediaRasterProcessingEligible(asset.width,asset.height);
 }
 export type PrivateProjectImagePage = Readonly<{
   items:readonly PrivateProjectImage[];
@@ -54,7 +55,7 @@ export function readPrivateProjectMediaPage(value:unknown,buildProjectId:string)
     const row=item as Record<string,unknown>;
     if(typeof row.id!=="string" || !ASSET_ID.test(row.id) || seen.has(row.id) ||
        !((row.kind==="image"&&["generated","uploaded"].includes(String(row.origin))&&VALID_MIMES.has(String(row.mimeType)))||(row.kind==="video"&&row.mimeType==="video/mp4"&&((row.origin==="generated"&&row.originalFileName===undefined)||(row.origin==="uploaded"&&isProjectAssetNameForMime(row.originalFileName,"video/mp4"))))||(row.kind==="file"&&row.origin==="uploaded"&&typeof row.originalFileName==="string"&&projectFileMimeForName(row.originalFileName)!==null&&projectFileMimeForName(row.originalFileName)===row.mimeType&&row.width===null&&row.height===null&&row.altText===null)) ||
-       !isZoeBuildMediaByteLengthAllowed({kind:row.kind,origin:row.origin,visibility:"private",mimeType:row.mimeType,byteLength:row.byteLength}, "receipt") ||
+       !isZoeBuildMediaByteLengthAllowed({kind:row.kind,origin:row.origin,visibility:"private",mimeType:row.mimeType,byteLength:row.byteLength,managedOriginal:row.managedOriginal}, "receipt") ||
        (row.kind==="file"&&isWebsiteLibraryFileMime(String(row.mimeType))&&(row.byteLength as number)>PROJECT_FILE_MAX_BYTES) ||
        (row.width!==null && (!Number.isSafeInteger(row.width) || (row.width as number)<1)) ||
        (row.height!==null && (!Number.isSafeInteger(row.height) || (row.height as number)<1)) ||
@@ -67,7 +68,10 @@ export function readPrivateProjectMediaPage(value:unknown,buildProjectId:string)
     if(organization===null||(organization?.displayName!==null&&organization?.displayName!==undefined&&!isProjectAssetNameForMime(organization.displayName,String(row.mimeType))))throw Error("INVALID_MEDIA_ORGANIZATION");
     if(row.trashedAt!==undefined&&(!organization||!isProjectTrashTimestamp(row.trashedAt)))throw Error("INVALID_MEDIA_TRASH_STATE");
     if(row.sourceLinkCount!==undefined&&(!Number.isSafeInteger(row.sourceLinkCount)||(row.sourceLinkCount as number)<0||(row.sourceLinkCount as number)>ZOEBUILD_PROJECT_LIMITS.maxManagedBinaryFiles))throw Error("INVALID_MEDIA_SOURCE_LINK_COUNT");
-    const shared={id:row.id,...(typeof row.sourceLinkCount==="number"?{sourceLinkCount:row.sourceLinkCount}:{}),...(organization?{organization}:{}),...(typeof row.trashedAt==="string"?{trashedAt:row.trashedAt}:{}),
+    if(row.managedOriginal!==undefined&&(row.managedOriginal!==true||row.origin!=="uploaded"||row.width!==null||row.height!==null||(row.byteLength as number)>MAX_IMAGE_BYTES))throw Error("INVALID_MEDIA_ITEM");
+    const paths=row.sourcePaths;
+    if(paths!==undefined&&(!Array.isArray(paths)||paths.length!==row.sourceLinkCount||paths.some(path=>typeof path!=="string"||!path||path.length>1024||path.split("/").some(s=>!s||s==="."||s===".."))))throw Error("INVALID_MEDIA_SOURCE_PATHS");
+    const shared={id:row.id,...(paths?{sourcePaths:paths as string[]}:{}),...(row.managedOriginal?{managedOriginal:true as const}:{}),...(typeof row.sourceLinkCount==="number"?{sourceLinkCount:row.sourceLinkCount}:{}),...(organization?{organization}:{}),...(typeof row.trashedAt==="string"?{trashedAt:row.trashedAt}:{}),
       width:row.width as number|null,height:row.height as number|null,
       byteLength:row.byteLength as number,altText:row.altText as string|null,
       previewPath:row.previewPath as string,...(typeof row.thumbnailPath==="string"?{thumbnailPath:row.thumbnailPath}:{})};

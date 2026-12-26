@@ -32,6 +32,7 @@ function objectKey(ref: Pick<TanstackPublishArtifactReference, "ownerId"|"buildP
 /** No browser artifacts, no source changes, no deployment-ready claims. */
 export async function stageTanstackPublishArtifact(input: Readonly<{
   ownerId: string;
+  reserveStorage?:(key:string,bytes:number)=>Promise<()=>Promise<unknown>>;
   request: ProductionBuildJobRequestV1;
   execution: TanstackWorkerBuildExecutionResponseV1;
   store: BuildMediaPrivateObjectStore & Partial<Pick<BuildPublishBundleStore,"readChunks" | "putChunksIfAbsent">>;
@@ -84,6 +85,7 @@ export async function stageTanstackPublishArtifact(input: Readonly<{
   const identity = {ownerId,buildProjectId:request.buildProjectId,sourceVersion:request.sourceVersion,
     artifactSha256:receipt.artifactSha256,objectSha256};
   const key = objectKey(identity);
+  const settle=await input.reserveStorage?.(key,byteLength);
   if (store.putChunksIfAbsent) {
     requireValid(store.readChunks);
     await store.putChunksIfAbsent({key,byteLength,sha256:objectSha256,chunks:chunks()});
@@ -106,6 +108,7 @@ export async function stageTanstackPublishArtifact(input: Readonly<{
     const readback=await store.read(key);
     requireValid(readback && readback.byteLength===byteLength && sha(readback)===objectSha256);
   }
+  await settle?.();
   return {kind:"node-server-bundle-v1",...identity,snapshotSha256,objectKey:key,
     artifactBytes:receipt.artifactBytes,artifactFiles:receipt.artifactFiles};
 }

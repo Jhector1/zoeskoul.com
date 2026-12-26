@@ -506,6 +506,23 @@ class Coordinator(unittest.TestCase):
             command.return_value=lines(result);read.side_effect=[b'fixture',b'changed']
             with self.assertRaisesRegex(RuntimeError,'CREDENTIAL_DRIFT'):r.refresh_projection(cfg,env,expected)
 
+    def test_retained_redirect_refresh_rechecks_enabled_contract_without_changing_acl(self):
+        cfg={'app':'new','release':'new-rev','runtime_policy':{'hosted_renewal':{'refresh_service':True,
+             'paired_domains':True,'retained_redirect_controller_pins':{'controller/production_gateway.py':'a'*64}}}}
+        prior={'image':'old','revision':'old-rev','domain_mode':'paired'}
+        env={'ZOEBUILD_CUSTOM_DOMAINS_ENABLED':'1','ZOEBUILD_HOSTED_DOMAIN_REDIRECTS_ENABLED':'1'}
+        self.assertEqual(r.replacement_mode(cfg,prior),'paired-refresh')
+        with patch.object(r.enrollment,'image_contract',return_value={'acl':1}) as contract,patch.object(r,'refresh_projection') as project,patch.object(r.enrollment,'psql') as sql:
+            r.refresh_preflight(prior,cfg,env,{},'123')
+            self.assertEqual([call.kwargs for call in contract.call_args_list],[{'domain_redirects':True}]*2)
+            project.assert_called_once();sql.assert_not_called()
+            with self.assertRaisesRegex(RuntimeError,'RENEWAL_REFRESH_REDIRECT_MODE'):
+                r.refresh_preflight(prior,cfg,{**env,'ZOEBUILD_HOSTED_DOMAIN_REDIRECTS_ENABLED':'0'},{},'123')
+            contract.side_effect=[{'acl':1},{'acl':2}]
+            with self.assertRaisesRegex(RuntimeError,'RENEWAL_REFRESH_CONTRACT_DRIFT'):
+                r.refresh_preflight(prior,cfg,env,{},'123')
+            project.assert_called_once();sql.assert_not_called()
+
     def test_paired_refresh_contract_and_projection_require_same_acl_and_exact_alias_coverage(self):
         cfg={'app':'new','release':'new-rev','runtime_policy':{'hosted_renewal':{'refresh_service':True,'paired_domains':True}}};prior={'image':'old','revision':'old-rev','domain_mode':'paired'}
         self.assertEqual(r.replacement_mode(cfg,prior),'paired-refresh')

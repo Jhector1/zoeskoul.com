@@ -145,7 +145,10 @@ it("refreshes the existing Files inventory from the authoritative observed sourc
  expect(manager).toContain('[open,buildProjectId,load,loadFolders,sourceVersion]');
  expect(manager).toContain('[inline,loadFolders,sourceVersion]');
  expect(manager).toContain('if(requestEpoch.current!==epoch)return;');
- expect(manager).not.toContain('setSourceFiles');
+ expect(manager).toContain('if(replace)setSourceFiles(page.sourceFiles)');
+ expect(manager).toContain('sourceFiles.files.filter(file=>file.inline');
+ expect(manager).toContain('asset.sourcePaths?.map');
+ expect(manager).toContain('!parentId&&sourceFiles');
 });
 
 it("keeps private R2 folders separate from Code assets and retains both replacement entry points",()=>{

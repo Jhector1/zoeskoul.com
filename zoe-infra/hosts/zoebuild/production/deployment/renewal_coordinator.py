@@ -572,8 +572,9 @@ def redirect_preflight(prior,cfg,env,cluster,timeout=45):
 def refresh_contract(prior,cfg):
     paired=paired_policy(cfg)
     need(prior.get('domain_mode')==refresh_domain_mode(cfg),'RENEWAL_REFRESH_DOMAIN_MODE')
-    before=enrollment.image_contract(prior['image'],prior['revision'],paired)
-    after=enrollment.image_contract(cfg['app'],cfg['release'],paired)
+    options={'domain_redirects':True} if cfg['runtime_policy']['hosted_renewal'].get('retained_redirect_controller_pins') else {}
+    before=enrollment.image_contract(prior['image'],prior['revision'],paired,**options)
+    after=enrollment.image_contract(cfg['app'],cfg['release'],paired,**options)
     if billing_upgrade(cfg):
         need(paired and refresh_policy(cfg),'RENEWAL_BILLING_REFRESH_SCOPE')
         enrollment.billing_contract_delta(before,after);return before,after
@@ -581,6 +582,9 @@ def refresh_contract(prior,cfg):
     return after
 
 def refresh_preflight(prior,cfg,env,expected,cluster,timeout=45):
+    if cfg['runtime_policy']['hosted_renewal'].get('retained_redirect_controller_pins'):
+        need(env.get('ZOEBUILD_HOSTED_DOMAIN_REDIRECTS_ENABLED')=='1' and paired_policy(cfg) and
+             not billing_upgrade(cfg),'RENEWAL_REFRESH_REDIRECT_MODE')
     contracts=refresh_contract(prior,cfg)
     if billing_upgrade(cfg):
         need(env['ZOEBUILD_CUSTOM_DOMAINS_ENABLED']=='1','RENEWAL_BILLING_PAIRED_MODE')
@@ -976,7 +980,9 @@ def paired_readiness(c,m,cfg,expected,q,server,fenced,worker,trace=lambda *args:
     proof=server.ask('active',{'routes':q['count'],'coverage':q['coverage']},timeout=10)
     old_container=owner.web_proof(proof,'active',active_routes)
     need(server.ask('worker-protocol',{'owner':'independent'}) is True,'RENEWAL_PAIRED_WORKER_STANDBY')
-    p,_=a.rootless(c,'zoebuild-publish');need(p.pw_uid==m['HOSTING_UID'],'RENEWAL_RETAINED_UID');code=candidate_control(policy)
+    p,_=a.rootless(c,'zoebuild-publish');need(p.pw_uid==m['HOSTING_UID'],'RENEWAL_RETAINED_UID')
+    # After the redirect transition the predecessor entrypoint is revoked.
+    code=retained_gateway_control(policy) if policy.get('retained_redirect_controller_pins') else candidate_control(policy)
     fenced();worker();return p,code,old_container
 
 
@@ -1199,6 +1205,10 @@ def refresh_runtime_policy(value,pins,retain_ingress=False,retain_shared_web=Fal
     prior=value.get('hosted_renewal')
     paired=value.get('custom_domains') is True
     expected={**pins,'retained_gateway_sha256':a.RECOVERED_GATEWAY_SHA256,**({'paired_domains':True} if paired else {})}
+    if isinstance(prior,dict) and 'retained_redirect_controller_pins' in prior:
+        a.renewal_handoff_policy(prior)
+        need(paired and not billing_acl_upgrade,'RENEWAL_REFRESH_REDIRECT_MODE')
+        expected['retained_redirect_controller_pins']=prior['retained_redirect_controller_pins']
     need(type(value.get('custom_domains')) is bool and prior==expected,'RENEWAL_REFRESH_RETAINED_POLICY_PIN')
     need(type(billing_acl_upgrade) is bool and (not billing_acl_upgrade or paired),'RENEWAL_BILLING_REFRESH_POLICY_SCOPE')
     value={**value,'hosted_renewal':{**prior,'refresh_service':True,**({'billing_acl_upgrade':True} if billing_acl_upgrade else {})}}
@@ -1229,6 +1239,6 @@ if __name__=='__main__':
     else:
         # Initial handoff only serves canonical routes.
         need(value.get('custom_domains') is False,'RENEWAL_GATEWAY_CUTOVER_REQUIRED_BEFORE_CUSTOM_DOMAINS');value['hosted_renewal']=pins
-    a.runtime_policy(value);raw=canonical(value)+b'\n';need(len(raw)<=4096,'RENEWAL_RUNTIME_POLICY_SIZE')
+    a.runtime_policy(value);raw=canonical(value)+b'\n';a.reviewed_policy_size(value,len(raw))
     with P(n.output).open('xb') as f:f.write(raw)
     print('HOSTED_RENEWAL_POLICY=PASS CUSTOM_DOMAINS_REQUESTED='+('YES' if value.get('custom_domains') else 'NO')+' ACTIVATION_AUTHORIZED=NO')

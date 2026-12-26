@@ -1,5 +1,6 @@
 "use client";
 
+import {validPreviewAddress} from "@zoeskoul/learner-workspace/runner/remotePreview";
 import { ZOEBUILD_TIMING as timing } from "@zoeskoul/build-executor-contracts";
 
 import { nativePreviewProgress } from "@/lib/build/reactPreviewDevelopmentPresentation";
@@ -23,7 +24,6 @@ import {
 
 type Delivery = "loading" | "delivered" | "unavailable";
 const ROOT_ROUTE = "/";
-const VALID_PAGE = /^\/(?:[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*)?$/;
 const buttonClass = "inline-flex h-7 w-7 items-center justify-center rounded-md border border-neutral-200 bg-white text-sm font-bold text-neutral-600 hover:bg-neutral-100 disabled:cursor-not-allowed disabled:opacity-40 dark:border-white/10 dark:bg-neutral-900 dark:text-white/70";
 
 /**
@@ -117,10 +117,10 @@ function DevelopmentPreviewDocument({preview}: Readonly<{
 
   const availableRoutes = (preview.routes?.length ? preview.routes : [{path:ROOT_ROUTE,label:"Home"}])
     .filter(item => item.parameterized ? isPreviewRouteTemplate(item) :
-      typeof item.path === "string" && item.path.length <= 512 && VALID_PAGE.test(item.path));
+      typeof item.path === "string" && item.path.length <= 512 && validPreviewAddress(item.path));
 
   function navigate(route: string) {
-    if (!root || route.length > 512 || !VALID_PAGE.test(route) || !canNavigatePreviewRoute(availableRoutes,route)) return;
+    if (!root || route.length > 512 || !validPreviewAddress(route) || !canNavigatePreviewRoute(availableRoutes,route)) return;
     if (page === route) return;
     setNavigationError(false);
     if(hmrOff) {
@@ -202,7 +202,7 @@ function DevelopmentPreviewDocument({preview}: Readonly<{
         disabled={!root || (hmrOff?staticHistory.index>=staticHistory.routes.length-1:!navigation?.canGoForward)} onClick={()=>step("forward")}>→</button>
       <button type="button" className={buttonClass} aria-label="Refresh development preview"
         disabled={Boolean(native.ownerControl)||(!root && (!preview.onRetry || !retryReady))} onClick={reload}>↻</button>
-      <PreviewAddressBar hideCatchAll routes={availableRoutes} path={page} disabled={!root || preview.state === "error" || (!navigation && preview.hmrConnection!=="disabled")} onNavigate={navigate}/>
+      <PreviewAddressBar routes={availableRoutes} path={page} disabled={!root || preview.state === "error" || (!navigation && preview.hmrConnection!=="disabled")} onNavigate={navigate}/>
       <form action={externalOpenReady?native.nativeOpenPreviewAction:undefined} method="post" target="_blank" rel="noopener" className="shrink-0"
         onSubmit={event=>{if(!externalOpenReady)event.preventDefault();}}>
         <input type="hidden" name="sourceVersion" value={native.confirmedSourceVersion??""}/>

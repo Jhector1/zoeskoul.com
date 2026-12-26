@@ -59,7 +59,7 @@ it("keeps organization on the same current-owner media authority",()=>{
  const route=source("./organization/route.ts"),listing=source("./route.ts");
  expect(route).toContain("enforceSameOriginPost(req)");
  expect(route).toContain("await requirePrivateMediaProject(req,buildProjectId)");
- expect(route).toContain("organizeOwnedProjectFile(scope,await body(req))");
+ expect(route).toContain('organizeOwnedProjectFile(scope,await body(req),undefined,req.headers.get("Idempotency-Key")??undefined,access?.supportActor)');
  expect(route).toContain("size>limit");
  const inventory=source("../../../../../../lib/build/projectFileInventory.ts");
  expect(listing).toContain("await listOwnedProjectFilePage(scope,");

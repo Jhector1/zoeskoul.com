@@ -1,3 +1,4 @@
+import {requireRetainedStorageCapacity} from "@zoeskoul/platform-server/billing/platformResourceLedger";
 import "server-only";
 
 import { Prisma, type PrismaClient } from "@zoeskoul/db";
@@ -155,6 +156,7 @@ export async function restoreHistoricalReactRevision(
         throw new HistoricalReactRestoreError("BUILD_HISTORY_STALE");
       throw error;
     }
+    if(saved.workspaceChanged)await requireRetainedStorageCapacity(tx,args.ownerId);
     await tx.buildProject.update({
       where: { id: current.id },
       data: { stackId: "react-vite-v1", specVersion: specification.version,

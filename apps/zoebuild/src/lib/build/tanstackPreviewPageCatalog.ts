@@ -9,28 +9,30 @@ import { canNavigatePreviewRoute, type RemoteWebPreviewRoute } from "@zoeskoul/l
  * remains authoritative. Concrete hints must be explicitly present in saved source
  * and match a registered route pattern; never fabricate parameter values.
  */
-const PUBLIC_SEGMENT = /^[a-z][a-z0-9-]{0,47}$/;
-const PARAM_SEGMENT = /^\$[A-Za-z][A-Za-z0-9_]{0,47}$/;
-const PATHLESS_SEGMENT = /^_[a-z][a-z0-9-]{0,47}$/;
-const ROUTE_DECLARATION = /\bcreateFileRoute\s*\(\s*(["'`])([^"'`\r\n]{1,256})\1\s*\)/g;
+const PUBLIC_SEGMENT = /^[a-zA-Z0-9][a-zA-Z0-9_-]*$/;
+const GROUP = /^\([a-zA-Z0-9_-]+\)$/;
+const OPTIONAL = /^\{-\$([A-Za-z_][A-Za-z0-9_]*)\}$/;
+const PARAM_SEGMENT = /^\$[A-Za-z_][A-Za-z0-9_]*$/;
+const PATHLESS_SEGMENT = /^_[a-zA-Z0-9][a-zA-Z0-9_-]*$/;
+const ROUTE_DECLARATION = /\bcreateFileRoute\s*\(\s*(["'`])([^"'`\r\n]{1,512})\1\s*\)/g;
 
 type PageRoute = { url: string; declaredUrl: string; index: boolean; parameterized: boolean };
 
 function routeForFile(path: string): PageRoute | null {
-  if (!path.startsWith("src/routes/") || !path.endsWith(".tsx")) return null;
-  const segments = path.slice("src/routes/".length, -".tsx".length).split(/[/.]/);
+  if (!path.startsWith("src/routes/") || ! /\.[jt]sx?$/.test(path)) return null;
+  const segments = path.slice("src/routes/".length, path.lastIndexOf(".")).split(/[/.]/);
   const index = segments.at(-1) === "index";
   const layout = segments.at(-1) === "route";
   const routeId = index || layout ? segments.slice(0, -1) : segments;
   if (routeId.some((segment, i) => segment === "server" || segment === "index" || segment === "route" ||
-      (!PUBLIC_SEGMENT.test(segment) && !PARAM_SEGMENT.test(segment) && !PATHLESS_SEGMENT.test(segment) &&
+      (!GROUP.test(segment) && !OPTIONAL.test(segment) && !PUBLIC_SEGMENT.test(segment) && !PARAM_SEGMENT.test(segment) && !PATHLESS_SEGMENT.test(segment) &&
         !(segment === "$" && i === routeId.length - 1)))) return null;
-  const visible = routeId.filter(segment => !PATHLESS_SEGMENT.test(segment));
+  const visible = routeId.filter(segment => !PATHLESS_SEGMENT.test(segment)&&!GROUP.test(segment)).map(segment=>segment.replace(/_$/,""));
   if (!visible.length && !index) return null;
-  const url = `/${visible.map(segment => segment === "$" ? "*" : PARAM_SEGMENT.test(segment) ? `:${segment.slice(1)}` : segment).join("/")}`;
+  const url = `/${visible.map(segment => OPTIONAL.test(segment)?segment.replace(OPTIONAL,":$1?"):segment === "$" ? "*" : PARAM_SEGMENT.test(segment) ? `:${segment.slice(1)}` : segment).join("/")}`;
   if (url === "/api" || url.startsWith("/api/") || url.startsWith("/__")) return null;
   return { url, declaredUrl: `/${routeId.join("/")}`, index,
-    parameterized: visible.some(segment => segment.startsWith("$")) };
+    parameterized: visible.some(segment => segment.startsWith("$")||OPTIONAL.test(segment)) };
 }
 
 function pageDeclaration(source: string, route: PageRoute): string | null {
@@ -85,7 +87,12 @@ export function registeredTanstackPreviewRoutes(
     pages.set(route.url, { route, explicitIndex, page: { path: route.url, label: displayLabel(route.url),
       ...(route.parameterized ? { parameterized: true as const } : {}) } });
   }
-  const registered = [...pages.values()].map(item => item.page);
+  const distinct=new Map<string,RemoteWebPreviewRoute>();
+  for(const {page} of pages.values()){
+    const shape=page.path.replace(/:[A-Za-z_][A-Za-z0-9_]*/g,":");
+    if(!distinct.has(shape))distinct.set(shape,page);
+  }
+  const registered = [...distinct.values()];
   const concrete = new Map(registered.map(item => [item.path, item]));
   // Discovery is bounded presentation work, not a route or authorization grant.
   // Data-driven pages and menu destinations are explicit source declarations.

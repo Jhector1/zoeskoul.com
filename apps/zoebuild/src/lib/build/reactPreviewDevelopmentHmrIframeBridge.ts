@@ -1,3 +1,4 @@
+import {validPreviewAddress} from "@zoeskoul/learner-workspace/runner/remotePreview";
 import { ZOEBUILD_TIMING as timing } from "@zoeskoul/build-executor-contracts";
 /** Browser-only transport bridge. The trusted editor owns a ticketed WebSocket;
  * the sandboxed iframe receives only Vite protocol payloads and navigation
@@ -7,9 +8,8 @@ import { ZOEBUILD_TIMING as timing } from "@zoeskoul/build-executor-contracts";
 import {DEVELOPMENT_PREVIEW_SANDBOX} from "./reactPreviewDevelopmentSandboxPolicy";
 
 const FRAME_LIMIT = 65_536;
-const NAV_ROUTE = /^\/(?:[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*)?$/;
 function validNavigationRoute(route:unknown):route is string {
-  return typeof route==="string" && route.length<=512 && NAV_ROUTE.test(route);
+  return validPreviewAddress(route);
 }
 export type DevelopmentNavigationState=Readonly<{route:string;canGoBack:boolean;canGoForward:boolean;failed:boolean}>;
 export type DevelopmentNavigationCommand=Readonly<{action:"navigate";route:string}|{action:"back"|"forward"}>;

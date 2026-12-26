@@ -1,7 +1,7 @@
 /** Shared browser-safe contract for the owner preview picker. */
 export type OwnerPreviewState="idle"|"starting"|"ready"|"updating"|"recovering"|"closing"|"controlled_fallback";
-export type OwnerPreviewSession={buildProjectId:string;previewId:string;state:OwnerPreviewState;title:string};
-export type OwnerPreviewUsage={limit:number;pendingStarts:number;otherSessions:number;unavailableSessions:number;sessions:OwnerPreviewSession[]};
+export type OwnerPreviewSession={buildProjectId:string;previewId:string;state:OwnerPreviewState;title:string;storageBytes?:number|null};
+export type OwnerPreviewUsage={storageMeasured?:boolean;limit:number;pendingStarts:number;otherSessions:number;unavailableSessions:number;sessions:OwnerPreviewSession[]};
 export type OwnerPreviewCommand={action:"list"}|{action:"stop";buildProjectId:string;previewId:string}|{action:"resume";buildProjectId:string};
 
 const projectPattern=/^[A-Za-z0-9_-]{1,128}$/;
@@ -16,6 +16,11 @@ export function parseOwnerPreviewCommand(body:Record<string,unknown>):OwnerPrevi
     return {action:"stop",buildProjectId:body.buildProjectId,previewId:body.previewId};
   return null;
 }
+export function parseExplicitPreviewCommand(prompt:string,buildProjectId:string){
+ if(/^list (?:project )?previews$/i.test(prompt))return {action:"list" as const};
+ const id=/^stop preview (\S+)$/i.exec(prompt)?.[1];
+ return id&&previewPattern.test(id)&&projectPattern.test(buildProjectId)?{action:"stop" as const,previewId:id,buildProjectId}:null;
+}
 export function parseRunnerOwnerPreviewUsage(value:unknown) {
   if(!value||typeof value!=="object")throw Error("Invalid preview usage");
   const data=value as Record<string,unknown>;
@@ -27,9 +32,16 @@ export function parseRunnerOwnerPreviewUsage(value:unknown) {
     const row=value as Record<string,unknown>;
     if(typeof row.buildProjectId!=="string"||!projectPattern.test(row.buildProjectId)||typeof row.previewId!=="string"||!previewPattern.test(row.previewId)||!states.has(row.state))
       throw Error("Invalid preview session");
-    return {buildProjectId:row.buildProjectId,previewId:row.previewId,state:row.state as OwnerPreviewState};
+    if(row.storageBytes!=null&&!validCount(row.storageBytes))throw Error("Invalid preview measurement");
+    return {buildProjectId:row.buildProjectId,previewId:row.previewId,state:row.state as OwnerPreviewState,
+      ...(row.storageBytes!==undefined?{storageBytes:row.storageBytes as number|null}:{})};
   });
-  return {limit:data.limit,pendingStarts:data.pendingStarts,otherSessions:data.otherSessions,sessions};
+  const raw=data.storage as Record<string,unknown>|null|undefined;
+  if(raw!=null&&(!validCount(raw.bytes)||!validCount(raw.pendingBytes)||!validCount(raw.observedAt)||
+    sessions.some(s=>s.storageBytes==null)||new Set(sessions.map(s=>s.previewId)).size!==sessions.length||
+    sessions.reduce((n,s)=>n+s.storageBytes!,0)!==raw.bytes))throw Error("Invalid preview total");
+  const storage=raw?{bytes:raw.bytes as number,pendingBytes:raw.pendingBytes as number,observedAt:raw.observedAt as number}:null;
+  return {limit:data.limit,pendingStarts:data.pendingStarts,otherSessions:data.otherSessions,sessions,storage};
 }
 export function previewSessionCanStop(state:OwnerPreviewState) {
   return state!=="starting"&&state!=="closing";
@@ -62,5 +74,5 @@ export function parseOwnerPreviewUsage(value:Record<string,unknown>):OwnerPrevie
     if(typeof title!=="string")throw Error("Invalid project title");
     return {...session,title:title.trim()||"Untitled project"};
   });
-  return {...usage,sessions,unavailableSessions:value.unavailableSessions};
+  return {...usage,storageMeasured:value.storageMeasured===true,sessions,unavailableSessions:value.unavailableSessions};
 }

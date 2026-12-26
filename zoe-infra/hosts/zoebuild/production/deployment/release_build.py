@@ -475,8 +475,10 @@ from application_update import HOSTED_BUNDLE_IDENTITY_MIGRATION, HOSTED_BUNDLE_I
 def automatic_review_migration(c,remote,changed):
     from application_update import (DOMAIN_REDIRECT_MIGRATION,DOMAIN_REDIRECT_MIGRATION_SHA,
                                     MANAGED_BINARY_SIZE_MIGRATION,MANAGED_BINARY_SIZE_MIGRATION_SHA)
+    from application_update import ACCOUNT_STORAGE_MIGRATION,ACCOUNT_STORAGE_SHA
     prefix='packages/db/prisma/migrations/'
     known={prefix+name+'/migration.sql':(name,digest) for name,digest in (
+        (ACCOUNT_STORAGE_MIGRATION,ACCOUNT_STORAGE_SHA),
         (DOMAIN_REDIRECT_MIGRATION,DOMAIN_REDIRECT_MIGRATION_SHA),
         (MANAGED_BINARY_SIZE_MIGRATION,MANAGED_BINARY_SIZE_MIGRATION_SHA),
         (HOSTED_BUNDLE_IDENTITY_MIGRATION,HOSTED_BUNDLE_IDENTITY_MIGRATION_SHA))}
@@ -511,7 +513,9 @@ def automatic_source(c,n,state_dir):
     entries=automatic_entries(c,local)
     redirect_migration='packages/db/prisma/migrations/20261220130000_zoebuild_domain_redirects/migration.sql'
     changed_since_remote=set(entries)|c.paths('diff','--name-only','--no-renames','-z',remote,local,'--')
-    from application_update import MANAGED_BINARY_SIZE_MIGRATION
+    from application_update import MANAGED_BINARY_SIZE_MIGRATION,ACCOUNT_STORAGE_MIGRATION
+    need(review_only or candidate_only or 'packages/db/prisma/migrations/'+ACCOUNT_STORAGE_MIGRATION+'/migration.sql' not in changed_since_remote,
+         'RELEASE_AUTO_ACCOUNT_STORAGE_MIGRATION_ROLLOUT_REQUIRED')
     managed_binary_migration='packages/db/prisma/migrations/'+MANAGED_BINARY_SIZE_MIGRATION+'/migration.sql'
     # Candidate-only builds all five images; never implicitly authorize activation.
     need(review_only or candidate_only or managed_binary_migration not in changed_since_remote,

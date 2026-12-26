@@ -10,9 +10,6 @@ export async function GET(request:Request) {
   catch {return json({code:"SESSION_AUTHORITY_UNAVAILABLE"},503);}
   if(!access.userId)return json({code:"UNAUTHORIZED"},401);
   const inventoryRequested=new URL(request.url).searchParams.get("inventory")==="1";
-  // Full retained-data scans are migration/reconciliation diagnostics, not
-  // a production polling or admission path. Production uses the ledger.
-  if(inventoryRequested&&process.env.NODE_ENV==="production")return json({code:"RESOURCE_INVENTORY_UNAVAILABLE"},404);
   try {
     const snapshot=inventoryRequested
       ? await readNativeStorageInventory(prisma,access.userId)

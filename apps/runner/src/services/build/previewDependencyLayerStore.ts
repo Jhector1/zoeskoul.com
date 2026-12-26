@@ -1,3 +1,4 @@
+import { dependencyBudget } from "./previewWorkspaceStorage.js";
 import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { execFile } from "node:child_process";
@@ -28,9 +29,9 @@ const MAX_ENTRIES = env.previewDependencyCache.maxEntries;
 // bounded, still subject to workspace headroom, symlink safety, and full
 // content attestation on every cache acquire. A 2 GiB total retains several
 // ~478 MiB project layers without exhausting the shared 10 GiB workspace cap.
-const MAX_ITEM_BYTES = 640 * 1024 * 1024;
+const MAX_ITEM_BYTES = dependencyBudget.bytes;
 const MAX_TOTAL_BYTES = env.previewDependencyCache.maxTotalBytes;
-const MAX_FILES = 60_000;
+const MAX_FILES = dependencyBudget.files;
 const TTL_MS = env.previewDependencyCache.ttlMs; // exceeds the preview hard lifetime
 const MIN_EVICTION_AGE_MS = 75 * 60_000; // survives active previews after service restart
 const SCHEMA = "zoebuild-preview-dependency-layer-v1";
@@ -58,6 +59,7 @@ type TreeAttestation =
 export type DependencyLayerLease = { nodeModulesDir: string; readonly verifiedLayerIdentity?: string; release(): void; attestRuntimeTree?(): Promise<RuntimeDependencyTreeV1 | null> };
 export type DependencyLayerLookup = Readonly<{
   outcome: DependencyLayerLookupOutcome;
+  reason?: string;
   verificationMs: number | null;
   lease: DependencyLayerLease | null;
 }>;
@@ -173,6 +175,36 @@ async function cloneInstalledDependencyTree(source: string, cloned: string): Pro
   });
 }
 
+/** Docker is authoritative after a process restart. Include stopped/created
+ * containers and unlabelled survivors. A missing inspect result, daemon error
+ * or ambiguous bind source is not proof of absence. The dedicated pool has
+ * one creator and the store pins the key throughout enumeration and removal. */
+async function referencedByContainer(directory:string){
+  const {docker}=await import("../docker/dockerClient.js");
+  const overlaps=(source:string)=>{
+    if(!path.isAbsolute(source))throw Error("DEPENDENCY_MOUNT_SOURCE_UNKNOWN");
+    const mount=path.resolve(source);
+    return mount===directory||mount.startsWith(directory+path.sep)||
+      directory.startsWith(mount===path.sep?mount:mount+path.sep);
+  };
+  for(const row of await docker.listContainers({all:true})){
+    const info=await docker.getContainer(row.Id).inspect();
+    if(info.Id!==row.Id||!Array.isArray(info.Mounts))throw Error("DEPENDENCY_MOUNTS_UNKNOWN");
+    for(const mount of info.Mounts){
+      if(mount.Type==="bind"&&overlaps(mount.Source))return true;
+    }
+    // Also cover a created container whose configured bind is not live yet.
+    for(const bind of info.HostConfig.Binds??[]){
+      const source=bind.split(":")[0]!;
+      if(source.startsWith("/")&&overlaps(source))return true;
+    }
+    for(const mount of info.HostConfig.Mounts??[]){
+      if(mount.Type==="bind"&&overlaps(mount.Source!))return true;
+    }
+  }
+  return false;
+}
+
 export class PreviewDependencyLayerStore {
   private readonly leases = new Map<string, number>();
   private readonly removing = new Set<string>();
@@ -218,7 +250,7 @@ export class PreviewDependencyLayerStore {
     return path.join(this.root, key);
   }
 
-  private async rootReady(): Promise<boolean> {
+  private async rootReady(onError?: (reason:string)=>void): Promise<boolean> {
     try {
       const parent = await fs.realpath(path.dirname(this.root));
       if (!path.isAbsolute(parent)) return false;
@@ -229,7 +261,7 @@ export class PreviewDependencyLayerStore {
       // nested read-only bind. A preview never receives this parent as a mount.
       await fs.chmod(this.root, 0o711);
       return true;
-    } catch { return false; }
+    } catch (error) { onError?.((error as NodeJS.ErrnoException).code ?? "root-io"); return false; }
   }
 
   private async manifest(key: string): Promise<Manifest | null> {
@@ -248,21 +280,25 @@ export class PreviewDependencyLayerStore {
           m.bytes < 0 || m.bytes > MAX_ITEM_BYTES ||
           !Number.isSafeInteger(m.files) || m.files < 0 || m.files > MAX_FILES) return null;
       return m;
-    } catch { return null; }
+    } catch (error) {
+      if (!(error instanceof SyntaxError) && (error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      return null;
+    }
   }
 
   private async verified(key: string): Promise<Readonly<{
     outcome: DependencyLayerLookupOutcome;
+    reason?: string;
     manifest: Manifest | null;
     verificationMs: number | null;
   }>> {
     const m = await this.manifest(key);
     if (!m) {
-      const exists = await fs.lstat(this.entry(key)).catch(() => null);
+      const exists = await fs.lstat(this.entry(key)).catch(error => { if(error.code==="ENOENT")return null; throw error; });
       return { outcome: exists ? "corrupt" : "miss", manifest: null, verificationMs: null };
     }
     if (this.now() - m.createdAt > TTL_MS)
-      return { outcome: "rejected", manifest: null, verificationMs: null };
+      return { outcome: "rejected", reason:"expired", manifest: null, verificationMs: null };
     const startedAt = performance.now();
     const root = path.join(this.entry(key), "node_modules");
     // A sealed manifest is always verified with the sealed algorithm. An
@@ -299,8 +335,12 @@ export class PreviewDependencyLayerStore {
       // remove and republish its path between byte attestation and lease issue.
       if (this.leases.get(key) || this.verifying.get(key)) return false;
       const dir = this.entry(key);
+      if(await referencedByContainer(dir)){
+        console.warn("REGISTERED_LAYER_MOUNTED",{key,action:"Reconcile surviving pool containers before retry"});
+        return false;
+      }
       const st = await fs.lstat(dir).catch(() => null);
-      if (st?.isSymbolicLink()) { await fs.unlink(dir); return true; }
+      if (st && !st.isDirectory()) { await fs.unlink(dir); return true; }
       if (st?.isDirectory()) await fs.rm(dir, { recursive: true, force: true });
       return Boolean(st);
     } finally {
@@ -319,6 +359,7 @@ export class PreviewDependencyLayerStore {
         if (info && !info.isSymbolicLink() &&
             this.now() - info.mtimeMs > MIN_EVICTION_AGE_MS) {
           try {
+            if(await referencedByContainer(pending))continue;
             await fs.rm(pending, { recursive: true, force: true });
             previewObservability.recordDependencyLayerCleanup("evicted");
           } catch {
@@ -416,11 +457,12 @@ export class PreviewDependencyLayerStore {
       previewObservability.recordDependencyLayerLookup("rejected", durationMs, null);
       return { outcome: "rejected", verificationMs: null, lease: null };
     }
-    if (!await this.rootReady()) {
+    let reason = "unsafe-cache-root";
+    if (!await this.rootReady(code=>{reason=code;})) {
       this.unavailable += 1;
       const durationMs = performance.now() - startedAt;
       previewObservability.recordDependencyLayerLookup("unavailable", durationMs, null);
-      return { outcome: "unavailable", verificationMs: null, lease: null };
+      return { outcome: "unavailable", reason, verificationMs: null, lease: null };
     }
     if (this.removing.has(key)) {
       this.misses += 1;
@@ -438,7 +480,7 @@ export class PreviewDependencyLayerStore {
         previewObservability.recordDependencyLayerLookup(
           verified.outcome, durationMs, verified.verificationMs,
         );
-        return { outcome: verified.outcome, verificationMs: verified.verificationMs, lease: null };
+        return { outcome: verified.outcome, ...(verified.reason?{reason:verified.reason}:{}), verificationMs: verified.verificationMs, lease: null };
       }
       if (this.removing.has(key)) {
         this.misses += 1;
@@ -453,6 +495,11 @@ export class PreviewDependencyLayerStore {
       const durationMs = performance.now() - startedAt;
       previewObservability.recordDependencyLayerLookup("hit", durationMs, verified.verificationMs);
       return { outcome: "hit", verificationMs: verified.verificationMs, lease: this.lease(key, verified.manifest) };
+    } catch (error) {
+      if(!(error as NodeJS.ErrnoException)?.code)throw error;
+      this.unavailable++;
+      previewObservability.recordDependencyLayerLookup("unavailable",performance.now()-startedAt,null);
+      return {outcome:"unavailable",reason:(error as NodeJS.ErrnoException).code??"verification-error",verificationMs:null,lease:null};
     } finally {
       const count = (this.verifying.get(key) ?? 1) - 1;
       if (count) this.verifying.set(key, count); else this.verifying.delete(key);
@@ -554,7 +601,9 @@ export class PreviewDependencyLayerStore {
         return skip("vite-mount-target-conflict");
       }
     }
-    const existing = await previewObservability.measureStartupDetail("publication_lookup", () => this.acquire(key));
+    const prior = await previewObservability.measureStartupDetail("publication_lookup", () => this.lookup(key));
+    if (prior.outcome==="unavailable") return skip("lookup-unavailable",prior.reason);
+    const existing = prior.lease;
     if (existing) {
       this.publishSkipped += 1;
       previewObservability.recordDependencyLayerPublication(
@@ -562,9 +611,7 @@ export class PreviewDependencyLayerStore {
       );
       return existing;
     }
-    const replacement = await this.manifest(key);
-    if (replacement && this.now() - replacement.createdAt > TTL_MS &&
-        (this.leases.get(key) || this.verifying.get(key) || this.removing.has(key))) {
+    if (this.leases.get(key) || this.verifying.get(key) || this.removing.has(key)) {
       return skip("layer-in-use");
     }
     await previewObservability.measureStartupDetail("publication_sweep", () => this.sweep(key, inspected.tree.bytes)).catch(() => undefined);
@@ -574,12 +621,7 @@ export class PreviewDependencyLayerStore {
     // target. Keep the old directory until detached attestation succeeds.
     // The unchanged workspace reservation still covers the full extra copy
     // while both exist; final removal still requires no lease/verification.
-    const projected = published.filter(m => m.key !== key ||
-      this.now() - m.createdAt <= TTL_MS);
-    if (published.length !== projected.length &&
-        (this.leases.get(key) || this.verifying.get(key) || this.removing.has(key))) {
-      return skip("layer-in-use");
-    }
+    const projected = published.filter(m => m.key !== key);
     if (projected.length >= MAX_ENTRIES ||
         projected.reduce((sum, m) => sum + m.bytes, 0) + inspected.tree.bytes > MAX_TOTAL_BYTES) {
       return skip("cache-capacity");
@@ -643,7 +685,9 @@ export class PreviewDependencyLayerStore {
       if (await fs.lstat(dest).catch(() => null)) {
         // An old writer can finish the same content concurrently. Only
         // replace an unleased invalid entry; never alter a mounted layer.
-        const winner = await this.acquire(key);
+        const latest = await this.lookup(key);
+        if (latest.outcome==="unavailable") return skip("lookup-unavailable",latest.reason);
+        const winner = latest.lease;
         if (winner) {
           this.publishSkipped += 1;
           previewObservability.recordDependencyLayerPublication(

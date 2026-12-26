@@ -44,7 +44,7 @@ describe("canonical original media authority",()=>{
   const tx={buildManagedBinaryUploadIntent:{findMany:vi.fn(async()=>[intent])},buildMediaAsset:{findMany:vi.fn(async()=>[original])}};
   const client=tx as unknown as Parameters<typeof readManagedOriginalAuthorityInTransaction>[0];
   const revision={...scope,sourceVersion:3,bindings:base.bindings};
-  expect(await readManagedOriginalAuthorityInTransaction(client,revision,"read",true)).toEqual({newIds:[],nativeIds:[nativeId],libraryIds:[originalId]});
+  expect(await readManagedOriginalAuthorityInTransaction(client,revision,"read",true)).toEqual({newIds:[],missingCatalogIds:[nativeId],nativeIds:[nativeId],libraryIds:[originalId]});
   expect(f.lock).not.toHaveBeenCalled();
   await readManagedOriginalAuthorityInTransaction(client,revision,"commit",true);
   expect(f.lock).toHaveBeenCalledWith(client,scope);

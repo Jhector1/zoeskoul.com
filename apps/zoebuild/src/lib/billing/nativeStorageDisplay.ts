@@ -1,12 +1,13 @@
 const keys=["included","purchased","used","reserved","limit","committed","remaining","excess"] as const;
 const states=["normal","approaching","almost_full","reached","over_limit"] as const;
-export type NativeStorageCapacity=Record<typeof keys[number],string>&{state:typeof states[number]};
+export type NativeStorageCapacity=Record<typeof keys[number],string>&{state:typeof states[number];unverified?:string[]};
 export function parseNativeStorageCapacity(payload:unknown):NativeStorageCapacity {
  if(!payload||typeof payload!=="object")throw Error("Storage information could not be verified.");
  const row=payload as Record<string,unknown>;
  if(row.resource!=="build_managed_binary_bytes"||row.unit!=="bytes"||!row.capacity||typeof row.capacity!=="object")throw Error("Storage information could not be verified.");
  const c=row.capacity as Record<string,unknown>;
  if(!keys.every(k=>typeof c[k]==="string"&&/^(0|[1-9][0-9]{0,20})$/.test(c[k] as string))||!states.some(s=>s===c.state))throw Error("Storage information could not be verified.");
+ if(c.unverified!==undefined&&(!Array.isArray(c.unverified)||!c.unverified.every(item=>item==="previews"||item==="databases")))throw Error("Storage coverage could not be verified.");
  const result=c as NativeStorageCapacity;
  const used=BigInt(result.used),reserved=BigInt(result.reserved),limit=BigInt(result.limit),committed=used+reserved;
  if(limit!==BigInt(result.included)+BigInt(result.purchased)||committed!==BigInt(result.committed)||BigInt(result.remaining)!==(limit>committed?limit-committed:0n)||BigInt(result.excess)!==(committed>limit?committed-limit:0n))throw Error("Storage information could not be verified.");
@@ -55,5 +56,5 @@ export function parseNativeStorageInventory(payload:unknown) {
  const rows=keys.map(key=>({key,label:inventoryLabels[key],bytes:bytes(categories[key])}));
  if(rows.slice(0,6).reduce((sum,r)=>sum+r.bytes,0n)!==db||rows.slice(6).reduce((sum,r)=>sum+r.bytes,0n)!==remote||db+remote!==total)throw invalid();
  if(typeof p.observedAt!=="string"||!Number.isFinite(Date.parse(p.observedAt)))throw invalid();
- return {capacity,total:total.toString(),observedAt:p.observedAt,applicationDatabaseCoverage:coverage,rows:rows.sort((a,b)=>a.bytes===b.bytes?0:a.bytes>b.bytes?-1:1).map(r=>({...r,bytes:r.bytes.toString(),percent:total===0n?0:Number(r.bytes*10000n/total)/100}))};
+ return {capacity,publishedBytes:i.publishedBytes==null?null:bytes(i.publishedBytes).toString(),total:total.toString(),observedAt:p.observedAt,applicationDatabaseCoverage:coverage,rows:rows.sort((a,b)=>a.bytes===b.bytes?0:a.bytes>b.bytes?-1:1).map(r=>({...r,bytes:r.bytes.toString(),percent:total===0n?0:Number(r.bytes*10000n/total)/100}))};
 }

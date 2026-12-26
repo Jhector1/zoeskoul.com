@@ -21,11 +21,11 @@ export async function readManagedReplacementAsset(client:Reader,scope:ManagedBin
  * caller must also prove membership in the exact committed source manifest. */
 async function readManagedReplacementSourceState(client:SourceReader,scope:ManagedBinaryScope,id:string):Promise<{asset:ManagedReplacementAsset;trashedAt:Date|null;folderTrashId:string|null}>{
  const [row,intent]=await Promise.all([
-  client.buildMediaAsset.findFirst({where:{...scope,id,kind:{in:["image","video","file"]},visibility:"private",state:"ready"},select:{...select,trashedAt:true,folderTrashId:true}}),
+  client.buildMediaAsset.findFirst({where:{...scope,id,kind:{in:["image","video","file"]},visibility:"private",state:"ready"},select:{...select,origin:true,trashedAt:true,folderTrashId:true}}),
   client.buildManagedBinaryUploadIntent.findFirst({where:{...scope,assetId:id,state:"committed"},select:{assetId:true,sha256:true,mimeType:true,updatedAt:true}}),
  ]);
- if(row&&intent)return fail();
- if(row){if(!replacementMediaKind(row.mimeType))return fail();const {trashedAt,folderTrashId,...asset}=row;return {asset:{...asset,updatedAt:asset.updatedAt.toISOString()},trashedAt,folderTrashId};}
+ if((row?.origin==="managed")!==!!(row&&intent)||row&&intent&&(row.sha256!==intent.sha256||row.mimeType!==intent.mimeType))return fail();
+ if(row){if(!replacementMediaKind(row.mimeType))return fail();const {trashedAt,folderTrashId,origin:_,...asset}=row;return {asset:{...asset,updatedAt:asset.updatedAt.toISOString()},trashedAt,folderTrashId};}
  if(!intent||!supportsOriginalMediaReplacement(intent.mimeType))return fail();
  return {asset:{id:intent.assetId,sha256:intent.sha256,mimeType:intent.mimeType,updatedAt:intent.updatedAt.toISOString(),folderId:null,displayName:null,originalFileName:null,native:true},trashedAt:null,folderTrashId:null};
 }

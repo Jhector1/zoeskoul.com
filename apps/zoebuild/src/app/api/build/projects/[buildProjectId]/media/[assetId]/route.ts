@@ -4,7 +4,9 @@ import {readOwnedFileOrganization} from "@/lib/build/projectFileOrganization";
 import {isProjectAssetNameForMime,projectAssetDefaultName} from "@/lib/build/projectFileOrganizationContract";
 import {readOwnedMultipartResponse} from "@/lib/build/ownedMultipartDelivery";
 import {privateMediaBytesResponse} from "@/lib/build/privateMediaTransport";
-import {createZoeBuildPrivateR2ObjectStore} from "@/lib/build/cloudflareR2MediaServer";
+import {verifiedSourceMediaResponse} from "@/lib/build/verifiedSourceMediaStream";
+import {supportsSourceMediaDelivery} from "@/lib/build/sourceMediaDelivery";
+import {createZoeBuildManagedBinaryChunkReader,createZoeBuildPrivateR2ObjectStore} from "@/lib/build/cloudflareR2MediaServer";
 import {handleMediaError,mediaJson,requirePrivateMediaProject,requirePrivateMediaReadBudget} from "@/lib/build/privateBuildMediaHttp";
 
 export const runtime="nodejs";
@@ -22,7 +24,7 @@ async function read(req:Request,ctx:{params:Promise<{buildProjectId:string;asset
     const asset=await bound.catalog.find(scope,assetId);
     if(!asset||asset.visibility!=="private")return mediaJson(requestId,{ok:false,code:"BUILD_MEDIA_NOT_FOUND"},404);
     let downloadName:string|undefined;
-    const originalOnly=asset.origin==="uploaded"&&asset.kind==="image"&&!isBuildMediaRasterProcessingEligible(asset.width,asset.height);
+    const originalOnly=!asset.managedOriginal&&asset.origin==="uploaded"&&asset.kind==="image"&&!isBuildMediaRasterProcessingEligible(asset.width,asset.height);
     if(originalOnly&&new URL(req.url).searchParams.get("download")!=="1")return mediaJson(requestId,{ok:false,code:"BUILD_MEDIA_ORIGINAL_PROCESSING_REQUIRED"},409);
     if(new URL(req.url).searchParams.get("download")==="1"){
       const [row]=await readOwnedFileOrganization(scope,[asset.id]);
@@ -30,6 +32,14 @@ async function read(req:Request,ctx:{params:Promise<{buildProjectId:string;asset
       downloadName=isProjectAssetNameForMime(row.displayName,asset.mimeType)?row.displayName:projectAssetDefaultName(asset);
     }
     const metadata={mimeType:asset.mimeType,filenameStem:asset.id,requestId,originalFileName:asset.kind==="file"?asset.originalFileName:undefined,...(downloadName?{downloadName}:{})};
+    if(asset.managedOriginal){
+      const name=downloadName??projectAssetDefaultName(asset);
+      const shape=supportsSourceMediaDelivery(name,asset.mimeType)
+        ?{filenameStem:asset.id,requestId,mimeType:asset.mimeType,sourceFile:{name,download:!!downloadName}}:metadata;
+      return verifiedSourceMediaResponse(req,{...shape,byteLength:asset.byteLength},scope,
+        {...scope,assetId:asset.id,sha256:asset.sha256,byteLength:asset.byteLength,mimeType:asset.mimeType,objectKey:asset.objectKey},
+        (key,signal)=>createZoeBuildManagedBinaryChunkReader().readChunks(key,signal));
+    }
     const streamed=asset.origin==="uploaded"?await readOwnedMultipartResponse(req,asset,metadata):null;
     if(streamed)return streamed;
     const image=await readPrivateBuildMedia({actorUserId:userId,buildProjectId:scope.buildProjectId,ownership:bound.ownership,assetId,catalog:bound.catalog,store:createZoeBuildPrivateR2ObjectStore()});

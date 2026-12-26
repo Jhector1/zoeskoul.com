@@ -93,7 +93,7 @@ async function claimMediaJob(input:Claim,metered:MeteredClaim){
     // An old/unbound hold never authorizes a second provider dispatch.
     if(!hold.created || hold.status!=="reserved")throw conflict();
     {
-      const storage=await reserveMeteredMediaOriginalInTransaction(tx,{ownerId:input.ownerId,jobId:input.id,...(metered.adminSupportByUserId?{admitBeyondCapacity:true}:{})});
+      const storage=await reserveMeteredMediaOriginalInTransaction(tx,{ownerId:input.ownerId,jobId:input.id});
       if(storage.kind==="capacity_required")throw new MediaGenerationError("MEDIA_STORAGE_CAPACITY_REQUIRED",409);
       if(storage.kind!=="reserved")throw conflict();
     }

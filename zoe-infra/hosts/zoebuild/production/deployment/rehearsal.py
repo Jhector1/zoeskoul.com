@@ -218,6 +218,11 @@ def routine_postconditions(query_fn,plan,require_empty):
              'ROUTINE_HOSTED_BUNDLE_IDENTITY_SCHEMA')
     if app.managed_binary_size_plan_matches(plan):
         need(query_fn(app.managed_binary_constraint_sql(applied=True))=='1','ROUTINE_MANAGED_BINARY_CONSTRAINT_SCHEMA')
+    if app.account_storage_plan_matches(plan):
+        for col in plan['added_columns']['PlatformResourceAccount']:
+            typ='timestamp' if col.endswith('At') else 'int8'
+            need(query_fn(column_type_sql('PlatformResourceAccount',col,typ))=='1','ROUTINE_STORAGE_COLUMN_TYPE')
+        need(query_fn("""SELECT count(*) FROM pg_constraint WHERE conrelid='public."PlatformResourceAccount"'::regclass AND conname='PlatformResourceAccount_retained_bytes' AND contype='c' AND convalidated""")=='1','ROUTINE_STORAGE_CHECK')
     if app.DOMAIN_REDIRECT_MIGRATION in {x['name'] for x in plan['pending']}:
         need(plan['pending']==[{'name':app.DOMAIN_REDIRECT_MIGRATION,'sha256':app.DOMAIN_REDIRECT_MIGRATION_SHA}] and
              plan['added_columns']=={'BuildProject':['domainRedirects']},'ROUTINE_DOMAIN_REDIRECT_PLAN_SCOPE')

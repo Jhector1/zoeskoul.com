@@ -186,3 +186,28 @@ describe("Initial development migration private service authority",()=>{
 });
 
 it("never accepts private authority at the frontend boundary",async()=>{expect((await frontendPOST()).status).toBe(403);expect(attestCurrentTanstackSavedPreviewSource).not.toHaveBeenCalled();});
+
+const storageReport=vi.hoisted(()=>vi.fn());
+const verifySchema=vi.hoisted(()=>vi.fn());
+vi.mock("@/lib/build/managedBinaryResource",()=>({recordPreviewStorage:storageReport,verifyStorageMeasurementSchema:verifySchema}));
+it("proves migrated storage protocol on the private listener only",async()=>{
+ const body=JSON.stringify({previewStorage:{probe:"v1"}});
+ expect((await POST(makeRequest({body,key:"old"}))).status).toBe(403);
+ expect(verifySchema).not.toHaveBeenCalled();
+ verifySchema.mockRejectedValueOnce(Error("missing column")).mockResolvedValueOnce(undefined);
+ expect((await POST(makeRequest({body}))).status).toBe(409);
+ expect(await (await POST(makeRequest({body}))).json()).toEqual({ok:true,previewStorage:"v1"});
+ expect(storageReport).not.toHaveBeenCalled();
+});
+it("accepts legacy source checks and binds storage acknowledgement to committed measurements",async()=>{
+ const previewStorage={actorKey:"u:"+"a".repeat(64),buildProjectId:"project",sourceVersion:1,
+   bytes:0,pendingBytes:1234,observedAt:Date.now(),admit:true};
+ const body=JSON.stringify({previewStorage});
+ expect((await POST(makeRequest({body,key:"wrong"}))).status).toBe(403);
+ expect(storageReport).not.toHaveBeenCalled();
+ storageReport.mockRejectedValueOnce(Error("quota")).mockResolvedValueOnce(true);
+ expect((await POST(makeRequest({body}))).status).toBe(409);
+ expect(await (await POST(makeRequest({body}))).json()).toEqual({ok:true,previewStorageObservedAt:previewStorage.observedAt});
+ expect(storageReport).toHaveBeenCalledWith(previewStorage);
+ expect((await POST(makeRequest())).status).toBe(200);
+});

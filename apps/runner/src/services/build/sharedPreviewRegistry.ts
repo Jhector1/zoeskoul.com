@@ -18,6 +18,8 @@ export type FullStackPreviewLease = Readonly<{
   basePath: string;
   createdAt: number;
   lastActivityAt: number;
+  measureStorage?:()=>Promise<number>;
+  reportStorage?:(measurement:PreviewStorageSnapshot,admit:boolean)=>Promise<void>;
   close(): Promise<void>;
 }>;
 
@@ -34,7 +36,72 @@ export class DevelopmentPreviewRevisionTransitionError extends Error {
 export class PreviewUserPausedError extends Error {
   constructor() { super("Preview paused by user."); this.name="PreviewUserPausedError"; }
 }
+export type PreviewStorageSnapshot={bytes:number;pendingBytes:number;observedAt:number};
 export class SharedFullStackPreviewRegistry {
+  private storageClock=0;
+  private readonly pendingStorage=new Map<string,number>();
+  private readonly storageTails=new Map<string,Promise<void>>();
+
+  // Inventory and admission share ordering, including while authority RPCs
+  // are in flight. A rejected tentative hold must never leak into a refresh.
+  private async orderedStorage<T>(owner:string,work:()=>Promise<T>):Promise<T>{
+    const prior=this.storageTails.get(owner)??Promise.resolve();
+    const task=prior.then(work);
+    const tail=task.then(()=>{},()=>{});
+    this.storageTails.set(owner,tail);
+    try{return await task;}finally{if(this.storageTails.get(owner)===tail)this.storageTails.delete(owner);}
+  }
+
+  storageInventory(owner:string){
+    return this.orderedStorage(owner,()=>this.measureStorage(owner));
+  }
+
+  private async measureStorage(owner:string){
+    // Timestamp the start, never the completion of potentially overlapping scans.
+    const observedAt=this.storageClock=Math.max(Date.now(),this.storageClock+1);
+    const pendingBytes=this.pendingStorage.get(owner)??0;
+    const leases=this.list().filter(l=>l.ownerKey===owner);
+    const sessions=await Promise.all(leases.map(async lease=>{
+      let storageBytes:number|null=null;
+      try{storageBytes=await lease.measureStorage?.()??null;}catch{/* retain the previous charge */}
+      return {buildProjectId:lease.buildProjectId,previewId:lease.id,
+        state:lease.basePath.startsWith("/quarantined/")?"recovering" as const:this.stateForProject(owner,lease.buildProjectId),
+        storageBytes};
+    }));
+    const storage=sessions.some(s=>s.storageBytes===null)?null:
+      {observedAt,pendingBytes,bytes:sessions.reduce((n,s)=>n+s.storageBytes!,0)};
+    return {storage,sessions};
+  }
+
+  private async reportMeasured(owner:string,report:NonNullable<FullStackPreviewLease["reportStorage"]>,admit:boolean){
+    const {storage}=await this.measureStorage(owner);
+    if(!storage)throw Error("PREVIEW_STORAGE_MEASUREMENT_UNAVAILABLE");
+    await report(storage,admit);
+  }
+
+  syncStorage(owner:string,report:NonNullable<FullStackPreviewLease["reportStorage"]>,admit:boolean){
+    return this.orderedStorage(owner,()=>this.reportMeasured(owner,report,admit));
+  }
+
+  async holdStorage(owner:string,bytes:number,report:NonNullable<FullStackPreviewLease["reportStorage"]>){
+    let current=0,closed=false;
+    const set=(amount:number)=>{
+      const total=(this.pendingStorage.get(owner)??0)-current+amount;
+      if(!Number.isSafeInteger(total)||total<0)throw Error("PREVIEW_STORAGE_INVALID_HOLD");
+      if(total)this.pendingStorage.set(owner,total);else this.pendingStorage.delete(owner);
+      current=amount;
+    };
+    const resize=(amount:number)=>this.orderedStorage(owner,async()=>{
+      if(closed||!Number.isSafeInteger(amount)||amount<0)throw Error("PREVIEW_STORAGE_INVALID_HOLD");
+      const prior=current;
+      set(amount);
+      try{await this.reportMeasured(owner,report,true);}
+      catch(error){set(prior);throw error;}
+    });
+    await resize(bytes);
+    // Retire synchronously only at handoff to a measured lease or teardown.
+    return {resize,release(){if(!closed){set(0);closed=true;}}};
+  }
   private readonly live = new Map<string, FullStackPreviewLease>();
   private readonly closing = new Map<string, Promise<void>>();
   // Activity touches must not invalidate a successful probe. Registration,
@@ -172,6 +239,8 @@ export class SharedFullStackPreviewRegistry {
       await lease.close();
       this.live.delete(id);
       this.generations.delete(id);
+      if(lease.reportStorage)await this.syncStorage(lease.ownerKey,lease.reportStorage,false)
+        .catch(()=>console.warn("PREVIEW_STORAGE_RECONCILE_PENDING"));
     })();
     void task.then(() => endCleanup("ok"), () => endCleanup("error"));
     void task.then(settle, fail);

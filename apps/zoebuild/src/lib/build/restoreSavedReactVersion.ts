@@ -1,3 +1,4 @@
+import {requireRetainedStorageCapacity} from "@zoeskoul/platform-server/billing/platformResourceLedger";
 import "server-only";
 
 import { Prisma, type PrismaClient } from "@zoeskoul/db";
@@ -182,6 +183,7 @@ export async function restoreSavedBuildVersion(
         throw new SavedReactRestoreError("BUILD_HISTORY_STALE");
       throw error;
     }
+    if(saved.workspaceChanged)await requireRetainedStorageCapacity(tx,args.ownerId);
     if (!saved.workspaceChanged)
       throw new SavedReactRestoreError("BUILD_RESTORE_NO_CHANGE");
     if (tanstack) {

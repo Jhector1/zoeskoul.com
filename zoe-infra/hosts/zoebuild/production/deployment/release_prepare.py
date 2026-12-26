@@ -180,11 +180,11 @@ def validate_migration_rehearsal_observation(observed):
     plan=app.reviewed_routine_schema_plan(observed.get('reviewed_source_migration_plan'),observed['revision'])
     need(plan['baseline_revision']==observed['web_baseline']['revision'] and
          [x['name'] for x in plan['pending']]==[added],'RELEASE_MIGRATION_REHEARSAL_PLAN')
-    column_add=bool(plan['added_columns'])
+    redirect_transition=app.requires_redirect_transition(plan)
     h=observed['hosting_rollout']
     need(h['activationAuthorized'] is False and not h['emptyExecutorScope'] and
          h['currentImage']!=observed['images']['hosted_runtime_image'],'RELEASE_MIGRATION_REHEARSAL_HOSTED_SCOPE')
-    if column_add:
+    if redirect_transition:
         need(not h['blockers'],'RELEASE_MIGRATION_REHEARSAL_HOSTED_SCOPE')
         expected={'CANONICAL_LIVE_PREPARATION_AND_BIND_REQUIRED',
                   'DOMAIN_REDIRECT_COORDINATOR_TRANSITION_REQUIRED',
@@ -361,10 +361,9 @@ def apply_schema_only(c,state,engine,m,observed,*,discover=discover_policy,dispa
         prior=json.loads(preflight.private_read(target))
         need(prior.get('schema')==1 and prior.get('phase') in ('bind-intent','bound','activation-intent'),'RELEASE_SCHEMA_ALREADY_REQUESTED_USE_STATUS_OR_WAIT')
     # The rehearsal and staged hosted image must refer to the same prepared
-    # baseline; none of them authorizes activation. Only a column-adding
-    # migration requires the reader-compatibility renewal contract; a pure
-    # additive migration changes no existing table.
-    if cfg['migration_plan'].get('added_columns'):
+    # baseline. Neither authorizes activation. Account storage leaves the
+    # renewal reader contract unchanged.
+    if app.requires_redirect_transition(cfg['migration_plan']):
         contract=json.loads(preflight.private_read(state/(revision+'.renewal-redirect-contract.json')))
         result=contract['result']
         need(contract['schema']==1 and contract['activation_authorized'] is False and contract['request']==request and

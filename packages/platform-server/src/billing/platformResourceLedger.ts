@@ -225,19 +225,74 @@ async function readRecordedStorageEvidence(tx:Tx,userId:string){
 }
 
 function retainedAdmissionEnabled(input:Scope){
-  return input.resource===MANAGED_BINARY_RESOURCE && process.env.ZOEBUILD_RETAINED_STORAGE_ADMISSION==="1";
+  return input.resource===MANAGED_BINARY_RESOURCE && (process.env.NODE_ENV==="production"||process.env.ZOEBUILD_RETAINED_STORAGE_ADMISSION==="1");
 }
-async function retainedAdmissionCapacity(tx:Tx,input:Scope,capacity:{included:bigint;purchased:bigint;used:bigint;reserved:bigint},inventory?:Awaited<ReturnType<typeof observeNativeRetainedStorage>>){
+// A confirmed empty Runner stays empty until a write is admitted through
+// this ledger. Retained workspaces and independent databases can grow between
+// samples. Keep the last charge but require another observation for growth.
+const measurementLifetime=15*60_000;
+async function retainedMeasurements(tx:Tx,input:Scope){
+  const userId=input.userId;
+  const row=await tx.platformResourceAccount.findUnique({where:{userId_resource:scope(input)},
+    select:{previewBytes:true,previewPendingBytes:true,previewObservedAt:true,
+      applicationDatabaseBytes:true,applicationObservedAt:true}});
+  const [resources]=await tx.$queryRaw<Array<{project:boolean;database:Date|null;unresolved:boolean}>>`
+    WITH owned AS (
+      SELECT b.id FROM "BuildProject" b JOIN "CodeProject" c ON b."codeProjectId"=c.id
+      WHERE c."ownerId"=${userId}
+    )
+    SELECT EXISTS(SELECT 1 FROM owned) AS project, MAX(r."updatedAt") AS database,
+      COALESCE(bool_or(r.status NOT IN ('ready','deleted')),false) AS unresolved
+    FROM "BuildResource" r JOIN owned o ON r."buildProjectId"=o.id
+    WHERE r.provider='zoebuild-independent-postgres-v1'`;
+  if(!resources)throw Error("RESOURCE_STORAGE_INVENTORY_UNAVAILABLE");
+  const preview=row?.previewBytes,pending=row?.previewPendingBytes,database=row?.applicationDatabaseBytes;
+  const cutoff=Date.now()-measurementLifetime;
+  const missing:string[]=[];
+  if(resources.project||preview||pending){
+    if(preview==null||pending==null||!row?.previewObservedAt||
+       ((preview>0n||pending>0n)&&row.previewObservedAt.getTime()<cutoff))missing.push("previews");
+  }
+  if(resources.database||database){
+    if(database==null||!row?.applicationObservedAt||resources.unresolved||
+       (resources.database&&resources.database>row.applicationObservedAt)||
+       row.applicationObservedAt.getTime()<cutoff)missing.push("databases");
+  }
+  // Only a lower bound while missing is nonempty. Never authorize against it.
+  return {used:(preview??0n)+(database??0n),reserved:pending??0n,missing};
+}
+
+/** Called before creating a project's first possible preview. Prove absence
+ * under the same owner lock. Archived projects are deliberately included. */
+export async function initializeFirstPreviewInventory(tx:Tx,userId:string){
+  const key={userId,resource:MANAGED_BINARY_RESOURCE};
+  if(!retainedAdmissionEnabled(key))return;
+  await ensureManagedBinaryResourceAccount(tx,userId);
+  const row=await lockPlatformResourceAccount(tx,key);
+  if(row.previewObservedAt||row.previewBytes!=null||row.previewPendingBytes!=null)return;
+  if(await tx.buildProject.findFirst({where:{codeProject:{ownerId:userId}},select:{id:true}}))return;
+  await tx.platformResourceAccount.update({where:{userId_resource:key},
+    data:{previewBytes:0n,previewPendingBytes:0n,previewObservedAt:new Date()}});
+}
+
+async function retainedAdmissionCapacity(tx:Tx,input:Scope,capacity:{included:bigint;purchased:bigint;used:bigint;reserved:bigint},inventory?:Awaited<ReturnType<typeof observeNativeRetainedStorage>>,observation?:string[]){
   if(!retainedAdmissionEnabled(input))return capacity;
+  const measured=await retainedMeasurements(tx,input);
+  if(observation)observation.push(...measured.missing);
+  else if(measured.missing.length)throw Error("RESOURCE_STORAGE_MEASUREMENT_REQUIRED");
   const {recordedNativeStorageAdmissionFloor}=await import("./nativeStorageReconciliation");
   const evidence=await readRecordedStorageEvidence(tx,input.userId);
   const floor=await recordedNativeStorageAdmissionFloor({ownerId:input.userId,snapshot:{...evidence,inventory:inventory??await observeNativeRetainedStorage(tx,input.userId),capacity:projectResourceCapacity(capacity)}});
   // Never reduce existing ledger commitments, even if metadata drift exists.
-  return {...capacity,used:floor.used>capacity.used?floor.used:capacity.used,reserved:floor.reserved>capacity.reserved?floor.reserved:capacity.reserved};
+  return {...capacity,
+    used:(floor.used>capacity.used?floor.used:capacity.used)+measured.used,
+    reserved:(floor.reserved>capacity.reserved?floor.reserved:capacity.reserved)+measured.reserved};
 }
 async function projectRetainedAdmissionCapacity(tx:Tx,input:Scope,capacity:ReturnType<typeof projectResourceCapacity>,inventory?:Awaited<ReturnType<typeof observeNativeRetainedStorage>>){
   if(!retainedAdmissionEnabled(input))return capacity;
-  return projectResourceCapacity(await retainedAdmissionCapacity(tx,input,{included:BigInt(capacity.included),purchased:BigInt(capacity.purchased),used:BigInt(capacity.used),reserved:BigInt(capacity.reserved)},inventory));
+  const missing:string[]=[];
+  const projected=projectResourceCapacity(await retainedAdmissionCapacity(tx,input,{included:BigInt(capacity.included),purchased:BigInt(capacity.purchased),used:BigInt(capacity.used),reserved:BigInt(capacity.reserved)},inventory,missing));
+  return missing.length?{...projected,unverified:missing}:projected;
 }
 
 /** Internal reconciliation evidence, never a browser response. Keep object
@@ -252,25 +307,7 @@ export async function readNativeStorageReconciliationSnapshot(client: PrismaClie
     const inventory = await observeNativeRetainedStorage(tx,userId);
     const {records,reservations,mediaJobs,mediaVariants}=await readRecordedStorageEvidence(tx,userId);
 
-    // Retained release bundle paths and fenced publication targets. The
-    // artifact totalBytes describes the compiled files, not the JSON R2 bundle.
-    // HEAD the actual bundle instead of assuming those two lengths agree.
-    const publishedBundles = await tx.$queryRaw<Array<{buildId:string;sourceVersion:number;artifactHash:string;objectKey:string;required:boolean}>>`
-      WITH owned AS (
-        SELECT b.id FROM "BuildProject" b JOIN "CodeProject" c ON c.id=b."codeProjectId"
-        WHERE c."ownerId"=${userId}
-      )
-      SELECT a."buildProjectId" AS "buildId", a."sourceVersion", a."artifactHash", a."outputPath" AS "objectKey", true AS required
-        FROM "BuildArtifact" a JOIN owned o ON o.id=a."buildProjectId"
-        WHERE a.kind='worker-bundle-v1' OR a."outputPath" LIKE 'published-artifacts/%'
-      UNION ALL
-      SELECT p."buildProjectId", p."targetSourceVersion", p."targetArtifactHash",
-        concat('published-artifacts/', ${userId}::text, '/',p."buildProjectId", '/',p."targetSourceVersion", '/',p."targetArtifactHash", '/',p."targetObjectSha256"),
-        false
-        FROM "BuildHostedPublicationOperation" p JOIN owned o ON o.id=p."buildProjectId"
-        WHERE p."requestedByOwnerId"=${userId} AND p."targetSourceVersion" IS NOT NULL
-          AND p."targetArtifactHash" IS NOT NULL AND p."targetObjectSha256" IS NOT NULL
-      ORDER BY 4,5`;
+    const publishedBundles=await publishedBundleRows(tx,userId);
     // Thumbnails are not catalogued: probe only the current head and retained
     // revision versions. Absence is normal; deleted-version orphans remain
     // outside the coverage of this read-only inventory.
@@ -312,18 +349,16 @@ export async function reservePlatformResourceInTransaction(tx: Tx, input: Operat
     if (prior.maximumUnits !== maximumUnits) throw Error("RESOURCE_OPERATION_CONFLICT");
     return { kind: "existing" as const, state: prior.state };
   }
-  // Authorized administrator support admission may exceed the customer's plan
-  // allowance, but never the physical accounting range. Only a trusted,
-  // server-side caller that has already verified the administrator role may set
-  // this flag; it records the same durable reservation so retained bytes and
-  // reconciliation still count the actual stored data.
-  if (input.admitBeyondCapacity !== true) {
+  // Supporting another owner never transfers or expands storage entitlement.
+  if (input.resource===MANAGED_BINARY_RESOURCE || input.admitBeyondCapacity !== true) {
     const capacity = await retainedAdmissionCapacity(tx,key,await capacityForAccount(tx, key, account));
     const decision = evaluateResourceGrowth(capacity, maximumUnits);
     if (decision.capacity.committed + maximumUnits > MAX && decision.allowed) throw Error("RESOURCE_ACCOUNTING_RANGE_EXCEEDED");
     if (!decision.allowed)
       return { kind: "capacity_required" as const, shortfall: decision.shortfall.toString(), capacity: projectResourceCapacity(capacity) };
   }
+  // Also invalidate pre-lock serializable source snapshots when only a hold changes.
+  if(key.resource===MANAGED_BINARY_RESOURCE)await touchStorageAccount(tx,key.userId);
   await tx.platformResourceReservation.create({ data: { ...key, maximumUnits } });
   return { kind: "reserved" as const, state: "reserved" as const };
 }
@@ -488,4 +523,136 @@ export async function revokeBuilderStoragePeriodInTransaction(tx: Tx, input:{use
   if (row.userId !== key.userId || row.resource !== key.resource) throw Error("BUILDER_STORAGE_PERIOD_CONFLICT");
   await lockPlatformResourceAccount(tx,key);
   await tx.platformResourceGrant.updateMany({where:{...key,sourceKey,revokedAt:null},data:{revokedAt:input.now}});
+}
+
+export type PreviewStorageMeasurement = Readonly<{bytes:number;pendingBytes:number;observedAt:number}>;
+
+/** The single Runner reports a complete owner snapshot after orphan recovery.
+ * Serialize it with every other allocation. A delayed callback cannot release
+ * a newer hold. Remote measurement never runs under an account lock. */
+export async function reconcileAccountStorage(client:PrismaClient,userId:string,input:{
+ preview?:PreviewStorageMeasurement; database?:{bytes:bigint;observedAt:Date}; admit?:boolean;
+ // A list request can outlive admission or cleanup. Compare its pre-fetch
+ // revision under the row lock before accepting even a newer wall clock.
+ expectedPreviewAt?:number|null;
+}){
+ const key={userId,resource:MANAGED_BINARY_RESOURCE};
+ if(input.admit&&!input.preview)throw Error("RESOURCE_INVALID_MEASUREMENT");
+ return client.$transaction(async tx=>{
+   await ensureManagedBinaryResourceAccount(tx,userId);
+   const old=await lockPlatformResourceAccount(tx,key);
+   if(input.expectedPreviewAt!==undefined&&(old.previewObservedAt?.getTime()??null)!==input.expectedPreviewAt)return false;
+   const data:Prisma.PlatformResourceAccountUpdateInput={};
+   const p=input.preview;
+   if(p){
+     if(![p.bytes,p.pendingBytes,p.observedAt].every(v=>Number.isSafeInteger(v)&&v>=0)||!p.observedAt||p.observedAt>Date.now()+60000)
+       throw Error("RESOURCE_INVALID_MEASUREMENT");
+     if(p.observedAt<Date.now()-measurementLifetime)throw Error("RESOURCE_STALE_MEASUREMENT");
+     if(!old.previewObservedAt||p.observedAt>old.previewObservedAt.getTime()){
+       data.previewBytes=units(BigInt(p.bytes));data.previewPendingBytes=units(BigInt(p.pendingBytes));
+       data.previewObservedAt=new Date(p.observedAt);
+     }else if(input.admit)throw Error("RESOURCE_STALE_MEASUREMENT");
+     else return false;
+   }
+   if(input.database){
+     const at=input.database.observedAt.getTime();
+     if(!Number.isSafeInteger(at)||at>Date.now()+60000||at<Date.now()-measurementLifetime)
+       throw Error("RESOURCE_STALE_MEASUREMENT");
+   }
+   if(input.database&&(!old.applicationObservedAt||input.database.observedAt>old.applicationObservedAt)){
+     data.applicationDatabaseBytes=units(input.database.bytes);
+     data.applicationObservedAt=input.database.observedAt;
+   }
+   if(Object.keys(data).length)await tx.platformResourceAccount.update({where:{userId_resource:key},data});
+   if(input.admit)await requireRetainedStorageCapacity(tx,userId);
+   return true;
+ },{isolationLevel:"ReadCommitted",timeout:15000});
+}
+
+/** For allocations committed within the caller's source transaction. The
+ * metering triggers have already calculated the exact new retained bytes. */
+export async function requireRetainedStorageCapacity(tx:Tx,userId:string){
+ const scope={userId,resource:MANAGED_BINARY_RESOURCE};
+ if(!retainedAdmissionEnabled(scope))return;
+ await ensureManagedBinaryResourceAccount(tx,userId);
+ const account=await lockPlatformResourceAccount(tx,scope);
+ await touchStorageAccount(tx,userId);
+ const c=await retainedAdmissionCapacity(tx,scope,await capacityForAccount(tx,scope,account));
+ if(c.used+c.reserved>c.included+c.purchased)throw Error("RESOURCE_STORAGE_CAPACITY_REQUIRED");
+}
+
+
+function touchStorageAccount(tx:Tx,userId:string){
+ return tx.platformResourceAccount.update({where:{userId_resource:{userId,resource:MANAGED_BINARY_RESOURCE}},data:{updatedAt:new Date()}});
+}
+function publishedBundleRows(tx:Tx,userId:string){
+    // Retained release bundle paths and fenced publication targets. The
+    // artifact totalBytes describes the compiled files, not the JSON R2 bundle.
+    // HEAD the actual bundle instead of assuming those two lengths agree.
+    return tx.$queryRaw<Array<{buildId:string;sourceVersion:number;artifactHash:string;objectKey:string;required:boolean}>>`
+      WITH owned AS (
+        SELECT b.id FROM "BuildProject" b JOIN "CodeProject" c ON c.id=b."codeProjectId"
+        WHERE c."ownerId"=${userId}
+      )
+      SELECT a."buildProjectId" AS "buildId", a."sourceVersion", a."artifactHash", a."outputPath" AS "objectKey", true AS required
+        FROM "BuildArtifact" a JOIN owned o ON o.id=a."buildProjectId"
+        WHERE a.kind='worker-bundle-v1' OR a."outputPath" LIKE 'published-artifacts/%'
+      UNION ALL
+      SELECT p."buildProjectId", p."targetSourceVersion", p."targetArtifactHash",
+        concat('published-artifacts/', ${userId}::text, '/',p."buildProjectId", '/',p."targetSourceVersion", '/',p."targetArtifactHash", '/',p."targetObjectSha256"),
+        false
+        FROM "BuildHostedPublicationOperation" p JOIN owned o ON o.id=p."buildProjectId"
+        WHERE p."requestedByOwnerId"=${userId} AND p."targetSourceVersion" IS NOT NULL
+          AND p."targetArtifactHash" IS NOT NULL AND p."targetObjectSha256" IS NOT NULL
+      ORDER BY 4,5`;
+}
+
+export function publicationOperationKey(key:string){
+ return "publication:"+createHash("sha256").update(key).digest("hex");
+}
+function publicationOperation(userId:string,key:string){
+ if(!key.startsWith("published-artifacts/"+userId+"/"))throw Error("RESOURCE_INVALID_OPERATION");
+ return {userId,resource:MANAGED_BINARY_RESOURCE,operationKey:publicationOperationKey(key)};
+}
+
+/** Reserve the actual serialized payload before conditional creation. A failed
+ * PUT can have committed. Keep that hold for verified retry or reconciliation. */
+export async function reservePublicationStorage(client:PrismaClient,userId:string,key:string,bytes:number){
+ const op=publicationOperation(userId,key);
+ await client.$transaction(async tx=>{
+   await ensureManagedBinaryResourceAccount(tx,userId);
+   const result=await reservePlatformResourceInTransaction(tx,{...op,maximumUnits:BigInt(bytes)});
+   if(result.kind==="capacity_required")throw Error("RESOURCE_STORAGE_CAPACITY_REQUIRED");
+   if(result.state==="released")throw Error("RESOURCE_SETTLEMENT_CONFLICT");
+ });
+ return ()=>client.$transaction(tx=>finishPlatformResourceInTransaction(tx,{...op,outcome:"settled",actualUnits:BigInt(bytes)}));
+}
+
+/** Backfill only owned, already retained objects. No allocation or remote
+ * write here. The normal entitlement gate still applies to every new PUT. */
+export async function reconcilePublishedStorage(client:PrismaClient,userId:string,stat:(key:string)=>Promise<bigint|null>){
+ const {publishedBundleKeys}=await import("./nativeStorageReconciliation");
+ const keys=publishedBundleKeys(userId,await publishedBundleRows(client,userId));
+ const where={userId,resource:MANAGED_BINARY_RESOURCE,operationKey:{startsWith:"publication:"}};
+ const known=new Set((await client.platformResourceReservation.findMany({where:{...where,state:"settled"},select:{operationKey:true}})).map(r=>r.operationKey));
+ let complete=true;
+ for(const [key,required] of keys){
+   const op=publicationOperation(userId,key);
+   if(known.has(op.operationKey))continue;
+   try{
+     const bytes=await stat(key);
+     if(bytes===null){if(required)complete=false;continue;}
+     units(bytes,true);
+     await client.$transaction(async tx=>{
+       await ensureManagedBinaryResourceAccount(tx,userId);
+       await lockPlatformResourceAccount(tx,op);
+       const prior=await tx.platformResourceReservation.findUnique({where:{userId_resource_operationKey:op}});
+       if(!prior)await tx.platformResourceReservation.create({data:{...op,maximumUnits:bytes}});
+       else if(prior.maximumUnits!==bytes)throw Error("RESOURCE_OPERATION_CONFLICT");
+       await finishPlatformResourceInTransaction(tx,{...op,outcome:"settled",actualUnits:bytes});
+     });
+   }catch{complete=false;}
+ }
+ const result=await client.platformResourceReservation.aggregate({where:{...where,state:"settled"},_sum:{settledUnits:true}});
+ return complete?(result._sum.settledUnits??0n).toString():null;
 }

@@ -119,3 +119,20 @@ test("independent redirect policy is projected only under the explicit feature a
  assert.throws(()=>validateHostedRouteGrant({...row,customHostnames:hosts},now,now,env));
  assert.throws(()=>validateHostedRouteGrant({...row,customHostnames:[...hosts,"extra.com"],domainRedirects:[]},now,now,env));
  });
+
+test("renewal derives the platform redirect from the currently serving primary only",async()=>{
+ const enabled={...env,ZOEBUILD_HOSTED_DOMAIN_REDIRECTS_ENABLED:"1"};
+ const data={...row,customHostnames:["customer.com","www.customer.com"],primaryCustomHostname:"customer.com",redirectCustomDomains:false,projectDomainRedirects:null};
+ const client={$queryRaw:async()=>[data]} as unknown as Parameters<typeof projectHostedProductionRouteGrants>[0];
+ h.feature.mockReset();h.feature.mockResolvedValue(null);
+ const rules=async()=>(await projectHostedProductionRouteGrants(client,enabled))[0]?.domainRedirects;
+ assert.deepEqual(await rules(),[[row.hostname,"customer.com","project"]]);
+ data.primaryCustomHostname="www.customer.com";
+ assert.deepEqual(await rules(),[[row.hostname,"www.customer.com","project"]]);
+ data.customHostnames=["customer.com"];
+ assert.deepEqual(await rules(),[]);
+ data.primaryCustomHostname="customer.com";
+ assert.deepEqual(await rules(),[[row.hostname,"customer.com","project"]]);
+ data.customHostnames=[];
+ assert.deepEqual(await rules(),[]);
+});

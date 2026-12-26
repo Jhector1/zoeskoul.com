@@ -22,9 +22,20 @@ export async function warmRegisteredFullStackAtStartup(): Promise<"not-applicabl
   const runtimeImageId = (await docker.getImage(image).inspect()).Id;
   const profile = registeredFullStackStartupLayer(runtimeImageId);
   if (!profile) throw Error("REGISTERED_WARMUP_PROFILE_UNAVAILABLE");
-  const lookup = await previewDependencyLayerStore.lookup(profile.key);
+  let lookup = await previewDependencyLayerStore.lookup(profile.key);
+  for(let attempt=1;lookup.outcome==="unavailable";attempt++){
+    console.warn("REGISTERED_WARMUP_STORAGE_UNAVAILABLE",{attempt,reason:lookup.reason,
+      action:"Check workspace mount, permissions, disk and inode headroom"});
+    if(attempt>=3)throw Error("REGISTERED_WARMUP_LAYER_UNAVAILABLE: "+lookup.reason);
+    await new Promise(resolve=>setTimeout(resolve,attempt*250));
+    lookup = await previewDependencyLayerStore.lookup(profile.key);
+  }
   if (lookup.lease) { lookup.lease.release(); return "hit"; }
-  if (lookup.outcome !== "miss") throw Error("REGISTERED_WARMUP_LAYER_UNAVAILABLE");
+  if (lookup.outcome !== "miss" && lookup.outcome !== "corrupt" && lookup.reason !== "expired")
+    throw Error("REGISTERED_WARMUP_INVALID_LOOKUP");
+  // publishExclusive detaches and attests the replacement before reclaiming
+  // an invalid target. A crash on either side of rename is a miss or a hit.
+  console.info("REGISTERED_WARMUP_REBUILD",{reason:lookup.reason??lookup.outcome,key:profile.key});
   const journal = createTanstackRecoveryJournal(env.workspaceRoot);
   await journal.write();
   try {

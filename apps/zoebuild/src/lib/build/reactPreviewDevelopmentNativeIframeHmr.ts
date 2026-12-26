@@ -1,3 +1,4 @@
+import {validPreviewAddress} from "@zoeskoul/learner-workspace/runner/remotePreview";
 import {zoeBuildSiteBadgeScript} from "../../components/chrome/zoeBuildBrand";
 import { ZOEBUILD_TIMING as timing } from "@zoeskoul/build-executor-contracts";
 import {NATIVE_PREVIEW_HEALTH_PATH,CHECKOUT_INTENT_HEADER,CHECKOUT_TICKET,NAVIGATION_TTL_MS} from "./reactPreviewExternalNavigationProtocol";
@@ -115,13 +116,13 @@ export const ZOEBUILD_IFRAME_HMR_SCRIPT = String.raw`(function () {
   // Match the exact grant boundary in either form, never a token prefix.
   const navRoot = "";
   const navBase = "/";
-  const validRoute = route => typeof route==="string" && route.length<=512 && /^\/(?:[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*)?$/.test(route);
+  const validRoute = (${validPreviewAddress.toString()});
   const navHistory = window.history;
   function currentRoute() {
     if(!navBase)return null;
-    if(window.location.pathname==="/")return "/";
+
     if(!window.location.pathname.startsWith(navBase))return null;
-    const route="/"+window.location.pathname.slice(navBase.length);
+    const route="/"+window.location.pathname.slice(navBase.length)+(window.location.search||"")+(window.location.hash||"");
     return validRoute(route)?route:null;
   }
   let knownPages=new Set();
@@ -149,6 +150,7 @@ export const ZOEBUILD_IFRAME_HMR_SCRIPT = String.raw`(function () {
       if(route!==null)navRoutes[navIndex]=route;
       reportNavigation();return result;
     };
+    window.addEventListener("hashchange",()=>reportNavigation());
     window.addEventListener("popstate",()=>{
       const route=currentRoute();if(route===null)return;
       const candidate=navPending==="back"?navIndex-1:navPending==="forward"?navIndex+1:navIndex;

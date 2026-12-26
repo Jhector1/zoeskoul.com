@@ -302,7 +302,7 @@ async function readPrivateBuildMediaBounded(input: PrivateReadInput, expectedKin
   if (asset.kind === "video" && (asset.mimeType !== "video/mp4" || asset.byteLength > PRIVATE_VIDEO_MAX_BYTES))
     throw new BuildMediaStorageError("BUILD_MEDIA_VIDEO_METADATA_INVALID");
   if(localOriginal&&!isLocalOriginalVariantSource(asset))throw new BuildMediaStorageError("BUILD_MEDIA_LOCAL_VARIANT_SOURCE_INVALID");
-  if (!localOriginal && asset.origin === "uploaded" && asset.kind === "image" && !isBuildMediaRasterProcessingEligible(asset.width,asset.height))
+  if (!localOriginal && !asset.managedOriginal && asset.origin === "uploaded" && asset.kind === "image" && !isBuildMediaRasterProcessingEligible(asset.width,asset.height))
     throw new BuildMediaStorageError("BUILD_MEDIA_ORIGINAL_PROCESSING_REQUIRED");
   if (asset.byteLength > BUILD_MEDIA_LIMITS.imageBytes) throw new BuildMediaStorageError("BUILD_MEDIA_SIZE_INVALID");
   const bytes = await input.store.read(asset.objectKey);

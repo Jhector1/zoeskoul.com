@@ -86,7 +86,7 @@ function DomainCard({domain,primaryHostname,redirectEnabled,canRemove,canRetry,o
   const [dnsOpen,setDnsOpen]=useState(domain.state!=="ready");
   const dnsId=useId();
   const {required:records,additional,automatic}=getDomainDnsInstructions(domain);
-  const primary=!routing&&domain.hostname===primaryHostname;
+  const primary=domain.hostname===primaryHostname;
   return <article className={styles.domainCard} aria-label={domain.hostname}>
     <div className={styles.domainHeader}>
       <span className={styles.domainIcon}><Icon name="globe"/></span>
@@ -160,7 +160,7 @@ export default function CustomDomainSettings({projectId,locale}:{projectId:strin
     if(!Array.isArray(data.domains)||typeof data.redirectEnabled!=="boolean")throw Error("Domain settings response was incomplete. Reload the editor.");
     setSettings(data);
     setSelected(data.primaryHostname??data.domains.find(d=>domainStatus(d).canVisit)?.hostname??"");
-    setRedirect(data.redirectEnabled);
+    setRedirect(data.redirects?false:data.redirectEnabled);
   }
   async function load(background=false){
     if(inFlight.current)return;
@@ -188,7 +188,7 @@ export default function CustomDomainSettings({projectId,locale}:{projectId:strin
     if(action==="remove"&&(!target||!window.confirm(`Remove ${target}? Its DNS records will not be changed.`)))return;
     if(action==="connect"&&(!providerAvailable||!connectAllowed))return;
     if(action==="connect"&&!target&&!canConnectDomain(hostname,settings.domains,providerAvailable,connectAllowed,false,domainLimit))return;
-    if(action==="configure"&&(!providerAvailable||!connectAllowed||settings.domains.length!==2||!settings.domains.every(d=>domainStatus(d).canVisit)||!settings.domains.some(d=>d.hostname===selected)))return;
+    if(action==="configure"&&(!providerAvailable||!connectAllowed||!settings.domains.some(d=>d.hostname===selected&&domainStatus(d).canVisit)))return;
     if(action==="redirect"&&(!connectAllowed||!settings.redirects||!target))return;
     inFlight.current=true;setPending(action);setError("");setMessage("");
     try{
@@ -205,10 +205,10 @@ export default function CustomDomainSettings({projectId,locale}:{projectId:strin
   const ready=domains.filter(d=>domainStatus(d).canVisit);
   const counterpart=domainLimit===HOSTED_CUSTOM_DOMAIN_LIMIT?getCounterpart(domains):"",busy=loading||backgroundChecking||pending!==null;
   const addAllowed=!busy&&providerAvailable&&connectAllowed&&domains.length<domainLimit;
-  const configureAllowed=!busy&&providerAvailable&&connectAllowed&&ready.length===2;
+  const configureAllowed=!busy&&providerAvailable&&connectAllowed&&ready.length>0;
   const independentRedirects=Array.isArray(settings.redirects);
   const routing=(source:string)=>independentRedirects?{rule:settings.redirects?.find(r=>r.source===source),disabled:busy||!connectAllowed,onSave:(destination:string|null)=>void command("redirect",source,destination)}:undefined;
-  const settingsChanged=selected!==(settings.primaryHostname??ready[0]?.hostname??"")||redirect!==redirectEnabled;
+  const settingsChanged=selected!==(settings.primaryHostname??ready[0]?.hostname??"")||(!settings.redirects&&redirect!==redirectEnabled);
   function openAdd(){if(!addAllowed)return;setHostname(counterpart);setAdding(true);}
   function cancelAdd(){setHostname("");setAdding(false);}
   return <div className={styles.root} aria-busy={busy}>
@@ -246,16 +246,16 @@ export default function CustomDomainSettings({projectId,locale}:{projectId:strin
           </div>
           <div className={styles.domainActions}>{platformDomain.url?<a className={styles.iconButton} href={platformDomain.url} target="_blank" rel="noopener noreferrer" title="Open site (verify public access)" aria-label={`Open ${platformDomain.hostname} in a new tab`}><Icon name="open"/></a>:null}</div>
         </div>
-        {platformDomain.active&&independentRedirects?<DomainRouting hostname={platformDomain.hostname} {...routing(platformDomain.hostname)!}/>:null}
+        {platformDomain.active&&independentRedirects?<p>{routing(platformDomain.hostname)?.rule?.destination ? `307 redirect → ${routing(platformDomain.hostname)?.rule?.destination}` : "Serve published website"}</p>:null}
       </article>:null}
       {domains.map(domain=><DomainCard key={domain.hostname} domain={domain} autoVerifying={autoVerifying&&customDomainNeedsVerification(domain)} primaryHostname={primaryHostname} redirectEnabled={!independentRedirects&&connectAllowed&&ready.length===2&&redirectEnabled} routing={routing(domain.hostname)} canRemove={!busy&&providerAvailable} canRetry={!busy&&providerAvailable&&connectAllowed} onRemove={()=>void command("remove",domain.hostname)} onRetry={()=>void command("connect",domain.hostname)}/>)}
     </div>
     {!loading&&!error&&domains.length===0&&!adding&&!platformDomain?<EmptyState/>:null}
-    {domains.length===2&&!independentRedirects?<section className={styles.routingCard} aria-label="Domain routing">
+    {(independentRedirects?ready.length>0:domains.length===2)?<section className={styles.routingCard} aria-label="Domain routing">
       <h4>Primary &amp; redirects</h4>
       <label>Primary domain<select value={selected} onChange={event=>setSelected(event.target.value)} disabled={!configureAllowed}><option value="" disabled>Choose a verified domain</option>{ready.map(d=><option key={d.hostname} value={d.hostname}>{d.hostname}</option>)}</select></label>
-      <label className={styles.checkbox}><input type="checkbox" checked={redirect} onChange={event=>setRedirect(event.target.checked)} disabled={!configureAllowed}/><span>Redirect alternative custom address to primary (307)</span></label>
-      <p>{ready.length!==2?"Both domains need active SSL before redirects can be enabled.":redirect?"HTTPS page requests keep their path and query. API writes and WebSocket connections must use the primary address.":"Both verified addresses can serve the same application."}</p>
+      {independentRedirects?<p>The ZoeBuild address follows the verified primary domain. Choosing a primary removes conflicting redirects.</p>:<><label className={styles.checkbox}><input type="checkbox" checked={redirect} onChange={event=>setRedirect(event.target.checked)} disabled={!configureAllowed}/><span>Redirect alternative custom address to primary (307)</span></label>
+      <p>{ready.length!==2?"Both domains need active SSL before redirects can be enabled.":redirect?"HTTPS page requests keep their path and query. API writes and WebSocket connections must use the primary address.":"Both verified addresses can serve the same application."}</p></>}
       <div className={styles.formActions}><button type="button" className={styles.button} disabled={!configureAllowed||!settingsChanged||!selected} onClick={()=>void command("configure")}>{pending==="configure"?"Saving…":"Save settings"}</button></div>
     </section>:null}
     {message?<div className={styles.successNotice} role="status"><Icon name="check"/><span>{message}</span><button type="button" className={styles.iconButton} onClick={()=>setMessage("")} aria-label="Dismiss message"><Icon name="close"/></button></div>:null}

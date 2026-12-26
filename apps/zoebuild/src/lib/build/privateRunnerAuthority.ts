@@ -84,6 +84,22 @@ export async function handlePrivateRunnerAuthority(req: Request) {
   if (!body || typeof body !== "object" || Array.isArray(body))
     return respond(false, 400);
   const input = body as Record<string, unknown>;
+  if(Object.keys(input).length===1&&"previewStorage" in input){
+    const {recordPreviewStorage}=await import("./managedBinaryResource");
+    try{
+      const message=input.previewStorage;
+      if(message&&typeof message==="object"&&Object.keys(message).length===1&&
+          "probe" in message&&message.probe==="v1"){
+        const {verifyStorageMeasurementSchema}=await import("./managedBinaryResource");
+        await verifyStorageMeasurementSchema();
+        return Response.json({ok:true,previewStorage:"v1"},{headers:{"Cache-Control":"no-store"}});
+      }
+      if(!await recordPreviewStorage(input.previewStorage))return respond(false,403);
+      return Response.json({ok:true,previewStorageObservedAt:(input.previewStorage as {observedAt:number}).observedAt},
+        {headers:{"Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff"}});
+    }
+    catch{return respond(false,409);}
+  }
   if (Object.keys(input).length===1 && "candidateCommerce" in input) {
     const {resolveCandidateCommerceAuthority}=await import("@/lib/commerce/candidateCommerceAuthority");
     const result=await resolveCandidateCommerceAuthority(input.candidateCommerce);

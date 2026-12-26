@@ -15,10 +15,10 @@ export async function readManagedOriginalAuthorityInTransaction(tx:Prisma.Transa
   const scope={ownerId:revision.ownerId,buildProjectId:revision.buildProjectId};
   const bindings=revision.bindings.filter(b=>!b.variant);
   const ids=[...new Set(bindings.map(b=>b.assetId))];
-  if(!ids.length)return {newIds:[],nativeIds:[],libraryIds:[]};
+  if(!ids.length)return {newIds:[],nativeIds:[],libraryIds:[],missingCatalogIds:undefined};
   const intents=await tx.buildManagedBinaryUploadIntent.findMany({where:{...scope,assetId:{in:ids}}});
   const originals=await tx.buildMediaAsset.findMany({where:{...scope,id:{in:ids}},select:{
-    id:true,ownerId:true,buildProjectId:true,objectKey:true,sha256:true,mimeType:true,byteLength:true,visibility:true,state:true,
+    id:true,origin:true,ownerId:true,buildProjectId:true,objectKey:true,sha256:true,mimeType:true,byteLength:true,visibility:true,state:true,
   }});
   const authority=assertManagedOriginalBindings({scope,sourceVersion:revision.sourceVersion,mode,bindings,intents,originals,allowLibraryOriginals});
   if(mode==="commit"&&authority.libraryIds.length){
@@ -27,5 +27,7 @@ export async function readManagedOriginalAuthorityInTransaction(tx:Prisma.Transa
     // purge from passing its manifest check until this commit is visible.
     if(!await lockProjectMediaReferences(tx,scope))throw new ManagedBinaryRevisionError("MANAGED_DB_ORIGINAL_AUTHORITY_INVALID");
   }
-  return authority;
+  const projected=new Set(originals.filter(row=>row.origin==="managed").map(row=>row.id));
+  const missing=authority.nativeIds.filter(id=>!projected.has(id));
+  return {...authority,...(missing.length?{missingCatalogIds:missing}:{})};
 }

@@ -2504,9 +2504,9 @@ def main():
     runtime_policy=None
     if n.runtime_policy is not None:
         require(n.action in ('update-stage','update-prepare','update-bind','update-peer-status','update-peer-revoke','update-activate','update-status','update-rollback','update-wait','update-executor-status','update-generation-status','update-runtime-reconcile') and n.app_image is not None,'RUNTIME_POLICY_COMMAND_SCOPE')
-        p=P(n.runtime_policy);require(p.is_file() and not p.is_symlink() and p.stat().st_size<=4096,'RUNTIME_POLICY_FILE')
         import activation
-        runtime_policy=activation.runtime_policy(read(p))
+        p=P(n.runtime_policy);require(p.is_file() and not p.is_symlink() and p.stat().st_size<=activation.REDIRECT_REFRESH_POLICY_BYTES,'RUNTIME_POLICY_FILE')
+        runtime_policy=activation.reviewed_policy_size(read(p),p.stat().st_size)
     require_live_credit_confirmation(n.action,runtime_policy,n.confirm_live_credit_funding)
     require_custom_domain_confirmation(n.action,runtime_policy,n.confirm_custom_domains)
     hosting_plan=None

@@ -18,7 +18,14 @@ vi.mock("@/lib/build/zoeReactIsolatedBuild",()=>({verifyZoeReactCandidateAtRunne
 // exports are deliberately forbidden in these read/save route tests.
 vi.mock("@/lib/build/projectDeletionCommand",()=>({requestOwnedProjectDeletion:async()=>{throw Error("UNEXPECTED_PROJECT_DELETE");},readOwnedProjectDeletion:async()=>{throw Error("UNEXPECTED_PROJECT_DELETE_STATUS");}}));
 vi.mock("@/lib/build/deleteOwnedBuildProject",()=>({BuildProjectDeleteBlockedError:class extends Error{}}));
-vi.mock("@/lib/server/runnerActorKey",()=>({requireRunnerActorKey:async()=>{throw Error("UNEXPECTED_RUNNER_AUTH");}}));
+const previewFixture=vi.hoisted(()=>({userId:"zz_storage_reconcile",actor:"u:"+"c".repeat(64),post:vi.fn()}));
+vi.mock("@/lib/server/runnerActorKey",()=>({requireRunnerActorKey:async(userId:string)=>{
+  if(userId!==previewFixture.userId)throw Error("UNEXPECTED_RUNNER_AUTH");
+  return previewFixture.actor;
+}}));
+vi.mock("@zoeskoul/platform-server/server/runnerClient",async original=>({
+  ...await original<typeof import("@zoeskoul/platform-server/server/runnerClient")>(),runnerPost:previewFixture.post,
+}));
 vi.mock("@/lib/build/reactPreviewRunnerClient",()=>({drainTrustedReactProjectPreviewsAtRunner:async()=>{throw Error("UNEXPECTED_RUNNER_DRAIN");},releaseTrustedReactProjectPreviewDrainAtRunner:async()=>{throw Error("UNEXPECTED_RUNNER_DRAIN");}}));
 const mock = vi.hoisted(()=>({put:vi.fn<BuildMediaPrivateObjectStore["putIfAbsent"]>(),read:vi.fn<BuildMediaPrivateObjectStore["read"]>()}));
 // No R2 credentials are read, even when the application writer's gate is active.
@@ -113,7 +120,34 @@ describe.skipIf(!enabled)("AI4B4E2G canonical application save and load rehearsa
     expect(imageData((await get(f.buildProjectId,owner))?.workspace)).toBe(blue);
     expect(mock.put).toHaveBeenCalledTimes(3);
   },20000);
+  it("reconciles archived legacy owners and interrupted holds through the worker with a reconciled Runner",async()=>{
+    const {advanceStorageMeasurements,verifyStorageMeasurementSchema,recordPreviewStorage}=await import("./managedBinaryResource");
+    const {userId,actor,post}=previewFixture;
+    await verifyStorageMeasurementSchema();
+    await prisma.user.create({data:{id:userId}});
+    const code=await prisma.codeProject.create({data:{ownerId:userId,title:"storage",language:"web",workspace:{}}});
+    const project=await prisma.buildProject.create({data:{codeProjectId:code.id,stackId:"tanstack-start-v1"}});
+    const observedAt=Date.now();
+    const report={actorKey:actor,buildProjectId:project.id,sourceVersion:1,admit:true,bytes:0,pendingBytes:120,observedAt:observedAt+2};
+    const account=()=>prisma.platformResourceAccount.findUniqueOrThrow({where:{userId_resource:{userId,resource:"build_managed_binary_bytes"}}});
+    const scan=()=>advanceStorageMeasurements(prisma,"zz_");
+    const empty=(at:number)=>({ok:true,limit:2,pendingStarts:0,otherSessions:0,sessions:[],storage:{bytes:0,pendingBytes:0,observedAt:at}});
+    post.mockResolvedValueOnce(empty(observedAt));
+    await scan();
+    expect(post).toHaveBeenCalledWith("/build/previews/owner-sessions",actor,{action:"list"});
+    expect((await account()).previewBytes).toBe(0n);
+    expect(await recordPreviewStorage(report)).toBe(true);
+    await prisma.buildProject.update({where:{id:project.id},data:{status:"archived"}});
+    post.mockRejectedValueOnce(Error("Runner restarting")).mockResolvedValueOnce(empty(observedAt+1))
+      .mockResolvedValueOnce(empty(observedAt+3));
+    for(let i=0;i<2;i++){await scan();expect((await account()).previewPendingBytes).toBe(120n);}
+    await scan();
+    expect((await account()).previewPendingBytes).toBe(0n);
+    expect(await recordPreviewStorage({...report,observedAt:observedAt+4})).toBe(false);
+  },20000);
   it("uploads decodable native media on the first managed save and restores exact bytes through the central loader",async()=>{
+    const {advanceStorageMeasurements}=await import("./managedBinaryResource");
+    expect(await advanceStorageMeasurements(prisma,"")).toBe("");
     const f=await fixture("upload");
     const result=await save(f.buildProjectId,1,workspace(red));
     expect(result).toMatchObject({sourceVersion:2,changed:true});expect(mock.put).toHaveBeenCalledTimes(1);
@@ -126,6 +160,20 @@ describe.skipIf(!enabled)("AI4B4E2G canonical application save and load rehearsa
     expect(JSON.stringify(loaded)).not.toContain("project-media/");
     const intent=await prisma.buildManagedBinaryUploadIntent.findFirstOrThrow({where:{buildProjectId:f.buildProjectId}});expect(intent.state).toBe("committed");
     const noOp=await save(f.buildProjectId,2,loaded!.workspace);expect(noOp).toMatchObject({sourceVersion:2,changed:false});expect(mock.put).toHaveBeenCalledTimes(1);
+    const {organizeOwnedProjectFile}=await import("./projectFileOrganization");
+    const organize=(cmd:unknown)=>organizeOwnedProjectFile({buildProjectId:f.buildProjectId,ownerId:owner},cmd,prisma);
+    const created=await organize({action:"createFolder",name:"Photos",parentId:""});
+    if(created.action!=="createFolder")throw Error("Missing folder");
+    const assetId=intent.assetId,next={folderId:created.folder.id,displayName:"Banner.png"};
+    await organize({action:"organizeAsset",assetId,expected:{folderId:null,displayName:"hero.png"},next});
+    expect(await head(f.codeProjectId)).toEqual(row);
+    const {listOwnedProjectFilePage}=await import("./projectFileInventory");
+    expect((await listOwnedProjectFilePage({buildProjectId:f.buildProjectId,ownerId:owner},{cursor:null,folderId:next.folderId})).items).toMatchObject([{id:assetId,organization:next,sourceLinkCount:1}]);
+    const trash=await organize({action:"trashAsset",assetId,expected:next});
+    if(trash.action!=="trashAsset")throw Error("Missing trash receipt");
+    await organize({action:"restoreAsset",assetId,expected:next,trashedAt:trash.trashedAt});
+    expect(imageData((await get(f.buildProjectId))?.workspace)).toBe(red);
+    expect(mock.put).toHaveBeenCalledTimes(1);
     // Exercise the ordinary editor ingress (not ZIP import) on a fresh text head.
     const mixed=await fixture("ordinary_folder_media");
     const source=workspace();
@@ -154,6 +202,17 @@ describe.skipIf(!enabled)("AI4B4E2G canonical application save and load rehearsa
     expect(mock.put).not.toHaveBeenCalled();
     await expect(save(mixed.buildProjectId,1,source)).resolves.toMatchObject({sourceVersion:2,changed:true});
     expect(mock.put).toHaveBeenCalledTimes(nativeAssets.length);
+    const scope={ownerId:owner,buildProjectId:mixed.buildProjectId};
+    const {readPrivateProjectMediaPage}=await import("../../components/builder/projectMediaClient");
+    // Exercise upgrades as well as first saves against the real catalog.
+    expect(await prisma.buildMediaAsset.count({where:{...scope,origin:"managed"}})).toBe(nativeAssets.length);
+    await prisma.buildMediaAsset.deleteMany({where:{...scope,origin:"managed"}});
+    const page=await listOwnedProjectFilePage(scope,{folderId:null,cursor:null});
+    const decoded=readPrivateProjectMediaPage({ok:true,...page},scope.buildProjectId);
+    expect(decoded.items.map(item=>item.organization?.displayName).sort()).toEqual(nativeAssets.map(([name])=>name).sort());
+    expect(decoded.items.every(item=>item.managedOriginal&&item.sourceLinkCount===1)).toBe(true);
+    expect(await prisma.buildManagedBinaryUploadIntent.count({where:scope})).toBe(nativeAssets.length);
+    expect(mock.put).toHaveBeenCalledTimes(nativeAssets.length);
     const manifest2=await prisma.buildManagedBinaryRevision.findUniqueOrThrow({where:{buildProjectId_sourceVersion:{buildProjectId:mixed.buildProjectId,sourceVersion:2}}});
     expect(manifest2.manifest).toMatchObject({bindings:expect.arrayContaining([
       ...nativeAssets.map(([name])=>expect.objectContaining({path:"public/"+name}))
@@ -172,6 +231,13 @@ describe.skipIf(!enabled)("AI4B4E2G canonical application save and load rehearsa
     const replacementAudio={...audio.binary,data:changedWav.toString("base64"),checksum:"sha256:"+createHash("sha256").update(changedWav).digest("hex")};
     const replacement={...restored,nodes:restored.nodes.map(n=>n.id===audio.id?{...audio,binary:replacementAudio,updatedAt:audio.updatedAt+1}:n)};
     await expect(save(mixed.buildProjectId,2,replacement)).resolves.toMatchObject({sourceVersion:3,changed:true});
+    expect(mock.put).toHaveBeenCalledTimes(nativeAssets.length+1);
+    await prisma.buildMediaAsset.deleteMany({where:{...scope,origin:"managed",mimeType:"audio/wav"}});
+    const concurrent=await Promise.all([1,2].map(()=>listOwnedProjectFilePage(scope,{cursor:null,folderId:null})));
+    for(const restored of concurrent){
+      const audioRows=restored.items.filter(a=>a.mimeType==="audio/wav");
+      expect(audioRows.map(a=>a.sourceLinkCount).sort()).toEqual([0,1]);
+    }
     expect(mock.put).toHaveBeenCalledTimes(nativeAssets.length+1);
     const current=(await get(mixed.buildProjectId))!.workspace;
     expect(current.nodes.find(n=>n.id===audio.id)).toMatchObject({name:"sample.wav",binary:replacementAudio});

@@ -219,9 +219,15 @@ describe.runIf(enabled)("Builder paid period isolated PostgreSQL",()=>{
     const scoped={$transaction:(fn:(t:typeof tx)=>Promise<unknown>)=>fn(tx)} as unknown as typeof db;
     const snapshot=await readNativeRetainedStorageInventory(scoped,owner),dbBytes=BigInt(snapshot.inventory.retainedDatabaseBytes);
     expect(dbBytes).toBeGreaterThan(0n);
+    expect(snapshot.capacity).toMatchObject({unverified:["previews"]});
+    await expect(reservePlatformResourceInTransaction(tx,{...scope,operationKey:"unknown",maximumUnits:1n}))
+      .rejects.toThrow("RESOURCE_STORAGE_MEASUREMENT_REQUIRED");
+    const {reconcileAccountStorage}=await import("./platformResourceLedger");
+    await reconcileAccountStorage(scoped,owner,{preview:{observedAt:Date.now(),bytes:0,pendingBytes:0}});
     const used=dbBytes+125n,remaining=1000n-used-50n;
     expect(snapshot.capacity).toMatchObject({used:used.toString(),reserved:"50",remaining:remaining.toString()});
-    expect((await readPlatformResourceCapacity(scoped,scope,async()=>{throw Error("UNEXPECTED_INITIALIZATION");})).capacity).toEqual(snapshot.capacity);
+    expect((await readPlatformResourceCapacity(scoped,scope,async()=>{throw Error("UNEXPECTED_INITIALIZATION");})).capacity)
+      .toEqual((await readNativeRetainedStorageInventory(scoped,owner)).capacity);
     expect(await reservePlatformResourceInTransaction(tx,{...scope,operationKey:"over",maximumUnits:remaining+1n})).toMatchObject({kind:"capacity_required",shortfall:"1"});
     expect(await reservePlatformResourceInTransaction(tx,{...scope,operationKey:"exact",maximumUnits:remaining})).toMatchObject({kind:"reserved"});
     expect(await reservePlatformResourceInTransaction(tx,{...scope,operationKey:"exact",maximumUnits:remaining})).toMatchObject({kind:"existing"});
@@ -871,3 +877,80 @@ describe.runIf(enabled)("Builder paid period isolated PostgreSQL",()=>{
  },90000);
 
 });
+
+it.runIf(process.env.RESOURCE_PG_ACCEPTANCE==="ISOLATED_DISPOSABLE")("serializes concurrent owner growth with preview and database usage and rejects stale cleanup",async()=>{
+ const db=await localClient(),userId="storage-"+randomUUID();
+ const scope={userId,resource:MANAGED_BINARY_RESOURCE};
+ const {reconcileAccountStorage}=await import("./platformResourceLedger");
+ vi.stubEnv("ZOEBUILD_RETAINED_STORAGE_ADMISSION","1");
+ try{
+  await db.user.create({data:{id:userId}});
+  await db.platformResourceAccount.create({data:{...scope,includedUnits:100n,meteredAt:new Date()}});
+  const observedAt=Date.now();
+  const preview={bytes:26,pendingBytes:4,observedAt};
+  await reconcileAccountStorage(db,userId,{preview,admit:true,database:{bytes:10n,observedAt:new Date()}});
+  const results=await Promise.all(["manual","ai"].map(operationKey=>reservePlatformResource(db,{...scope,operationKey,maximumUnits:40n})));
+  expect(results.map(r=>r.kind).sort()).toEqual(["capacity_required","reserved"]);
+  await expect(db.$transaction(tx=>reservePlatformResourceInTransaction(tx,{...scope,operationKey:"support",maximumUnits:21n,admitBeyondCapacity:true}))).resolves.toMatchObject({kind:"capacity_required"});
+  await expect(reconcileAccountStorage(db,userId,{preview:{...preview,bytes:80,observedAt:observedAt+1},admit:true})).rejects.toThrow("RESOURCE_STORAGE_CAPACITY_REQUIRED");
+  const capacity=async()=>(await readNativeRetainedStorageInventory(db,userId)).capacity;
+  expect(await capacity()).toMatchObject({used:"36",reserved:"44",remaining:"20"});
+  await reconcileAccountStorage(db,userId,{preview:{...preview,bytes:0,pendingBytes:0,observedAt:observedAt+2}});
+  await reconcileAccountStorage(db,userId,{preview});
+  expect(await capacity()).toMatchObject({used:"10",reserved:"40",remaining:"50"});
+  const {reservePublicationStorage}=await import("./platformResourceLedger");
+  const key="published-artifacts/"+userId+"/project/1/"+"a".repeat(64)+"/"+"b".repeat(64);
+  const settle=await reservePublicationStorage(db,userId,key,35);
+  expect(await capacity()).toMatchObject({used:"10",reserved:"75",remaining:"15"});
+  await settle();
+  await (await reservePublicationStorage(db,userId,key,35))();
+  expect(await capacity()).toMatchObject({used:"45",reserved:"40",remaining:"15"});
+  await expect(reservePublicationStorage(db,userId,key+"c",16)).rejects.toThrow("RESOURCE_STORAGE_CAPACITY_REQUIRED");
+ }finally{vi.unstubAllEnvs();await db.$disconnect();}
+},30000);
+
+it.runIf(process.env.RESOURCE_PG_ACCEPTANCE==="ISOLATED_DISPOSABLE")("initializes verified absence, blocks unknown archived usage and fences restart inventory",async()=>{
+ const db=await localClient(),userId="storage-legacy-"+randomUUID();
+ const scope={userId,resource:MANAGED_BINARY_RESOURCE};
+ const {initializeFirstPreviewInventory,reconcileAccountStorage}=await import("./platformResourceLedger");
+ vi.stubEnv("ZOEBUILD_RETAINED_STORAGE_ADMISSION","1");
+ try{
+  await db.user.create({data:{id:userId}});
+  await db.platformResourceAccount.create({data:{...scope,includedUnits:1000000n,meteredAt:new Date()}});
+  const grow=(operationKey:string)=>reservePlatformResource(db,{...scope,operationKey,maximumUnits:1n});
+  expect(await grow("empty")).toMatchObject({kind:"reserved"});
+  await db.$transaction(tx=>initializeFirstPreviewInventory(tx,userId));
+  const row=()=>db.platformResourceAccount.findUniqueOrThrow({where:{userId_resource:scope}});
+  expect(await row()).toMatchObject({previewBytes:0n,previewPendingBytes:0n});
+  const project=await db.codeProject.create({data:{ownerId:userId,title:"Archived",archivedAt:new Date(),language:"web",workspace:{}}});
+  const build=await db.buildProject.create({data:{codeProjectId:project.id,status:"archived"}});
+  await db.platformResourceAccount.update({where:{userId_resource:scope},data:{previewBytes:null,previewPendingBytes:null,previewObservedAt:null}});
+  await db.$transaction(tx=>initializeFirstPreviewInventory(tx,userId));
+  await expect(grow("unknown")).rejects.toThrow("RESOURCE_STORAGE_MEASUREMENT_REQUIRED");
+  const allocationId=randomBytes(16).toString("hex"),runtime=randomUUID(),migration=randomUUID();
+  await db.buildSecret.createMany({data:[runtime,migration].map(id=>({id,buildProjectId:build.id,algorithm:"aes-256-gcm",
+    iv:randomBytes(12),authTag:randomBytes(16),ciphertext:randomBytes(32)}))});
+  const resource=await db.buildResource.create({data:{buildProjectId:build.id,provider:"zoebuild-independent-postgres-v1",
+    type:"database",status:"provisioning",providerRef:allocationId,secretRef:"zoebuild-secret:v1:"+runtime,
+    config:{ownerId:userId,schemaVersion:1,environment:"development",allocationId,clusterSystemId:"123",
+      migrationSecretRef:"zoebuild-secret:v1:"+migration}}});
+  await db.buildResource.update({where:{id:resource.id},data:{status:"ready"}});
+  const t=Date.now()+5;
+  const preview={bytes:30,pendingBytes:50,observedAt:t};
+  await reconcileAccountStorage(db,userId,{preview});
+  await expect(grow("unknown-db")).rejects.toThrow("RESOURCE_STORAGE_MEASUREMENT_REQUIRED");
+  await reconcileAccountStorage(db,userId,{database:{bytes:200n,observedAt:new Date(t)}});
+  expect(await grow("known")).toMatchObject({kind:"reserved"});
+  await reconcileAccountStorage(db,userId,{database:{bytes:0n,observedAt:new Date(t-1)}});
+  expect((await row()).applicationDatabaseBytes).toBe(200n);
+  const restart={bytes:0,pendingBytes:0,observedAt:t+5};
+  expect(await reconcileAccountStorage(db,userId,{preview:restart,expectedPreviewAt:null})).toBe(false);
+  await expect(reconcileAccountStorage(db,userId,{preview:{...restart,observedAt:t-1},admit:true})).rejects.toThrow("STALE_MEASUREMENT");
+  expect(await row()).toMatchObject({previewBytes:30n,previewPendingBytes:50n});
+  expect(await reconcileAccountStorage(db,userId,{preview:restart,expectedPreviewAt:t})).toBe(true);
+  expect(await row()).toMatchObject({previewBytes:0n,previewPendingBytes:0n});
+  await db.platformResourceAccount.update({where:{userId_resource:scope},data:{applicationObservedAt:new Date(1)}});
+  await expect(grow("stale")).rejects.toThrow("RESOURCE_STORAGE_MEASUREMENT_REQUIRED");
+  expect((await row()).applicationDatabaseBytes).toBe(200n);
+ }finally{vi.unstubAllEnvs();await db.$disconnect();}
+},30000);

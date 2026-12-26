@@ -2,7 +2,7 @@ import {PublicationRuntimeAuthorityTimeout} from "./publicationRuntimeAuthorityB
 import { createHash } from "node:crypto";
 import { splitDetachedTanstackBuildRequest } from "@zoeskoul/build-executor-contracts";
 import { describe, expect, it, vi } from "vitest";
-import { SAVED_SOURCE_AUTHORITY_HTTP_MS, assertCurrentTanstackSavedSourceAtZoeBuild, resolveCurrentDetachedTanstackSavedSourceAtZoeBuild, requestStandaloneDevelopmentMigrationAuthority, requestStandaloneDatabaseVerificationAuthority, requestStandaloneDatabaseRuntimeAuthority, DatabaseRuntimeAuthorizationDenied, requestCandidateCommerceAuthority } from "./tanstackSavedSourceAuthorityClient.js";
+import { verifyPreviewStorageAuthority, reportPreviewStorage, SAVED_SOURCE_AUTHORITY_HTTP_MS, assertCurrentTanstackSavedSourceAtZoeBuild, resolveCurrentDetachedTanstackSavedSourceAtZoeBuild, requestStandaloneDevelopmentMigrationAuthority, requestStandaloneDatabaseVerificationAuthority, requestStandaloneDatabaseRuntimeAuthority, DatabaseRuntimeAuthorizationDenied, requestCandidateCommerceAuthority } from "./tanstackSavedSourceAuthorityClient.js";
 
 const endpoint = "https://zoebuild.example.test/api/internal/build/preview-source-authority";
 const secret = "s".repeat(40);
@@ -266,4 +266,24 @@ it("classifies only trusted publication deadline aborts, not denials, as automat
   expect(network).toHaveBeenCalledOnce();
  }finally{timeout.mockRestore();}
  await expect(requestStandaloneDatabaseVerificationAuthority(actor,input,{endpoint,secret,fetchImpl:async()=>Response.json({ok:false},{status:409}),publicationRuntime:true})).rejects.not.toBeInstanceOf(PublicationRuntimeAuthorityTimeout);
+});
+
+it("requires storage acknowledgement from the new private authority before startup writes",async()=>{
+  const sample={bytes:0,pendingBytes:1024,observedAt:Date.now()};
+  const send=(status:number,body:unknown)=>reportPreviewStorage(actor,request,sample,true,
+    {endpoint,secret,fetchImpl:async()=>Response.json(body,{status})});
+  await expect(send(400,{ok:false})).rejects.toThrow();
+  await expect(send(200,{ok:true})).rejects.toThrow("ADMISSION_UNCONFIRMED");
+  await expect(send(200,{ok:true,previewStorageObservedAt:sample.observedAt-1})).rejects.toThrow();
+  await expect(send(200,{ok:true,previewStorageObservedAt:sample.observedAt})).resolves.toBeUndefined();
+});
+
+it("rejects an old authority before the coordinator opens preview admission",async()=>{
+ const probe=(body:unknown)=>verifyPreviewStorageAuthority({endpoint,secret,fetchImpl:async(url,init)=>{
+   expect(url).toBe(endpoint);
+   expect(JSON.parse(String(init?.body))).toEqual({previewStorage:{probe:"v1"}});
+   return Response.json(body);
+ }});
+ await expect(probe({ok:true})).rejects.toThrow("INCOMPATIBLE");
+ await expect(probe({ok:true,previewStorage:"v1"})).resolves.toBeUndefined();
 });

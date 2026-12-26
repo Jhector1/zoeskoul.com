@@ -1,4 +1,4 @@
-import {hostedCustomHostnameSetAllowed,isCustomDomainPair} from "./hostedCustomDomainPair";
+import {hostedCustomHostnameSetAllowed,isCustomDomainPair} from "./hostedCustomDomainPair.ts";
 import {createHash} from "node:crypto";
 import type {HostedProductionRouteGrant} from "./hostedProductionRouteGrant";
 // Fixed positional protocol shared by the local deployment receipt and the

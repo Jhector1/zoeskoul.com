@@ -38,9 +38,9 @@ describe("canonical native file resource",()=>{
   expect(ledger.finish).toHaveBeenCalledWith(f.raw,{userId:"owner",resource:MANAGED_BINARY_RESOURCE,operationKey:"asset_123",outcome:"settled",actualUnits:25n});
   ledger.finish.mockResolvedValueOnce({changed:false});await expect(settleManagedBinaryUpload(f.raw,input)).rejects.toThrow("MANAGED_BINARY_SETTLEMENT_CONFLICT");
  });
- it("passes the administrator support admission flag through to the resource ledger",async()=>{
-  const f=fixture(true);await reserveManagedBinaryUpload(f.raw,{...input,admitBeyondCapacity:true});
-  expect(ledger.reserve).toHaveBeenCalledWith(f.raw,{userId:"owner",resource:MANAGED_BINARY_RESOURCE,operationKey:"asset_123",maximumUnits:25n,admitBeyondCapacity:true});
+ it("never forwards an administrator support override to storage admission",async()=>{
+  const f=fixture(true);const supported={...input,admitBeyondCapacity:true};await reserveManagedBinaryUpload(f.raw,supported);
+  expect(ledger.reserve).toHaveBeenCalledWith(f.raw,{userId:"owner",resource:MANAGED_BINARY_RESOURCE,operationKey:"asset_123",maximumUnits:25n});
   await reserveManagedBinaryUpload(f.raw,input);
   expect(ledger.reserve).toHaveBeenLastCalledWith(f.raw,{userId:"owner",resource:MANAGED_BINARY_RESOURCE,operationKey:"asset_123",maximumUnits:25n});
  });

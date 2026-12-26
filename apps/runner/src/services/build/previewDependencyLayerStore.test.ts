@@ -5,6 +5,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { PreviewDependencyLayerStore, previewDependencyLayerKey } from "./previewDependencyLayerStore.js";
 import * as verity from "./previewDependencyVerity.js";
 
+const daemon=vi.hoisted(()=>({listContainers:vi.fn(async():Promise<{Id:string}[]>=>[]),
+  inspect:vi.fn()}));
+vi.mock("../docker/dockerClient.js",()=>({docker:{listContainers:daemon.listContainers,
+  getContainer:()=>({inspect:daemon.inspect})}}));
 const roots: string[] = [];
 afterEach(async () => {
   vi.restoreAllMocks();
@@ -282,6 +286,44 @@ describe("K20D3F persistent verified dependency layers", () => {
     lease!.release();
   });
 
+  it("refuses corrupt replacement across restart until Docker verifies no surviving bind",async()=>{
+    const {root,first,store}=await fixture();
+    const lease=(await store.publish(key(),first))!;
+    const entry=path.join(lease.nodeModulesDir,"foo","index.js");
+    await fs.appendFile(entry,"corrupt");
+    // No process-local counters in the replacement Runner.
+    const restarted=new PreviewDependencyLayerStore(root);
+    daemon.listContainers.mockResolvedValueOnce([{Id:"survivor"}]);
+    daemon.inspect.mockResolvedValueOnce({Id:"survivor",Mounts:[{Type:"bind",Source:lease.nodeModulesDir}],HostConfig:{}});
+    expect(await restarted.publish(key(),first)).toBeNull();
+    expect(daemon.listContainers).toHaveBeenCalledWith({all:true});
+    daemon.listContainers.mockRejectedValueOnce(Error("daemon unavailable"));
+    expect(await restarted.publish(key(),first)).toBeNull();
+    expect(await fs.readFile(entry,"utf8")).toContain("corrupt");
+    lease.release();
+    const replaced=await restarted.publish(key(),first);
+    expect(replaced).not.toBeNull();
+    replaced!.release();
+  });
+
+  it("reconciles interruption on either side of the atomic publication rename",async()=>{
+    const {root,first,store}=await fixture();
+    const lease=(await store.publish(key(),first))!;
+    const dest=path.dirname(lease.nodeModulesDir);
+    lease.release();
+    const pending=path.join(path.dirname(dest),".pending-11111111-1111-4111-8111-111111111111");
+    await fs.rename(dest,pending);
+    const restart=new PreviewDependencyLayerStore(root);
+    expect((await restart.lookup(key())).outcome).toBe("miss");
+    const published=(await restart.publish(key(),first))!;
+    expect(published).not.toBeNull();
+    // Interrupt immediately after publication, before the caller releases.
+    const next=await new PreviewDependencyLayerStore(root).lookup(key());
+    expect(next.outcome).toBe("hit");
+    expect(next.lease?.verifiedLayerIdentity).toBe(published.verifiedLayerIdentity);
+    next.lease!.release();published.release();
+  });
+
   it("rejects expired layers and reports corrupt content distinctly", async () => {
     let now = 10_000_000_000;
     const { first, root } = await fixture();
@@ -294,6 +336,14 @@ describe("K20D3F persistent verified dependency layers", () => {
     await fs.appendFile(path.join(lease!.nodeModulesDir, "foo", "index.js"), "tamper");
     expect((await store.lookup(key())).outcome).toBe("corrupt");
     expect(store.snapshot()).toMatchObject({ rejected: 1, corrupt: 1 });
+    const replacement=await store.publish(key(),first);
+    expect(replacement).not.toBeNull();
+    replacement!.release();
+    const restarted=new PreviewDependencyLayerStore(root,{now:()=>now});
+    const verified=await restarted.lookup(key());
+    expect(verified.outcome).toBe("hit");
+    expect(await fs.readFile(path.join(verified.lease!.nodeModulesDir,"foo","index.js"),"utf8")).toBe("export default 123");
+    verified.lease!.release();
   });
 
   it.each(["entry-count", "byte-count"])("replaces an expired target at the %s capacity boundary without evicting young layers", async boundary => {

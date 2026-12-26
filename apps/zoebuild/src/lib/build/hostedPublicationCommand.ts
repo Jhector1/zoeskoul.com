@@ -453,7 +453,9 @@ export async function advanceHostedPublication(client:PrismaClient){
   const {receipt,ticket}=dependencyTicket(execution);
   await authorize();
   await enterPhase("ARTIFACT_STORAGE");
-  const ref=await stageTanstackPublishArtifact({ownerId:s.ownerId,request:saved.request,execution,store});
+  const {reservePublicationStorage}=await import("@zoeskoul/platform-server/billing/platformResourceLedger");
+  const ref=await stageTanstackPublishArtifact({ownerId:s.ownerId,request:saved.request,execution,store,
+    reserveStorage:(key,bytes)=>reservePublicationStorage(client,s.ownerId,key,bytes)});
   need(ref.snapshotSha256===meta.snapshotSha256);
   const bytes=await readVerifiedHostedBundle(store,ref.objectKey,ref.objectSha256);need(bytes);
   await authorize();

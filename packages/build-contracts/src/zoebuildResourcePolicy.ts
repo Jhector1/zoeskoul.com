@@ -205,7 +205,7 @@ export const ZOEBUILD_MEDIA_LIMITS = Object.freeze({
  * New buffered ingestion uses the stricter origin-specific provider or upload
  * budget; do not use metadata admission to authorize new buffered writes. */
 export function isZoeBuildMediaByteLengthAllowed(input: Readonly<{
-  kind: unknown; origin: unknown; visibility: unknown; mimeType: unknown; byteLength: unknown;
+  kind: unknown; origin: unknown; visibility: unknown; mimeType: unknown; byteLength: unknown; managedOriginal?:unknown;
 }>, lane: "metadata" | "receipt" | "buffered-image" | "buffered-video" = "metadata"): boolean {
   const {kind, origin, visibility, mimeType, byteLength} = input;
   if (typeof byteLength !== "number" || !Number.isSafeInteger(byteLength) || byteLength < 1) return false;
@@ -213,6 +213,7 @@ export function isZoeBuildMediaByteLengthAllowed(input: Readonly<{
   if (lane === "buffered-video") return kind === "video" && visibility === "private" && mimeType === "video/mp4" &&
     ((origin === "generated" && byteLength <= ZOEBUILD_MEDIA_LIMITS.generatedVideoBytes) ||
      (origin === "uploaded" && byteLength <= ZOEBUILD_PROJECT_LIMITS.maxBinaryFileBytes));
+  if (input.managedOriginal===true) return origin==="uploaded"&&visibility==="private"&&byteLength<=ZOEBUILD_PROJECT_LIMITS.maxBinaryFileBytes;
   if (origin === "uploaded" && (kind === "file" || kind === "video" || (kind === "image" && visibility === "private" && mimeType !== "image/avif"))) return true;
   if (kind === "image") return byteLength <= ZOEBUILD_MEDIA_LIMITS.restrictedImageBytes;
   if (kind === "video") return byteLength <= (lane === "receipt" ? ZOEBUILD_MEDIA_LIMITS.imageBytes : ZOEBUILD_MEDIA_LIMITS.videoBytes);

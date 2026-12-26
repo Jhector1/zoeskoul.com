@@ -121,7 +121,7 @@ export function escapeProjectFileLabel(value:string){return value.replace(/[\\`*
 export function projectFilePathParts(path:string):string[]{return path.replace(/^\//,"").split("/");}
 
 /** Read-only projection of the current committed source, not a second catalog. */
-export type SourceBackedFileInventory=Readonly<{sourceVersion:number;files:readonly Readonly<{nodeId:string;path:string;mimeType:string;byteLength:number}>[]}>;
+export type SourceBackedFileInventory=Readonly<{sourceVersion:number;files:readonly Readonly<{inline?:true;nodeId:string;path:string;mimeType:string;byteLength:number}>[]}>;
 export function parseSourceBackedFileInventory(value:unknown):SourceBackedFileInventory|null{
  if(!value||typeof value!=="object"||Array.isArray(value))return null;
  const row=value as Record<string,unknown>;
@@ -129,9 +129,9 @@ export function parseSourceBackedFileInventory(value:unknown):SourceBackedFileIn
  const files:SourceBackedFileInventory["files"][number][]=[],ids=new Set<string>(),paths=new Set<string>();
  for(const item of row.files){
   if(!item||typeof item!=="object"||Array.isArray(item))return null;
-  const {nodeId,path,mimeType,byteLength}=item as Record<string,unknown>;
+  const {nodeId,path,mimeType,byteLength,inline}=item as Record<string,unknown>;
   if(typeof nodeId!=="string"||!/^[A-Za-z0-9_-]{4,128}$/.test(nodeId)||ids.has(nodeId)||typeof path!=="string"||!path||path.length>1024||/[\\\x00-\x1f]/.test(path)||path.split("/").some(s=>!s||s==="."||s==="..")||paths.has(path.toLowerCase())||typeof mimeType!=="string"||!/^[a-z0-9.+-]+\/[a-z0-9.+-]+$/.test(mimeType)||mimeType.length>100||!Number.isSafeInteger(byteLength)||Number(byteLength)<1||Number(byteLength)>ZOEBUILD_PROJECT_LIMITS.maxBinaryFileBytes)return null;
-  ids.add(nodeId);paths.add(path.toLowerCase());files.push({nodeId,path,mimeType,byteLength:Number(byteLength)});
+  ids.add(nodeId);paths.add(path.toLowerCase());files.push({nodeId,path,mimeType,byteLength:Number(byteLength),...(inline===true?{inline:true as const}:{})});
  }
  return {sourceVersion:Number(row.sourceVersion),files};
 }

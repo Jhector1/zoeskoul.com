@@ -230,6 +230,8 @@ def migration_plan(value,revision):
             else:
                 patch=row['patch'];need(isinstance(patch,list) and 0<len(patch)<=32 and all(isinstance(v,dict) and set(v)=={'path','value'} and isinstance(v['path'],list) and 0<len(v['path'])<=8 and all(isinstance(k,str) and re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]{0,62}',k) for k in v['path']) and type(v['value']) is bool for v in patch),'UPDATE_MIGRATION_POLICY_PATCH')
             products.add(row['product'])
+    if ACCOUNT_STORAGE_MIGRATION in names:
+        need(account_storage_plan_matches(value),'ACCOUNT_STORAGE_MIGRATION_PLAN_SCOPE')
     if HOSTED_BUNDLE_IDENTITY_MIGRATION in names:
         need(hosted_bundle_identity_plan_matches(value),'HOSTED_BUNDLE_IDENTITY_MIGRATION_PLAN_SCOPE')
     if MANAGED_BINARY_SIZE_MIGRATION in names:
@@ -274,6 +276,35 @@ def domain_redirect_column_sql():
     return """SELECT count(*) FROM pg_catalog.pg_attribute
 WHERE attrelid=to_regclass('public."BuildProject"') AND attname='domainRedirects'
 AND attnum>0 AND NOT attisdropped AND NOT attnotnull AND NOT atthasdef AND atttypid='jsonb'::regtype"""
+
+
+ACCOUNT_STORAGE_MIGRATION='20261226140000_zoebuild_account_storage_measurements'
+ACCOUNT_STORAGE_SHA='dd32ee654f2cd92807366c4bd1f6e4d8d7441b17d1fea3221bef9119697fbe1e'
+
+
+def account_storage_fields():
+    return {'schema':1,'pending':[{'name':ACCOUNT_STORAGE_MIGRATION,'sha256':ACCOUNT_STORAGE_SHA}],
+            'added_columns':{'PlatformResourceAccount':['applicationDatabaseBytes','applicationObservedAt',
+                'previewBytes','previewObservedAt','previewPendingBytes']},
+            'created_tables':[],'reference_tables':['PlatformResourceReservation']}
+
+
+def account_storage_plan_matches(plan):
+    return all(plan.get(k)==v for k,v in account_storage_fields().items())
+
+
+def requires_redirect_transition(plan):
+    # Preserve the restrictive default for all other column changes.
+    return bool(plan.get('added_columns')) and not account_storage_plan_matches(plan)
+
+
+def account_storage_migration_plan(before,candidate,old,new):
+    need(isinstance(old,dict) and isinstance(new,dict) and old and max(old)<ACCOUNT_STORAGE_MIGRATION and
+         new=={**old,ACCOUNT_STORAGE_MIGRATION:ACCOUNT_STORAGE_SHA},'ACCOUNT_STORAGE_MIGRATION_INVENTORY_SCOPE')
+    plan=migration_plan({**account_storage_fields(),'baseline_revision':before,'release':candidate,
+         'baseline_inventory_sha256':sha(canonical(old)),'candidate_inventory_sha256':sha(canonical(new))},candidate)
+    validate_migration_inventories(plan,old,new)
+    return plan
 
 
 def domain_redirect_migration_plan(baseline_revision,revision,old,new):
@@ -421,7 +452,7 @@ def reviewed_routine_schema_plan(value,revision):
     plan=migration_plan(value,revision)
     if hosted_bundle_identity_plan_matches(plan):
         need(False,'HOSTED_BUNDLE_IDENTITY_COORDINATED_TRANSITION_REQUIRED')
-    if managed_binary_size_plan_matches(plan):return plan
+    if managed_binary_size_plan_matches(plan) or account_storage_plan_matches(plan):return plan
     known={DOMAIN_REDIRECT_MIGRATION:DOMAIN_REDIRECT_MIGRATION_SHA,
            SUPPORT_SESSIONS_MIGRATION:SUPPORT_SESSIONS_MIGRATION_SHA}
     need(plan['schema']==1 and len(plan['pending'])==1 and plan['pending'][0]['name'] in known and

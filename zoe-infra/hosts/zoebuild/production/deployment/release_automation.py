@@ -85,6 +85,14 @@ def route(observed):
 
 def manifest_plan(observed,credit_funding_revision=None,*,retain_published_runtimes=False):
     mode=route(observed)
+    schema_steps=[]
+    if mode=='redirect-migration':
+        from application_update import requires_redirect_transition
+        redirect=requires_redirect_transition(observed['reviewed_source_migration_plan'])
+        schema_steps=['rehearse-migration','stage-hosted-rehearsal']
+        if redirect: schema_steps.append('review-renewal-contract')
+        schema_steps.extend(['authorize-schema','apply-schema','verify-schema'])
+        if redirect: schema_steps.append('prepare-redirect-coordination')
     if credit_funding_revision is not None:
         import catalog
         need(mode=="coordinated" and catalog.TOPUP_REVISION.fullmatch(credit_funding_revision),"AUTO_CREDIT_FUNDING_SCOPE")
@@ -96,7 +104,7 @@ def manifest_plan(observed,credit_funding_revision=None,*,retain_published_runti
             'images':observed['images'],'services':[{'image_key':key,'image':observed['images'][key],'services':list(SERVICES[key])}
                          for key in SERVICES if key in observed['images']],
             'migration_delta':observed['source_migration_delta'],
-            'steps':(['rehearse-migration','stage-hosted-rehearsal','review-renewal-contract','authorize-schema','apply-schema','verify-schema','prepare-redirect-coordination'] if mode=='redirect-migration' else [])+
+            'steps':schema_steps+
                     ['stage-candidates','prepare-hosts','stage-hosted-runtime','bind-coordinator']+
                     (['authorize-activation','activate-platform-and-verify','retain-original-hosted-runtime-and-gateway'] if retain_published_runtimes else ['database-activation-recovery-required'] if db else ['authorize-activation','activate-and-verify','guarded-image-retention']),
             'retained_services':['independent-hosted-renewal','enrolled-gateway-control'],
@@ -530,12 +538,13 @@ def prepare_release(c,state,engine,m,observed,authorized=False,credit_funding_re
         return binding.bind(c,state,engine,m,observed)
     schema=state/(revision+'.schema-preparation.json')
     plan=preparation.validate_migration_rehearsal_observation(observed)
-    column_add=bool(plan['added_columns'])
+    from application_update import requires_redirect_transition
+    redirect_transition=requires_redirect_transition(plan)
     if not schema.exists():
         preparation.prepare(c,state,engine,m,observed,migration_rehearsal_only=True)
         if not retain_published_runtimes:cleanup_before_stage(engine,m,{},observed['images'])
         staging.stage(c,state,engine,m,observed,migration_rehearsal_only=True)
-        if column_add:
+        if redirect_transition:
             preparation.review_redirect_contract(c,state,engine,m,observed)
         if not authorized:return None
         preparation.apply_schema_only(c,state,engine,m,observed)
@@ -570,7 +579,7 @@ def prepare_release(c,state,engine,m,observed,authorized=False,credit_funding_re
         else:
             preparation.schema_status(state,engine,m,value,wait=True)
     need(read(schema)['phase']=='schema-prepared','AUTO_SCHEMA_UNCONFIRMED')
-    if column_add:
+    if redirect_transition:
         preparation.prepare_after_schema(c,state,engine,m,observed,redirect_coordination=True)
         return binding.bind_full_redirect(c,state,engine,m,observed)
     # Pure-additive migration: schema already applied. Reuse the coordinated

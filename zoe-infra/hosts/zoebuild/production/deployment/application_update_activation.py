@@ -1519,7 +1519,7 @@ def routine_infra_run(d,m,cfg,pins,role,s,doc,v,phase,record,*,probe_web=None):
                 current=routine_row(c,co,doc,co.RUNNER,'candidate',v)
                 a.verify_preview_runner_live(current,cfg['runtime_policy']);a.verify_renderer_available(c,cfg['runtime_policy'])
                 a.check_preview_budget_headroom(cfg['runtime_policy'])
-        admission.change_gate(c,dict(svc,candidate_image_id=row['Image']),row['Id'],True,ready_to_open,record)
+        admission.change_gate(c,dict(svc,candidate_image_id=row['Image'],require_preview_storage=selected),row['Id'],True,ready_to_open,record)
         if selected:routine_policy(co,c,row,doc['baseline'][co.RUNNER]['restart_policy'],record)
     if phase=='open' and 'retained_hosting' in doc.get('evidence',{}):
         if binding and not cfg.get('runtime_policy',{}).get('retain_published_runtimes'):

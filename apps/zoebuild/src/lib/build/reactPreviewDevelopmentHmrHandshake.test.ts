@@ -172,9 +172,9 @@ describe("Phase 4F5H10F virtual Vite socket handshake",()=>{
   },true,true));
   it("recovers the last verified page on a real transport gap",()=>harness(f=>{
     f.bridge.setConnected(true);f.bridge.push(connected);f.newDocument()();f.flush();f.load();f.flush();
-    assert.equal(sendDevelopmentNavigation(doc,{action:"navigate",route:"/about"}),true);f.flush();
+    assert.equal(sendDevelopmentNavigation(doc,{action:"navigate",route:"/users/A%20B/orders/123?view=all#details"}),true);f.flush();
     f.bridge.setConnected(false);f.bridge.setConnected(true);f.bridge.push(connected);f.flush();
-    assert.equal(f.documentPath(),doc+"about");assert.equal(f.counts().reloads,1);
+    assert.equal(f.documentPath(),doc+"users/A%20B/orders/123?view=all#details");assert.equal(f.counts().reloads,1);
     f.newDocument()();f.flush();f.load();f.flush();assert.equal(f.connectionStates.at(-1),"live");
   },true,true));
   it("initializes navigation after the registered root redirects to its slashless canonical URL",()=>harness(f=>{
@@ -196,7 +196,7 @@ describe("Phase 4F5H10F virtual Vite socket handshake",()=>{
     const off=subscribeDevelopmentNavigation(doc,state=>states.push(state));
     try{
       f.bridge.setConnected(true);f.bridge.push(connected);f.newDocument()();f.flush();f.load();f.flush();
-      for(const route of ["//external.test","/../x","/a%2fb","https://external.test/","/a?token=x","/a\\b"])
+      for(const route of ["//external.test","/../x","/a%2fb","https://external.test/","/api?token=x","/a\\b"])
         assert.equal(sendDevelopmentNavigation(doc,{action:"navigate",route}),false);
       f.sendFromIframe({kind:"navigation-state",route:"//external.test",canGoBack:true,canGoForward:true,failed:false});f.flush();assert.equal(states.at(-1)?.route,"/");
       f.setRevisionReady(false);f.bridge.flushReady();assert.equal(states.at(-1),null);

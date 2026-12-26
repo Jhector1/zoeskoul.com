@@ -24,11 +24,13 @@ describe("saved TanStack Start preview navigation", () => {
       file("src/routes/blog/index.tsx", page("/blog/")),
       file("src/routes/blog/our-team.tsx", page("/blog/our-team")),
       file("src/routes/shop.products.tsx", page("/shop/products")),
+      file("src/routes/store.ts", page("/store")),
       file("src/routes/incorrect.tsx", page("/other")),
     ])).toEqual([
       { path: "/blog", label: "Blog" },
       { path: "/blog/our-team", label: "Our Team" },
       { path: "/shop/products", label: "Products" },
+      { path: "/store", label: "Store" },
     ]);
   });
 
@@ -40,7 +42,7 @@ describe("saved TanStack Start preview navigation", () => {
       file("src/routes/__root.tsx", page("/")),
       file("src/routes/__internal.tsx", page("/__internal")),
       file("src/routes/route.tsx", page("/")),
-      file("src/routes/index.ts", page("/")),
+      file("src/routes/index.ts", "export const server = true;"),
       file("src/pages/sales.tsx", page("/sales")),
       file("src/routes/private.server.tsx", page("/private/server")),
       file("src/routes/without-component.tsx", 'createFileRoute("/without-component")({ server: { handlers: {} } })'),
@@ -146,4 +148,20 @@ describe("saved TanStack Start preview navigation", () => {
     expect(hook).toContain("registeredTanstackWorkspaceRoutes(input.workspace)");
     expect(hook).not.toContain("registeredReactPreviewRoutes");
   });
+});
+
+import {previewRouteLabel,resolvePreviewTemplate} from "@zoeskoul/learner-workspace/runner/remotePreview";
+it("retains each nested variable, group, optional segment and splat",()=>{
+ const routes=registeredTanstackPreviewRoutes([
+   file("src/routes/(shop)/_layout/products.$id.reviews.$reviewId.tsx",page("/(shop)/_layout/products/$id/reviews/$reviewId")),
+   file("src/routes/{-$lang}.docs.$.tsx",page("/{-$lang}/docs/$")),
+ ]);
+ const product=routes.find(r=>r.path.startsWith("/products"))!;
+ const docs=routes.find(r=>r.path.endsWith("*"))!;
+ expect(previewRouteLabel(product)).toBe("/products/[id]/reviews/[reviewId]");
+ expect(resolvePreviewTemplate(product,{2:"é ?",4:"a&b"},"?sort=desc#r")).toBe("/products/%C3%A9%20%3F/reviews/a%26b?sort=desc#r");
+ expect(resolvePreviewTemplate(product,{2:"1"})).toBeNull();
+ expect(resolvePreviewTemplate(docs,{3:"one/two words"})).toBe("/docs/one/two%20words");
+ expect(resolvePreviewTemplate(docs,{1:"fr"})).toBe("/fr/docs");
+ expect(resolvePreviewTemplate(docs,{3:"../bad"})).toBeNull();
 });

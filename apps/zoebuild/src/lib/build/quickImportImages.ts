@@ -62,7 +62,7 @@ export async function syncQuickImportImages(input:{
   const head=await port.readOwnedRevision({scope,sourceVersion:1});
   if(head?.kind!=="legacy"||!isDeepStrictEqual(head.workspace,quickImportTextBase(workspace)))throw Error("ZIP_MANAGED_BASE_INVALID");
   const uploader=createDurableManagedBinaryUploader({scope,baseVersion:1,client,general:true,
-    store:createZoeBuildPrivateR2ObjectStore(),...(supportActor?{admitBeyondCapacity:true}:{}),
+    store:createZoeBuildPrivateR2ObjectStore(),
     inspectPng:async bytes=>inspectPrivatePng(bytes),inspectRaster:inspectPrivateNativeRaster,inspectAv:inspectQuickImportAv,inspectPassiveAsset:inspectPrivateWebsitePassiveAsset});
   return prepareAndCommitManagedBinaryRevision({scope,baseVersion:1,previous:{...scope,sourceVersion:1,bindings:[]},
     workspace,port,journal:uploader.journal,allowNativeAvImports:true,

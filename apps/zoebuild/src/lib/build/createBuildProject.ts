@@ -1,3 +1,4 @@
+import {initializeFirstPreviewInventory,requireRetainedStorageCapacity} from "@zoeskoul/platform-server/billing/platformResourceLedger";
 import "server-only";
 import {sealGenerationGrant,GENERATION_GRANT_TTL,type GenerationGrant} from "./zoeDurableGenerationGrant";
 import { INITIAL_GENERATION_KIND, initialGenerationIdentity, matchesInitialGenerationMeta } from "./initialBuildGenerationAuthority";
@@ -115,6 +116,7 @@ function createPrismaBuildProjectPersistence(
           );
         }
 
+        await initializeFirstPreviewInventory(tx,input.ownerId);
         const buildProject = await tx.buildProject.create({
           data: {
             codeProjectId: saved.project.id,
@@ -126,6 +128,7 @@ function createPrismaBuildProjectPersistence(
           select: { id: true },
         });
 
+        await requireRetainedStorageCapacity(tx,input.ownerId);
         if (
           input.specification.requirements.commerce
         ) {

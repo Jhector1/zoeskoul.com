@@ -1,3 +1,4 @@
+import {requireRetainedStorageCapacity} from "@zoeskoul/platform-server/billing/platformResourceLedger";
 import "server-only";
 import {assertQuickSupportActor} from "./quickSupport";
 import {managedBinaryWriteLane} from "./managedBinaryPrismaPolicy";
@@ -155,6 +156,7 @@ export function createPrismaBuildProjectSourceWriter(
             clientDraftUpdatedAt: input.clientDraftUpdatedAt ?? null,
           });
 
+          if(saved.workspaceChanged)await requireRetainedStorageCapacity(tx,userId);
           if(options.agentCommit)await recordAgentCommitOutcome(tx,options.agentCommit,saved.version);
           return {
             sourceVersion: saved.version,

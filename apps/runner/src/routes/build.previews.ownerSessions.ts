@@ -14,11 +14,8 @@ export const ownerPreviewSessionsRoute:RequestHandler=async(req,res)=>{
     const body=req.body;
     if(!body||typeof body!=="object"||Array.isArray(body))return res.status(400).json({ok:false,code:"INVALID_REQUEST"});
     if(body.action==="list"&&Object.keys(body).length===1){
-      const sessions=sharedFullStackPreviews.list().filter(lease=>lease.ownerKey===owner).map(lease=>({
-        buildProjectId:lease.buildProjectId,previewId:lease.id,
-        state:sharedFullStackPreviews.stateForProject(owner,lease.buildProjectId),
-      }));
-      return res.status(200).json({ok:true,...previewOwnerUsage(owner),sessions});
+      const inventory=await sharedFullStackPreviews.storageInventory(owner);
+      return res.status(200).json({ok:true,...previewOwnerUsage(owner),...inventory});
     }
     if(typeof body.buildProjectId!=="string"||!projectPattern.test(body.buildProjectId))
       return res.status(400).json({ok:false,code:"INVALID_REQUEST"});

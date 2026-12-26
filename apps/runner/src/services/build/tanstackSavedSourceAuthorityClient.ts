@@ -11,9 +11,14 @@ export const SAVED_SOURCE_AUTHORITY_HTTP_MS = 60_000;
 type AuthorityOptions = Readonly<{endpoint?: string; secret?: string; fetchImpl?: typeof fetch;publicationRuntime?:true}>;
 
 function authorityConnection(actorKey: string, options: AuthorityOptions) {
+  if(!/^u:[0-9a-f]{64}$/.test(actorKey))throw new Error("Saved-source authority is not configured.");
+  return privateConnection(options);
+}
+
+function privateConnection(options:AuthorityOptions){
   const endpoint = options.endpoint ?? process.env.ZOEBUILD_PREVIEW_AUTHORITY_URL;
   const secret = options.secret ?? process.env.ZOEBUILD_PREVIEW_AUTHORITY_SHARED_SECRET;
-  if (!endpoint || !secret || secret.length < 32 || !/^u:[0-9a-f]{64}$/.test(actorKey))
+  if (!endpoint || !secret || secret.length < 32)
     throw new Error("Saved-source authority is not configured.");
   let url: URL;
   try { url = new URL(endpoint); }
@@ -230,4 +235,24 @@ export async function requestCandidateCommerceAuthority(scope:CandidateCommerceS
   const response=await postPrivateAuthority(connection,{candidateCommerce:{scope,frame}},AbortSignal.timeout(15000),options);
   return parseCandidateCommerceReply(await readPrivateAuthorityJson(response,Math.ceil(CANDIDATE_COMMERCE_MAX_IMAGE/3)*4+1024,false,true),frame);
  }catch{throw Error("Candidate commerce authority unavailable.");}
+}
+
+/** Service-only measurements from the single, reconciled Runner. */
+export async function reportPreviewStorage(actorKey:string,project:{buildProjectId:string;sourceVersion:number},
+ measurement:{bytes:number;pendingBytes:number;observedAt:number},admit:boolean,options:AuthorityOptions={}){
+ const response=await postPrivateAuthority(authorityConnection(actorKey,options),{previewStorage:{
+   actorKey,buildProjectId:project.buildProjectId,sourceVersion:project.sourceVersion,admit,...measurement,
+ }},AbortSignal.timeout(15000),options);
+ const reply=await readPrivateAuthorityJson(response,1024) as {ok?:unknown;previewStorageObservedAt?:unknown};
+ if(reply?.ok!==true||reply.previewStorageObservedAt!==measurement.observedAt)
+   throw Error("PREVIEW_STORAGE_ADMISSION_UNCONFIRMED");
+}
+
+/** The release controller runs this from the closed candidate. A generic
+ * health response cannot prove the authority can read the migrated ledger. */
+export async function verifyPreviewStorageAuthority(options:AuthorityOptions={}){
+ const response=await postPrivateAuthority(privateConnection(options),{previewStorage:{probe:"v1"}},
+   AbortSignal.timeout(10000),options);
+ const reply=await readPrivateAuthorityJson(response,1024) as {ok?:unknown;previewStorage?:unknown};
+ if(reply?.ok!==true||reply.previewStorage!=="v1")throw Error("PREVIEW_STORAGE_AUTHORITY_INCOMPATIBLE");
 }

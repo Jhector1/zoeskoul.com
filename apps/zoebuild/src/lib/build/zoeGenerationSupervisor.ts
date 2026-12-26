@@ -195,7 +195,14 @@ const globalSupervisor=globalThis as typeof globalThis&{__zoeDurableGenerationSu
 export function startZoeGenerationSupervisor():GenerationWorkerLoop{
   if(process.env.ZOEBUILD_GENERATION_WORKER_PROCESS!=="1"||!process.argv[1]?.endsWith("/zoebuild-generation-worker.cjs")||process.argv[2]!=="--run"||process.env.NODE_ENV==="test"||process.env.NEXT_RUNTIME||process.env.NEXT_PHASE==="phase-production-build"||process.env.NEXT_PRIVATE_BUILD_WORKER==="1"||process.env.ZOEBUILD_BUILD_CHECK==="1")throw Error("GENERATION_WORKER_RUNTIME_REQUIRED");
   if(globalSupervisor.__zoeDurableGenerationSupervisor)return globalSupervisor.__zoeDurableGenerationSupervisor;
+  let storageCursor="",nextStorageScan=0;
   const worker=startGenerationWorkerLoop({
+    advanceStorage:async()=>{
+      if(Date.now()<nextStorageScan)return;
+      nextStorageScan=Date.now()+10000;
+      const {advanceStorageMeasurements}=await import("./managedBinaryResource");
+      storageCursor=await advanceStorageMeasurements(prisma,storageCursor);
+    },
     scan:cursor=>scanSupervisorRows(prisma,cursor),
     recover:async row=>{if("expiredCopiedRuntime" in row){const {reconcileExpiredCopiedRuntime}=await import("./standaloneSyntheticBrowserDebug");await reconcileExpiredCopiedRuntime(prisma,row.id);}else await recoverDurableGeneration(row,productionPort);},
     advanceVideos:async()=>{const m=await import("./zoeVideoAuthorizedAdvance");await m.advanceDueCreditMeteredZoeVideos();},

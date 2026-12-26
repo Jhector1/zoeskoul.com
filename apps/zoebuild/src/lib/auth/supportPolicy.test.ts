@@ -5,7 +5,7 @@ describe("delegated workspace route scope",()=>{
   it("permits the actual workspace, source, preview, editing and publication",()=>{
     for(const [method,path] of [
       ["GET","/en/projects"],["GET","/en/projects/project_1"],["POST","/api/build/projects/import"],
-      ["PATCH",base+"/source"],["POST",base+"/preview/development/start"],
+      ["POST","/api/build/preview-sessions"],["PATCH",base+"/source"],["POST",base+"/preview/development/start"],
       ["POST",base+"/assistant/submissions"],["POST",base+"/publish"],
       ["POST",base+"/custom-domain"],["GET",base+"/database-status"],["GET",base+"/database-browser"],["POST",base+"/database-browser"],["GET",base+"/seo"],["PATCH",base+"/seo"],["POST","/api/auth/support/exit"],["POST","/api/auth/support/extend"],
     ])expect(supportRouteAllowed(method!,path!)).toBe(true);

@@ -1,3 +1,4 @@
+import {requireRetainedStorageCapacity} from "@zoeskoul/platform-server/billing/platformResourceLedger";
 import "server-only";
 
 import { Prisma, type PrismaClient } from "@zoeskoul/db";
@@ -178,6 +179,7 @@ export async function adoptRestoredReactDependencyLock(client: PrismaClient, arg
           throw new AutoRestoreDependenciesError("BUILD_HISTORY_STALE");
         throw error;
       }
+      if(result.workspaceChanged)await requireRetainedStorageCapacity(tx,args.ownerId);
       if (result.version !== args.expectedVersion + 1)
         throw new AutoRestoreDependenciesError("BUILD_HISTORY_STALE");
       return {sourceVersion: result.version, status: "adopted" as const};

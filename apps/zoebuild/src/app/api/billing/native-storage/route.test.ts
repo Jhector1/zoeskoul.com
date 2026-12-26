@@ -28,8 +28,9 @@ describe("explicit retained storage inventory",()=>{
  it("does not expose full scans through production polling",async()=>{
   vi.stubEnv("NODE_ENV","production");
   try{
-   expect((await GET(new Request("https://zoebuild.test/api/billing/native-storage?inventory=1"))).status).toBe(404);
-   expect(m.inventory).not.toHaveBeenCalled();
+   m.inventory.mockResolvedValue({inventory:{}});
+   expect((await GET(new Request("https://zoebuild.test/api/billing/native-storage?inventory=1"))).status).toBe(200);
+   expect(m.inventory).toHaveBeenCalledWith(m.db,"self");
    expect((await GET(req())).status).toBe(200);expect(m.read).toHaveBeenCalledWith(m.db,"self");
   }finally{vi.unstubAllEnvs();}
  });

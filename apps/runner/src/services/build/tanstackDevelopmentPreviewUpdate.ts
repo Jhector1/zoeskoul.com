@@ -1,3 +1,4 @@
+import {previewWriteBytes} from "./previewWorkspaceStorage.js";
 import type { ProductionBuildJobRequestV1 } from "@zoeskoul/build-executor-contracts";
 import type { FullStackPreviewLease, SharedFullStackPreviewRegistry } from "./sharedPreviewRegistry.js";
 import { standaloneDatabaseSourceRequiresBinding } from "./standaloneDatabasePreviewBinding.js";
@@ -146,6 +147,9 @@ export async function coordinateTanstackDevelopmentPreviewUpdate(input: Readonly
       // A cancel/drain may begin during an awaited health check.
       input.registry.assertDevelopmentUpdateOpen(
         input.previewId, admission.expectedSourceVersion, lease.identity.fingerprint);
+      const storageHold=lease.reportStorage?await input.registry.holdStorage(lease.ownerKey,
+        previewWriteBytes(input.next,admission.changedPaths),lease.reportStorage):undefined;
+      try{
       let completeDatabaseRevision:(()=>Promise<void>)|null=null;
       if(standaloneDatabaseSourceRequiresBinding(previous)||standaloneDatabaseSourceRequiresBinding(input.next)){
         // The update slot already fences HTTP/HMR. Suspend the exact mounted
@@ -165,6 +169,9 @@ export async function coordinateTanstackDevelopmentPreviewUpdate(input: Readonly
         // Never publish a superseded revision even when Docker accepted it.
         advance("post_write_authority");
         await input.authorizeCurrentSavedSource(input.actorKey, input.next);
+        // The live lease now accounts for the new blocks. Do not expose a
+        // gap between removing the write budget and verifying the result.
+        await storageHold?.resize(0);
         advance("lease_commit");
         input.registry.assertDevelopmentUpdateOpen(
           input.previewId, admission.expectedSourceVersion, lease.identity.fingerprint);
@@ -201,6 +208,11 @@ export async function coordinateTanstackDevelopmentPreviewUpdate(input: Readonly
         reason: admission.reason,
         changedPaths: admission.changedPaths,
       };
+      }finally{
+        storageHold?.release();
+        if(lease.reportStorage)await input.registry.syncStorage(lease.ownerKey,lease.reportStorage,false)
+          .catch(()=>console.warn("PREVIEW_STORAGE_RECONCILE_PENDING"));
+      }
     });
     outcome = result.action === "updated" ? "ok" : "restart_required";
     return result;

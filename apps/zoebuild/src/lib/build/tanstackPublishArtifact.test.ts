@@ -46,6 +46,16 @@ describe("private TanStack publish artifact handoff",()=>{
    await expect(stageTanstackPublishArtifact({...f.input,execution,store:{...f.store,putChunksIfAbsent}})).rejects.toThrow("BUILD_PUBLISH_ARTIFACT_INVALID");
    expect(putChunksIfAbsent).not.toHaveBeenCalled();
  });
+ it("reserves serialized bytes before upload and retains the hold on failed verification",async()=>{
+   const f=fixture(),settle=vi.fn(async()=>{}),reserveStorage=vi.fn(async(_key:string,_bytes:number)=>settle);
+   const ref=await stageTanstackPublishArtifact({...f.input,reserveStorage});
+   expect(reserveStorage).toHaveBeenCalledWith(ref.objectKey,f.objects.get(ref.objectKey)!.byteLength);
+   expect(reserveStorage).toHaveBeenCalledBefore(f.store.putIfAbsent);
+   expect(f.store.read).toHaveBeenCalledBefore(settle);
+   f.store.read.mockResolvedValue(null);
+   await expect(stageTanstackPublishArtifact({...f.input,reserveStorage})).rejects.toThrow();
+   expect(settle).toHaveBeenCalledTimes(1);
+ });
  it("stages exact compiled bytes and reuses the same immutable key",async()=>{const f=fixture();const a=await stageTanstackPublishArtifact(f.input);const b=await stageTanstackPublishArtifact(f.input);expect(a).toEqual(b);expect(a.objectKey).toBe(`published-artifacts/owner_test/project_test/4/${a.artifactSha256}/${a.objectSha256}`);expect(f.objects.size).toBe(1);expect(sha(f.objects.get(a.objectKey)!)).toBe(a.objectSha256);expect(Buffer.from(f.objects.get(a.objectKey)!).toString()).not.toContain("private-source");expect(a).not.toHaveProperty("publicUrl");});
  it("binds exact dependencies and refuses missing, altered or path-bearing receipts before storage",async()=>{const f=fixture();const a=await stageTanstackPublishArtifact(f.input);const raw=JSON.parse(Buffer.from(f.objects.get(a.objectKey)!).toString());expect(raw.runtimeDependencies).toEqual(f.execution.result.runtimeDependencies);f.store.putIfAbsent.mockClear();for(const runtimeDependencies of [undefined,{...f.execution.result.runtimeDependencies,lockSha256:"0".repeat(64)},{...f.execution.result.runtimeDependencies,path:"/host"}]){await expect(stageTanstackPublishArtifact({...f.input,execution:{...f.execution,result:{...f.execution.result,runtimeDependencies}}} as typeof f.input)).rejects.toThrow();}expect(f.store.putIfAbsent).not.toHaveBeenCalled();});
  it("rejects wrong or absent snapshot before writing",async()=>{for(const snapshotSha256 of [undefined,"0".repeat(64)]){const f=fixture();await expect(stageTanstackPublishArtifact({...f.input,execution:{...f.execution,result:{...f.execution.result,snapshotSha256}}})).rejects.toThrow();expect(f.store.putIfAbsent).not.toHaveBeenCalled();}});

@@ -3153,6 +3153,11 @@ model PlatformResourceAccount {
   resource      PlatformResourceKey
   includedUnits BigInt   @default(0)
   usedUnits     BigInt   @default(0)
+  previewBytes  BigInt?
+  previewPendingBytes BigInt?
+  previewObservedAt DateTime?
+  applicationDatabaseBytes BigInt?
+  applicationObservedAt DateTime?
   meteredAt     DateTime?
   createdAt     DateTime @default(now())
   updatedAt     DateTime @updatedAt

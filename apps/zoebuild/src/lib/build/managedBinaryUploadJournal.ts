@@ -45,7 +45,6 @@ export function createDurableManagedBinaryUploader(input: Readonly<{
   client: PrismaClient;
   store: BuildMediaPrivateObjectStore;
   /** Authorized administrator support admission may exceed the customer plan allowance. */
-  admitBeyondCapacity?: boolean;
   /** Real binary decoders from trusted server callers, never browser options. */
   inspectPng: (bytes: Uint8Array) => Promise<Readonly<{mimeType: string}>>;
   inspectPassiveAsset?: (bytes:Uint8Array,mimeType:string)=>Promise<Readonly<{mimeType:string}>>;
@@ -98,7 +97,7 @@ export function createDurableManagedBinaryUploader(input: Readonly<{
     await client.$transaction(async tx => {
       await requireOwner(tx);
       // The account reservation and intent commit together before remote I/O.
-      await reserveManagedBinaryUpload(tx,{ownerId:scope.ownerId,assetId,byteLength:bytes.length,...(input.admitBeyondCapacity===true?{admitBeyondCapacity:true as const}:{})});
+      await reserveManagedBinaryUpload(tx,{ownerId:scope.ownerId,assetId,byteLength:bytes.length});
       await requireOwner(tx);
       await tx.buildManagedBinaryUploadIntent.create({data: {
         assetId, buildProjectId: scope.buildProjectId, ownerId: scope.ownerId,

@@ -154,6 +154,12 @@ def probe(c,svc,cid,expected,path=HOST):
     doc=json.loads(raw)
     need(set(doc)=={'admissionOpen'} and doc['admissionOpen'] is expected,'RUNNER_ADMISSION_RUNTIME_STATE')
 
+# Only the selected candidate uses the new callback. Previous images remain
+# rollback targets and must not be asked to implement a later protocol.
+STORAGE_PROBE="""import('./dist/services/build/tanstackSavedSourceAuthorityClient.js')
+.then(async m=>{await m.verifyPreviewStorageAuthority();console.log('PREVIEW_STORAGE_V1')})
+.catch(()=>process.exit(1))"""
+
 def change_gate(c,svc,cid,opened,assert_authorized,record,path=HOST):
     """Only coordinator may reopen after release/health authorization.
     The root directory persists across reboot. Failure after an open attempt
@@ -165,6 +171,12 @@ def change_gate(c,svc,cid,opened,assert_authorized,record,path=HOST):
     prior=check_dir(path);record('runner-admission-change-intent',{'id':cid,'open':opened,'previously_open':prior})
     assert_authorized()
     try:
+        if opened and svc.get('require_preview_storage'):
+            proof=subprocess.check_output(c.D+['exec',cid,'node','--import=tsx','-e',STORAGE_PROBE],
+                stdin=subprocess.DEVNULL,stderr=subprocess.DEVNULL,text=True,timeout=15)
+            need(proof.strip()=='PREVIEW_STORAGE_V1','RUNNER_STORAGE_AUTHORITY_INCOMPATIBLE')
+            assert_authorized()
+            record('runner-storage-authority-verified',{'id':cid,'protocol':'v1'})
         if opened and not prior:
             fd=os.open(path/MARKER,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o444)
             try:os.fchmod(fd,0o444);os.fsync(fd)
@@ -351,6 +363,15 @@ def selftest():
             marker=path/MARKER
             if not marker.exists():return False
             s=marker.lstat();need(stat.S_ISREG(s.st_mode) and s.st_size==0 and s.st_nlink==1 and stat.S_IMODE(s.st_mode)==0o444,'MARKER_TEST');return True
+        with patch(__name__+'.check_dir',side_effect=state),patch(__name__+'.probe'),patch.object(subprocess,'check_output') as execute:
+            candidate=dict(svc,require_preview_storage=True)
+            execute.return_value='old'
+            reject(lambda:change_gate(c,candidate,'cid',True,lambda:None,record,p));assert not state(p)
+            execute.return_value='PREVIEW_STORAGE_V1'
+            change_gate(c,candidate,'cid',True,lambda:None,record,p);assert state(p)
+            assert execute.call_args.args[0][-1]==STORAGE_PROBE
+            change_gate(c,candidate,'cid',False,lambda:None,record,p);assert not state(p)
+            assert execute.call_count==2
         with patch(__name__+'.check_dir',side_effect=state),patch(__name__+'.probe'):
             change_gate(c,svc,'cid',True,lambda:None,record,p);assert state(p)
             change_gate(c,svc,'cid',False,lambda:None,record,p);assert not state(p)

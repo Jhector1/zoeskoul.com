@@ -185,6 +185,7 @@ export function makeTanstackPreviewDockerDriver(
   }> = {mode:"immutable",websocketGatewayReady:false},
   /** Private future control-plane handoff, never derived from request fields. */
   databaseBindingFactory?: () => Promise<StandaloneDatabaseSandbox>,
+  beforePrivateInstall?: () => Promise<void>,
 ): TanstackPreviewDriver {
   if (!ownerKey) throw new Error("TanStack preview owner identity required.");
   if(databaseBindingFactory && (hmrOptions.mode!=="development" || env.workspaceFilesystemPolicy!=="shared-group-v1"))throw new Error("Standalone database preview admission refused.");
@@ -266,6 +267,7 @@ export function makeTanstackPreviewDockerDriver(
     releaseDependencyLease();
   }
   async function installWorkspace(workspaceDir: string) {
+    await beforePrivateInstall?.();
     await ensureWorkspaceWritableForShellUser(workspaceDir);
     const options = {
       workspaceDir, step:"install" as const, resourceContext:"tanstack-preview-install" as const,

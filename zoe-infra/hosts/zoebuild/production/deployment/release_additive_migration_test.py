@@ -51,6 +51,26 @@ class AdditiveMigration(unittest.TestCase):
                       'activationAuthorized': False, 'productionMutated': False}
         self.observed['hosting_resources'] = {'databaseRenewalCompatibility': self.proof}
 
+    def test_account_storage_is_exact_and_never_changes_renewal_privileges(self):
+        sql=Path(__file__).resolve().parents[5]/'packages/db/prisma/migrations'/app.ACCOUNT_STORAGE_MIGRATION/'migration.sql'
+        self.assertEqual(app.sha(sql.read_bytes()),app.ACCOUNT_STORAGE_SHA)
+        old={'20261225210000_platform_welcome_delivery':'a'*64}
+        new={**old,app.ACCOUNT_STORAGE_MIGRATION:app.ACCOUNT_STORAGE_SHA}
+        plan=app.account_storage_migration_plan(OLD,REV,old,new)
+        self.observed['source_migration_delta']['added']=[app.ACCOUNT_STORAGE_MIGRATION]
+        self.observed['reviewed_source_migration_plan']=plan
+        self.assertEqual(prep.validate_migration_rehearsal_observation(self.observed),plan)
+        self.assertFalse(app.requires_redirect_transition(plan))
+        self.assertEqual(auto.route(self.observed),'redirect-migration')
+        steps=auto.manifest_plan(self.observed)['steps']
+        self.assertIn('verify-schema',steps)
+        self.assertNotIn('review-renewal-contract',steps)
+        self.assertNotIn('prepare-redirect-coordination',steps)
+        with self.assertRaises(RuntimeError):
+            app.account_storage_migration_plan(OLD,REV,old,{**new,'extra':'b'*64})
+        with self.assertRaises(RuntimeError):
+            app.reviewed_routine_schema_plan({**plan,'added_columns':{'BuildProject':['domainRedirects']}},REV)
+
     def test_plan_is_pure_additive(self):
         self.assertEqual(self.plan['pending'], [{'name': app.SUPPORT_SESSIONS_MIGRATION, 'sha256': app.SUPPORT_SESSIONS_MIGRATION_SHA}])
         self.assertEqual(self.plan['created_tables'], ['ZoeBuildSupportAudit', 'ZoeBuildSupportSession'])

@@ -5,6 +5,7 @@ import {createPrismaBuildMediaCatalog} from "./prismaBuildMediaCatalog";
 import {readOwnedFileOrganization,requireOwnedProjectFolder,type OrganizationScope} from "./projectFileOrganization";
 import {publicMediaMetadata,MediaHttpError} from "./privateMediaTransport";
 import {readManagedBinaryRevisionInTransaction} from "./readManagedBinaryRevisionInTransaction";
+import {registerManagedCatalogEntries} from "./managedCatalogProjection";
 import {managedSourceAssetIdentity} from "./managedSourceAssetLinks";
 import {exactPathMap} from "./managedBinaryWorkspace";
 import {websitePassiveAssetMime,ZOEBUILD_PROJECT_LIMITS} from "@zoeskoul/build-executor-contracts";
@@ -17,37 +18,71 @@ export function organizedProjectAssetMetadata(asset:Asset,scope:OrganizationScop
   return {...publicMediaMetadata(asset,scope.buildProjectId),organization:{folderId:row.folderId,displayName:row.displayName},...(row.trashedAt?{trashedAt:row.trashedAt.toISOString()}:{})};
 }
 
+// Only a committed native intent plus its validated source revision can
+// create a gallery row. Older revisions may own originals no longer in HEAD.
+// Complete each revision separately so no transaction spans the history.
+async function inventoryHead(scope:OrganizationScope,root:boolean){
+  async function read(sourceVersion?:number){
+    for(let attempt=0;;attempt++){
+      try{
+        return await prisma.$transaction(async tx=>{
+          const current=await readManagedBinaryRevisionInTransaction(tx,{scope,...(sourceVersion?{sourceVersion}:{})});
+          if(root&&current?.kind==="managed"&&current.missingCatalogIds)
+            await registerManagedCatalogEntries(tx,current.revision,current.missingCatalogIds);
+          return current;
+        },{isolationLevel:"Serializable",timeout:15000});
+      }catch(error){
+        if(attempt>=2||(error as {code?:string})?.code!=="P2034")throw error;
+      }
+    }
+  }
+  const head=await read();
+  if(root&&head){
+    const missing=await prisma.$queryRaw<Array<{version:number}>>`
+      SELECT DISTINCT i."plannedBaseVersion"+1 AS version FROM "BuildManagedBinaryUploadIntent" i
+      JOIN "BuildProject" b ON b.id=i."buildProjectId" JOIN "CodeProject" c ON c.id=b."codeProjectId"
+      JOIN "BuildManagedBinaryRevision" m ON m."buildProjectId"=i."buildProjectId"
+        AND m."sourceVersion"=i."plannedBaseVersion"+1 AND m."ownerId"=i."ownerId"
+      WHERE i."ownerId"=${scope.ownerId} AND c."ownerId"=i."ownerId" AND i."buildProjectId"=${scope.buildProjectId}
+        AND i.state='committed' AND NOT EXISTS (SELECT 1 FROM "BuildMediaAsset" a WHERE a.id=i."assetId")
+      ORDER BY version DESC`;
+    for(const {version} of missing)await read(version);
+  }
+  return head;
+}
+
 /** Shared bounded inventory of the canonical catalog; never exposes object keys or credentials. */
 export async function listOwnedProjectFilePage(scope:OrganizationScope,input:{cursor:string|null;folderId?:string|null;trash?:boolean}){
   const bound=createPrismaBuildMediaCatalog("all",input.folderId,{trash:input.trash===true});
   await authorizeBuildMediaOwner({actorUserId:scope.ownerId,buildProjectId:scope.buildProjectId,ownership:bound.ownership});
   if(input.trash&&input.folderId!==undefined)throw new MediaHttpError(400,"BUILD_MEDIA_QUERY_INVALID");
   if(input.folderId!==undefined)await requireOwnedProjectFolder(scope,input.folderId);
+  const head=input.trash?null:await inventoryHead(scope,input.cursor===null&&input.folderId==null);
   const page=await bound.list(scope,input.cursor);
   const metadata=await readOwnedFileOrganization(scope,page.items.map(asset=>asset.id));
   const byId=new Map(metadata.map(row=>[row.id,row]));
   const images=page.items.filter(asset=>asset.kind==="image");
   const thumbRows=images.length?await prisma.buildMediaVariant.findMany({where:{ownerId:scope.ownerId,buildProjectId:scope.buildProjectId,profileId:"image-thumb-v1",sourceAssetId:{in:images.map(asset=>asset.id)}},select:{sourceAssetId:true,sourceSha256:true}}):[];
   const thumbById=new Map(thumbRows.map(row=>[row.sourceAssetId,row.sourceSha256]));
-  const head=!input.trash?await prisma.$transaction(tx=>readManagedBinaryRevisionInTransaction(tx,{scope}),{isolationLevel:"RepeatableRead"}):null;
+
   if(!input.trash&&!head)throw new MediaHttpError(409,"BUILD_PROJECT_FILE_CONFLICT");
-  const linkCounts=new Map<string,number>();
+  const links=new Map<string,string[]>();
   if(head?.kind==="managed")for(const binding of head.revision.bindings){
     const {assetId}=managedSourceAssetIdentity(binding);
-    linkCounts.set(assetId,(linkCounts.get(assetId)??0)+1);
+    const paths=links.get(assetId)??[];paths.push(binding.path);links.set(assetId,paths);
   }
   const items=page.items.map(asset=>{
     const row=byId.get(asset.id);
     if(!row||(input.folderId!==undefined&&row.folderId!==input.folderId)||Boolean(row.trashedAt)!==Boolean(input.trash))throw new MediaHttpError(409,"BUILD_PROJECT_FILE_CONFLICT");
     const metadata=organizedProjectAssetMetadata(asset,scope,row);
-    return {...metadata,...(!input.trash?{sourceLinkCount:linkCounts.get(asset.id)??0}:{}),...(asset.kind==="image"&&thumbById.has(asset.id)&&thumbById.get(asset.id)===asset.sha256?{thumbnailPath:`${metadata.previewPath}/variants/image-thumb-v1`}:{})};
+    return {...metadata,...(!input.trash?{sourceLinkCount:links.get(asset.id)?.length??0,sourcePaths:links.get(asset.id)??[]}:{}),...(asset.kind==="image"&&thumbById.has(asset.id)&&thumbById.get(asset.id)===asset.sha256?{thumbnailPath:`${metadata.previewPath}/variants/image-thumb-v1`}:{})};
   });
   // Show all committed application asset paths, including catalog-backed
   // originals and variants, without making duplicate catalog rows,
   // charging storage again, or granting catalog-only mutation capabilities.
   // One root projection accompanies the first page, not every gallery page.
   const sourceFiles:SourceBackedFileInventory|undefined=(!input.trash&&input.cursor===null&&input.folderId==null&&head?.kind==="managed")?(()=>{
-    const files=head.revision.bindings.map(({nodeId,path,mimeType,byteLength})=>({nodeId,path,mimeType,byteLength}));
+    const files:SourceBackedFileInventory["files"][number][]=head.revision.bindings.map(({nodeId,path,mimeType,byteLength})=>({nodeId,path,mimeType,byteLength}));
     // Legacy passive files (notably PDFs saved before admission was aligned)
     // may still have inline bytes. Expose their paths, never duplicate objects.
     const nodes=head.snapshot.workspace.nodes,paths=exactPathMap(nodes),bound=new Set(head.revision.bindings.map(b=>b.nodeId));
@@ -55,7 +90,7 @@ export async function listOwnedProjectFilePage(scope:OrganizationScope,input:{cu
       if(node.kind!=="file"||!node.binary||bound.has(node.id))continue;
       const path=paths.get(node.id)!,b=node.binary;
       if(websitePassiveAssetMime(path)!==b.mimeType||!Number.isSafeInteger(b.sizeBytes)||b.sizeBytes<1||b.sizeBytes>ZOEBUILD_PROJECT_LIMITS.maxBinaryFileBytes)continue;
-      files.push({nodeId:node.id,path,mimeType:b.mimeType,byteLength:b.sizeBytes});
+      files.push({inline:true,nodeId:node.id,path,mimeType:b.mimeType,byteLength:b.sizeBytes});
     }
     return {sourceVersion:head.revision.sourceVersion,files:files.sort((a,b)=>a.path.localeCompare(b.path))};
   })():undefined;

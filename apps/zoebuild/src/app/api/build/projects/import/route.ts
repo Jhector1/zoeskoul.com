@@ -1,3 +1,4 @@
+import {initializeFirstPreviewInventory,requireRetainedStorageCapacity} from "@zoeskoul/platform-server/billing/platformResourceLedger";
 import { NextResponse } from "next/server";
 import { pathOf } from "@zoeskoul/learner-workspace/ide/fsTree";
 import { assertCanCreateBuildProject, BuildAccessError, parseProjectSpecification } from "@zoeskoul/build-application";
@@ -45,7 +46,10 @@ export async function POST(req: Request) {
         entryPath:"src/router.tsx",activePath:pathOf(workspace.nodes,workspace.activeFileId),visibility:"private",scope:{kind:"personal"},
         createRevision:true,revisionNote:access.supportActor?"Admin support ZIP import: "+access.supportActor.reason:"Owner ZIP source import",createdById:access.supportActor?.userId??ownerId,
       });
-      return tx.buildProject.create({data:{codeProjectId:saved.project.id,status:"draft",stackId,specVersion:1,specification:asJson(specification)},select:{id:true}});
+      await initializeFirstPreviewInventory(tx,ownerId);
+      const project=await tx.buildProject.create({data:{codeProjectId:saved.project.id,status:"draft",stackId,specVersion:1,specification:asJson(specification)},select:{id:true}});
+      await requireRetainedStorageCapacity(tx,ownerId);
+      return project;
     });
     if(mediaCount){
       try{

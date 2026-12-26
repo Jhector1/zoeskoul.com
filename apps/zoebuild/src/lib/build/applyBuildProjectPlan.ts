@@ -1,3 +1,4 @@
+import {requireRetainedStorageCapacity} from "@zoeskoul/platform-server/billing/platformResourceLedger";
 import "server-only";
 
 import {
@@ -272,6 +273,7 @@ export function createPrismaBuildProjectPlanWriter(
                 },
               );
 
+            if(saved.workspaceChanged)await requireRetainedStorageCapacity(tx,input.ownerId);
             await tx.buildProject
               .update({
                 where: {

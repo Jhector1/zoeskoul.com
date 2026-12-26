@@ -220,7 +220,6 @@ export async function saveManagedBinarySource(
   }
   const uploader = createDurableManagedBinaryUploader({scope,baseVersion:input.baseVersion,client,store,initialPromotion,
     inspectPng:async bytes=>inspectPrivatePng(bytes),general,
-    ...(supportImporter?{admitBeyondCapacity:true as const}:{}),
     inspectPassiveAsset:ordinarySourceImport ? async(bytes,mimeType)=>{
       try{return await (await import("./privateWebsitePassiveAssetInspector")).inspectPrivateWebsitePassiveAsset(bytes,mimeType);}
       catch{throw new BuildSourceInputError("Imported font or image failed safe asset validation. Existing source is unchanged.");}

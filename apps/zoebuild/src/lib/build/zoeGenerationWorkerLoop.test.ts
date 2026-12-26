@@ -10,6 +10,16 @@ function fixture(overrides:Partial<Parameters<typeof startGenerationWorkerLoop<R
   const loop=startGenerationWorkerLoop(port);loops.push(loop);return {port,loop};
 }
 describe("independent worker lifecycle",()=>{
+  it("serializes storage reconciliation and drains it on shutdown",async()=>{
+    vi.useFakeTimers();
+    const gate=deferred(),advanceStorage=vi.fn(()=>gate.promise);
+    try{
+      const {loop}=fixture({advanceStorage});await vi.advanceTimersByTimeAsync(55);
+      expect(advanceStorage).toHaveBeenCalledTimes(1);
+      let drained=false;const stop=loop.stop().then(()=>{drained=true;});
+      await flush();expect(drained).toBe(false);gate.resolve();await stop;expect(drained).toBe(true);
+    }finally{gate.resolve();}
+  });
   it("scans immediately without web readiness and polls on its own timer",async()=>{vi.useFakeTimers();const f=fixture();await flush();expect(f.port.scan).toHaveBeenCalledTimes(1);await vi.advanceTimersByTimeAsync(10);expect(f.port.scan).toHaveBeenCalledTimes(2);await f.loop.stop();await vi.advanceTimersByTimeAsync(100);expect(f.port.scan).toHaveBeenCalledTimes(2);});
   it("bounds concurrency and drains admitted jobs without canceling",async()=>{vi.useFakeTimers();const gate=deferred();try{const f=fixture({scan:vi.fn(async()=>[row("a"),row("b"),row("c")]),recover:vi.fn(async()=>gate.promise)});await flush();expect(f.port.recover).toHaveBeenCalledTimes(2);expect(f.loop.snapshot().active).toBe(2);const stopped=f.loop.stop();let drained=false;void stopped.then(()=>{drained=true;});await flush();expect(drained).toBe(false);await vi.advanceTimersByTimeAsync(100);expect(f.port.recover).toHaveBeenCalledTimes(2);gate.resolve();await stopped;expect(drained).toBe(true);expect(f.loop.snapshot().active).toBe(0);}finally{gate.resolve();}});
   it("does not claim rows returned by a scan after shutdown",async()=>{const gate=deferred();try{const f=fixture({scan:vi.fn(async()=>{await gate.promise;return [row("a")];})});await flush();const done=f.loop.stop();gate.resolve();await done;expect(f.port.recover).not.toHaveBeenCalled();}finally{gate.resolve();}});
