@@ -320,7 +320,7 @@ type StartupPhase = Exclude<PreviewOperationTimingStage,"operation_total"> |
   "source_recheck" | "update_wait" | "reuse_backoff" | "prior_retirement" | "capacity" |
   "driver_validation" | "workspace_reservation" | "recovery_journal" | "dependency_lookup" |
   "dependencies" | "client_prepare" | "media_verify" | "workspace_measurement" |
-  "storage_admission" | "registration" | "storage_sync" | "cleanup" | "response";
+  "storage_preflight" | "storage_admission" | "registration" | "storage_sync" | "cleanup" | "response";
 
 export class PreviewOperationTelemetry {
   // One active wall-clock phase. Count repeated visits instead of overwriting

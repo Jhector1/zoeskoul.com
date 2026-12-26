@@ -35,6 +35,16 @@ describe("canonical file organization",()=>{
   expect(parseFileOrganizationCommand({...command,ownerId:"other"})).toBeNull();
   expect(parseFileOrganizationCommand({...command,next:{folderId:"../other",displayName:null}})).toBeNull();
  });
+ it("creates a scoped folder without preparing application source or dispatching a compiler",async()=>{
+  const verifier=await import("./zoeTanstackWorkerCandidate");
+  const build=vi.spyOn(verifier,"verifyTanstackWorkerEditCandidate");
+  const prepare=vi.spyOn(sourceReader,"readManagedBinaryRevisionInTransaction");
+  try{
+    await organizeOwnedProjectFile(scope,{action:"createFolder",parentId:"",name:folder.name});
+    expect(prepare).not.toHaveBeenCalled();
+    expect(build).not.toHaveBeenCalled();
+  }finally{build.mockRestore();prepare.mockRestore();}
+ });
  it("creates or reuses a scoped root folder by exact sibling name",async()=>{
   const action={action:"createFolder",parentId:"",name:folder.name};
   expect(await organizeOwnedProjectFile(scope,action)).toEqual({action:action.action,folder});

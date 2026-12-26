@@ -1,3 +1,4 @@
+import {verifyStaticMediaReplacement,verifyManagedReplacement} from "./zoeTanstackWorkerCandidate";
 import {createHash} from "node:crypto";
 import {afterEach,describe,expect,it,vi} from "vitest";
 import {createRegisteredDetachedProductionBuildJob,REGISTERED_FULLSTACK_MANIFEST,sealProjectDependencies} from "@zoeskoul/build-preparation";
@@ -94,8 +95,10 @@ describe("managed preview reference preparation",()=>{
 });
 
 it("proves only verified public binary changes and refuses unrelated source edits",async()=>{
- const {verifyStaticMediaReplacement}=await import("./zoeTanstackWorkerCandidate");
  const {workspace}=await fixture();
+ workspace.nodes.push({id:"src",kind:"folder",name:"src",parentId:null,createdAt:1,updatedAt:1},
+   {id:"routes",kind:"folder",name:"routes",parentId:"src",createdAt:1,updatedAt:1},
+   file("health","api.health.ts",'export const GET=()=>Response.json({ok:false},{status:406})',"routes"));
  const next=structuredClone(workspace);
  const node=next.nodes.find(n=>n.id===ref.nodeId);
  if(node?.kind!=="file"||!node.binary)throw Error("fixture");
@@ -106,6 +109,16 @@ it("proves only verified public binary changes and refuses unrelated source edit
  const asset={...ref,sha256:digest,objectKey:objectKey.replace(sha256,digest),byteLength:data.length};
  const params={ownerId:scope.ownerId,workspace,next,sourceVersion,specification,buildProjectId:scope.buildProjectId,verified:[{nodeId:node.id,asset}]};
  expect(verifyStaticMediaReplacement(params)).toEqual({kind:"media-only",runtimeVerification:"not-run"});
+ const {healthHttpEvidence}=await import("@zoeskoul/build-executor-contracts");
+ const rejected=vi.fn(async()=>({state:"not-run",reason:"runner-runtime-unverified",verificationId:"id",sourceVersion,
+   snapshotSha256:sha256,artifactSha256:digest,capacitySource:null,browser:"not-run",
+   runtimeSmoke:{artifactSha256:digest,state:"failed",stage:"health",healthDiagnostic:"HEALTH_ENDPOINT_STATUS",healthHttp:healthHttpEvidence(406,"application/json",null)}} as const));
+ // The journal projects manual and assistant commands onto the same input.
+ for(const actor of ["manual","assistant"]){
+   const command={...params,actor};
+   expect(await verifyManagedReplacement(command,rejected)).toEqual({kind:"media-only",runtimeVerification:"not-run"});
+ }
+ expect(rejected).not.toHaveBeenCalled();
  if(process.env.ZOEBUILD_MEASURE_EDITOR==="1"){
    const {renderCanonicalRasterVariant}=await import("./canonicalRasterVariant");
    const {buildMediaOptimizationProfile,ZOEBUILD_MEDIA_LIMITS}=await import("@zoeskoul/build-application");
@@ -128,5 +141,79 @@ it("proves only verified public binary changes and refuses unrelated source edit
  const entry=next.nodes.find(n=>n.id==="entry");
  if(entry?.kind!=="file")throw Error("fixture");
  entry.content+=";export const extra=2";
+ const mixed={...params,claimedOperation:"media-only"};
+ expect(await verifyManagedReplacement(mixed,rejected)).toMatchObject({kind:"runtime",verification:{state:"not-run",runtimeSmoke:{healthHttp:{status:406}}}});
+ expect(rejected).toHaveBeenCalledOnce();
  expect(verifyStaticMediaReplacement(params)).toBe(false);
+});
+
+it.each([["mp4","video/mp4"],["mp3","audio/mpeg"],["woff2","font/woff2"]] as const)("preserves the admitted %s URL and rejects malformed replacement bytes",async(ext,mimeType)=>{
+ const {websitePassiveAssetFixtures}=await import("./websitePassiveAssetFixtures.testdata");
+ const {workspace}=await fixture();
+ const prior=workspace.nodes.find(n=>n.id===ref.nodeId);
+ if(prior?.kind!=="file"||!prior.binary)throw Error("fixture");
+ prior.name="hero."+ext;prior.binary={...prior.binary,mimeType};
+ const next=structuredClone(workspace);
+ const file=next.nodes.find(n=>n.id===ref.nodeId);
+ if(file?.kind!=="file"||!file.binary)throw Error("fixture");
+ const run=(data:Buffer)=>{
+   const digest=createHash("sha256").update(data).digest("hex");
+   file.binary={encoding:"base64",data:data.toString("base64"),sizeBytes:data.length,mimeType,checksum:"sha256:"+digest};
+   const asset={...ref,path:"public/"+prior.name,mimeType,sha256:digest,byteLength:data.length,objectKey:objectKey.replace(sha256,digest)};
+   return verifyStaticMediaReplacement({...scope,workspace,next,sourceVersion,specification,verified:[{nodeId:file.id,asset}]});
+ };
+ const sample=ext==="woff2"?Buffer.from(websitePassiveAssetFixtures.woff2,"base64"):Buffer.from(ext==="mp4"?"0000ftypisom0000":"ID3---signature");
+ expect(run(sample)).toEqual({kind:"media-only",runtimeVerification:"not-run"});
+ expect(()=>run(Buffer.alloc(48))).toThrow("MANAGED_BINARY_INTEGRITY");
+});
+
+it("advances a claimed replacement through the worker without dispatching the unrelated 406 health probe",async()=>{
+ const {workspace}=await fixture();
+ workspace.nodes.push({id:"src",kind:"folder",name:"src",parentId:null,createdAt:1,updatedAt:1},
+   {id:"routes",kind:"folder",name:"routes",parentId:"src",createdAt:1,updatedAt:1},
+   file("health","api.health.ts",'export const GET=()=>Response.json({ok:false},{status:406})',"routes"));
+ const next=structuredClone(workspace),node=next.nodes.find(n=>n.id===ref.nodeId);
+ if(node?.kind!=="file"||!node.binary)throw Error("fixture");
+ const {default:sharp}=await import("sharp");
+ const png=await sharp({create:{width:384,height:384,channels:3,background:"#29486f"}}).png().toBuffer();
+ const digest=createHash("sha256").update(png).digest("hex");
+ node.binary={...node.binary,data:png.toString("base64"),sizeBytes:png.length,checksum:"sha256:"+digest};
+ const asset={...ref,sha256:digest,objectKey:objectKey.replace(sha256,digest),byteLength:png.length};
+ const lock={check:vi.fn(),close:vi.fn()};
+ const save=vi.fn(async()=>({sourceVersion:sourceVersion+1})),writer=vi.fn(()=>({saveOwnedBuildProjectSource:save}));
+ const terminalFailure=vi.fn();
+ const worker=await import("./zoeTanstackWorkerCandidate");
+ const {healthHttpEvidence}=await import("@zoeskoul/build-executor-contracts");
+ const dispatch=vi.spyOn(worker,"verifyTanstackWorkerEditCandidate").mockResolvedValue({state:"not-run",reason:"runner-runtime-unverified",verificationId:"id",sourceVersion,
+   snapshotSha256:sha256,artifactSha256:digest,capacitySource:null,browser:"not-run",
+   runtimeSmoke:{artifactSha256:digest,state:"failed",stage:"health",healthDiagnostic:"HEALTH_ENDPOINT_STATUS",healthHttp:healthHttpEvidence(406,"application/json",null)}});
+ vi.doMock("@zoeskoul/platform-server/prisma",()=>({prisma:{
+   buildRun:{findMany:async()=>[{id:"run",buildProjectId:scope.buildProjectId,buildProject:{codeProject:{ownerId:scope.ownerId}}}],count:async()=>0},
+   buildProject:{findFirst:async()=>({specification})}}}));
+ vi.doMock("@zoeskoul/db/zoe-generation-ownership",()=>({acquireZoeGenerationOwnership:async()=>lock}));
+ vi.doMock("./managedImageReplacementServer",()=>({prepareOwnedManagedImageReplacement:async()=>({before:workspace,workspace:next,verifiedVariants:[{nodeId:node.id,asset}],promotion:{}})}));
+ vi.doMock("./saveBuildProjectSource",()=>({createPrismaBuildProjectSourceWriter:writer}));
+ vi.doMock("./managedImageReplacementJournal",()=>({claimOwnedImageReplacement:async()=>({record:{baseVersion:sourceVersion,verificationId:"id"}}),
+   assertImageReplacementAdmission:vi.fn(),assertImageReplacementExecution:vi.fn(),failOwnedImageReplacement:terminalFailure}));
+ try{
+   const {advanceDueManagedImageReplacements:advance}=await import("./advanceManagedImageReplacement");
+   const samples=[];
+   const rounds=process.env.ZOEBUILD_MEASURE_EDITOR==="1"?6:1;
+   for(let i=0;i<rounds;i++){
+     const start=performance.now();await advance();samples.push(performance.now()-start);
+   }
+   if(rounds>1)console.log("WORKER_REPLACEMENT_MS",JSON.stringify(samples));
+   expect(dispatch).not.toHaveBeenCalled();expect(terminalFailure).not.toHaveBeenCalled();
+   expect(writer).toHaveBeenCalledWith(expect.anything(),expect.objectContaining({imageReplacement:expect.objectContaining({verificationScope:"media-only"})}));
+   expect(save).toHaveBeenCalledTimes(rounds);
+   const entry=next.nodes.find(n=>n.id==="entry");
+   if(entry?.kind!=="file")throw Error("fixture");
+   entry.content+=";export const changed=true";
+   await advance();
+   expect(dispatch).toHaveBeenCalledOnce();expect(terminalFailure).toHaveBeenCalledOnce();expect(save).toHaveBeenCalledTimes(rounds);
+   expect(lock.close).toHaveBeenCalledTimes(rounds+1);
+ }finally{
+   dispatch.mockRestore();
+   for(const name of ["@zoeskoul/platform-server/prisma","@zoeskoul/db/zoe-generation-ownership","./managedImageReplacementServer","./saveBuildProjectSource","./managedImageReplacementJournal"])vi.doUnmock(name);
+ }
 });

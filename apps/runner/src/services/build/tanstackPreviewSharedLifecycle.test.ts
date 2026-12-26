@@ -1,3 +1,4 @@
+import * as authority from "./tanstackSavedSourceAuthorityClient.js";
 import { env } from "../../lib/env.js";
 import { ZoeBuildPreviewOwnerLimitError } from "./zoeBuildPreviewCapacity.js";
 import { sharedPreviewStartCoordinator } from "./sharedPreviewRuntimeState.js";
@@ -52,6 +53,16 @@ afterEach(async()=>{
   }
 });
 describe("TanStack preview uses the shared Runner admission",()=>{
+  it.each(["oj","vite"] as const)("preflights %s storage before workspace creation and releases rejected holds",async toolchain=>{
+    vi.stubEnv("RUNNER_EXECUTION_POOL","zoebuild");
+    try{
+      const report=vi.spyOn(authority,"reportPreviewStorage").mockRejectedValueOnce(Error("measurement unavailable")).mockResolvedValue(undefined);
+      await expect(startAdmittedTanstackPreview({ownerKey:"owner",request,identity:{...identity,toolchain},authorize:async()=>{}})).rejects.toThrow();
+      expect(report).toHaveBeenNthCalledWith(1,"owner",request,expect.objectContaining({pendingBytes:1024}),true);
+      expect((await sharedFullStackPreviews.storageInventory("owner")).storage?.pendingBytes).toBe(0);
+      expect(sharedFullStackPreviews.count()).toBe(0);
+    }finally{vi.unstubAllEnvs();}
+  });
   it("rejects a third project as owner-limited even when the startup queue is full",async()=>{
     const oldOwner=env.maxConcurrentPerActor;
     Object.assign(env,{maxConcurrentPerActor:2});

@@ -1,3 +1,4 @@
+import {resolveVerificationPolicy} from "./operationVerificationPolicy";
 import "server-only";
 import {createHash} from "node:crypto";
 import type {BuildProjectSpecification} from "@zoeskoul/build-application";
@@ -18,6 +19,9 @@ export function prepareDetachedSavedPreviewRevision(input:Readonly<{
   const {scope,sourceVersion,record}=input;
   const {workspace,references}=projectEditorReferenceWorkspace({scope,sourceVersion,record});
   const {request,binaryFiles}=createRegisteredDetachedProductionBuildManifest({buildProjectId:scope.buildProjectId,sourceVersion,specification:input.specification,workspace},references);
+  const policy=resolveVerificationPolicy({boundary:"preview",sourceVersion,files:request.files});
+  if(policy.kind!=="preview"||request.sourceVersion!==sourceVersion||request.buildProjectId!==scope.buildProjectId)
+    throw Error("PREVIEW_SOURCE_IDENTITY_INVALID");
   const managed=new Map(references.map(ref=>[ref.path,ref.nodeId]));
   const inline=new Map(binaryFiles.map(file=>[file.path,file]));
   const descriptors=new Map(request.binaryManifest.map(file=>[file.path,file]));

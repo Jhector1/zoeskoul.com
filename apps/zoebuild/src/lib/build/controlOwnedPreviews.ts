@@ -5,7 +5,8 @@ import {requireRunnerActorKey} from "@/lib/server/runnerActorKey";
 import {parseRunnerOwnerPreviewUsage,previewSessionCanStop,type OwnerPreviewCommand} from "./previewOwnerSessions";
 
 /** Owner ID comes only from the authenticated session or bound execution. */
-export async function controlOwnedPreviews(ownerId:string,command:OwnerPreviewCommand){
+export async function controlOwnedPreviews(ownerId:string,command:OwnerPreviewCommand,dryRun=false){
+    if(dryRun&&command.action!=="list")throw Error("PREVIEW_SCOPE_CHANGED");
     const actorKey=await requireRunnerActorKey(ownerId);
     const ownerWhere={status:{not:"archived" as const},codeProject:{ownerId,archivedAt:null}};
     if(command.action==="list"){
@@ -27,7 +28,7 @@ export async function controlOwnedPreviews(ownerId:string,command:OwnerPreviewCo
         const hidden=[...new Set(usage.sessions.filter(s=>!titles.has(s.buildProjectId)).map(s=>s.buildProjectId))];
         if(!hidden.length||await prisma.buildProject.count({where:{id:{in:hidden},codeProject:{ownerId}}})===hidden.length){
           const {reconcileAccountStorage}=await import("@zoeskoul/platform-server/billing/platformResourceLedger");
-          measured=await reconcileAccountStorage(prisma,ownerId,{preview:usage.storage,
+          measured=dryRun||await reconcileAccountStorage(prisma,ownerId,{preview:usage.storage,
             expectedPreviewAt:before?.previewObservedAt?.getTime()??null});
         }
       }

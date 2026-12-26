@@ -1,12 +1,11 @@
+import {resolveVerificationPolicy} from "./operationVerificationPolicy";
 import "server-only";
-import {applicationBinaryPath} from "./projectApplicationBinary";
-import {validateServerVerifiedBinaryAsset} from "./managedBinaryRevision";
 import {candidateCommitPolicyDigest,candidateCommitRequestDigest,hasRetainableCandidateEvidence,reuseCandidateEvidence,type ZoeCandidateCommitBinding} from "./zoeVerifiedCandidateEvidence";
 
 import { createHash } from "node:crypto";
 import { createRegisteredProductionBuildJob, createRegisteredWorkerVerificationJob, BuildPreparationError } from "@zoeskoul/build-preparation";
 import type { WorkspaceStateV2 } from "@zoeskoul/learner-workspace/ide/types";
-import { publicMediaInventory, classifyTanstackRuntimeHostRecovery, requiresCandidateCommerceVerification, hasCandidateCommerceTransport, requiresDetachedWorkerTransport, parseBrowserFunctionalChecks, type BrowserFunctionalChecks, type ProductionBuildJobRequestV1 } from "@zoeskoul/build-executor-contracts";
+import { classifyTanstackRuntimeHostRecovery, requiresCandidateCommerceVerification, hasCandidateCommerceTransport, requiresDetachedWorkerTransport, parseBrowserFunctionalChecks, type BrowserFunctionalChecks, type ProductionBuildJobRequestV1 } from "@zoeskoul/build-executor-contracts";
 import { RunnerHttpError, type RunnerBuildDiagnostic,type RunnerVerificationDiagnostic } from "@zoeskoul/platform-server/server/runnerClient";
 import { rateLimit } from "@zoeskoul/platform-server/security/ratelimit";
 import { requireRunnerActorKey } from "@/lib/server/runnerActorKey";
@@ -130,6 +129,11 @@ export function prepareTanstackWorkerEditCandidate(input: Readonly<{
  * public pass-through files may change, and only to exact previously verified
  * objects. Reuse registered preparation on BOTH revisions. Anything outside
  * this proof goes through the full verifier. */
+export async function verifyManagedReplacement(input:Parameters<typeof verifyStaticMediaReplacement>[0],
+  runtime:()=>Promise<TanstackCandidateBuildVerification>){
+  return verifyStaticMediaReplacement(input)||{kind:"runtime" as const,verification:await runtime()};
+}
+
 export function verifyStaticMediaReplacement(input:{
   ownerId:string;workspace:WorkspaceStateV2;next:WorkspaceStateV2;buildProjectId:string;sourceVersion:number;specification:Specification;
   verified:readonly import("./managedBinaryStaging").VerifiedManagedVariantNode[];
@@ -139,31 +143,10 @@ export function verifyStaticMediaReplacement(input:{
     const params={...input,edits:[],requireRuntimeReceipt:true};
     const before=prepareTanstackWorkerEditCandidate(params,undefined,input.workspace).request;
     const after=prepareTanstackWorkerEditCandidate(params,undefined,input.next).request;
-    if(JSON.stringify(before.files)!==JSON.stringify(after.files)||
-       requiresCandidateCommerceVerification(after.files,input.specification.requirements?.commerce===true))return false;
-    const old=publicMediaInventory(before),current=publicMediaInventory(after);
-    if(old.size!==current.size||old.size!==before.binaryFiles?.length||current.size!==after.binaryFiles?.length)return false;
-    const expected=new Map(input.verified.map(({nodeId,asset})=>[applicationBinaryPath(input.next,nodeId),asset]));
-    if(expected.size!==input.verified.length)return false;
-    for(const [url,file] of current){
-      const prior=old.get(url);
-      if(!prior||prior.mimeType!==file.mimeType)return false;
-      const asset=expected.get(file.path);
-      if(!asset){if(prior.checksum!==file.checksum||prior.data!==file.data)return false;continue;}
-      validateServerVerifiedBinaryAsset(asset,{ownerId:input.ownerId,buildProjectId:input.buildProjectId});
-      if(!/^(?:image|audio|video|font)\//.test(file.mimeType)||asset.mimeType!==file.mimeType||
-         asset.buildProjectId!==input.buildProjectId||asset.byteLength!==file.sizeBytes||
-         "sha256:"+asset.sha256!==file.checksum)return false;
-      const bytes=Buffer.from(file.data,"base64");
-      if(bytes.length!==file.sizeBytes||bytes.toString("base64")!==file.data||
-         createHash("sha256").update(bytes).digest("hex")!==asset.sha256)return false;
-      expected.delete(file.path);
-    }
-    if(expected.size)return false;
-    // This evidence only authorizes the media delta. Neither revision has
-    // acquired application correctness evidence through this function.
-    return {kind:"media-only",runtimeVerification:"not-run"} as const;
-  }catch{
+    const policy=resolveVerificationPolicy({...input,boundary:"replacement",before,after});
+    return policy.kind==="media-only"?policy:false;
+  }catch(error){
+    if(error instanceof ManagedBinaryRevisionError&&error.code==="MANAGED_BINARY_INTEGRITY")throw error;
     // Preparation and asset validation failures cannot prove equivalence.
     // The canonical verifier owns classification and recovery in that case.
     return false;
@@ -295,6 +278,9 @@ export async function verifyTanstackWorkerEditCandidate(input: Readonly<{
     if(browserChecks)candidate={...candidate,request:{...candidate.request,browserChecks}};
     break;
   } catch (error) {
+    if(error instanceof Error&&error.message==="RESOURCE_DATABASE_MEASUREMENT_UNAVAILABLE")error=new ManagedBinaryRevisionError("RESOURCE_STORAGE_MEASUREMENT_REQUIRED");
+    if(error instanceof Error&&["RESOURCE_STORAGE_MEASUREMENT_REQUIRED","RESOURCE_STORAGE_CAPACITY_REQUIRED","RESOURCE_STALE_MEASUREMENT"].includes(error.message))
+      error=new ManagedBinaryRevisionError(error.message);
     if(!(error instanceof BuildPreparationError||error instanceof ManagedBinaryRevisionError||error instanceof BuildWorkspaceMutationError))throw error;
     const code=isPreparationDiagnosticCode(error.code)?error.code:"BUILD_PREPARATION_INVALID";
     const classification=preparationRetryClassification(code);
@@ -309,13 +295,15 @@ export async function verifyTanstackWorkerEditCandidate(input: Readonly<{
   }
   }
   const { request, snapshotSha256 } = candidate;
+  const policy=resolveVerificationPolicy({boundary:input.retainedRecovery||input.retainedVerification||input.sourceKind==="saved"?"recovery":"candidate",sourceVersion:request.sourceVersion,files:request.files});
+  if(policy.kind!=="runtime")throw Error("CANDIDATE_POLICY_INVALID");
   let recovery:ZoeVerificationRecoveryState|undefined;
   let authorityFailure: {error:unknown}|undefined;
   const authorize=async(callback:(()=>Promise<void>)|undefined)=>{
     try{await callback?.();}catch(error){authorityFailure={error};throw error;}
   };
   const commitScope={ownerId:input.userId,projectId:input.buildProjectId,sourceVersion:input.sourceVersion,
-    requestSha256:candidateCommitRequestDigest({request,specification:input.specification}),policySha256:candidateCommitPolicyDigest(!!nativeWorkspace,input.requireRuntimeReceipt===true||!!nativeWorkspace||!!browserChecks),
+    requestSha256:candidateCommitRequestDigest({request,specification:input.specification}),policySha256:candidateCommitPolicyDigest(!!nativeWorkspace,policy.requireRuntimeReceipt),
     snapshotSha256:createHash("sha256").update(JSON.stringify({files:request.files,binaryFiles:request.binaryFiles??[]}),"utf8").digest("hex")};
   const commerceCandidate=requiresCandidateCommerceVerification(request.files,input.specification.requirements?.commerce===true);
   if(commerceCandidate&&!hasCandidateCommerceTransport(request.files))return {...response("not-run","preparation-unavailable",snapshotSha256),preparationCode:"BUILD_COMMERCE_TRANSPORT_MISSING"};
@@ -335,7 +323,7 @@ export async function verifyTanstackWorkerEditCandidate(input: Readonly<{
           current=await (await import("../commerce/candidateCommerceAuthority")).candidateCommerceEvidenceCurrent({actorKey,projectId:request.buildProjectId,sourceVersion:request.sourceVersion,verificationId,snapshotSha256:commitScope.snapshotSha256},input.userId,evidence,input.specification.requirements?.commerce===true);
         }catch{current=false;}
       }
-      if(current){if(process.env.NODE_ENV==="development")console.info("[ZOE-VERIFIED-CANDIDATE]",{outcome:"reused",verificationId,originVerificationId:reused.commitBinding.originVerificationId,commerce:commerceCandidate});return reused;}
+      if(current){await input.beforeDispatch?.();if(process.env.NODE_ENV==="development")console.info("[ZOE-VERIFIED-CANDIDATE]",{outcome:"reused",verificationId,originVerificationId:reused.commitBinding.originVerificationId,commerce:commerceCandidate});return reused;}
     }
   }
   const limited = await deps.limit(
@@ -361,7 +349,7 @@ export async function verifyTanstackWorkerEditCandidate(input: Readonly<{
     // An otherwise healthy build can legitimately take more than two minutes.
     let deadlineAt=pending?.deadlineAt;
     const validateReceipt=(execution:unknown)=>verifyTanstackWorkerBuildReceipt({request, execution,
-      inspectBinaryAssets: input.sourceKind === "saved" || !!input.requiredPublicAsset, requirePublicBinaryAssets:!!nativeWorkspace, requireRuntimeReceipt: input.requireRuntimeReceipt === true || !!nativeWorkspace || !!browserChecks,
+      inspectBinaryAssets: input.sourceKind === "saved" || !!input.requiredPublicAsset, requirePublicBinaryAssets:policy.requirePublicBinaryAssets, requireRuntimeReceipt:policy.requireRuntimeReceipt,
       requireBrowserReceipt:true,
       requiredPublicAsset:input.requiredPublicAsset,
       requireDetachedSnapshot:requiresDetachedWorkerTransport(request,input.sourceVersion===0)});
@@ -425,16 +413,12 @@ export async function verifyTanstackWorkerEditCandidate(input: Readonly<{
     // proposal must exercise product reads, not only collection/CMS metadata.
     if(commerceCandidate&&runtimeSmoke?.state==="passed"&&(!authorized||authorized.successfulReads<1||!authorized.commerceEvidence))
       return response("not-run","runner-runtime-unverified",snapshotSha256,receipt.artifactSha256);
-    // Even if the caller did not require smoke, never consume unsolicited
-    // runtime evidence without the exact files + binary snapshot binding.
-    if(runtimeSmoke && !input.requireRuntimeReceipt && !nativeWorkspace)
-      verifyTanstackWorkerBuildReceipt({request,execution,requireRuntimeReceipt:true});
     const runtimeSnapshot=runtimeSmoke ? createHash("sha256").update(JSON.stringify({files:request.files,binaryFiles:request.binaryFiles ?? []}),"utf8").digest("hex") : snapshotSha256;
-    // Saved-source inspection continues to report compilation and HTTP smoke
-    // independently. A proposed edit, however, must not advance on failed smoke.
+    // Preserve the artifact digest for diagnosis. A failed smoke cannot
+    // authorize either saved-source acceptance or a proposed edit.
     const browser = runtimeSmoke?.state==="passed" && runtimeSmoke.browserSmoke==="passed" ? "smoke-passed" as const :
       runtimeSmoke?.state==="failed" && runtimeSmoke.stage==="browser" && (runtimeSmoke.browserDiagnostic==="BROWSER_PAGE_EXCEPTION" || runtimeSmoke.browserDiagnostic==="BROWSER_HYDRATION_MISMATCH") ? "smoke-failed" as const : "not-run" as const;
-    if(input.sourceKind!=="saved" && runtimeSmoke?.state==="failed") {
+    if(runtimeSmoke?.state==="failed") {
       const repairable=(runtimeSmoke.stage==="ssr" && runtimeSmoke.homeStatus===500) || browser==="smoke-failed";
       return {...response(repairable?"failed":"not-run",repairable?"runner-runtime-rejected":"runner-runtime-unverified",
         runtimeSnapshot,receipt.artifactSha256),runtimeSmoke,browser,...(recovery?{recovery}:{})};

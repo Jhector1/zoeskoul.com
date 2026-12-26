@@ -5,7 +5,7 @@ import {parseProjectSpecification,BuildSourceConflictError} from "@zoeskoul/buil
 import {prepareOwnedManagedImageReplacement} from "./managedImageReplacementServer";
 import {ManagedReplacementReadUnavailable} from "./managedImageReplacementReadRecovery";
 import {createPrismaBuildProjectSourceWriter} from "./saveBuildProjectSource";
-import {verifyTanstackWorkerEditCandidate,verifyStaticMediaReplacement} from "./zoeTanstackWorkerCandidate";
+import {verifyTanstackWorkerEditCandidate,verifyManagedReplacement} from "./zoeTanstackWorkerCandidate";
 import {hasPassedZoeAgentRuntime} from "./zoeAgentBuildFeedback";
 import {ManagedBinaryRevisionError} from "./managedBinaryRevision";
 import {IMAGE_REPLACEMENT_PROVIDER} from "./managedImageReplacementCommand";
@@ -60,12 +60,14 @@ export async function advanceDueManagedImageReplacements(){
    await check();
    timed("prepare");stage="verify";start=performance.now();
    const base={buildProjectId:scope.buildProjectId,workspace:prepared.before,specification,sourceVersion:m.baseVersion};
-   const mediaProof=verifyStaticMediaReplacement({...base,ownerId:scope.ownerId,next:prepared.workspace,verified:prepared.verifiedVariants});
-   if(!mediaProof){
+   const proof=await verifyManagedReplacement({...base,ownerId:scope.ownerId,next:prepared.workspace,verified:prepared.verifiedVariants},async()=>{
      if(!m.verificationId)throw new ManagedBinaryRevisionError("MANAGED_REPLACEMENT_JOURNAL_INVALID");
      // Operation identity survives worker loss. The rotating attempt remains
      // the exclusive CAS fence for commit, never the verification cache key.
-     const verification=await verifyTanstackWorkerEditCandidate({userId:scope.ownerId,buildProjectId:scope.buildProjectId,workspace:prepared.before,edits:[],specification,sourceVersion:m.baseVersion,verificationId:m.verificationId,nativeCandidateWorkspace:prepared.workspace,requireRuntimeReceipt:true,beforeDispatch:check});
+     return verifyTanstackWorkerEditCandidate({userId:scope.ownerId,buildProjectId:scope.buildProjectId,workspace:prepared.before,edits:[],specification,sourceVersion:m.baseVersion,verificationId:m.verificationId,nativeCandidateWorkspace:prepared.workspace,requireRuntimeReceipt:true,beforeDispatch:check});
+   });
+   if(proof.kind==="runtime"){
+     const verification=proof.verification;
      if(verification.state!=="passed"||verification.reason!=="runner-passed"||verification.sourceVersion!==m.baseVersion||verification.verificationId!==m.verificationId||!verification.snapshotSha256||!/^[a-f0-9]{64}$/.test(verification.snapshotSha256)||!hasPassedZoeAgentRuntime(verification)){
       timed("verify-failed");
       await check();
@@ -85,10 +87,10 @@ export async function advanceDueManagedImageReplacements(){
       await failOwnedImageReplacement(scope,admitted,code);return;
      }
    }
-   timed(mediaProof?"verify-static":"verify-runtime");
+   timed(proof.kind==="media-only"?"verify-static":"verify-runtime");
    await check();
    stage="commit";start=performance.now();
-   const writer=createPrismaBuildProjectSourceWriter(prisma,{verifiedManagedVariants:prepared.verifiedVariants,imageReplacement:{...prepared.promotion,execution:admitted,verificationScope:mediaProof?mediaProof.kind:"runtime"}});
+   const writer=createPrismaBuildProjectSourceWriter(prisma,{verifiedManagedVariants:prepared.verifiedVariants,imageReplacement:{...prepared.promotion,execution:admitted,verificationScope:proof.kind}});
    const saved=await writer.saveOwnedBuildProjectSource({ownerId:scope.ownerId,buildProjectId:scope.buildProjectId,baseVersion:m.baseVersion,workspace:prepared.workspace});
    if(!saved||saved.sourceVersion!==m.baseVersion+1)throw new ManagedBinaryRevisionError("MANAGED_REPLACEMENT_PROMOTION_BASE_CHANGED");
    timed("commit");

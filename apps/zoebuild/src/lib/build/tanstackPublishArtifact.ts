@@ -1,3 +1,4 @@
+import {resolveVerificationPolicy} from "./operationVerificationPolicy";
 import "server-only";
 import { createHash } from "node:crypto";
 import { PUBLISH_BUNDLE_BYTES_LIMIT, PUBLISH_UPLOAD_CHUNK_BYTES, type BuildMediaPrivateObjectStore, type BuildPublishBundleStore } from "@zoeskoul/build-application";
@@ -41,7 +42,10 @@ export async function stageTanstackPublishArtifact(input: Readonly<{
   requireValid(ID.test(ownerId) && ID.test(request.buildProjectId));
   const snapshotSha256 = sha(JSON.stringify({files:request.files,binaryFiles:request.binaryFiles ?? []}));
   requireValid(execution?.result?.snapshotSha256 === snapshotSha256);
-  const receipt = verifyTanstackWorkerBuildReceipt({request, execution});
+  const policy=resolveVerificationPolicy({boundary:"publication",sourceVersion:request.sourceVersion,files:request.files});
+  requireValid(policy.kind==="runtime");
+  const receipt = verifyTanstackWorkerBuildReceipt({request,execution,requireRuntimeReceipt:policy.requireRuntimeReceipt,
+    requirePublicBinaryAssets:policy.requirePublicBinaryAssets});
   requireValid(receipt.runtimeSmoke?.state === "passed");
   // A compiled dist alone is not a deployable Node release. Fail before R2
   // writes if no exact runtime dependency tree was observed by the Runner.

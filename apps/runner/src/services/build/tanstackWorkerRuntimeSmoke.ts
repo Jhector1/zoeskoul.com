@@ -15,7 +15,7 @@ import { verifyCompiledAssetHttpInsideSandbox, fetchStandaloneBrowserInsideSandb
 import { diagnoseTanstackSsrResponse, TANSTACK_PREVIEW_OFFLINE_ENV } from "./tanstackPreviewRuntimePolicy.js";
 import {ZOEBUILD_RENDERER_LIMITS,healthHttpEvidence,healthHttpFailure,type HealthHttpEvidence} from "@zoeskoul/build-executor-contracts";
 import {decodedAssetBytes} from "./compiledAssetRelay.js";
-import { workerSmokeCommand, selectWorkerSmokeAssets } from "./tanstackWorkerRuntimePolicy.js";
+import { APPLICATION_HEALTH_ACCEPT, workerSmokeCommand, selectWorkerSmokeAssets } from "./tanstackWorkerRuntimePolicy.js";
 import { readTanstackWorkerArtifact } from "./tanstackWorkerArtifact.js";
 import {attachStandaloneDatabaseSandbox,type StandaloneDatabaseSandbox,type StandaloneVerificationExecutionScope} from "./standaloneDatabaseSandbox.js";
 
@@ -92,6 +92,11 @@ export async function runTanstackWorkerRuntimeSmoke(input: Readonly<{
   let binding:StandaloneDatabaseSandbox|undefined;
   try { options=workerSmokeContainerOptions(input.workspaceDir,input.artifact,input.runId,input.dependencies); }
   catch { return failed(); }
+  // Observations only. Liveness comes from the isolated container and
+  // loopback listener, without dispatch through customer routing.
+  const observed={processStarted:false,listenerReady:false,httpReached:false,ssrPassed:false,
+    databaseRequired:browserOnly,databasePassed:false,applicationHealthRequired:!browserOnly,
+    applicationHealthPassed:false,clientAssetsPassed:false};
   let stageStart=performance.now();
   const recordStage=(name:string)=>{
     console.info("[ZOE-WORKER-SMOKE-STAGE]",{runId:input.runId,stage:name,elapsedMs:Math.round(performance.now()-stageStart)});
@@ -123,6 +128,7 @@ export async function runTanstackWorkerRuntimeSmoke(input: Readonly<{
   try {
     await input.onContainerCreated(container.id);
     await container.start();
+    observed.processStarted=true;
     const until=performance.now()+45_000;
     let hardDeadline=performance.now()+75_000;
     const bounded = async <T>(operation: Promise<T>, deadline: number): Promise<T> => {
@@ -141,6 +147,7 @@ export async function runTanstackWorkerRuntimeSmoke(input: Readonly<{
       await new Promise(resolve=>setTimeout(resolve,200));
     }
     if(!listening || performance.now()>=until) throw new Error("Worker listener unavailable.");
+    observed.listenerReady=true;
     const largeClientAssets=new Map(input.artifact.files.filter(asset=>asset.path.startsWith("client/")&&decodedAssetBytes(asset.data)>ZOEBUILD_RENDERER_LIMITS.responseBodyBytes).map(asset=>["/"+asset.path.slice(7),asset.data] as const));
     const get=(path:string,accept:string)=>{
       if(performance.now()>=hardDeadline) throw new Error("Worker smoke deadline.");
@@ -159,6 +166,7 @@ export async function runTanstackWorkerRuntimeSmoke(input: Readonly<{
       }
       throw error;
     });
+    observed.httpReached=true;
     const ssrFailure=diagnoseTanstackSsrResponse(home);
     if(ssrFailure) {
       if(input.general){
@@ -167,6 +175,7 @@ export async function runTanstackWorkerRuntimeSmoke(input: Readonly<{
       }
       throw new Error("Worker SSR not ready.");
     }
+    observed.ssrPassed=true;
     advance("health");
     // Browser-only applications need not implement a platform-specific health route.
     // Repeat an actual SSR readiness probe; no synthetic HTTP health success.
@@ -185,17 +194,19 @@ export async function runTanstackWorkerRuntimeSmoke(input: Readonly<{
         ?probeStandaloneDatabaseInsideSandbox(container.id,PUBLICATION_DATABASE_PROBE_WORKER_MS,true)
         :probeStandaloneDatabaseInsideSandbox(container.id),hardDeadline))
         throw Error("Worker database unavailable.");
+      observed.databasePassed=true;
       healthDiagnostic="HEALTH_SSR_UNCONFIRMED";
       const health=await healthGet("/","text/html");
       if(diagnoseTanstackSsrResponse(health))throw Error("Worker health mismatch.");
     }else{
-      const health=await healthGet("/api/health","application/json");
+      const health=await healthGet("/api/health",APPLICATION_HEALTH_ACCEPT);
       healthHttp=healthHttpEvidence(health.status,health.headers["content-type"],health.headers["health-redirect"]);
       healthDiagnostic=healthHttpFailure(healthHttp);
       if(health.status!==200||healthHttp.contentType!=="application/json")throw Error("Worker health mismatch.");
       const payload:unknown=JSON.parse(Buffer.from(health.bodyBase64,"base64").toString("utf8"));
       if(!payload || typeof payload!=="object" || (payload as {ok?:unknown}).ok!==true ||
         (payload as {service?:unknown}).service!=="generated-application") throw new Error("Worker health mismatch.");
+      observed.applicationHealthPassed=true;
     }
     healthDiagnostic=undefined;
     advance("client-assets");
@@ -207,6 +218,7 @@ export async function runTanstackWorkerRuntimeSmoke(input: Readonly<{
         (/\.css$/.test(asset.path)?!/^text\/css(?:\s*;|$)/i.test(mime):! /^(?:text|application)\/(?:javascript|ecmascript)(?:\s*;|$)/i.test(mime)))
         throw new Error("Worker client asset mismatch.");
     }
+    observed.clientAssetsPassed=true;
     if(input.verifyBrowser){
       advance("browser");
       if(!input.general)throw new Error("Browser verification admission refused.");
@@ -256,6 +268,7 @@ export async function runTanstackWorkerRuntimeSmoke(input: Readonly<{
     if(result.state==="failed"&&result.stage==="health"&&result.healthDiagnostic)console.info("[ZOE-WORKER-HEALTH-OUTCOME]",{runId:input.runId,code:result.healthDiagnostic,artifactSha256:result.artifactSha256,http:result.healthHttp});
   }
   finally {
+    console.info("[ZOE-WORKER-READINESS]",{runId:input.runId,artifactSha256:input.artifact.sha256,...observed});
     recordStage(stage);input.reportProgress?.("cleanup");
     // Stop the application before the workspace is reclaimed. Journal identity
     // must remain if removal fails. A failed teardown is not a smoke receipt.

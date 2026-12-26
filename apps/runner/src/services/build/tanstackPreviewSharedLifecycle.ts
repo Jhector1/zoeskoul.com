@@ -280,6 +280,15 @@ async function startAdmittedPreviewWithMode(
       let handle: Awaited<ReturnType<typeof startIsolatedTanstackPreview>> | null = null;
       let driver: TanstackPreviewDriver | null = null;
       try {
+        // Check owner storage before creating the workspace or installing
+        // dependencies. One du reporting unit reserves minimum growth. Resize
+        // this same hold to actual private blocks before exposing the lease.
+        if(report){
+          input.telemetry?.enter("storage_preflight");
+          storageHold=await storageStep("workspace_hold",()=>sharedFullStackPreviews.holdStorage(ownerKey,1024,report));
+          if(input.signal?.aborted)throw Error("Preview cancelled.");
+          assertZoebuildPreviewAdmissionOpen();
+        }
         // Mint the capability BEFORE launch, but do not register or expose it
         // until readiness succeeds. This is Vite's trusted per-preview base.
         const previewId = `preview_${randomUUID()}`;
@@ -328,7 +337,8 @@ async function startAdmittedPreviewWithMode(
             // Still non-routable. Reserve exactly the retained private blocks
             // under the same owner lock as uploads and source commits.
             input.telemetry?.enter("storage_admission");
-            storageHold=await sharedFullStackPreviews.holdStorage(ownerKey,actual,report);
+            if(!storageHold)throw Error('PREVIEW_STORAGE_MEASUREMENT_UNAVAILABLE');
+            await storageHold.resize(actual);
           });
           if(input.signal?.aborted)throw Error("Preview cancelled.");
         }

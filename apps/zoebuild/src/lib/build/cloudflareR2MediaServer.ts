@@ -42,7 +42,7 @@ export function createZoeBuildMediaInventoryReader() {
   return createCloudflareR2MediaInventoryReader(readPrivateR2Configuration(FILE_NAME));
 }
 
-/** Separate owner-scoped reconciliation ports; no download or mutation. */
+/** Separate owner-scoped read-only reconciliation with bounded verified fallback. */
 export function createZoeBuildThumbnailInventoryReader() {
   return createCloudflareR2ThumbnailInventoryReader(readPrivateR2Configuration(FILE_NAME));
 }

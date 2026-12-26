@@ -1,3 +1,4 @@
+import {verificationFailure} from "./verificationFailure";
 import type {ZoeAgentVerificationInterruption} from "./zoeAgentCheckpointState";
 import {exactFunctionalPass,functionalFailedStep} from "./zoeAgentFunctionalVerification";
 import {isHealthHttpEvidence,type HealthHttpEvidence,type TanstackWorkerHealthDiagnosticV1,isTanstackWorkerBrowserDiagnostic,type BrowserFunctionalChecks, type TanstackWorkerBrowserDiagnosticV1} from "@zoeskoul/build-executor-contracts";
@@ -31,6 +32,8 @@ export function classifyZoeAgentBuildFeedback(value:TanstackCandidateBuildVerifi
   sourceVersion:number,editablePaths:ReadonlySet<string>,requireRuntimeReceipt=false,allowSourceInvestigation=false,browserChecks?:BrowserFunctionalChecks):ZoeAgentBuildFeedback {
   if(value.sourceVersion!==sourceVersion)return {state:"paused"};
   const smoke=value.runtimeSmoke;
+  if(value.state!=="passed"&&["platform-contract","transport","infrastructure","storage","media-integrity","capacity"].includes(verificationFailure(value)))
+    return {state:"paused"};
   const digestBound=!!value.artifactSha256 && /^[a-f0-9]{64}$/.test(value.artifactSha256) &&
     !!value.snapshotSha256 && /^[a-f0-9]{64}$/.test(value.snapshotSha256) && smoke?.artifactSha256===value.artifactSha256;
   if(browserChecks){

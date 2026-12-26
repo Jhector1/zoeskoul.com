@@ -1,3 +1,4 @@
+import {resolveVerificationPolicy} from "@/lib/build/operationVerificationPolicy";
 import { readBoundedRequestBody } from "@/lib/commerce/readBoundedRequestBody";
 import { NextResponse } from "next/server";
 import { ManagedBinaryCapacityRequired } from "@/lib/build/managedBinaryResource";
@@ -215,6 +216,7 @@ export async function PATCH(
     return json(requestId, {
       ok: true,
       source: result,
+      verification:resolveVerificationPolicy({boundary:"draft",sourceVersion:result.sourceVersion}),
     });
   } catch (error) {
     if (error instanceof BuildWorkspaceMutationError) {

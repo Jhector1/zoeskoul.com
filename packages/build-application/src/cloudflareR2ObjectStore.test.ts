@@ -380,3 +380,62 @@ it("never dispatches a signed managed object read for an already canceled reques
  await expect(reader.readChunks(key,stop.signal)[Symbol.asyncIterator]().next()).rejects.toThrow();
  expect(requests).toBe(0);
 });
+
+describe("immutable historical storage measurements",()=>{
+ const bundle="published-artifacts/user_test1/build_test1/6/"+ "a".repeat(64)+"/"+digest;
+ async function measure(head:HeadersInit,get:()=>Response,expectedKey=bundle,verifyDigest=false){
+   const {createCloudflareR2PublishInventoryReader,createCloudflareR2MediaInventoryReader}=await import("./cloudflareR2ObjectStore");
+   const factory=expectedKey===bundle?createCloudflareR2PublishInventoryReader:createCloudflareR2MediaInventoryReader;
+   const calls:string[]=[];
+   const reader=factory(config,{now:()=>date,fetchImpl:async (url,init)=>{
+     const headers=new Headers(init!.headers),method=init!.method!,path=new URL(String(url)).pathname;
+     expect(path).toBe("/"+config.bucket+"/"+expectedKey);
+     expect(headers.get("authorization")).toBe(independentSignature(method,path,headers));
+     expect(headers.get("accept-encoding")).toBe("identity");
+     calls.push(method);
+     return method==="HEAD"?new Response(null,{headers:head}):get();
+   }});
+   const bytes=await reader.stat(expectedKey,verifyDigest);
+   return {bytes,calls};
+ }
+ it("recovers a HEAD parser refusal but never retries arbitrary transport failures as GET",async()=>{
+   const {createCloudflareR2PublishInventoryReader}=await import("./cloudflareR2ObjectStore");
+   const run=(code:string)=>createCloudflareR2PublishInventoryReader(config,{fetchImpl:async(_url,init)=>{
+     if(init?.method==="HEAD")throw new TypeError("request failed",{cause:{code}});
+     return new Response(png);
+   }}).stat(bundle);
+   expect(await run("HPE_INVALID_CONTENT_LENGTH")).toBe(BigInt(png.length));
+   await expect(run("ECONNRESET")).rejects.toThrow("NETWORK_UNAVAILABLE");
+ });
+ it("requires full SHA-256 evidence before historical adoption even if length is present",async()=>{
+   const head={"content-length":String(png.length)};
+   const checksum=Buffer.from(digest,"hex").toString("base64");
+   expect((await measure(head,()=>new Response(png),bundle,true)).calls).toEqual(["HEAD","GET"]);
+   expect((await measure({...head,"x-amz-checksum-sha256":checksum},()=>new Response(null),bundle,true)).calls).toEqual(["HEAD"]);
+   await expect(measure({...head,"x-amz-checksum-sha256":Buffer.alloc(32).toString("base64")},()=>new Response(png),bundle,true)).rejects.toThrow("INTEGRITY_FAILURE");
+ });
+ it("streams the exact signed object on missing, malformed, encoded or conflicting HEAD metadata",async()=>{
+   for(const headers of [{},{"content-length":"-1"},{"content-length":"0"},{"content-length":"24","content-encoding":"gzip"},{"content-length":"9,9"}] as HeadersInit[]){
+     for(const target of [bundle,key]){
+       const stream=new ReadableStream({start(c){c.enqueue(png.slice(0,7));c.enqueue(png.slice(7));c.close();}});
+       const result=await measure(headers,()=>new Response(stream),target);
+       expect(result).toEqual({bytes:BigInt(png.length),calls:["HEAD","GET"]});
+     }
+   }
+ });
+ it("separates missing objects, denied requests, corrupt or truncated content and interrupted streams",async()=>{
+   expect((await measure({},()=>new Response(null,{status:404}))).bytes).toBeNull();
+   await expect(measure({},()=>new Response(null,{status:403}))).rejects.toMatchObject({status:403});
+   await expect(measure({},()=>new Response(png.slice(1)))).rejects.toThrow("INTEGRITY_FAILURE");
+   await expect(measure({},()=>new Response(png,{headers:{"content-length":"999"}}))).rejects.toThrow("RESPONSE_LENGTH_INVALID");
+   await expect(measure({},()=>new Response(png,{headers:{"content-encoding":"br"}}))).rejects.toThrow("HEAD_LENGTH_INVALID");
+   await expect(measure({},()=>new Response(new ReadableStream({pull(c){c.error(Error("secret"));}})))).rejects.toThrow("NETWORK_UNAVAILABLE");
+ });
+ it("cancels over-budget streaming and never uses a partial range",async()=>{
+   let canceled=false;
+   const block=new Uint8Array(1024*1024);
+   await expect(measure({},()=>new Response(new ReadableStream({pull(c){c.enqueue(block);},cancel(){canceled=true;}})),key)).rejects.toThrow("READ_TOO_LARGE");
+   expect(canceled).toBe(true);
+   await expect(measure({},()=>new Response(png,{status:206}))).rejects.toMatchObject({status:206});
+ });
+});

@@ -3,7 +3,7 @@ import type { WorkspaceStateV2 } from "@zoeskoul/learner-workspace/ide/types";
 import { sha256 } from "./zoeTargetedSourceEdit";
 import { commitVerifiedTanstackReviewedEdit } from "./zoeTanstackReviewedCommit";
 
-// The ordinary save fixtures deliberately exercise the non-browser lane.
+// Reviewed executable edits require runtime evidence even with local rollout flags.
 // The browser-specific test below opts in independently; do not depend on shell env.
 beforeEach(()=>vi.stubEnv("ZOEBUILD_AGENT_BROWSER_VERIFICATION","0"));
 afterEach(()=>vi.unstubAllEnvs());
@@ -48,7 +48,8 @@ const build=():Input=>({userId:"owner-1",buildProjectId:"project-1",workspace:wo
 const validReceipt=()=>({state:"passed",reason:"runner-passed",sourceVersion:12,
   verificationId:"build-verify-1",snapshotSha256:"a".repeat(64),artifactSha256:"b".repeat(64),
   capacitySource:null,browser:"not-run"} as const);
-function deps(receipt: unknown = validReceipt()) {
+const runtimeReceipt=()=>({...validReceipt(),browser:"smoke-passed",runtimeSmoke:{state:"passed",artifactSha256:"b".repeat(64),homeStatus:200,healthStatus:200,verifiedClientAssets:2,browserSmoke:"passed"}});
+function deps(receipt: unknown = runtimeReceipt()) {
   const verify=vi.fn(async (_request:Parameters<Dependencies["verify"]>[0]) =>
     receipt as Awaited<ReturnType<Dependencies["verify"]>>);
   const persist=vi.fn(async (_request:Parameters<Dependencies["persist"]>[0]) => ({sourceVersion:13}));
@@ -245,9 +246,9 @@ describe("AI5D2H local presentation development save",()=>{
     const hero={path:"src/components/Hero.tsx",beforeSha256:sha256("export const Hero=()=> <h1>Before</h1>;"),
       content:"export const Hero=()=> <h1>After</h1>;"};
     const input={...build(),allowDevelopmentPresentationSave:true,edits:[...edits(),style(),hero]};
-    const d=deps(failed);
-    expect(await commitVerifiedTanstackReviewedEdit(input,d.dependencies)).toEqual({kind:"saved",sourceVersion:13,verification:null});
-    expect(d.verify).not.toHaveBeenCalled();
+    const d=deps();
+    expect(await commitVerifiedTanstackReviewedEdit(input,d.dependencies)).toEqual({kind:"saved",sourceVersion:13,verification:runtimeReceipt()});
+    expect(d.verify).toHaveBeenCalledWith(expect.objectContaining({requireRuntimeReceipt:true}));
     expect(d.persist).toHaveBeenCalledTimes(1);
     const saved=d.persist.mock.calls[0]![0];
     expect(saved.baseVersion).toBe(12);
@@ -276,7 +277,7 @@ describe("AI5D2H local presentation development save",()=>{
     const d=deps();const persist=vi.fn(async (_request:Parameters<Dependencies["persist"]>[0])=>{throw new Error("CAS conflict");});
     await expect(commitVerifiedTanstackReviewedEdit({...build(),allowDevelopmentPresentationSave:true,
       edits:[...edits(),style()]},{...d.dependencies,persist})).rejects.toThrow("CAS conflict");
-    expect(persist).toHaveBeenCalledTimes(1);expect(d.verify).not.toHaveBeenCalled();
+    expect(persist).toHaveBeenCalledTimes(1);expect(d.verify).toHaveBeenCalledOnce();
   });
 });
 
@@ -288,7 +289,7 @@ describe("AI5E creation remains compile-before-commit",()=>{
   it("creates both files and edits the existing page with one verified CAS save",async()=>{
     const input={...build(),allowDevelopmentPresentationSave:true,edits:[page,component,...edits()]};
     const d=deps();
-    expect(await commitVerifiedTanstackReviewedEdit(input,d.dependencies)).toMatchObject({kind:"saved",sourceVersion:13,verification:validReceipt()});
+    expect(await commitVerifiedTanstackReviewedEdit(input,d.dependencies)).toMatchObject({kind:"saved",sourceVersion:13,verification:runtimeReceipt()});
     expect(d.verify).toHaveBeenCalledTimes(1);expect(d.persist).toHaveBeenCalledTimes(1);
     expect(d.verify.mock.invocationCallOrder[0]).toBeLessThan(d.persist.mock.invocationCallOrder[0]);
     const saved=d.persist.mock.calls[0]![0];
@@ -313,10 +314,10 @@ describe("AI5G local creation development lane",()=>{
     content:"export const AboutCard=()=> <article>About</article>;"};
   const input=()=>({...build(),allowDevelopmentCreationSave:true,edits:[page,component,...edits()]});
   const failed={...validReceipt(),state:"failed",reason:"runner-build-rejected",artifactSha256:null};
-  it("saves a flat route, component and existing page together without a Worker build",async()=>{
-    const request=input(),d=deps(failed);
-    expect(await commitVerifiedTanstackReviewedEdit(request,d.dependencies)).toEqual({kind:"saved",sourceVersion:13,verification:null});
-    expect(d.verify).not.toHaveBeenCalled();expect(d.persist).toHaveBeenCalledTimes(1);
+  it("saves a flat route, component and existing page together after runtime verification",async()=>{
+    const request=input(),d=deps();
+    expect(await commitVerifiedTanstackReviewedEdit(request,d.dependencies)).toEqual({kind:"saved",sourceVersion:13,verification:runtimeReceipt()});
+    expect(d.verify).toHaveBeenCalledWith(expect.objectContaining({requireRuntimeReceipt:true}));expect(d.persist).toHaveBeenCalledTimes(1);
     const saved=d.persist.mock.calls[0]![0];
     expect(saved.baseVersion).toBe(12);
     expect(saved.workspace.nodes.find(n=>n.kind==="file" && n.name==="about.tsx")).toMatchObject({content:page.content});
@@ -337,9 +338,9 @@ describe("AI5G local creation development lane",()=>{
     }
   });
   it("allows component-only creation without modifying an existing complex route graph",async()=>{
-    const d=deps(failed);
-    expect(await commitVerifiedTanstackReviewedEdit({...input(),edits:[component],workspace:workspace({"src/routes/$slug.tsx":"export const Route = {};"})},d.dependencies)).toMatchObject({kind:"saved",verification:null});
-    expect(d.verify).not.toHaveBeenCalled();expect(d.persist).toHaveBeenCalledTimes(1);
+    const d=deps();
+    expect(await commitVerifiedTanstackReviewedEdit({...input(),edits:[component],workspace:workspace({"src/routes/$slug.tsx":"export const Route = {};"})},d.dependencies)).toMatchObject({kind:"saved",verification:runtimeReceipt()});
+    expect(d.verify).toHaveBeenCalledWith(expect.objectContaining({requireRuntimeReceipt:true}));expect(d.persist).toHaveBeenCalledTimes(1);
   });
   it("preserves stale hashes, invalid creation, duplicates and atomic CAS failure",async()=>{
     for(const request of [{...input(),baseVersion:11},{...input(),edits:[page,{...component,beforeSha256:"0".repeat(64)}]},
@@ -350,7 +351,7 @@ describe("AI5G local creation development lane",()=>{
     const d=deps(), conflict=new Error("CAS conflict");
     const persist=vi.fn(async (_request:Parameters<Dependencies["persist"]>[0])=>{throw conflict;});
     await expect(commitVerifiedTanstackReviewedEdit(input(),{...d.dependencies,persist})).rejects.toBe(conflict);
-    expect(d.verify).not.toHaveBeenCalled();expect(persist).toHaveBeenCalledTimes(1);
+    expect(d.verify).toHaveBeenCalledOnce();expect(persist).toHaveBeenCalledTimes(1);
   });
   it("does not broaden the fast lane to unsupported new paths",async()=>{
     const d=deps(failed);
@@ -368,9 +369,9 @@ describe("AI5G local creation development lane",()=>{
 
 
 describe("AI5G2 route plus navigation creation",()=>{
-  it("fast-saves a new flat page, existing shared layout and CSS with another public page present",async()=>{
+  it("verifies a new flat page, existing shared layout and CSS with another public page present",async()=>{
     const layout="export const SiteLayout=()=> <nav>Home About</nav>;";
-    const d=deps({...validReceipt(),state:"failed",reason:"runner-build-rejected",artifactSha256:null});
+    const d=deps();
     const request={...build(),allowDevelopmentCreationSave:true,
       workspace:workspace({"src/layouts/SiteLayout.tsx":layout,
         "src/routes/about.tsx":"import {createFileRoute} from '@tanstack/react-router'; export const Route=createFileRoute('/about')({component:()=> <main>About</main>});"}),
@@ -378,8 +379,8 @@ describe("AI5G2 route plus navigation creation",()=>{
         content:"import {createFileRoute} from '@tanstack/react-router'; export const Route=createFileRoute('/contact')({component:()=> <main>Contact</main>});"},
         {path:"src/layouts/SiteLayout.tsx",beforeSha256:sha256(layout),content:layout.replace("Home About","Home About Contact")},
         ...(stylesheetInput().edits as Array<{path:string;beforeSha256:string;content:string}>)]};
-    expect(await commitVerifiedTanstackReviewedEdit(request,d.dependencies)).toEqual({kind:"saved",sourceVersion:13,verification:null});
-    expect(d.verify).not.toHaveBeenCalled();expect(d.persist).toHaveBeenCalledTimes(1);
+    expect(await commitVerifiedTanstackReviewedEdit(request,d.dependencies)).toEqual({kind:"saved",sourceVersion:13,verification:runtimeReceipt()});
+    expect(d.verify).toHaveBeenCalledWith(expect.objectContaining({requireRuntimeReceipt:true}));expect(d.persist).toHaveBeenCalledTimes(1);
     expect(d.persist.mock.calls[0]![0].workspace.nodes.find(n=>n.name==="contact.tsx")).toMatchObject({content:request.edits[0]!.content});
     expect(d.persist.mock.calls[0]![0].workspace.nodes.find(n=>n.name==="SiteLayout.tsx")).toMatchObject({content:request.edits[1]!.content});
   });
@@ -395,9 +396,9 @@ describe("AI5G3 canonical protected health route",()=>{
     workspace:workspace({[healthPath]:health,...extra}),edits:[page,...edits()]});
   const failed={...validReceipt(),state:"failed",reason:"runner-build-rejected",artifactSha256:null};
   it("allows unrelated public creation and preserves the exact health endpoint bytes",async()=>{
-    const d=deps(failed);
-    expect(await commitVerifiedTanstackReviewedEdit(request(),d.dependencies)).toEqual({kind:"saved",sourceVersion:13,verification:null});
-    expect(d.verify).not.toHaveBeenCalled();expect(d.persist).toHaveBeenCalledTimes(1);
+    const d=deps();
+    expect(await commitVerifiedTanstackReviewedEdit(request(),d.dependencies)).toEqual({kind:"saved",sourceVersion:13,verification:runtimeReceipt()});
+    expect(d.verify).toHaveBeenCalledWith(expect.objectContaining({requireRuntimeReceipt:true}));expect(d.persist).toHaveBeenCalledTimes(1);
     expect(d.persist.mock.calls[0]![0].workspace.nodes.find(n=>n.id===`file:${healthPath}`)).toMatchObject({content:health});
   });
   it("does not exempt other server routes, dynamic routes or collisions",async()=>{
@@ -418,7 +419,7 @@ describe("AI5G3 canonical protected health route",()=>{
 
 it("requires HTTP smoke before a runtime-gated reviewed save, even for local presentation edits",async()=>{
   const input={...stylesheetInput(),requireRuntimeReceipt:true};
-  const missing=deps();
+  const missing=deps(validReceipt());
   await expect(commitVerifiedTanstackReviewedEdit(input,missing.dependencies)).resolves.toMatchObject({kind:"not-verified"});
   expect(missing.verify).toHaveBeenCalledWith(expect.objectContaining({requireRuntimeReceipt:true}));
   expect(missing.persist).not.toHaveBeenCalled();
@@ -462,7 +463,7 @@ describe("native media reviewed-save boundary",()=>{
     expect(d.persist).toHaveBeenCalledWith({workspace:nativeWorkspace,baseVersion:12,verifiedVariants:pins});
   });
   it("never commits native media on compiler-only evidence",async()=>{
-    const d=deps();const pins=[{nodeId:"native_test",asset:{ownerId:"owner-1",buildProjectId:"project-1",assetId:"variant_test",objectKey:"private-key",sha256:"a".repeat(64),mimeType:"image/webp",byteLength:32}}];
+    const d=deps(validReceipt());const pins=[{nodeId:"native_test",asset:{ownerId:"owner-1",buildProjectId:"project-1",assetId:"variant_test",objectKey:"private-key",sha256:"a".repeat(64),mimeType:"image/webp",byteLength:32}}];
     const result=await commitVerifiedTanstackReviewedEdit(build(),{...d.dependencies,prepareNative:async w=>({workspace:w,verifiedVariants:pins})});
     expect(result.kind).toBe("not-verified");expect(d.persist).not.toHaveBeenCalled();
   });
@@ -485,4 +486,10 @@ describe("GEN13B4 verified first-save command routing",()=>{
     expect(promotion).toContain(": await saveBuildProjectSourceCommand({");
     expect(promotion).toContain("agentCommit:commit");
   });
+});
+
+it("rejects compiler-only evidence for executable changes even with local presentation flags",async()=>{
+ const d=deps(validReceipt());
+ expect(await commitVerifiedTanstackReviewedEdit({...build(),allowDevelopmentPresentationSave:true},d.dependencies)).toMatchObject({kind:"not-verified"});
+ expect(d.persist).not.toHaveBeenCalled();
 });

@@ -152,18 +152,57 @@ async function confirmManagedUpload(client:PrismaClient,asset:ServerVerifiedBina
   },{isolationLevel:Prisma.TransactionIsolationLevel.ReadCommitted});
 }
 
-export async function reconcilePendingUpload(client:PrismaClient,ownerId:string,read:BuildMediaPrivateObjectStore["read"]){
+export async function reconcilePendingUpload(client:PrismaClient,ownerId:string,read:BuildMediaPrivateObjectStore["read"],dryRun=false){
   const intent=await client.buildManagedBinaryUploadIntent.findFirst({
     where:{ownerId,state:"pending",updatedAt:{lt:new Date(Date.now()-15*60_000)},buildProject:{codeProject:{ownerId}}},
     orderBy:[{updatedAt:"asc"},{assetId:"asc"}]});
   if(!intent)return;
   // Rotate even an unreachable object, without releasing its reservation.
-  const claim=await client.buildManagedBinaryUploadIntent.updateMany({where:{assetId:intent.assetId,ownerId,
+  const claim=dryRun?{count:1}:await client.buildManagedBinaryUploadIntent.updateMany({where:{assetId:intent.assetId,ownerId,
     state:"pending",updatedAt:intent.updatedAt},data:{updatedAt:new Date()}});
   if(!claim.count)return;
   const verified=validateServerVerifiedBinaryAsset(intent,{ownerId,buildProjectId:intent.buildProjectId});
   const bytes=await read(verified.objectKey);
   if(!bytes)return "missing";
   if(bytes.length!==verified.byteLength||await sha256(bytes)!==verified.sha256)return "inconsistent";
-  await confirmManagedUpload(client,verified);
+  await recoverRecordedIntent(client,ownerId,{kind:"intent",state:"pending",intentId:verified.assetId,
+    bytes:BigInt(verified.byteLength),mime:verified.mimeType,sha256:verified.sha256,objectKey:verified.objectKey,
+    buildId:verified.buildProjectId},dryRun);
+}
+
+/** A legacy intent already contributes to both the
+ * bootstrap meter and the retained admission floor. Attach the missing receipt
+ * without incrementing that meter twice. Never adopt a conflicting hold. */
+export async function recoverRecordedIntent(client:PrismaClient,ownerId:string,
+  row:import("@zoeskoul/platform-server/billing/nativeStorageReconciliation").RecordedIntent,dryRun=false){
+ const {ensureManagedBinaryResourceAccount,lockPlatformResourceAccount,MANAGED_BINARY_RESOURCE}=await import("@zoeskoul/platform-server/billing/platformResourceLedger");
+ if(!row.intentId||row.kind!=="intent"||(row.state!=="pending"&&row.state!=="uploaded"&&row.state!=="committed"))return fail("MANAGED_UPLOAD_JOURNAL_CONFLICT");
+ const state=row.state;
+ const scope={ownerId,buildProjectId:row.buildId};
+ const asset=validateServerVerifiedBinaryAsset({...scope,assetId:row.intentId,objectKey:row.objectKey,sha256:row.sha256,
+   mimeType:row.mime,byteLength:Number(row.bytes)},scope);
+ if(dryRun)return "recoverable";
+ return client.$transaction(async tx=>{
+   const key={userId:ownerId,resource:MANAGED_BINARY_RESOURCE,operationKey:asset.assetId};
+   await ensureManagedBinaryResourceAccount(tx,ownerId);
+   await lockPlatformResourceAccount(tx,key);
+   const current=await tx.buildManagedBinaryUploadIntent.findFirst({where:{...asset,state,
+     buildProject:{codeProject:{ownerId}}},select:{assetId:true}});
+   if(!current)return fail("MANAGED_UPLOAD_JOURNAL_CONFLICT");
+   const prior=await tx.platformResourceReservation.findUnique({where:{userId_resource_operationKey:key}});
+   if(!prior){
+     await tx.platformResourceReservation.create({data:{...key,state:"settled",maximumUnits:row.bytes,settledUnits:row.bytes,finishedAt:new Date()}});
+   }else{
+     if(prior.maximumUnits!==row.bytes)return fail("MANAGED_UPLOAD_JOURNAL_CONFLICT");
+     if(prior.state==="reserved"&&prior.settledUnits===0n){
+       await settleManagedBinaryUpload(tx,{ownerId,assetId:asset.assetId,byteLength:asset.byteLength});
+     }else if(prior.state!=="settled"||prior.settledUnits!==row.bytes)return fail("MANAGED_UPLOAD_JOURNAL_CONFLICT");
+   }
+   if(state==="pending"){
+     const changed=await tx.buildManagedBinaryUploadIntent.updateMany({where:{...asset,state,
+       buildProject:{codeProject:{ownerId}}},data:{state:"uploaded"}});
+     if(changed.count!==1)return fail("MANAGED_UPLOAD_JOURNAL_CONFLICT");
+   }
+   return "recovered";
+ },{isolationLevel:Prisma.TransactionIsolationLevel.ReadCommitted});
 }

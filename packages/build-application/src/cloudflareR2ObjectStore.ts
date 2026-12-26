@@ -98,10 +98,10 @@ export function createCloudflareR2PrivateObjectStore(rawConfig: BuildMediaR2Conf
 export function createCloudflareR2MediaInventoryReader(rawConfig: BuildMediaR2Configuration, options: R2Options = {}) {
   const original = createPrivateStore(rawConfig, options, KEY, IMAGE_BYTES_LIMIT, IMAGE_MIME);
   const variant = createPrivateStore(rawConfig, options, VARIANT_KEY, IMAGE_BYTES_LIMIT, IMAGE_MIME);
-  return { stat: (key: string) => (key.startsWith("project-media-variants/") ? variant : original).stat(key) };
+  return { stat: (key: string,verifyDigest=false) => (key.startsWith("project-media-variants/") ? variant : original).stat(key,verifyDigest) };
 }
 
-/** HEAD-only metadata for the other private retained-object namespaces.
+/** Metadata and bounded digest verification for private retained objects.
  * Keep the existing key grammars and bucket credentials separate. */
 export function createCloudflareR2ThumbnailInventoryReader(rawConfig: BuildMediaR2Configuration, options: R2Options = {}) {
   const {stat} = createPrivateStore(rawConfig, options, THUMBNAIL_KEY, 512 * 1024, new Set(["image/jpeg"]), false);
@@ -200,6 +200,7 @@ function createPrivateStore(rawConfig: BuildMediaR2Configuration, options: R2Opt
     multipart?: Readonly<{query:Readonly<Record<string,string>>;createOnly?:boolean;writeId?:string}>;
     range?: string;
     listExactMultipart?: true;
+    inventory?: true;
     signal?: AbortSignal;
   }>): Promise<Response> {
     // Include signing in the existing per-request budget; do not dispatch
@@ -232,6 +233,9 @@ function createPrivateStore(rawConfig: BuildMediaR2Configuration, options: R2Opt
       "x-amz-content-sha256": digest,
       "x-amz-date": amzDate,
     };
+    // Fetch may transparently negotiate compression. Sign the requested
+    // representation for both metadata and its exact-key streaming fallback.
+    if(input.inventory)headers["accept-encoding"]="identity";
     if (input.mimeType!==undefined) headers["content-type"]=input.mimeType;
     if (streamed) headers["content-length"] = String(streamed.byteLength);
     if (input.multipart) {
@@ -267,7 +271,13 @@ function createPrivateStore(rawConfig: BuildMediaR2Configuration, options: R2Opt
         cache: "no-store",
         signal,
       });
-    } catch {
+    } catch(error) {
+      // Node may reject malformed length syntax before exposing a Response.
+      // Only a specific parser failure on metadata can retry as a signed GET.
+      const cause=error instanceof Error?error.cause:undefined;
+      if(input.inventory&&input.method==="HEAD"&&cause&&typeof cause==="object"&&"code" in cause&&
+        (cause.code==="HPE_INVALID_CONTENT_LENGTH"||cause.code==="HPE_UNEXPECTED_CONTENT_LENGTH"))
+        refuse("BUILD_MEDIA_R2_HEAD_LENGTH_INVALID");
       // No exception details: errors from SDK/network clients can contain URLs or secrets.
       throw new BuildMediaR2Error("BUILD_MEDIA_R2_NETWORK_UNAVAILABLE");
     }
@@ -557,17 +567,62 @@ function createPrivateStore(rawConfig: BuildMediaR2Configuration, options: R2Opt
       }finally{await response.body?.cancel().catch(()=>{});}
     },
   };
-  async function stat(key: string): Promise<bigint | null> {
-    const response = await signedRequest({method: "HEAD", key});
-    try {
-      if (response.status === 404) return null;
-      if (response.status !== 200) throw new BuildMediaR2Error("BUILD_MEDIA_R2_HEAD_FAILED", response.status);
-      const length = response.headers.get("content-length");
-      if (length === null || !/^(0|[1-9][0-9]{0,18})$/.test(length)) refuse("BUILD_MEDIA_R2_HEAD_LENGTH_INVALID");
-      const bytes = BigInt(length);
-      if (bytes > 9223372036854775807n) refuse("BUILD_MEDIA_R2_HEAD_LENGTH_INVALID");
-      return bytes;
-    } finally { await response.body?.cancel().catch(() => {}); }
+  async function stat(key: string,verifyDigest=false): Promise<bigint | null> {
+    let expected=digestInKey?key.split("/").at(-1):undefined;
+    const head=await signedRequest({method:"HEAD",key,inventory:true}).catch(error=>{
+      if(expected&&error instanceof BuildMediaR2Error&&error.code==="BUILD_MEDIA_R2_HEAD_LENGTH_INVALID")return null;
+      throw error;
+    });
+    if(head)try {
+      if(head.status===404)return null;
+      if(head.status!==200)throw new BuildMediaR2Error("BUILD_MEDIA_R2_HEAD_FAILED",head.status);
+      const checksum=head.headers.get("x-amz-checksum-sha256");
+      let confirmed=false;
+      if(checksum&&/^[a-zA-Z0-9+/]{43}=$/.test(checksum)){
+        const digest=hex(Uint8Array.from(atob(checksum),c=>c.charCodeAt(0)));
+        if(expected&&expected!==digest)refuse("BUILD_MEDIA_R2_INTEGRITY_FAILURE");
+        expected=digest;
+        confirmed=true;
+      }
+      const length=head.headers.get("content-length");
+      if((!verifyDigest||confirmed)&&(head.headers.get("content-encoding")??"identity").toLowerCase()==="identity"&&
+         !head.headers.has("content-range")&&length&&/^[1-9][0-9]{0,18}$/.test(length)){
+        const size=BigInt(length);
+        if(size<=9223372036854775807n&&(keyPattern!==PUBLISH_KEY||size<=BigInt(maxBytes)))return size;
+      }
+      // Mutable thumbnails have no digest in their key. Never infer one
+      // from a multipart ETag or download unbounded originals.
+    } finally {await head.body?.cancel().catch(()=>{});}
+    if(!expected)refuse("BUILD_MEDIA_R2_HEAD_LENGTH_INVALID");
+    const response=await signedRequest({method:"GET",key,inventory:true});
+    try{
+      if(response.status===404)return null;
+      if(response.status!==200)throw new BuildMediaR2Error("BUILD_MEDIA_R2_READ_FAILED",response.status);
+      if(!response.body||response.headers.has("content-range")||
+         (response.headers.get("content-encoding")??"identity").toLowerCase()!=="identity")
+        refuse("BUILD_MEDIA_R2_HEAD_LENGTH_INVALID");
+      const length=response.headers.get("content-length");
+      if(length!==null&&(!/^[1-9][0-9]{0,18}$/.test(length)||BigInt(length)>BigInt(maxBytes)))
+        refuse("BUILD_MEDIA_R2_RESPONSE_LENGTH_INVALID");
+      const hash=process.getBuiltinModule("crypto").createHash("sha256");
+      const reader=response.body.getReader();
+      let total=0;
+      try{
+        for(;;){
+          const {done,value}=await reader.read();
+          if(done)break;
+          total+=value.byteLength;
+          if(total>maxBytes)refuse("BUILD_MEDIA_R2_READ_TOO_LARGE");
+          hash.update(value);
+        }
+      }finally{reader.releaseLock();}
+      if(!total||length!==null&&total!==Number(length))refuse("BUILD_MEDIA_R2_RESPONSE_LENGTH_INVALID");
+      if(hash.digest("hex")!==expected)refuse("BUILD_MEDIA_R2_INTEGRITY_FAILURE");
+      return BigInt(total);
+    }catch(error){
+      if(error instanceof BuildMediaR2Error)throw error;
+      throw new BuildMediaR2Error("BUILD_MEDIA_R2_NETWORK_UNAVAILABLE");
+    }finally{await response.body?.cancel().catch(()=>{});}
   }
   async function removeNative(key: string): Promise<void> {
     if (keyPattern !== KEY || !/^project-media\/[A-Za-z0-9_-]{4,128}\/[A-Za-z0-9_-]{4,128}\/asset_[0-9a-f]{32}\/[0-9a-f]{64}$/.test(key))

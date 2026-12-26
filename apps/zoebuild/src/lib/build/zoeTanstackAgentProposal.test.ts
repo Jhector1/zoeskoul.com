@@ -1,3 +1,4 @@
+import {healthHttpEvidence} from "@zoeskoul/build-executor-contracts";
 import { afterEach, beforeEach, vi, describe, expect, it } from "vitest";
 import type { WorkspaceStateV2 } from "@zoeskoul/learner-workspace/ide/types";
 import { buildZoeCapabilityEvidence } from "./zoeCapabilityEvidence";
@@ -206,15 +207,16 @@ it("returns bounded browser evidence to the same agent and preserves its working
   expect(JSON.stringify(w)).toBe(before);
 });
 
-it("retains an actual transport interruption and resumes its same candidate without a model call",async()=>{
+it.each(["transport","platform-contract"] as const)("retains %s and resumes its same candidate without a model call",async(failureKind)=>{
   vi.stubEnv("ZOEBUILD_AGENT_BROWSER_VERIFICATION","1");
   type State=import("./zoeAgentCheckpointState").ZoeAgentCheckpointState;
   const saved:State[]=[];let calls=0;
   const base={workspace:workspace(),project,userRequest:"Edit home",conversation:[],requestedPage:"/",system:"Implement",checkpoint:async(state:State)=>{saved.push(structuredClone(state));}};
   const common={verificationId:"11111111-1111-4111-8111-111111111111",sourceVersion:project.sourceVersion,snapshotSha256:"a".repeat(64),capacitySource:null,browser:"not-run" as const};
   await expect(generateTanstackAgentProposal({...base,generate:async()=>{calls++;return{text:action([{path:"src/routes/index.tsx",content:page("/","New"),create:false}])};},
-    verifyBuild:async()=>({...common,state:"not-run",reason:"runner-transport",artifactSha256:null})})).rejects.toMatchObject({code:"AGENT_BUILD_PAUSED"});
-  const paused=saved.at(-1)!;expect(paused.verificationInterruption).toEqual({verificationId:common.verificationId,reason:"runner-transport",verifierState:"not-run"});
+    verifyBuild:async()=>failureKind==="transport"?{...common,state:"not-run",reason:"runner-transport",artifactSha256:null}:
+      {...common,state:"not-run",reason:"runner-runtime-unverified",artifactSha256:"b".repeat(64),runtimeSmoke:{state:"failed",stage:"health",artifactSha256:"b".repeat(64),healthDiagnostic:"HEALTH_ENDPOINT_STATUS",healthHttp:healthHttpEvidence(406,"application/json",null)}}})).rejects.toMatchObject({code:"AGENT_BUILD_PAUSED"});
+  const paused=saved.at(-1)!;expect(paused.verificationInterruption).toEqual({verificationId:common.verificationId,failureKind,reason:failureKind==="transport"?"runner-transport":"runner-runtime-unverified",verifierState:"not-run"});
   expect(paused.stagedEdits).toEqual(saved.at(-2)!.stagedEdits);expect(paused.nextStep).toBe(saved.at(-2)!.nextStep);
   const result=await generateTanstackAgentProposal({...base,restoreCheckpoint:paused,resumeCheckpoint:true,generate:async()=>{throw Error("unexpected provider call");},
     verifyBuild:async()=>({...common,state:"passed",reason:"runner-passed",artifactSha256:"b".repeat(64),browser:"smoke-passed",runtimeSmoke:{state:"passed",artifactSha256:"b".repeat(64),homeStatus:200,healthStatus:200,verifiedClientAssets:2,browserSmoke:"passed"}})});
@@ -227,6 +229,6 @@ it("retains bounded automatic verification retry state without changing the cand
   const saved:State[]=[];const id="11111111-1111-4111-8111-111111111111";
   await expect(generateTanstackAgentProposal({workspace:workspace(),project,userRequest:"Edit home",conversation:[],requestedPage:"/",system:"Implement",checkpoint:async(state:State)=>{saved.push(structuredClone(state));},
     generate:async()=>({text:action([{path:"src/routes/index.tsx",content:page("/","New"),create:false}])}),verifyBuild:async()=>({verificationId:id,sourceVersion:project.sourceVersion,snapshotSha256:"a".repeat(64),capacitySource:"runner-unavailable",browser:"not-run",state:"not-run",reason:"capacity",artifactSha256:null,recovery:{verificationId:id,attempt:3,maxAttempts:3,nextEligibleAt:null,deadlineAt:20_000,classification:"temporary-capacity"}})})).rejects.toMatchObject({code:"AGENT_BUILD_PAUSED"});
-  expect(saved.at(-1)?.verificationInterruption).toEqual({verificationId:id,reason:"capacity",verifierState:"not-run",attempt:3,maxAttempts:3,nextEligibleAt:null,deadlineAt:20_000});
+  expect(saved.at(-1)?.verificationInterruption).toEqual({failureKind:"capacity",verificationId:id,reason:"capacity",verifierState:"not-run",attempt:3,maxAttempts:3,nextEligibleAt:null,deadlineAt:20_000});
   expect(saved.at(-1)?.stagedEdits).toEqual(saved.at(-2)?.stagedEdits);
 });

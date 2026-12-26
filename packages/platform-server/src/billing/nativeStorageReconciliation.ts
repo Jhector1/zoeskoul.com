@@ -2,7 +2,7 @@ import {createHash} from "node:crypto";
 import {publicationOperationKey,METERED_MEDIA_ORIGINAL_MAX_BYTES,meteredMediaOriginalOperationKey,METERED_MEDIA_VARIANT_MAX_BYTES,meteredMediaVariantOperation,type readNativeStorageReconciliationSnapshot} from "./platformResourceLedger";
 
 type Snapshot = Awaited<ReturnType<typeof readNativeStorageReconciliationSnapshot>>;
-type Stat = (key: string) => Promise<bigint | null>;
+type Stat = (key: string,verifyDigest?:boolean) => Promise<bigint | null>;
 const unsigned = (value: string) => {
   if (!/^(0|[1-9][0-9]*)$/.test(value)) throw Error("NATIVE_STORAGE_INVALID_QUANTITY");
   return BigInt(value);
@@ -11,7 +11,9 @@ const unsigned = (value: string) => {
 /** A read-only proposal for reconciliation. Never use this result to admit
  * writes or release reservations. No claim about orphan or publish bytes. */
 type RecordedSnapshot=Pick<Snapshot,"capacity"|"inventory"|"records"|"reservations"|"mediaJobs"|"mediaVariants">;
-export async function inspectNativeStorageReconciliation(input: {ownerId:string;snapshot:Snapshot;stat:Stat}) {
+export type RecordedIntent=Snapshot["records"][number];
+type VerifiedIntent=(row:RecordedIntent)=>Promise<void>;
+export async function inspectNativeStorageReconciliation(input: {ownerId:string;snapshot:Snapshot;stat:Stat;verifiedIntent?:VerifiedIntent}) {
   return reconcileRecordedStorage(input);
 }
 
@@ -22,7 +24,7 @@ export async function recordedNativeStorageAdmissionFloor(input:{ownerId:string;
   const result=await reconcileRecordedStorage(input);
   return {used:BigInt(result.conservativeUsedBytes),reserved:BigInt(result.conservativeReservedBytes)};
 }
-async function reconcileRecordedStorage(input: {ownerId:string;snapshot:RecordedSnapshot;stat?:Stat}) {
+async function reconcileRecordedStorage(input: {ownerId:string;snapshot:RecordedSnapshot;stat?:Stat;verifiedIntent?:VerifiedIntent}) {
   const {ownerId,snapshot,stat}=input;
   if (!/^[A-Za-z0-9_-]{4,128}$/.test(ownerId)) throw Error("NATIVE_STORAGE_OWNER_INVALID");
   const groups = new Map<string, Snapshot["records"]>();
@@ -146,13 +148,29 @@ async function reconcileRecordedStorage(input: {ownerId:string;snapshot:Recorded
     const coveredByReservation=Boolean((held||originalHeld||variantHeld) && rows.length===1);
     if(!coveredByReservation)retainedFloor+=first.bytes;
     if (!stat) continue; // Admission uses only recorded bytes and exact holds.
-    // Sequential bounded HEAD calls; no materialization of payload bytes.
+    // Confirmed immutable intents use their exact settlement on the
+    // recurring sweep. Explicit diagnostic readers still probe every key.
+    if(input.verifiedIntent&&rows.length===1){
+      const receipt=r??uploadHold??(original?reservations.get(original.operationKey):
+        variant?reservations.get(variant.operationKey):undefined);
+      if(pending||receipt?.state==="settled"&&receipt.settledUnits===first.bytes&&
+        (original?original.job.state==="completed"&&receipt.maximumUnits===METERED_MEDIA_ORIGINAL_MAX_BYTES:
+         variant?variant.state==="ready"&&receipt.maximumUnits===METERED_MEDIA_VARIANT_MAX_BYTES:
+         receipt.maximumUnits===first.bytes))continue;
+    }
+    // Sequential bounded reads, outside ledger transactions.
+    const recover=!!input.verifiedIntent&&intent&&rows.length===1&&!pending&&
+       (intent.state==="uploaded"||intent.state==="committed")&&
+       (!r||r.state==="reserved"&&r.maximumUnits===first.bytes&&r.settledUnits===0n);
     let actual:bigint|null;
-    try {actual=await stat(key);} catch {issue("REMOTE_METADATA_UNAVAILABLE");continue;}
+    try {actual=recover?await stat(key,true):await stat(key);} catch {issue("REMOTE_METADATA_UNAVAILABLE");continue;}
     if (actual===null) {if ((!pending&&!originalHeld&&!variantHeld)||rows.length>1) issue("RETAINED_OBJECT_MISSING");continue;}
     if(typeof actual!=="bigint"||actual<0n){issue("REMOTE_LENGTH_INVALID");continue;}
     if(actual>first.bytes)retainedFloor+=actual-first.bytes;
     if (actual!==first.bytes) {issue("REMOTE_LENGTH_MISMATCH");continue;}
+    if(recover&&input.verifiedIntent&&intent){
+      try{await input.verifiedIntent(intent);}catch{issue("INTENT_RECONCILIATION_UNCONFIRMED");}
+    }
     observedRemote+=actual;
     if ((held||originalHeld||variantHeld) && rows.length===1) verifiedPending+=actual;
     else if (pending||originalHeld||variantHeld) issue("AMBIGUOUS_PENDING_OBJECT");

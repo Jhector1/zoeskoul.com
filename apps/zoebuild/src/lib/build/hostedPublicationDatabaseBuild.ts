@@ -1,3 +1,4 @@
+import {resolveVerificationPolicy} from "./operationVerificationPolicy";
 import "server-only";
 import {isDeepStrictEqual} from "node:util";
 import type {PrismaClient} from "@zoeskoul/db";
@@ -60,7 +61,10 @@ async function executeOwnedDatabaseBuild(client:PrismaClient,admitted:Admission,
  const v=response?.result,build=v?.publicationBuild;
  need(response?.ok===true&&v?.state==="database-runtime-smoke-verified-unpromoted"&&v.projectId===scope.projectId&&v.sourceVersion===scope.sourceVersion&&v.attemptId===scope.attemptId&&v.snapshotSha256===scope.snapshotSha256&&v.functionalVerification===null&&v.privateApiVerification===null&&isStandaloneRenderSmokeEvidence(v.smokeEvidence)&&v.readback?.readbackSha256===STANDALONE_SKIPPED_READBACK_SHA256&&v.readback.checksPassed===0&&v.readback.state==="skipped"&&build&&build.artifact.sha256===v.artifactSha256&&build.runtimeDependencies&&build.dependencyExportTicket);
  const execution={ok:true as const,result:build};
- const receipt=verifyTanstackWorkerBuildReceipt({request:admitted.request,execution,requireRuntimeReceipt:true,requireBrowserReceipt:true});
+ const policy=resolveVerificationPolicy({boundary:"publication",sourceVersion:admitted.request.sourceVersion,files:admitted.request.files});
+ if(policy.kind!=="runtime")throw Error("PUBLICATION_POLICY_INVALID");
+ const receipt=verifyTanstackWorkerBuildReceipt({request:admitted.request,execution,requireRuntimeReceipt:policy.requireRuntimeReceipt,
+   requirePublicBinaryAssets:policy.requirePublicBinaryAssets,requireBrowserReceipt:true});
  need(receipt.runtimeSmoke?.state==="passed"&&receipt.runtimeDependencies&&await authorize());
  // Independently read the completed private authority journal before accepting
  // any bytes or retiring the exact copied allocation. No synthetic success.

@@ -11,6 +11,7 @@ let phase='runtime';
 const mode=process.argv[2];
 const releaseChecking=mode==='--release-check';
 const checking=mode==='--check'||releaseChecking;
+const storageMode=mode==='--storage-dry-run'||mode==='--storage-reconcile';
 const authorityMode=mode==='--authority';
 const renewalChecking=mode==='--hosted-grants-check';
 const renewalMode=mode==='--hosted-grants'||renewalChecking;
@@ -25,7 +26,7 @@ async function observePlatformDatabase(db,production){
       },{timeout:15000});
 }
 async function main(){
-  ensure((checking||authorityMode||renewalMode||mode==='--run')&&process.argv.length===3);
+  ensure((checking||authorityMode||renewalMode||storageMode||mode==='--run')&&process.argv.length===3);
   ensure(!process.env.NEXT_RUNTIME&&!process.env.NEXT_PHASE&&!process.env.ZOEBUILD_HOSTED_GRANT_RENEWAL_PROCESS);
   ensure(appRequire('./package.json').name==='@zoeskoul/zoebuild');
   ensure(typeof registerHooks==='function');
@@ -46,7 +47,7 @@ async function main(){
   // Preserve the already validated service environment before this process
   // adds its own read-only PGOPTIONS. Checkout identity rejects external overrides.
   const releaseEnv=releaseChecking?Object.freeze({...process.env}):null;
-  if(checking)process.env.PGOPTIONS='-c default_transaction_read_only=on';
+  if(checking||mode==='--storage-dry-run')process.env.PGOPTIONS='-c default_transaction_read_only=on';
   mark(production?'WORKER_PRODUCTION_DATABASE_CONFIGURATION':'WORKER_LOCAL_PLATFORM_DATABASE_IDENTITY');
   phase='server-marker';
   // Next's server-only marker has an empty implementation for server modules.
@@ -113,6 +114,22 @@ async function main(){
     await db.$disconnect();return;
   }
 
+  if(storageMode){
+    phase='storage';
+    const db=appRequire('@zoeskoul/db').getPrismaClient();
+    try{
+      const {rows,productionRows}=await observePlatformDatabase(db,production);
+      verifyWorkerPlatformObservation(identity,rows,productionRows);
+      const {advanceStorageMeasurements}=appRequire(resolve(app,'src/lib/build/managedBinaryResource.ts'));
+      const totals=Object.create(null),dryRun=mode==='--storage-dry-run';
+      let cursor='';
+      do{
+        cursor=await advanceStorageMeasurements(db,cursor,{dryRun,report:key=>{totals[key]=(totals[key]??0)+1;}});
+      }while(cursor);
+      console.log('STORAGE_RECONCILIATION='+JSON.stringify({dryRun,totals}));
+    }finally{await db.$disconnect();}
+    return;
+  }
   // All service HTTP calls are forbidden in this import-only process.
   if(checking)globalThis.fetch=async()=>{throw new Error('WORKER_IMPORT_HTTP_FORBIDDEN');};
   {

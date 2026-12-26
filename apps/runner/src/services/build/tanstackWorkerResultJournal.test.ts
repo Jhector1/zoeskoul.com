@@ -92,3 +92,18 @@ it("writes the same JSON identity envelope and hashes Unicode and escaped conten
   expect(Buffer.byteLength(raw)).toBeLessThan(ZOEBUILD_WORKER_RESULT_LIMITS.recordBytes);
   await expect(readTanstackWorkerResult(root,identity,1001)).resolves.toEqual(result);
 });
+
+it("refreshes a legacy 406 once while keeping subsequent negotiated failures terminal",async()=>{
+  const {healthHttpEvidence}=await import("@zoeskoul/build-executor-contracts");
+  const identity=tanstackWorkerResultIdentity(actor,requestId,request);
+  const failure={runtimeSmoke:{state:"failed",stage:"health",healthDiagnostic:"HEALTH_ENDPOINT_STATUS",
+    healthHttp:healthHttpEvidence(406,"application/json",null)}};
+  await writeTanstackWorkerResult(root,identity,failure,1000);
+  const file=path.join(root,".zoebuild-worker-results-v1",requestId+".json");
+  const old=JSON.parse(await fs.readFile(file,"utf8"));
+  delete old.negotiated;
+  await fs.writeFile(file,JSON.stringify(old));
+  expect(await readTanstackWorkerResult(root,identity,1001)).toBeNull();
+  await writeTanstackWorkerResult(root,identity,failure,1002);
+  expect(await readTanstackWorkerResult(root,identity,1003)).toEqual(failure);
+});

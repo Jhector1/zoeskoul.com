@@ -134,3 +134,124 @@ describe("metered derivative storage",()=>{
     expect(f.tx.platformResourceAccount.update).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("historical publication reconciliation",()=>{
+  const userId="owner",buildId="project",artifactHash="a".repeat(64);
+  const objectKey=["published-artifacts",userId,buildId,6,artifactHash,"b".repeat(64)].join("/");
+  const bundle={buildId,sourceVersion:6,artifactHash,objectKey,required:true};
+  type Hold={operationKey:string;maximumUnits:bigint;settledUnits:bigint;state:string};
+  function database(){
+    const account={usedUnits:11n};
+    const bundles=[bundle,{...bundle,required:false}];
+    const rows:Hold[]=[];
+    const query=vi.fn(async(parts:TemplateStringsArray)=>parts.join("").includes("FOR UPDATE")?[{userId}]:bundles);
+    const table={
+      findMany:async()=>structuredClone(rows),
+      findUnique:async()=>rows[0],findUniqueOrThrow:async()=>rows[0],
+      create:vi.fn(async({data}:{data:Hold})=>{rows.push({...data,state:"reserved",settledUnits:0n});}),
+      update:vi.fn(async({data}:{data:Hold})=>{Object.assign(rows[0]!,data);}),
+      aggregate:async()=>({_sum:{settledUnits:rows.reduce((sum,row)=>sum+row.settledUnits,0n)}}),
+    };
+    const tx={$queryRaw:query,platformResourceReservation:table,platformResourceAccount:{
+      findUnique:async()=>account,findUniqueOrThrow:async()=>account,
+      update:async({data}:{data:{usedUnits:{increment:bigint}}})=>{account.usedUnits+=data.usedUnits.increment;},
+    }};
+    let serialized:Promise<unknown>=Promise.resolve();
+    const transaction=vi.fn((work:(value:typeof tx)=>Promise<unknown>)=>{
+      const result=serialized.then(()=>work(tx));serialized=result.catch(()=>{});return result;
+    });
+    return {client:{...tx,$transaction:transaction} as unknown as PrismaClient,transaction,rows,table,account,bundles};
+  }
+  it("dry-runs without writes, converges concurrent scans, and reuses the immutable settlement on restart",async()=>{
+    const {reconcilePublishedStorage}=await import("./platformResourceLedger");
+    const db=database(),stat=vi.fn(async()=>57n),measured=vi.fn();
+    await reconcilePublishedStorage(db.client,userId,stat,{dryRun:true,measured});
+    expect(measured).toHaveBeenCalledExactlyOnceWith(57n);
+    expect(db.transaction).not.toHaveBeenCalled();
+    const scan=()=>reconcilePublishedStorage(db.client,userId,stat);
+    await Promise.all([scan(),scan()]);
+    expect(db.table.create).toHaveBeenCalledOnce();expect(db.table.update).toHaveBeenCalledOnce();
+    expect(db.account.usedUnits).toBe(68n);
+    stat.mockClear();expect(await scan()).toBe("57");expect(stat).not.toHaveBeenCalled();
+  });
+  it("keeps an interrupted hold on missing, corrupt or conflicting evidence and settles on exact recovery",async()=>{
+    const {reconcilePublishedStorage,publicationOperationKey}=await import("./platformResourceLedger");
+    const db=database(),issue=vi.fn();
+    db.rows.push({operationKey:publicationOperationKey(objectKey),maximumUnits:51n,settledUnits:0n,state:"reserved"});
+    for(const value of [null,91n,{status:403},{code:"BUILD_MEDIA_R2_INTEGRITY_FAILURE"},{status:503}]){
+      expect(await reconcilePublishedStorage(db.client,userId,async()=>{if(typeof value==="object"&&value)throw value;return value;},{issue})).toBeNull();
+      expect(db.rows[0]?.state).toBe("reserved");
+    }
+    expect(issue.mock.calls.flat()).toEqual(["missing","inconsistent","authentication","integrity","transport"]);
+    expect(await reconcilePublishedStorage(db.client,userId,async()=>51n)).toBe("51");
+    expect(db.account.usedUnits).toBe(62n);
+  });
+  it("rechecks owner and dependencies after remote I/O and refuses foreign scope before dispatch",async()=>{
+    const {reconcilePublishedStorage}=await import("./platformResourceLedger");
+    const db=database(),stat=vi.fn(async()=>{db.bundles.length=0;return 10n;});
+    expect(await reconcilePublishedStorage(db.client,userId,stat)).toBeNull();
+    expect(db.rows).toHaveLength(0);
+    db.bundles.push({...bundle,objectKey:objectKey.replace(userId,"other")});
+    await expect(reconcilePublishedStorage(db.client,userId,stat)).rejects.toThrow("SCOPE_INVALID");
+    expect(stat).toHaveBeenCalledOnce();
+  });
+  it("allows confirmed absence of an unreferenced superseded target and preserves orphan accounting",async()=>{
+    const {reconcilePublishedStorage}=await import("./platformResourceLedger");
+    const db=database(),issue=vi.fn();db.bundles.shift();
+    db.rows.push({operationKey:"publication:"+"4".repeat(64),maximumUnits:11n,settledUnits:11n,state:"settled"});
+    expect(await reconcilePublishedStorage(db.client,userId,async()=>null,{issue})).toBe("11");
+    expect(issue).toHaveBeenCalledExactlyOnceWith("inconsistent");
+    expect(db.transaction).not.toHaveBeenCalled();
+  });
+});
+
+it.each([
+ ["free",null,1],["paid",25,25],["upgraded",50,50],["downgraded",25,25],["renewed",25,25],["expired",null,1],
+] as const)("keeps the baseline unchanged for %s with active plan periods",async(_,plan,expected)=>{
+ const f=fixture(),gib=1024n**3n;
+ f.account.includedUnits=gib;
+ f.tx.platformResourceGrant.aggregate.mockResolvedValueOnce({_sum:{units:0n}}).mockResolvedValueOnce({_max:{units:plan===null?null:BigInt(plan)*gib}});
+ const result=await readPlatformResourceCapacity(f.client,{userId:"owner",resource:"build_managed_binary_bytes"},async()=>{throw Error("unexpected init");});
+ expect(result.capacity.limit).toBe(String(BigInt(expected)*gib));expect(f.account.includedUnits).toBe(gib);
+ expect(f.tx.platformResourceAccount.update).not.toHaveBeenCalled();
+});
+
+it("keeps paid allowance and last verified measurements visible, and refuses new holds during partial recovery",async()=>{
+ vi.stubEnv("ZOEBUILD_RETAINED_STORAGE_ADMISSION","1");
+ try{
+   const resource="build_managed_binary_bytes" as const,userId="owner",scope={resource,userId};
+   const old=new Date(1000),account={includedUnits:2n**30n,usedUnits:9n,meteredAt:old,
+     previewBytes:11n,previewPendingBytes:2n,previewObservedAt:old,applicationDatabaseBytes:55n,applicationObservedAt:old};
+   const totals=Object.fromEntries("sourceHeads sourceRevisions agentCheckpoints managedManifests compiledArtifactFiles applicationData managedBinaryIntents galleryAssets mediaVariants distinctRecordedObjects remoteImages remoteVideos remoteOther sharedObjectKeys objectMetadataConflicts".split(" ").map(k=>[k,0n]));
+   const artifactHash="d".repeat(64),buildId="project";
+   const create=vi.fn(),update=vi.fn();
+   const tx={
+     $queryRaw:async(parts:TemplateStringsArray)=>{
+       const sql=parts.join("");
+       if(sql.includes("FOR UPDATE"))return [{userId}];
+       if(sql.includes("MAX(r."))return [{project:true,database:old,unresolved:false}];
+       if(sql.includes("objectMetadataConflicts"))return [{...totals,distinctRecordedObjects:9n,remoteImages:9n}];
+       if(sql.includes("BuildHostedPublicationOperation"))return [{buildId,sourceVersion:6,artifactHash,required:true,
+         objectKey:["published-artifacts",userId,buildId,6,artifactHash,"e".repeat(64)].join("/")}];
+       return [];
+     },
+     platformResourceAccount:{findUnique:async()=>account,findUniqueOrThrow:async()=>account,update},
+     platformResourceGrant:{aggregate:async(v:{_max?:unknown})=>v._max?{_max:{units:25n*2n**30n}}:{_sum:{units:0n}}},
+     platformResourceReservation:{findMany:async()=>[],findUnique:async()=>null,create,
+       aggregate:async()=>({_sum:{maximumUnits:0n},_max:{finishedAt:null}})},
+     buildResource:{findMany:async()=>[]},
+   };
+   const db={$transaction:(work:(t:typeof tx)=>Promise<unknown>)=>work(tx)} as unknown as PrismaClient;
+   const read=()=>readPlatformResourceCapacity(db,scope,async()=>{throw Error("unexpected init");});
+   expect((await read()).capacity).toMatchObject({limit:String(25n*2n**30n),recovery:"pending",
+     unverified:["previews","databases","publications"],measurements:{previews:{bytes:"11",pending:"2"},
+       databases:{bytes:"55"},media:{bytes:"9"},publications:{bytes:null}}});
+   const grow=()=>reservePlatformResource(db,{...scope,operationKey:"growth",maximumUnits:1n});
+   await expect(grow()).rejects.toThrow("MEASUREMENT_REQUIRED");
+   account.previewObservedAt=account.applicationObservedAt=new Date();
+   await expect(grow()).rejects.toThrow("MEASUREMENT_REQUIRED");
+   const {reconcileAccountStorage}=await import("./platformResourceLedger");
+   await expect(reconcileAccountStorage(db,userId,{database:{bytes:0n,observedAt:new Date(Date.now()+5)}})).rejects.toThrow("DATABASE_MEASUREMENT_UNAVAILABLE");
+   expect(create).not.toHaveBeenCalled();expect(update).not.toHaveBeenCalled();
+ }finally{vi.unstubAllEnvs();}
+});

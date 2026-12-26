@@ -2,7 +2,7 @@ import "server-only";
 import {readOwnedStandaloneDatabaseUsage} from "@zoeskoul/platform-server/projects/standaloneDatabaseCoordinator";
 import {mergeStandaloneDatabaseInventory} from "../billing/standaloneDatabaseInventory";
 import type { Prisma, PrismaClient } from "@zoeskoul/db";
-import { storageDiagnostic,reconcilePublishedStorage, reconcileAccountStorage, type PreviewStorageMeasurement, reservePlatformResourceInTransaction, finishPlatformResourceInTransaction, readPlatformResourceCapacity, readNativeRetainedStorageInventory, MANAGED_BINARY_RESOURCE, managedBinaryIncludedBytes, retainedManagedBinaryBytes, ensureManagedBinaryResourceAccount } from "@zoeskoul/platform-server/billing/platformResourceLedger";
+import { readNativeStorageReconciliationSnapshot, storageReadIssue, storageDiagnostic,reconcilePublishedStorage, reconcileAccountStorage, type PreviewStorageMeasurement, reservePlatformResourceInTransaction, finishPlatformResourceInTransaction, readPlatformResourceCapacity, readNativeRetainedStorageInventory, MANAGED_BINARY_RESOURCE, managedBinaryIncludedBytes, retainedManagedBinaryBytes, ensureManagedBinaryResourceAccount } from "@zoeskoul/platform-server/billing/platformResourceLedger";
 
 export { MANAGED_BINARY_RESOURCE, managedBinaryIncludedBytes } from "@zoeskoul/platform-server/billing/platformResourceLedger";
 export function readManagedBinaryCapacity(client:PrismaClient,ownerId:string) {
@@ -10,27 +10,32 @@ export function readManagedBinaryCapacity(client:PrismaClient,ownerId:string) {
     included:managedBinaryIncludedBytes(),used:await retainedManagedBinaryBytes(tx,ownerId),
   }));
 }
-async function refreshSupplementalStorage(client:PrismaClient,ownerId:string) {
+type RecoveryOptions={dryRun?:boolean;deepAudit?:boolean;report?:(event:string)=>void};
+async function refreshSupplementalStorage(client:PrismaClient,ownerId:string,options:RecoveryOptions={}) {
   const observedAt=new Date();
   let issue:Parameters<typeof storageDiagnostic>[1]="inaccessible";
   const usage=await readOwnedStandaloneDatabaseUsage(client,ownerId,undefined,value=>{issue=value;});
   if(usage.state==="unavailable") {
+    options.report?.("database-"+issue);
     const last=await client.platformResourceAccount.findUnique({where:{userId_resource:{userId:ownerId,resource:MANAGED_BINARY_RESOURCE}},select:{applicationObservedAt:true}}).catch(()=>null);
     storageDiagnostic("database",issue,last?.applicationObservedAt);
   }else try{
-    await reconcileAccountStorage(client,ownerId,{database:{bytes:BigInt(usage.bytes!),observedAt}});
-  }catch(error){storageDiagnostic("database",error instanceof Error&&error.message==="RESOURCE_STALE_MEASUREMENT"?"stale":"inconsistent",observedAt);}
-  let publishedBytes:string|null=null;
+    if(!options.dryRun)await reconcileAccountStorage(client,ownerId,{database:{bytes:BigInt(usage.bytes!),observedAt}});
+  }catch(error){options.report?.("database-unconfirmed");storageDiagnostic("database",error instanceof Error&&error.message==="RESOURCE_STALE_MEASUREMENT"?"stale":"inconsistent",observedAt);}
   try{
     const {createZoeBuildPublishInventoryReader}=await import("./cloudflareR2MediaServer");
     let reader:ReturnType<typeof createZoeBuildPublishInventoryReader>|undefined;
-    publishedBytes=await reconcilePublishedStorage(client,ownerId,key=>(reader??=createZoeBuildPublishInventoryReader()).stat(key));
-  }catch(error){storageDiagnostic("publication",error instanceof Error&&error.message==="NATIVE_STORAGE_PUBLISH_SCOPE_INVALID"?"inconsistent":"inaccessible");}
-  return {usage,publishedBytes};
+    await reconcilePublishedStorage(client,ownerId,key=>(reader??=createZoeBuildPublishInventoryReader()).stat(key,true),{
+      dryRun:options.dryRun,issue:issue=>options.report?.("publication-"+issue),measured:()=>options.report?.("publication-measured")});
+  }catch(error){options.report?.("publication-unconfirmed");storageDiagnostic("publication",storageReadIssue(error));}
 }
 export async function readNativeStorageInventory(client:PrismaClient,ownerId:string) {
-  const {usage,publishedBytes}=await refreshSupplementalStorage(client,ownerId);
-  const snapshot=await readNativeRetainedStorageInventory(client,ownerId);
+  // Never couple a billing read to an owner-wide remote reconciliation.
+  const [snapshot,usage]=await Promise.all([readNativeRetainedStorageInventory(client,ownerId),
+    readOwnedStandaloneDatabaseUsage(client,ownerId)]);
+  const c=snapshot.capacity;
+  const publishedBytes="measurements" in c&&!c.unverified?.includes("publications")
+    ?c.measurements.publications?.bytes??null:null;
   return {...snapshot,inventory:{...mergeStandaloneDatabaseInventory(snapshot.inventory,usage),publishedBytes}};
 }
 export class ManagedBinaryCapacityRequired extends Error {
@@ -77,7 +82,7 @@ export async function recordPreviewStorage(value:unknown){
 /** The existing generation worker revisits measured resources even when the
  * editor is closed. A failed owner cannot starve the rest of the scan. Only
  * the reconciled Runner may certify that an orphan workspace has gone. */
-export async function advanceStorageMeasurements(client:PrismaClient,cursor:string){
+export async function advanceStorageMeasurements(client:PrismaClient,cursor:string,options:RecoveryOptions={}){
  const owners=await client.$queryRaw<Array<{owner:string;preview:boolean;supplemental:boolean}>>`
    WITH candidates AS (
      -- Bootstrap pre-migration owners, including archived projects and owners
@@ -101,24 +106,58 @@ export async function advanceStorageMeasurements(client:PrismaClient,cursor:stri
      WHERE EXISTS (SELECT 1 FROM "BuildResource" r WHERE r."buildProjectId"=b.id AND r.provider='zoebuild-independent-postgres-v1')
         OR EXISTS (SELECT 1 FROM "BuildArtifact" a WHERE a."buildProjectId"=b.id AND (a.kind='worker-bundle-v1' OR a."outputPath" LIKE 'published-artifacts/%'))
         OR EXISTS (SELECT 1 FROM "BuildHostedPublicationOperation" p WHERE p."buildProjectId"=b.id AND p."targetObjectSha256" IS NOT NULL)
+     UNION ALL
+     SELECT "userId",false,true FROM "PlatformResourceAccount"
+       WHERE resource='build_managed_binary_bytes' AND "usedUnits">0
+     UNION ALL
+     SELECT "ownerId",false,true FROM "BuildMediaVariant"
+     UNION ALL
+     SELECT "ownerId",false,true FROM "BuildMediaAsset"
+     UNION ALL
+     SELECT "ownerId",false,true FROM "BuildManagedBinaryUploadIntent"
+     UNION ALL
+     SELECT "userId",false,true FROM "PlatformResourceReservation" WHERE resource='build_managed_binary_bytes'
    )
    SELECT owner,bool_or(preview) AS preview,bool_or(supplemental) AS supplemental FROM candidates
    WHERE owner COLLATE "C">${cursor} GROUP BY owner ORDER BY owner COLLATE "C" LIMIT 4`;
  for(const {owner,preview,supplemental} of owners){
+   options.report?.("owners");
    if(preview)try{
      const {controlOwnedPreviews}=await import("./controlOwnedPreviews");
-     const result=await controlOwnedPreviews(owner,{action:"list"});
-     if(!result||!("storageMeasured" in result)||!result.storageMeasured)storageDiagnostic("preview","inconsistent");
-   }catch{storageDiagnostic("preview","inaccessible");}
+     const result=await controlOwnedPreviews(owner,{action:"list"},options.dryRun);
+     if(!result||!("storageMeasured" in result)||!result.storageMeasured){options.report?.("preview-inconsistent");storageDiagnostic("preview","inconsistent");}
+   }catch{options.report?.("preview-inaccessible");storageDiagnostic("preview","inaccessible");}
    if(supplemental)try{
-     await refreshSupplementalStorage(client,owner);
-   }catch{storageDiagnostic("inventory","inaccessible");}
+     await refreshSupplementalStorage(client,owner,options);
+   }catch{options.report?.("inventory-inaccessible");storageDiagnostic("inventory","inaccessible");}
+   if(supplemental&&options.deepAudit!==false)try{
+     // Reuse the canonical owner/object/hold matcher, including legacy
+     // objects and unresolved reservations. Never free ambiguous bytes.
+     const snapshot=await readNativeStorageReconciliationSnapshot(client,owner,true);
+     const {inspectNativeStorageReconciliation}=await import("@zoeskoul/platform-server/billing/nativeStorageReconciliation");
+     const {createZoeBuildMediaInventoryReader}=await import("./cloudflareR2MediaServer");
+     let reader:ReturnType<typeof createZoeBuildMediaInventoryReader>|undefined;
+     const recoverable:typeof snapshot.records=[];
+     const audit=await inspectNativeStorageReconciliation({ownerId:owner,snapshot,
+       stat:(key,verifyDigest)=>(reader??=createZoeBuildMediaInventoryReader()).stat(key,verifyDigest),
+       verifiedIntent:async row=>{recoverable.push(row);}});
+     // Finish inspecting the complete snapshot before opening a writer.
+     for(const row of recoverable)try{
+       const {recoverRecordedIntent}=await import("./managedBinaryUploadJournal");
+       const outcome=await recoverRecordedIntent(client,owner,row,options.dryRun);
+       options.report?.("intent-"+outcome);
+     }catch{options.report?.("intent-unconfirmed");storageDiagnostic("upload","inconsistent");}
+     for(const code of Object.keys(audit.issues)){
+       options.report?.(code);
+       storageDiagnostic("media",code==="RETAINED_OBJECT_MISSING"?"missing":code==="REMOTE_METADATA_UNAVAILABLE"?"inaccessible":"inconsistent");
+     }
+   }catch(error){options.report?.("media-unconfirmed");storageDiagnostic("media",storageReadIssue(error));}
    if(supplemental)try{
      const {reconcilePendingUpload}=await import("./managedBinaryUploadJournal");
      const {readManagedBinaryR2Object}=await import("./managedBinaryR2Read");
-     const issue=await reconcilePendingUpload(client,owner,readManagedBinaryR2Object);
-     if(issue)storageDiagnostic("upload",issue);
-   }catch{storageDiagnostic("reservation","inaccessible");}
+     const issue=await reconcilePendingUpload(client,owner,readManagedBinaryR2Object,options.dryRun);
+     if(issue){options.report?.("upload-"+issue);storageDiagnostic("upload",issue);}
+   }catch{options.report?.("reservation-inaccessible");storageDiagnostic("reservation","inaccessible");}
  }
  return owners.length===4?owners[3]!.owner:"";
 }

@@ -298,3 +298,15 @@ it.each([false,true])("uses bounded HTTP identity evidence for large client asse
  expect(m.fetch.mock.calls.some(call=>call[1]?.path==="/assets/app.js")).toBe(false);
  expect(result.state).toBe(reject?"failed":"passed");
 });
+
+it("separates private process and listener readiness from an application 406",async()=>{
+ const log=vi.spyOn(console,"info").mockImplementation(()=>{});
+ try{
+   m.fetch.mockResolvedValueOnce(reply("<html><head></head><body>Home</body></html>","text/html"))
+     .mockResolvedValueOnce(reply('{"ok":true,"service":"generated-application"}',"application/json",406));
+   await expect(run().promise).resolves.toMatchObject({state:"failed",stage:"health",healthHttp:{status:406,redirect:"none"}});
+   expect(m.fetch.mock.calls[1]![1]).toMatchObject({method:"GET",path:"/api/health",headers:{accept:"application/json, text/html;q=0.1"}});
+   expect(log).toHaveBeenCalledWith("[ZOE-WORKER-READINESS]",expect.objectContaining({
+    processStarted:true,listenerReady:true,httpReached:true,ssrPassed:true,applicationHealthPassed:false,clientAssetsPassed:false}));
+ }finally{log.mockRestore();}
+});

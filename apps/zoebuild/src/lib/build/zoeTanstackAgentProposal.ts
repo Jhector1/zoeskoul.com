@@ -1,3 +1,4 @@
+import {verificationFailure} from "./verificationFailure";
 import {savedRepairAllowsEdits} from "./zoeSavedRepairScope";
 import {readStandaloneDraftVerificationPlan} from "./standaloneDraftVerificationPlan";
 import {candidateCommitRequestDigest} from "./zoeVerifiedCandidateEvidence";
@@ -114,7 +115,7 @@ export async function generateTanstackAgentProposal(input: Readonly<{
         new Set([...editablePaths,...reviewed.edits.map(edit=>edit.path)]),input.requireRuntimeReceipt===true,input.mediaOptimization===true,candidate.browserChecks);
       if(feedback.state==="passed" && candidate.verificationPurpose!=="intermediate")observed.passed=result;
       if(feedback.state==="paused" && result.sourceVersion===input.project.sourceVersion){
-        const interruption={verificationId:result.verificationId,reason:result.reason,verifierState:result.state,...(result.preparationCode?{preparationCode:result.preparationCode}:{}),...(result.recovery?{attempt:result.recovery.attempt,maxAttempts:result.recovery.maxAttempts,nextEligibleAt:result.recovery.nextEligibleAt,deadlineAt:result.recovery.deadlineAt,...(result.recovery.stage==="preparation"?{recoveryStage:result.recovery.stage}:{})}:{})};
+        const interruption={failureKind:verificationFailure(result),verificationId:result.verificationId,reason:result.reason,verifierState:result.state,...(result.preparationCode?{preparationCode:result.preparationCode}:{}),...(result.recovery?{attempt:result.recovery.attempt,maxAttempts:result.recovery.maxAttempts,nextEligibleAt:result.recovery.nextEligibleAt,deadlineAt:result.recovery.deadlineAt,...(result.recovery.stage==="preparation"?{recoveryStage:result.recovery.stage}:{})}:{})};
         if(isZoeAgentVerificationInterruption(interruption))return {...feedback,verificationInterruption:interruption};
       }
       return feedback;

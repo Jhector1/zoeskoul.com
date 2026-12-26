@@ -6,7 +6,7 @@ import {NativeStorageInventoryDetails} from "./NativeStorageInventoryDetails";
 import {ZoeFileAction} from "@/components/builder/ZoeFileAction";
 import {ZoeBuildSkeleton} from "@/components/builder/ZoeBuildSkeleton";
 import {useNativeStorageCapacity} from "@/lib/billing/useNativeStorageCapacity";
-import {formatNativeStorageBytes as format,nativeStoragePercent,nativeStorageWarning} from "@/lib/billing/nativeStorageDisplay";
+import {measurementLabels,formatNativeStorageBytes as format,nativeStoragePercent,nativeStorageWarning} from "@/lib/billing/nativeStorageDisplay";
 export default function NativeStoragePanel({projectId}:{projectId:string}){
  const {snapshot,loading,error,reload}=useNativeStorageCapacity();
  const [expanded,setExpanded]=useState(false);
@@ -30,8 +30,20 @@ export default function NativeStoragePanel({projectId}:{projectId:string}){
   <div className="flex flex-wrap items-center justify-between gap-2"><div><h2 id="native-storage-heading" className="text-xs font-normal">Account storage</h2></div><ZoeFileAction label="Refresh storage" icon="refresh" disabled={loading} onClick={()=>{setRevision(n=>n+1);void reload();}}/></div>
   {loading&&!snapshot&&<div role="status" aria-label="Loading storage"><ZoeBuildSkeleton/></div>}
   {error&&<p role="alert" className="text-sm">{error}</p>}
-  {snapshot&&<><div className="flex flex-wrap items-baseline justify-between gap-2 text-sm"><span className="text-sm font-normal tabular-nums">{format(snapshot.committed)} / {format(snapshot.limit)}</span><span className="text-xs opacity-70">{snapshot.unverified?.length?"Free capacity unconfirmed":format(snapshot.remaining)+" free"}</span></div>
-   {!!snapshot.unverified?.length&&<p role="status">Usage for {snapshot.unverified.join(" and ")} needs verification. New storage allocations are paused. Open Manage storage to refresh.</p>}
+  {snapshot&&<><div className="flex flex-wrap items-baseline justify-between gap-2 text-sm"><span className="text-sm font-normal tabular-nums">{snapshot.unverified?.length?"Known usage and holds · ":""}{format(snapshot.committed)} / {format(snapshot.limit)}</span><span className="text-xs opacity-70">{snapshot.unverified?.length?"Free capacity unconfirmed":format(snapshot.remaining)+" free"}</span></div>
+   {!!snapshot.unverified?.length&&<p role="status">Usage for {snapshot.unverified.join(" and ")} needs verification. New allocations are paused while automatic reconciliation is pending.</p>}
+   {snapshot.measurements&&<dl className="grid gap-1 text-xs">
+    {(Object.keys(measurementLabels) as (keyof typeof measurementLabels)[]).map(key=>{
+      const sample=snapshot.measurements?.[key],pending=snapshot.unverified?.includes(key);
+      return <div key={key} className="flex flex-wrap justify-between gap-2">
+        <dt>{measurementLabels[key]}</dt><dd className="tabular-nums">
+        {sample?.bytes==null?"Not measured":format(sample.bytes)}
+        {sample?.pending&&sample.pending!=="0"?" + "+format(sample.pending)+" reserved":""}
+        {pending?" · Incomplete":""}
+        {sample?.observedAt&&<time dateTime={sample.observedAt}> · {key==="publications"?"Last settlement":"Observed"} {new Date(sample.observedAt).toLocaleString()}</time>}
+        </dd></div>;
+    })}
+   </dl>}
    <progress className="h-1 w-full" aria-label="Native storage used and reserved" max={100} value={nativeStoragePercent(snapshot)}/>
 
    <p className="text-xs opacity-70">Based on last confirmed usage and reservations. Open Manage storage to refresh measurements.</p>

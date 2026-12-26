@@ -1,13 +1,24 @@
 const keys=["included","purchased","used","reserved","limit","committed","remaining","excess"] as const;
 const states=["normal","approaching","almost_full","reached","over_limit"] as const;
-export type NativeStorageCapacity=Record<typeof keys[number],string>&{state:typeof states[number];unverified?:string[]};
+export const measurementLabels={media:"Managed media",previews:"Preview workspaces",databases:"Application databases",publications:"Published bundles"} as const;
+type Measurement={bytes:string|null;observedAt:string|null;pending?:string|null};
+export type NativeStorageCapacity=Record<typeof keys[number],string>&{state:typeof states[number];unverified?:string[];measurements?:Partial<Record<keyof typeof measurementLabels,Measurement>>;recovery?:"pending"|"complete"};
 export function parseNativeStorageCapacity(payload:unknown):NativeStorageCapacity {
  if(!payload||typeof payload!=="object")throw Error("Storage information could not be verified.");
  const row=payload as Record<string,unknown>;
  if(row.resource!=="build_managed_binary_bytes"||row.unit!=="bytes"||!row.capacity||typeof row.capacity!=="object")throw Error("Storage information could not be verified.");
  const c=row.capacity as Record<string,unknown>;
  if(!keys.every(k=>typeof c[k]==="string"&&/^(0|[1-9][0-9]{0,20})$/.test(c[k] as string))||!states.some(s=>s===c.state))throw Error("Storage information could not be verified.");
- if(c.unverified!==undefined&&(!Array.isArray(c.unverified)||!c.unverified.every(item=>item==="previews"||item==="databases")))throw Error("Storage coverage could not be verified.");
+ if(c.unverified!==undefined&&(!Array.isArray(c.unverified)||!c.unverified.every(item=>typeof item==="string"&&Object.hasOwn(measurementLabels,item))))throw Error("Storage coverage could not be verified.");
+ if(c.measurements!==undefined){
+   const quantity=(value:unknown)=>value===null||typeof value==="string"&&/^(0|[1-9][0-9]{0,20})$/.test(value);
+   if(!c.measurements||typeof c.measurements!=="object"||Array.isArray(c.measurements)||
+      (c.recovery!=="complete"&&c.recovery!=="pending"))throw Error("Invalid measurement coverage.");
+   for(const [name,m] of Object.entries(c.measurements)){
+     if(!Object.hasOwn(measurementLabels,name)||!m||!quantity(m.bytes)||m.pending!==undefined&&!quantity(m.pending)||
+        m.observedAt!==null&&(typeof m.observedAt!=="string"||!Number.isFinite(Date.parse(m.observedAt))))throw Error("Invalid storage observation.");
+   }
+ }
  const result=c as NativeStorageCapacity;
  const used=BigInt(result.used),reserved=BigInt(result.reserved),limit=BigInt(result.limit),committed=used+reserved;
  if(limit!==BigInt(result.included)+BigInt(result.purchased)||committed!==BigInt(result.committed)||BigInt(result.remaining)!==(limit>committed?limit-committed:0n)||BigInt(result.excess)!==(committed>limit?committed-limit:0n))throw Error("Storage information could not be verified.");

@@ -37,7 +37,7 @@ export function hasRetainableCandidateEvidence(value:unknown):value is TanstackC
     (smoke.functionalVerification===undefined || (smoke.functionalVerification!==null &&
       typeof smoke.functionalVerification.planSha256==="string" && hex.test(smoke.functionalVerification.planSha256) &&
       Number.isSafeInteger(smoke.functionalVerification.stepsPassed) && smoke.functionalVerification.stepsPassed>=1 && smoke.functionalVerification.stepsPassed<=BROWSER_CHECK_MAX_STEPS)) &&
-    !!b && b.format===1 && typeof b.ownerId==="string" && typeof b.projectId==="string" &&
+    !!b && b.format===1 && typeof b.ownerId==="string" && !!b.ownerId && typeof b.projectId==="string" && !!b.projectId &&
     typeof b.requestSha256==="string" && hex.test(b.requestSha256) && typeof b.policySha256==="string" && hex.test(b.policySha256) &&
     (b.commerce===undefined || isCandidateCommerceEvidence(b.commerce)) &&
     Number.isSafeInteger(b.verifiedAt) && b.verifiedAt>0 && typeof b.originVerificationId==="string" && b.originVerificationId.length>0 && b.originVerificationId.length<=128;
@@ -47,7 +47,7 @@ export const ZOE_COMMIT_EVIDENCE_MAX_AGE_MS=30*60*1000;
 export function reuseCandidateEvidence(value:unknown,scope:Readonly<{ownerId:string;projectId:string;sourceVersion:number;requestSha256:string;policySha256:string;snapshotSha256:string;verificationId:string;now:number}>):TanstackCandidateBuildVerification|null {
   if(!hasRetainableCandidateEvidence(value))return null;
   const b=value.commitBinding, age=scope.now-b.verifiedAt;
-  if(b.ownerId!==scope.ownerId||b.projectId!==scope.projectId||value.sourceVersion!==scope.sourceVersion||
+  if(!Number.isSafeInteger(scope.now)||!scope.verificationId||scope.verificationId.length>128||b.ownerId!==scope.ownerId||b.projectId!==scope.projectId||value.sourceVersion!==scope.sourceVersion||
     b.requestSha256!==scope.requestSha256||b.policySha256!==scope.policySha256||value.snapshotSha256!==scope.snapshotSha256||
     age<0||age>ZOE_COMMIT_EVIDENCE_MAX_AGE_MS)return null;
   // Current request correlation only. Original verification ID/time are never renewed on reuse.

@@ -17,3 +17,15 @@ describe("additive storage breakdown",()=>{
  });
  it("handles zero and preserves exact large integers",()=>{const categories=Object.fromEntries(Object.keys(observed.inventory.categories).map(k=>[k,"0"]));const zero={...observed,inventory:{...observed.inventory,categories,retainedDatabaseBytes:"0",recordedRemoteObjectBytes:"0",observedTotalBytes:"0"}};expect(parseNativeStorageInventory(zero).rows.every(r=>r.percent===0)).toBe(true);const huge="9007199254740993";expect(parseNativeStorageInventory({...zero,inventory:{...zero.inventory,categories:{...categories,videos:huge},recordedRemoteObjectBytes:huge,observedTotalBytes:huge}}).rows[0]).toMatchObject({bytes:huge,percent:100});});
 });
+
+it("keeps the effective paid allowance and measured sources during partial publication recovery",()=>{
+ const limit=String(25*1024**3);
+ const result=parseNativeStorageCapacity({...payload,capacity:{...payload.capacity,included:limit,purchased:"0",limit,
+   remaining:String(Number(limit)-90),unverified:["publications","databases"],recovery:"pending",
+   measurements:{media:{bytes:"80",observedAt:observed.observedAt},previews:{bytes:"0",pending:"10",observedAt:observed.observedAt},
+     databases:{bytes:"20",observedAt:observed.observedAt},publications:{bytes:null,observedAt:null}}}});
+ expect(result.limit).toBe(limit);
+ expect(result.measurements?.publications?.bytes).toBeNull();
+ expect(result.measurements?.databases?.bytes).toBe("20");
+ expect(result.recovery).toBe("pending");
+});

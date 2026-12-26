@@ -1,3 +1,4 @@
+import {resolveVerificationPolicy} from "./operationVerificationPolicy";
 import type { WorkspaceStateV2 } from "@zoeskoul/learner-workspace/ide/types";
 import type { createRegisteredProductionBuildJob } from "@zoeskoul/build-preparation";
 import {
@@ -10,8 +11,8 @@ import type {
   TanstackCandidateBuildVerification,
 } from "./zoeTanstackWorkerCandidate";
 
-import { isSingleExistingZoeStylesheetEdit, isExistingZoePresentationEdit, isZoePresentationCreation } from "./zoeAutoApplyStyleEdit";
-import { isTanstackSourceWorkspace, tanstackPageUrl } from "./zoeTanstackSourcePolicy";
+import { isSingleExistingZoeStylesheetEdit } from "./zoeAutoApplyStyleEdit";
+import { isTanstackSourceWorkspace } from "./zoeTanstackSourcePolicy";
 import { pathOf } from "@zoeskoul/learner-workspace/ide/fsTree";
 import { hasPassedZoeAgentRuntime } from "./zoeAgentBuildFeedback";
 
@@ -27,35 +28,6 @@ export type TanstackReviewedCommitOutcome =
   | Readonly<{kind:"not-found"; verification:TanstackCandidateBuildVerification|null}>;
 
 const SHA256_HEX = /^[0-9a-f]{64}$/;
-
-/** A flat new route may take the ordinary development lane only when the
- * current canonical source tree has an unambiguous static route graph.
- * Unknown/dynamic route conventions and overlapping route branches retain
- * the existing Worker gate. Component-only creation needs no route change.
- * This is not a compiler or a runtime safety attestation. */
-type CreationRouteGate = "clear" | "unsupported-existing-route" | "duplicate-existing-route" | "overlapping-new-route";
-function assessCreationRoutes(paths: ReadonlySet<string>, edits: ReturnType<typeof validateZoeEdits>): CreationRouteGate {
-  const newRoutes = edits.filter(edit => edit.create === true && edit.path.startsWith("src/routes/"));
-  if (newRoutes.length === 0) return "clear";
-  const urls = new Set<string>();
-  for (const path of paths) {
-    if (!path.startsWith("src/routes/") || path === "src/routes/__root.tsx") continue;
-    // The canonical health endpoint occupies a fixed, protected API URL.
-    // Account for it in collision checks without making it a UI edit target.
-    // Other unknown/server/dynamic route conventions still require the Worker.
-    const url = path === "src/routes/api.health.ts" ? "/api/health" : tanstackPageUrl(path);
-    if (url === null) return "unsupported-existing-route";
-    if (urls.has(url)) return "duplicate-existing-route";
-    urls.add(url);
-  }
-  for (const route of newRoutes) {
-    const url = tanstackPageUrl(route.path);
-    if (url === null || Array.from(urls).some(existing => existing === url ||
-        (existing !== "/" && (existing.startsWith(`${url}/`) || url.startsWith(`${existing}/`))))) return "overlapping-new-route";
-    urls.add(url);
-  }
-  return "clear";
-}
 
 /**
  * Validate the reviewed, browser-submitted edits against the current owner-read
@@ -105,23 +77,18 @@ export async function commitVerifiedTanstackReviewedEdit(
   const paths = new Set(input.workspace.nodes.filter(node => node.kind === "file" && !node.binary)
     .map(node => pathOf(input.workspace.nodes, node.id)));
   const tanstack = isTanstackSourceWorkspace(paths);
-  const creationGate = !validatedEdits.some(edit => edit.create === true) ? "not-creation" :
-    !tanstack ? "unsupported-workspace" :
-    input.allowDevelopmentCreationSave !== true ? "disabled" :
-    !isZoePresentationCreation(validatedEdits) ? "outside-presentation-policy" :
-    assessCreationRoutes(paths, validatedEdits);
-  const developmentCreation = creationGate === "clear";
-  const developmentSave = !native && input.requireRuntimeReceipt !== true && process.env.ZOEBUILD_AGENT_BROWSER_VERIFICATION!=="1" && tanstack && (developmentCreation ||
-    (input.allowDevelopmentStylesheetSave === true && isSingleExistingZoeStylesheetEdit(validatedEdits)) ||
-    (input.allowDevelopmentPresentationSave === true && isExistingZoePresentationEdit(validatedEdits)));
+  const policy=resolveVerificationPolicy({boundary:"review",before:input.workspace,after:candidate,
+    allowLocalStyle:!native&&input.baseVersion>0&&!input.requireRuntimeReceipt&&process.env.ZOEBUILD_AGENT_BROWSER_VERIFICATION!=="1"&&
+      input.allowDevelopmentStylesheetSave===true&&tanstack&&isSingleExistingZoeStylesheetEdit(validatedEdits)});
+  const developmentSave=policy.kind==="local-style";
   const validatedAt = performance.now();
-  const lane = developmentSave && developmentCreation ? "development-creation" : developmentSave ? "development-edit" : "worker";
+  const lane = developmentSave ? "development-edit" : "worker";
   let verifiedAt = validatedAt;
   function report(success: boolean, verification?:TanstackCandidateBuildVerification) {
     const smoke=verification?.runtimeSmoke;
     const failedBrowser=smoke?.state==="failed"&&smoke.stage==="browser"?smoke:undefined;
     if (process.env.NODE_ENV === "development") console.info("[ZOE-AI-SAVE]", JSON.stringify({
-      sourceVersion:input.sourceVersion, lane, creationGate, success, files:validatedEdits.length,
+      sourceVersion:input.sourceVersion, lane, success, files:validatedEdits.length,
       validationMs:Math.round(validatedAt-started), verificationMs:Math.round(verifiedAt-validatedAt),
       persistenceMs:Math.round(performance.now()-verifiedAt), totalMs:Math.round(performance.now()-started),
       ...(verification?{verificationId:verification.verificationId,verificationState:verification.state,verificationReason:verification.reason,
@@ -132,7 +99,7 @@ export async function commitVerifiedTanstackReviewedEdit(
   let verifiedReceipt: TanstackCandidateBuildVerification | null = null;
   if (!developmentSave) {
     const verification = await dependencies.verify({
-      ...(input.requireRuntimeReceipt || native ? {requireRuntimeReceipt:true} : {}),
+      requireRuntimeReceipt:true,
       ...(native ? {nativeCandidateWorkspace:candidate} : {}),
       ...(input.baseVersion===0?{preparedInitialWorkspace:candidate}:{}),
       userId:input.userId,
@@ -149,9 +116,7 @@ export async function commitVerifiedTanstackReviewedEdit(
     if (verification.state !== "passed" || verification.reason !== "runner-passed" ||
         verification.sourceVersion !== input.sourceVersion ||
         verification.verificationId !== input.verificationId ||
-        (verification.browser !== "not-run" && verification.browser !== "smoke-passed") ||
-        (native && verification.browser!=="smoke-passed") ||
-        ((native || input.requireRuntimeReceipt || verification.runtimeSmoke || verification.browser!=="not-run" || process.env.ZOEBUILD_AGENT_BROWSER_VERIFICATION==="1") && !hasPassedZoeAgentRuntime(verification)) ||
+        !hasPassedZoeAgentRuntime(verification) ||
         !verification.snapshotSha256 || !SHA256_HEX.test(verification.snapshotSha256) ||
         !verification.artifactSha256 || !SHA256_HEX.test(verification.artifactSha256)) {
       // A malformed success-shaped receipt must never surface as a "passed"

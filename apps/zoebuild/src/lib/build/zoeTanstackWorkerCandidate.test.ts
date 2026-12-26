@@ -304,7 +304,11 @@ it("reuses only exact server-retained full browser evidence before build admissi
   const reused=await verifyTanstackWorkerEditCandidate({...input(),requireRuntimeReceipt:true,retainedVerification:verified,verificationId:"v-2",dependencies:retry.injected});
   expect(reused).toMatchObject({state:"passed",verificationId:"v-2",commitBinding:verified.commitBinding});
   expect(retry.limit).not.toHaveBeenCalled();expect(retry.build).not.toHaveBeenCalled();
-  const mismatches=[{...verified,sourceVersion:6},{...verified,commitBinding:{...verified.commitBinding!,ownerId:"other"}},
+  await expect(verifyTanstackWorkerEditCandidate({...input(),requireRuntimeReceipt:true,retainedVerification:verified,verificationId:"v-2",
+    beforeDispatch:async()=>{throw Error("ownership lost");},dependencies:retry.injected})).rejects.toThrow("ownership lost");
+  const mismatches=[{...verified,commitBinding:{...verified.commitBinding!,verifiedAt:Number.NaN}},
+    {...verified,commitBinding:{...verified.commitBinding!,verifiedAt:Date.now()+60000}},
+    {...verified,sourceVersion:6},{...verified,commitBinding:{...verified.commitBinding!,ownerId:"other"}},
     {...verified,commitBinding:{...verified.commitBinding!,requestSha256:"0".repeat(64)}},
     {...verified,commitBinding:{...verified.commitBinding!,policySha256:"0".repeat(64)}},
     {...verified,commitBinding:{...verified.commitBinding!,verifiedAt:1}},

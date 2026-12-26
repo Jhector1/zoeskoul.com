@@ -1,3 +1,4 @@
+import {verificationFailure} from "./verificationFailure";
 import {checkV1DatabaseAuthoring} from "@/lib/billing/v1DatabaseAuthoringAccess";
 import {canRetryVerificationOnly,verificationRetryCheckpointCurrent,verificationRetryDraftDigest} from "./zoeVerificationRetryPolicy";
 import "server-only";
@@ -947,7 +948,7 @@ export async function executeZoeEdit(req: Request, ctx: { params: Promise<{build
             evidenceEdits=proposal.edits;
             // Server-attested bounded evidence only. Never log resource URLs or source.
             if(verification.state!=="passed")console.info("[ZoeBuild candidate verification]",{
-              requestId,verificationId:verification.verificationId,reason:verification.reason,
+              requestId,verificationId:verification.verificationId,reason:verification.reason,failureKind:verificationFailure(verification),
               stage:verification.runtimeSmoke?.state==="failed"?verification.runtimeSmoke.stage:undefined,
               browserDiagnostic:verification.runtimeSmoke?.state==="failed"?verification.runtimeSmoke.browserDiagnostic:undefined,
               healthDiagnostic:verification.runtimeSmoke?.state==="failed"?verification.runtimeSmoke.healthDiagnostic:undefined,

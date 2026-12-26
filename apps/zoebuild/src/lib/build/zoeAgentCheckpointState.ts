@@ -1,3 +1,4 @@
+import {failureKinds,type VerificationFailureKind} from "./verificationFailure";
 import type {TanstackCandidateBuildVerification} from "./zoeTanstackWorkerCandidate";
 import {isPreparationDiagnosticCode} from "./zoePreparationRecovery";
 import {ZOE_AGENT_MAX_NEXT_STEP} from "./zoeAgentStepBudget";
@@ -17,6 +18,7 @@ export type ZoeAgentVerificationInterruption=Readonly<{
   deadlineAt?:number;
   recoveryStage?:"preparation";
   preparationCode?:string;
+  failureKind?:VerificationFailureKind;
 }>;
 const verificationReasons:readonly TanstackCandidateBuildVerification["reason"][]=["runner-passed","runner-build-rejected","runner-runtime-rejected","runner-runtime-unverified","preparation-unavailable","capacity","unavailable","runner-unauthorized","runner-not-found","runner-timeout","runner-service-error","runner-transport","runner-response-mismatch","runner-configuration","commerce-authority-unavailable"];
 export function isZoeAgentVerificationInterruption(value:unknown):value is ZoeAgentVerificationInterruption {
@@ -24,7 +26,8 @@ export function isZoeAgentVerificationInterruption(value:unknown):value is ZoeAg
   const v=value as Partial<ZoeAgentVerificationInterruption>;
   if(Object.hasOwn(v,"preparationCode")&&(v.reason!=="preparation-unavailable"||!isPreparationDiagnosticCode(v.preparationCode)))return false;
   if(Object.hasOwn(v,"recoveryStage")&&(v.recoveryStage!=="preparation"||!isPreparationDiagnosticCode(v.preparationCode)))return false;
-  const keys=Object.keys(v).filter(k=>k!=="preparationCode"&&k!=="recoveryStage").sort().join(","),withRecovery=keys==="attempt,deadlineAt,maxAttempts,nextEligibleAt,reason,verificationId,verifierState";
+  if(Object.hasOwn(v,"failureKind")&&(!v.failureKind||!failureKinds.includes(v.failureKind)))return false;
+  const keys=Object.keys(v).filter(k=>k!=="failureKind"&&k!=="preparationCode"&&k!=="recoveryStage").sort().join(","),withRecovery=keys==="attempt,deadlineAt,maxAttempts,nextEligibleAt,reason,verificationId,verifierState";
   if(v.recoveryStage!==undefined&&!withRecovery)return false;
   return (keys==="reason,verificationId,verifierState"||withRecovery) && typeof v.verificationId==="string" && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(v.verificationId) &&
     verificationReasons.includes(v.reason as TanstackCandidateBuildVerification["reason"]) &&

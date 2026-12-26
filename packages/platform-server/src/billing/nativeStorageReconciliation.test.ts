@@ -164,3 +164,17 @@ describe("metered uploaded original",()=>{
    }
  });
 });
+
+it("backfills sole legacy intents only from exact digest verification and skips settled work on restart",async()=>{
+  const s=fixture(),verifiedIntent=vi.fn(async()=>{}),read=vi.fn(async()=>100n);
+  const assetId="asset_"+"4".repeat(32);
+  s.records=[row(assetId,100n,"intent",assetId,"committed")];
+  s.reservations=[];
+  const run=()=>inspectNativeStorageReconciliation({ownerId:owner,snapshot:s,stat:read,verifiedIntent});
+  read.mockRejectedValueOnce(Error("corrupt")).mockResolvedValueOnce(99n);
+  await run();await run();expect(verifiedIntent).not.toHaveBeenCalled();
+  await run();expect(read).toHaveBeenLastCalledWith(key(assetId),true);
+  expect(verifiedIntent).toHaveBeenCalledExactlyOnceWith(s.records[0]);
+  s.reservations=[{operationKey:assetId,state:"settled",maximumUnits:100n,settledUnits:100n}];
+  read.mockClear();await run();expect(read).not.toHaveBeenCalled();expect(verifiedIntent).toHaveBeenCalledOnce();
+});

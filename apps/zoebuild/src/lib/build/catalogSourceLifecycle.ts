@@ -1,3 +1,4 @@
+import {resolveVerificationPolicy} from "./operationVerificationPolicy";
 import "server-only";
 import {tryLockZoeGenerationInTransaction} from "@zoeskoul/db/zoe-generation-ownership";
 import type {ZoeAgentCommitExecutionScope} from "./zoeAgentExecution";
@@ -44,7 +45,9 @@ export function catalogSourceLifecycle(tx:Prisma.TransactionClient,scope:Managed
    return changed;
   },
   async finish():Promise<number|undefined>{
-   if(!trashIds.size&&!restores.size)return;
+   const policy=resolveVerificationPolicy({boundary:"catalog",removed:trashIds,restored:restores});
+   if(policy.kind==="catalog")return;
+   if(policy.kind!=="linked-revision")throw conflict();
    const head=await readHead();if(!head||head.kind!=="managed")throw conflict();
    const {execution}=authority;
    if(execution){

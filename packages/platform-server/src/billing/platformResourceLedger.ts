@@ -97,7 +97,7 @@ const nativeInventoryKeys = [
   "sharedObjectKeys", "objectMetadataConflicts",
 ] as const;
 type NativeInventoryKey = typeof nativeInventoryKeys[number];
-type NativeInventoryRow = Record<NativeInventoryKey, bigint>;
+type NativeInventoryRow = Record<NativeInventoryKey, bigint> & {observedAt:Date};
 
 async function observeNativeRetainedStorage(tx: Tx, userId: string) {
   const [row] = await tx.$queryRaw<NativeInventoryRow[]>`
@@ -125,7 +125,7 @@ async function observeNativeRetainedStorage(tx: Tx, userId: string) {
       FROM (SELECT * FROM binary_intents UNION ALL SELECT * FROM gallery UNION ALL SELECT * FROM variants) r
       GROUP BY "objectKey"
     )
-    SELECT
+    SELECT transaction_timestamp() AS "observedAt",
       COALESCE((SELECT SUM("retainedPayloadBytes") FROM owned),0)::bigint AS "sourceHeads",
       COALESCE((SELECT SUM(r."retainedPayloadBytes") FROM "CodeProjectRevision" r JOIN owned o ON o."codeId"=r."projectId"),0)::bigint AS "sourceRevisions",
       COALESCE((SELECT SUM(c."retainedPayloadBytes") FROM "ZoeBuildAgentCheckpoint" c JOIN owned o ON o."buildId"=c."buildProjectId" WHERE c."userId"=${userId}),0)::bigint AS "agentCheckpoints",
@@ -164,6 +164,7 @@ async function observeNativeRetainedStorage(tx: Tx, userId: string) {
   };
   return {
     categories,
+    observedAt:row.observedAt?.toISOString()??null,
     accounting: "observation_only" as const,
     coverage: "source_revision_checkpoint_manifest_artifact_application_data_catalog" as const,
     retainedDatabaseBytes: retainedDatabaseBytes.toString(),
@@ -231,7 +232,17 @@ function retainedAdmissionEnabled(input:Scope){
 // this ledger. Retained workspaces and independent databases can grow between
 // samples. Keep the last charge but require another observation for growth.
 const measurementLifetime=15*60_000;
-export type StorageIssue="missing"|"stale"|"inaccessible"|"inconsistent";
+export type StorageIssue="missing"|"stale"|"inaccessible"|"inconsistent"|"authentication"|"transport"|"metadata"|"integrity";
+export function storageReadIssue(error:unknown):StorageIssue {
+  const e=error as {status?:number;code?:string;message?:string}|null;
+  if(e?.status===401||e?.status===403)return "authentication";
+  if(e?.status===404)return "missing";
+  const code=e?.code??e?.message;
+  if(code==="BUILD_MEDIA_R2_NETWORK_UNAVAILABLE"||e?.status===429||(e?.status??0)>=500)return "transport";
+  if(code==="BUILD_MEDIA_R2_INTEGRITY_FAILURE")return "integrity";
+  if(code==="BUILD_MEDIA_R2_HEAD_LENGTH_INVALID"||code==="BUILD_MEDIA_R2_RESPONSE_LENGTH_INVALID"||code==="BUILD_MEDIA_R2_READ_TOO_LARGE")return "metadata";
+  return code?.startsWith("RESOURCE_")||code==="NATIVE_STORAGE_PUBLISH_SCOPE_INVALID"?"inconsistent":"inaccessible";
+}
 export function storageDiagnostic(source:"database"|"publication"|"preview"|"upload"|"inventory"|"media"|"reservation",
   category:StorageIssue,observedAt?:Date|null){
   console.warn("RESOURCE_STORAGE_MEASUREMENT_INCOMPLETE",{source,category,
@@ -260,7 +271,7 @@ async function retainedMeasurements(tx:Tx,input:Scope){
        ((preview>0n||pending>0n)&&row.previewObservedAt.getTime()<cutoff))missing.push("previews");
   }
   if(resources.database||database){
-    if(database==null||!row?.applicationObservedAt||resources.unresolved||
+    if(database==null||!row?.applicationObservedAt||resources.unresolved||(!resources.database&&database>0n)||
        (resources.database&&resources.database>row.applicationObservedAt)||
        row.applicationObservedAt.getTime()<cutoff)missing.push("databases");
   }
@@ -268,7 +279,10 @@ async function retainedMeasurements(tx:Tx,input:Scope){
   if(missing.includes("databases"))storageDiagnostic("database",resources.unresolved?"inconsistent":
     database==null||!row?.applicationObservedAt?"missing":"stale",row?.applicationObservedAt);
   // Only a lower bound while missing is nonempty. Never authorize against it.
-  return {used:(preview??0n)+(database??0n),reserved:pending??0n,missing};
+  return {used:(preview??0n)+(database??0n),reserved:pending??0n,missing,
+    preview:{bytes:preview?.toString()??(resources.project?null:"0"),pending:pending?.toString()??(resources.project?null:"0"),observedAt:row?.previewObservedAt?.toISOString()??null},
+    database:{bytes:database?.toString()??(resources.database?null:"0"),observedAt:row?.applicationObservedAt?.toISOString()??null}};
+
 }
 
 /** Called before creating a project's first possible preview. Prove absence
@@ -284,26 +298,44 @@ export async function initializeFirstPreviewInventory(tx:Tx,userId:string){
     data:{previewBytes:0n,previewPendingBytes:0n,previewObservedAt:new Date()}});
 }
 
-async function retainedAdmissionCapacity(tx:Tx,input:Scope,capacity:{included:bigint;purchased:bigint;used:bigint;reserved:bigint},inventory?:Awaited<ReturnType<typeof observeNativeRetainedStorage>>,observation?:string[]){
+async function retainedAdmissionCapacity(tx:Tx,input:Scope,capacity:{included:bigint;purchased:bigint;used:bigint;reserved:bigint},inventory?:Awaited<ReturnType<typeof observeNativeRetainedStorage>>,observation?:{missing:string[];measurements:Record<string,unknown>}){
   if(!retainedAdmissionEnabled(input))return capacity;
   const measured=await retainedMeasurements(tx,input);
-  if(observation)observation.push(...measured.missing);
+  if(observation){
+    observation.missing.push(...measured.missing);
+    observation.measurements.previews=measured.preview;
+    observation.measurements.databases=measured.database;
+  }
   else if(measured.missing.length)throw Error("RESOURCE_STORAGE_MEASUREMENT_REQUIRED");
   const {recordedNativeStorageAdmissionFloor,publishedBundleKeys}=await import("./nativeStorageReconciliation");
   const evidence=await readRecordedStorageEvidence(tx,input.userId);
   // Legacy publications can predate reservations. An unpriced required
-  // bundle blocks growth until background HEAD reconciliation succeeds.
-  const bundles=publishedBundleKeys(input.userId,await publishedBundleRows(tx,input.userId));
-  const charged=new Set(evidence.reservations.filter(r=>r.state==="settled"||r.state==="reserved").map(r=>r.operationKey));
+  // bundle blocks growth until background reconciliation succeeds.
+  const retained=inventory??await observeNativeRetainedStorage(tx,input.userId);
+  if(observation)observation.measurements.media={bytes:retained.recordedRemoteObjectBytes,observedAt:retained.observedAt};
+  let bundles;
+  try{bundles=publishedBundleKeys(input.userId,await publishedBundleRows(tx,input.userId));}
+  catch(error){
+    if(!observation||!(error instanceof Error&&error.message==="NATIVE_STORAGE_PUBLISH_SCOPE_INVALID"))throw error;
+    observation.missing.push("publications");
+    bundles=new Map<string,boolean>();
+  }
+  const publicationRows=evidence.reservations.filter(r=>r.operationKey.startsWith("publication:"));
+  const settled=publicationRows.filter(r=>r.state==="settled"&&r.maximumUnits>0n&&r.settledUnits===r.maximumUnits);
+  const charged=new Set(settled.map(r=>r.operationKey));
+  if(observation){
+    const bytes=settled.reduce((sum,row)=>sum+row.settledUnits,0n);
+    const last=await tx.platformResourceReservation.aggregate({where:{...input,state:"settled",operationKey:{startsWith:"publication:"}},_max:{finishedAt:true}});
+    observation.measurements.publications={bytes:bytes||(!bundles.size&&!observation.missing.includes("publications"))?bytes.toString():null,observedAt:last._max.finishedAt?.toISOString()??null};
+  }
   for(const [key,required] of bundles){
     if(required&&!charged.has(publicationOperationKey(key))){
       storageDiagnostic("publication","missing");
       if(!observation)throw Error("RESOURCE_STORAGE_MEASUREMENT_REQUIRED");
-      observation.push("publications");
+      observation.missing.push("publications");
       break;
     }
   }
-  const retained=inventory??await observeNativeRetainedStorage(tx,input.userId);
   const floor=await recordedNativeStorageAdmissionFloor({ownerId:input.userId,snapshot:{...evidence,inventory:retained,capacity:projectResourceCapacity(capacity)}})
     .catch(error=>{storageDiagnostic("media","inconsistent");throw error;});
   // Never reduce existing ledger commitments, even if metadata drift exists.
@@ -313,14 +345,21 @@ async function retainedAdmissionCapacity(tx:Tx,input:Scope,capacity:{included:bi
 }
 async function projectRetainedAdmissionCapacity(tx:Tx,input:Scope,capacity:ReturnType<typeof projectResourceCapacity>,inventory?:Awaited<ReturnType<typeof observeNativeRetainedStorage>>){
   if(!retainedAdmissionEnabled(input))return capacity;
-  const missing:string[]=[];
-  const projected=projectResourceCapacity(await retainedAdmissionCapacity(tx,input,{included:BigInt(capacity.included),purchased:BigInt(capacity.purchased),used:BigInt(capacity.used),reserved:BigInt(capacity.reserved)},inventory,missing));
-  return missing.length?{...projected,unverified:missing}:projected;
+  const missing:string[]=[],measurements:Record<string,{bytes:string|null;observedAt:string|null;pending?:string|null}>={};
+  let projected;
+  try{projected=projectResourceCapacity(await retainedAdmissionCapacity(tx,input,{included:BigInt(capacity.included),purchased:BigInt(capacity.purchased),used:BigInt(capacity.used),reserved:BigInt(capacity.reserved)},inventory,{missing,measurements}));}
+  catch(error){
+    // Display only. Admission always calls retainedAdmissionCapacity directly.
+    if(!(error instanceof Error&&error.message.startsWith("NATIVE_STORAGE_")))throw error;
+    missing.push(error.message.includes("PUBLISH")?"publications":"media");
+    projected=capacity;
+  }
+  return {...projected,measurements,recovery:missing.length?"pending":"complete",...(missing.length?{unverified:[...new Set(missing)]}:{})};
 }
 
 /** Internal reconciliation evidence, never a browser response. Keep object
  * identities private. Remote I/O happens only after this transaction closes. */
-export async function readNativeStorageReconciliationSnapshot(client: PrismaClient, userId: string) {
+export async function readNativeStorageReconciliationSnapshot(client: PrismaClient, userId: string,mediaOnly=false) {
   if (!userId) throw Error("RESOURCE_INVALID_OWNER");
   const input = {userId, resource: MANAGED_BINARY_RESOURCE};
   return client.$transaction(async tx => {
@@ -330,11 +369,11 @@ export async function readNativeStorageReconciliationSnapshot(client: PrismaClie
     const inventory = await observeNativeRetainedStorage(tx,userId);
     const {records,reservations,mediaJobs,mediaVariants}=await readRecordedStorageEvidence(tx,userId);
 
-    const publishedBundles=await publishedBundleRows(tx,userId);
+    const publishedBundles=mediaOnly?[]:await publishedBundleRows(tx,userId);
     // Thumbnails are not catalogued: probe only the current head and retained
     // revision versions. Absence is normal; deleted-version orphans remain
     // outside the coverage of this read-only inventory.
-    const thumbnailVersions = await tx.$queryRaw<Array<{buildId:string;sourceVersion:number}>>`
+    const thumbnailVersions = mediaOnly?[]:await tx.$queryRaw<Array<{buildId:string;sourceVersion:number}>>`
       WITH owned AS (
         SELECT b.id, c.id AS "codeId", c."currentVersion"
         FROM "BuildProject" b JOIN "CodeProject" c ON c.id=b."codeProjectId"
@@ -583,6 +622,15 @@ export async function reconcileAccountStorage(client:PrismaClient,userId:string,
        throw Error("RESOURCE_STALE_MEASUREMENT");
    }
    if(input.database&&(!old.applicationObservedAt||input.database.observedAt>old.applicationObservedAt)){
+     // A missing allocation journal cannot prove deletion of a previously
+     // measured database. An explicit retired journal was verified remotely
+     // by readOwnedStandaloneDatabaseUsage before this observation.
+     if(input.database.bytes===0n&&old.applicationDatabaseBytes&&old.applicationDatabaseBytes>0n){
+       const rows=await tx.buildResource.findMany({where:{provider:"zoebuild-independent-postgres-v1",
+         buildProject:{codeProject:{ownerId:userId}}},select:{status:true,updatedAt:true}});
+       if(!rows.length||rows.some(r=>r.status!=="deleted"||r.updatedAt>input.database!.observedAt))
+         throw Error("RESOURCE_DATABASE_MEASUREMENT_UNAVAILABLE");
+     }
      data.applicationDatabaseBytes=units(input.database.bytes);
      data.applicationObservedAt=input.database.observedAt;
    }
@@ -620,7 +668,7 @@ function touchStorageAccount(tx:Tx,userId:string){
 function publishedBundleRows(tx:Tx,userId:string){
     // Retained release bundle paths and fenced publication targets. The
     // artifact totalBytes describes the compiled files, not the JSON R2 bundle.
-    // HEAD the actual bundle instead of assuming those two lengths agree.
+    // Measure the exact object before attaching a missing settlement.
     return tx.$queryRaw<Array<{buildId:string;sourceVersion:number;artifactHash:string;objectKey:string;required:boolean}>>`
       WITH owned AS (
         SELECT b.id FROM "BuildProject" b JOIN "CodeProject" c ON c.id=b."codeProjectId"
@@ -632,7 +680,7 @@ function publishedBundleRows(tx:Tx,userId:string){
       UNION ALL
       SELECT p."buildProjectId", p."targetSourceVersion", p."targetArtifactHash",
         concat('published-artifacts/', ${userId}::text, '/',p."buildProjectId", '/',p."targetSourceVersion", '/',p."targetArtifactHash", '/',p."targetObjectSha256"),
-        false
+        (p."targetDeploymentId" IS NOT NULL OR (p."completedAt" IS NULL AND p."supersededAt" IS NULL))
         FROM "BuildHostedPublicationOperation" p JOIN owned o ON o.id=p."buildProjectId"
         WHERE p."requestedByOwnerId"=${userId} AND p."targetSourceVersion" IS NOT NULL
           AND p."targetArtifactHash" IS NOT NULL AND p."targetObjectSha256" IS NOT NULL
@@ -662,34 +710,47 @@ export async function reservePublicationStorage(client:PrismaClient,userId:strin
 
 /** Backfill only owned, already retained objects. No allocation or remote
  * write here. The normal entitlement gate still applies to every new PUT. */
-export async function reconcilePublishedStorage(client:PrismaClient,userId:string,stat:(key:string)=>Promise<bigint|null>){
+export async function reconcilePublishedStorage(client:PrismaClient,userId:string,stat:(key:string)=>Promise<bigint|null>,
+ options:{dryRun?:boolean;issue?:(category:StorageIssue)=>void;measured?:(bytes:bigint)=>void}={}){
+ const issue=(category:StorageIssue)=>{storageDiagnostic("publication",category);options.issue?.(category);};
  const {publishedBundleKeys}=await import("./nativeStorageReconciliation");
  const keys=publishedBundleKeys(userId,await publishedBundleRows(client,userId));
  const where={userId,resource:MANAGED_BINARY_RESOURCE,operationKey:{startsWith:"publication:"}};
- const known=new Set((await client.platformResourceReservation.findMany({where:{...where,state:"settled"},select:{operationKey:true}})).map(r=>r.operationKey));
+ const rows=await client.platformResourceReservation.findMany({where,select:{operationKey:true,state:true,maximumUnits:true,settledUnits:true}});
+ const known=new Map(rows.map(row=>[row.operationKey,row]));
+ const retained=new Set([...keys.keys()].map(publicationOperationKey));
+ // A hashed orphan is not proof of deletion. Leave both charges and holds
+ // untouched until a scoped deletion journal can prove reclamation.
+ for(const row of rows)if(!retained.has(row.operationKey)&&row.state!=="released")issue("inconsistent");
  let complete=true;
  for(const [key,required] of keys){
    const op=publicationOperation(userId,key);
-   if(known.has(op.operationKey))continue;
+   const recorded=known.get(op.operationKey);
+   if(recorded?.state==="settled"&&recorded.settledUnits===recorded.maximumUnits&&recorded.maximumUnits>0n)continue;
    try{
      const bytes=await stat(key);
      if(bytes===null){
-       if(required){complete=false;storageDiagnostic("publication","missing");}
+       if(required||recorded?.state==="reserved"){complete=false;issue("missing");}
        continue;
      }
      units(bytes,true);
+     if(recorded&&(recorded.state!=="reserved"||recorded.maximumUnits!==bytes||recorded.settledUnits!==0n))
+       throw Error("RESOURCE_OPERATION_CONFLICT");
+     options.measured?.(bytes);
+     if(options.dryRun)continue;
      await client.$transaction(async tx=>{
        await ensureManagedBinaryResourceAccount(tx,userId);
        await lockPlatformResourceAccount(tx,op);
+       // The external observation can outlive a release or ownership change.
+       if(!publishedBundleKeys(userId,await publishedBundleRows(tx,userId)).has(key))throw Error("RESOURCE_OPERATION_CONFLICT");
        const prior=await tx.platformResourceReservation.findUnique({where:{userId_resource_operationKey:op}});
        if(!prior)await tx.platformResourceReservation.create({data:{...op,maximumUnits:bytes}});
-       else if(prior.maximumUnits!==bytes)throw Error("RESOURCE_OPERATION_CONFLICT");
+       else if(prior.maximumUnits!==bytes||prior.state==="reserved"&&prior.settledUnits!==0n)throw Error("RESOURCE_OPERATION_CONFLICT");
        await finishPlatformResourceInTransaction(tx,{...op,outcome:"settled",actualUnits:bytes});
      });
    }catch(error){
      complete=false;
-     const inconsistent=error instanceof Error&&["RESOURCE_OPERATION_CONFLICT","RESOURCE_INVALID_UNITS","BUILD_MEDIA_R2_HEAD_LENGTH_INVALID"].includes(error.message);
-     storageDiagnostic("publication",inconsistent?"inconsistent":"inaccessible");
+     issue(storageReadIssue(error));
    }
  }
  const result=await client.platformResourceReservation.aggregate({where:{...where,state:"settled"},_sum:{settledUnits:true}});
