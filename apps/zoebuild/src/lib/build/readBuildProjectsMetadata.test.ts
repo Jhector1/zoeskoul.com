@@ -1,11 +1,11 @@
 import {describe,expect,it,vi} from "vitest";
 import type {PrismaClient} from "@zoeskoul/db";
 import {getBuildProjectCommand} from "@zoeskoul/build-application";
-import {createPrismaBuildProjectReader} from "./readBuildProjects";
+import {createPrismaBuildProjectReader,readOwnedEditorProject} from "./readBuildProjects";
 
-const reads=vi.hoisted(()=>({canonical:vi.fn(),initial:vi.fn()}));
+const reads=vi.hoisted(()=>({canonical:vi.fn(),initial:vi.fn(),editor:vi.fn()}));
 vi.mock("server-only",()=>({}));
-vi.mock("./prismaManagedBinaryRead",()=>({readCanonicalOwnedBuildWorkspace:reads.canonical,readOwnedUncommittedBuildWorkspace:reads.initial}));
+vi.mock("./prismaManagedBinaryRead",()=>({readCanonicalOwnedBuildWorkspace:reads.canonical,readOwnedUncommittedBuildWorkspace:reads.initial,readOwnedEditorReferenceWorkspace:reads.editor}));
 const initialKey="zb:initial:v1:10372f53-65e6-4ba8-883d-000000000001";
 const access={userId:"owner-1",entitlements:[]};
 function fixture(version=5,exists=true,key:string|null=initialKey){
@@ -54,4 +54,22 @@ describe("typed owner-scoped metadata-only project reads",()=>{
       expect(await createPrismaBuildProjectReader(invalid,{metadataOnly:true,allowUncommitted:true}).getOwnedBuildProject("owner-1","project-1")).toBeNull();
     }
   });
+});
+
+it("only uses hydrated editor fallback by explicit rollback or stack ineligibility",async()=>{
+ const {client,row}=fixture();
+ reads.canonical.mockClear();
+ try{
+   vi.stubEnv("ZOEBUILD_EDITOR_REFERENCE_MODE",undefined);
+   reads.editor.mockRejectedValueOnce(Error("MANAGED_DB_MARKED_MANIFEST_MISSING"));
+   await expect(readOwnedEditorProject(client,access,row.id)).rejects.toThrow("MANAGED_DB_MARKED_MANIFEST_MISSING");
+   expect(reads.canonical).not.toHaveBeenCalled();
+   vi.stubEnv("ZOEBUILD_EDITOR_REFERENCE_MODE","0");
+   expect((await readOwnedEditorProject(client,access,row.id))?.referenceMode).toBe(false);
+   vi.stubEnv("ZOEBUILD_EDITOR_REFERENCE_MODE","1");
+   row.stackId="react-vite-v1";
+   expect((await readOwnedEditorProject(client,access,row.id))?.referenceMode).toBe(false);
+   expect(reads.canonical).toHaveBeenCalledTimes(2);
+   expect(reads.editor).toHaveBeenCalledTimes(1);
+ }finally{vi.unstubAllEnvs();}
 });

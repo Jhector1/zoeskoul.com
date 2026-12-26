@@ -76,3 +76,8 @@
 .runningIcon > .activityIcon { animation: zoeOperationPulse 2.4s ease-in-out infinite; }
 @keyframes zoeOperationPulse { 0%, 100% { opacity: .72; } 50% { opacity: 1; } }
 @media (prefers-reduced-motion: reduce), (forced-colors: active) { .runningIcon > .activityIcon { animation: none; } }
+
+.completedGroup {font-size:12px;color:var(--zb-muted);min-width:0;}
+.completedGroup > summary {cursor:pointer;padding:6px 0;font-weight:550;}
+.completedGroup > summary:hover,.completedGroup[open] > summary {color:var(--zb-text);}
+.completedGroup[open] {display:flex;flex-direction:column;gap:6px;}

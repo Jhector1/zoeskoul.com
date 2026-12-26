@@ -234,6 +234,7 @@ OCCUPIED_ROUTES='97e59eb11a5ce3c93d72dc4ed7b3836bb71784556fef98da979f85e907b80af
 def occupied_predecessor(pins):
     if pins==OCCUPIED_NEXT:return OCCUPIED_PRIOR
     if pins==ARTIFACT_HOTFIX_NEXT:return OCCUPIED_NEXT
+    if pins==a.OCCUPIED_PLATFORM_REDIRECT:return ARTIFACT_HOTFIX_NEXT
     return None
 
 

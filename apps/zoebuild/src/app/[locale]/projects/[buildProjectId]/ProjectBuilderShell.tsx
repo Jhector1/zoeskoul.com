@@ -14,7 +14,7 @@ import {
 } from "@/components/builder/ProjectTopbarIcons";
 
 import {
-  Fragment,
+  Fragment, Suspense, lazy, useMemo,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -37,7 +37,8 @@ import {
 
 import type { RemoteWebPreviewDescriptor } from "@zoeskoul/learner-workspace/runner/remotePreview";
 
-import BuildWorkspaceClient from "./BuildWorkspaceClient";
+import type {BuildWorkspaceShellProject} from "./BuildWorkspaceClient";
+import {projectSuggestions,suggestionInventory,type SuggestionFeatures} from "@/components/builder/projectSuggestions";
 import ProjectRevisionHistory from "./ProjectRevisionHistory";
 import resizeStyles from "./ProjectBuilderShellResize.module.css";
 import {
@@ -52,7 +53,7 @@ import { historySwitchHasSettled } from "@/lib/build/historySwitchReadiness";
 import { mayHydratePreparedDependencySource, mayHydrateObservedSavedHead } from "@/lib/build/preparedDependencyReplayPolicy";
 import { preserveVersionWorkspaceView } from "@/lib/build/preserveVersionWorkspaceView";
 import { needsDependencyRecoveryAssistance } from "@/lib/build/historyDependencyReview";
-import SiteSettingsWorkspacePanel, { type Section as SiteSettingsSection } from "./SiteSettingsWorkspacePanel";
+import { type Section as SiteSettingsSection } from "./SiteSettingsWorkspacePanel";
 import type { ZoeSourceEditProposal } from "@/lib/build/zoeTargetedSourceEdit";
 import {readZoeMediaPlacementReceipt,verifyZoeMediaPlacement,verifyAppliedZoeNativeMediaEdits,type ZoeMediaPlacementReceipt} from "@/lib/build/zoeMediaPlacement";
 import StripeCheckoutReturnNotice from "./StripeCheckoutReturnNotice";
@@ -98,7 +99,7 @@ import {chatDraftForTurn, type ZoeChatDraft} from "@/lib/build/zoeChatMessageAct
 import {ZOE_MEDIA_IMPORT,ZOE_MEDIA_UPDATED} from "@/components/builder/useZoeProjectMediaExplorer";
 import { makeZoeChatTurn, type ZoeChatTurn } from "@/lib/build/zoeChatTurns";
 import { serializeZoeConversationHistory } from "@/lib/build/zoeConversationContext";
-import { mergeZoeChatHistory, mergeZoeChatSnapshot, readZoeChatHistoryPayload, readZoeChatTimelinePayload, reconcileZoeChatTimelinePage, preferCompletedZoeChatStep, groupZoeChatImageRows, groupZoeChatModelRows, type ZoeChatTimelinePage } from "@/lib/build/zoeChatHistoryClient";
+import { mergeZoeChatHistory, mergeZoeChatSnapshot, readZoeChatHistoryPayload, readZoeChatTimelinePayload, reconcileZoeChatTimelinePage, preferCompletedZoeChatStep, groupZoeChatImageRows, groupZoeChatModelRows, groupCompletedActivity, type ZoeChatTimelinePage } from "@/lib/build/zoeChatHistoryClient";
 import {matchingZoeVersionScope,decodeZoeVersionChatScope,decodeZoeSourceHistoryChatScope,type ZoeVersionChatScope} from "@/lib/build/zoeVersionChatScope";
 import {keepReviewedProposal, recoverReviewedProposal, clearReviewedProposal} from "@/lib/build/zoeReviewedProposalSessionV12K11N";
 import { resolveZoeChatFollowState } from "@/lib/build/zoeChatAutoFollow";
@@ -116,10 +117,8 @@ import {readRetainedGenerationTarget,type RetainedGenerationTarget} from "@/lib/
 import {RetainedGenerationReauthorization} from "./RetainedGenerationReauthorization";
 import {groupSavedGenerationTasks,savedDraftPresentation,preferredSavedGenerationTaskId,nextZoeTaskStatusPoll,savedGenerationResumeOptions,readSavedProviderRecovery,initialApplicationPresentation,type SavedGenerationTask} from "@/lib/build/zoeSavedGenerationTasks";
 
-type BuildWorkspaceProps =
-  Parameters<
-    typeof BuildWorkspaceClient
-  >[0];
+const BuildWorkspaceClient=lazy(()=>import("./BuildWorkspaceClient"));
+const SiteSettingsWorkspacePanel=lazy(()=>import("./SiteSettingsWorkspacePanel"));
 
 export default function ProjectBuilderShell(props: {
   locale: string;
@@ -127,8 +126,11 @@ export default function ProjectBuilderShell(props: {
   thumbnailsEnabled?: boolean;
   showOlderDrafts?: boolean;
   shopifyConnectable:boolean;
-  project:
-    BuildWorkspaceProps["project"];
+  project: BuildWorkspaceShellProject;
+  initialScope?:ZoeVersionChatScope;
+  initialAppliedRevision?:ZoeAppliedRevision|null;
+  suggestionFeatures?:SuggestionFeatures;
+  referenceMode?:boolean;
 
   initialDeployment?: PublishedDeploymentView | null;
   privateHydrationAllowed?: boolean;
@@ -148,6 +150,11 @@ export default function ProjectBuilderShell(props: {
   const [mode, setMode] =
     useState<ZoeBuildMode>("preview");
 
+  // Keep the same editor mounted once opened, including drafts, tabs and selection.
+  const [openedCode,setOpenedCode]=useState(false);
+  useEffect(()=>{if(mode==="code")setOpenedCode(true);},[mode]);
+  const [importRequest,setImportRequest]=useState<{event:CustomEvent;epoch:number}|null>(null);
+  const referenceMode=props.referenceMode ?? !!props.project.editorReferences;
   const [settingsOpen, setSettingsOpen] =
     useState(false);
 
@@ -209,6 +216,9 @@ export default function ProjectBuilderShell(props: {
     const open = (event:Event) => {
       if (!(event instanceof CustomEvent) ||
           event.detail?.buildProjectId !== props.project.buildProjectId) return;
+      // A still-loading Code chunk has no listener yet. Consume the event once
+      // on mount, only for this source head.
+      setImportRequest({event,epoch:activeEditorEpochRef.current});
       setSettingsOpen(false);
       setMode("code");
     };
@@ -289,10 +299,9 @@ export default function ProjectBuilderShell(props: {
           buildProjectId: projectId,
           ...(observedHead ? {signal:observedHead.signal} : {}),
         };
-        const latest = props.project.editorReferences?await fetchAuthoritativeReferenceShellProject(request):await fetchAuthoritativeCurrentBuildProject({
-          buildProjectId: projectId,
-          ...(observedHead ? {signal:observedHead.signal} : {}),
-        });
+        const latest = referenceMode && (attemptedSourceVersion>0 || observedHead?.sourceVersion)
+          ? await fetchAuthoritativeReferenceShellProject(request)
+          : await fetchAuthoritativeCurrentBuildProject(request);
         if (!isCurrent()) return false;
         if (previewSourceTokenRef.current !== attemptedSourceVersion)
           return previewSourceTokenRef.current > attemptedSourceVersion;
@@ -344,8 +353,15 @@ export default function ProjectBuilderShell(props: {
 
   // Browser preview is now exclusive to the registered TanStack Start stack.
   // The historical variable name is retired with the remaining shell cleanup.
+  // Let the composer paint before scheduling preview admission and installation.
+  const [previewReady,setPreviewReady]=useState(false);
+  useEffect(()=>{
+    let paint=0;
+    const frame=requestAnimationFrame(()=>{paint=requestAnimationFrame(()=>setPreviewReady(true));});
+    return ()=>{cancelAnimationFrame(frame);cancelAnimationFrame(paint);};
+  },[]);
   const reactPreviewEnabled =
-    props.project.stackId === "tanstack-start-v1";
+    props.project.stackId === "tanstack-start-v1" && previewReady;
   // The retained homepage launch owns the initial generation. Do not let the
   // saved-source preview bootstrap change its base revision independently.
   const initialStarterPending = previewSourceVersion === 0;
@@ -360,7 +376,7 @@ export default function ProjectBuilderShell(props: {
     useState(false);
 
   const [observedViteError, setObservedViteError] = useState<{projectId:string;sourceVersion:number;kind:"vite"|"startup"}|null>(null);
-  const [lastAppliedRevision, setLastAppliedRevision] = useState<ZoeAppliedRevision|null>(null);
+  const [lastAppliedRevision, setLastAppliedRevision] = useState<ZoeAppliedRevision|null>(props.initialAppliedRevision??null);
   // Presentation only: retain a small per-editor dismissal set across watcher refreshes.
   const [dismissedEditNotices,setDismissedEditNotices]=useState<readonly string[]>([]);
   const [repairAttempted, setRepairAttempted] = useState<string|null>(null);
@@ -432,6 +448,7 @@ export default function ProjectBuilderShell(props: {
     useState<ZoeChatTurn[]>([]);
   const chatImageGroups=groupZoeChatImageRows(messages);
   const chatModelGroups=groupZoeChatModelRows(messages);
+  const completedActivity=groupCompletedActivity(messages);
   // Only a newly recorded reply can animate; loaded history has no live identity.
   const [liveChatReply, setLiveChatReply] = useState<{projectId:string; turnId:string}|null>(null);
   const [messageDraft, setMessageDraft] = useState<ZoeChatDraft>();
@@ -498,11 +515,16 @@ export default function ProjectBuilderShell(props: {
   // The displayed transcript and AI write scope follow the saved selection.
   // The server supplies a bounded, ancestry-aware prefix and the selected tail.
   const chatHistoryRef = useRef<ZoeChatTurn[]>([]);
-  const chatScopeRef = useRef<ZoeVersionChatScope|null>(null);
-  const chatScopeProjectRef = useRef<string|null>(null);
+  // An owner-scoped head supplies the selection. The transcript still verifies
+  // both tokens independently, including after a restore or dependency repair.
+  const initialScope=props.initialScope?.sourceVersion===props.project.sourceVersion
+    ? decodeZoeVersionChatScope(props.initialScope) : null;
+  const chatScopeRef = useRef<ZoeVersionChatScope|null>(initialScope);
+  const chatScopeProjectRef = useRef<string|null>(initialScope?props.project.buildProjectId:null);
   const currentChatProjectRef = useRef(props.project.buildProjectId);
   currentChatProjectRef.current = props.project.buildProjectId;
-  const [chatSavedVersion,setChatSavedVersion] = useState<number|null>(null);
+  const [chatSavedVersion,setChatSavedVersion] = useState<number|null>(initialScope?.savedVersion??null);
+  const [suggestionContext,setSuggestionContext]=useState<{scope:ZoeVersionChatScope;turns:ZoeChatTurn[]}|null>(null);
   const [chatSnapshotReady,setChatSnapshotReady] = useState(false);
   const historyLoadRef = useRef<Promise<void>|null>(null);
   const chatScopeEpochRef = useRef(0);
@@ -517,7 +539,7 @@ export default function ProjectBuilderShell(props: {
   const historyWritesRef = useRef<Promise<void>>(Promise.resolve());
   const [chatHistoryError, setChatHistoryError] = useState<string|null>(null);
   const historyUrl = `/api/build/projects/${encodeURIComponent(props.project.buildProjectId)}/assistant/history`;
-  const sourceHistoryUrl = `/api/build/projects/${encodeURIComponent(props.project.buildProjectId)}/source-history`;
+  const sourceHistoryUrl = `/api/build/projects/${encodeURIComponent(props.project.buildProjectId)}/source-history?scope=current`;
 
   const [chatHasOlder,setChatHasOlder]=useState(false);
   const [loadingEarlierChat,setLoadingEarlierChat]=useState(false);
@@ -662,6 +684,7 @@ export default function ProjectBuilderShell(props: {
         const known=new Map(current.map(row=>[row.clientTurnId,row]));
         return display.map(row=>preferCompletedZoeChatStep(row,known.get(row.clientTurnId)));
       });
+      setSuggestionContext({scope,turns:restored.slice(-24)});
       setChatHasOlder(page.hasOlder);
       setChatSnapshotReady(true);
       // A successful same-scope read clears only hydration errors, not a failed write.
@@ -814,6 +837,7 @@ export default function ProjectBuilderShell(props: {
     setThinkingSummary("");setThinkingCommentary(null);setThinkingPhase("checking");
     setWatchHandoff({projectId,executionId,kind});
   }
+  const [replacementVersion,setReplacementVersion]=useState<number|null>(null);
   const [savedHeadSyncNotice,setSavedHeadSyncNotice]=useState<string|null>(null);
   const savedHeadSyncPending=savedTaskList?.projectId===props.project.buildProjectId&&savedTaskList.sourceVersion>previewSourceVersion;
   const {current:savedTasks,older:olderSavedTasks}=groupSavedGenerationTasks(
@@ -833,7 +857,7 @@ export default function ProjectBuilderShell(props: {
   // to a saved-revision preview or exposes its internal source identity.
   const fullStackPreview: RemoteWebPreviewDescriptor = initialStarterPending
     ? {src:null,state:"starting",revision:0,initialApplication:true,title:`${editorProject.title} preview`,message:`${retainedAuthorization?"Waiting for generation authorization…":initialPresentation.activity} Preview starts after the first verified version is saved.`}
-    : reactPreviewEnabled
+    : props.project.stackId === "tanstack-start-v1"
     ? visibleReactPreview ?? {
         src: null,
         state: "starting",
@@ -889,6 +913,7 @@ export default function ProjectBuilderShell(props: {
     const projectId=props.project.buildProjectId,controller=new AbortController();
     let timer:ReturnType<typeof setTimeout>|undefined;
     let active=false,refreshPending=true,inFlight=false,failures=0,retryAfterMs=0,watchFallback=false;
+    let firstSnapshot=!watchHandoff && Boolean(props.initialScope);
     let lastExecutionRevision:string|null|undefined;
     const statusUrl=`/api/build/projects/${encodeURIComponent(projectId)}/assistant/tasks`;
     const consume=async(value:unknown)=>{
@@ -904,6 +929,9 @@ export default function ProjectBuilderShell(props: {
       // its acknowledgement. An old instance cannot retire a newer command.
       setUnavailableWatchProject(null);
       if(watchHandoff?.projectId===projectId)setObservedWatchHandoff(watchHandoff);
+      const initialIdle=firstSnapshot && !failures && payload.executionState==="idle" &&
+        payload.sourceVersion===props.project.sourceVersion && payload.sourceVersion===previewSourceTokenRef.current;
+      firstSnapshot=false;
       const wasActive=active;
       active=payload.executionState==="running"||payload.executionState==="stopping";
       const executionChanged=lastExecutionRevision!==payload.executionRevision;
@@ -911,6 +939,9 @@ export default function ProjectBuilderShell(props: {
         window.dispatchEvent(new CustomEvent(ZOE_MEDIA_UPDATED,{detail:{buildProjectId:projectId}}));
       lastExecutionRevision=payload.executionRevision;
       refreshPending=refreshPending||wasActive!==active||executionChanged;
+      // The initial scoped read already owns this idle snapshot. Reconnects and
+      // later execution revisions still force a fresh authorized transcript.
+      if(initialIdle)refreshPending=false;
       // A background commit advances the canonical source even without a
       // browser reply. Adopt only by reading the saved head, never by PATCH.
       if(view.assistantChecking||view.applyingFileEdit||view.applyingPlan)return;
@@ -971,7 +1002,14 @@ export default function ProjectBuilderShell(props: {
       refreshPending=true;
       if(!timer&&!inFlight)timer=setTimeout(()=>{timer=undefined;void refresh();},0);
     };
-    const onReplacementSaved=(event:Event)=>{if(event instanceof CustomEvent&&event.detail?.buildProjectId===projectId)onFocus();};
+    const onReplacementSaved=(event:Event)=>{
+      if(!(event instanceof CustomEvent)||event.detail?.buildProjectId!==projectId)return;
+      const version=event.detail.sourceVersion;
+      if(!Number.isSafeInteger(version)||version<1||version<previewSourceTokenRef.current)return;
+      setReplacementVersion(previous=>Math.max(previous??0,version));
+      // Events only wake a verified read. They cannot advance the editor token.
+      onFocus();
+    };
     window.addEventListener(ZOE_MEDIA_REPLACEMENT_SAVED,onReplacementSaved);
     document.addEventListener("visibilitychange",onFocus);
     window.addEventListener("focus",onFocus);
@@ -1064,6 +1102,17 @@ export default function ProjectBuilderShell(props: {
     );
 
   const commerceEnabled = props.commerceEnabled;
+  // Avoid rescanning source during Code typing or unverified history transitions.
+  const inventory=useMemo(()=>codeDirty||historySwitch?null:suggestionInventory(previewWorkspace),
+    [previewWorkspace.nodes,codeDirty,historySwitch]);
+  const ideas=useMemo(()=>{
+    if(!inventory||!chatSnapshotReady||!suggestionContext||codeDirty||historySwitch||
+       suggestionContext.scope.sourceVersion!==previewSourceVersion||
+       suggestionContext.scope.savedVersion!==chatSavedVersion)return [];
+    return projectSuggestions({project:{...editorProject,sourceVersion:previewSourceVersion},
+      inventory,commerce:commerceEnabled,features:props.suggestionFeatures,history:suggestionContext.turns});
+  },[chatSnapshotReady,suggestionContext,codeDirty,historySwitch,previewSourceVersion,chatSavedVersion,
+    inventory,editorProject,commerceEnabled,props.suggestionFeatures]);
   const shopifyConnectable=props.shopifyConnectable;
 
   function addMessage(
@@ -1309,7 +1358,7 @@ export default function ProjectBuilderShell(props: {
       void prefetchState.snapshot.promise.catch(() => {});
     }).catch(() => {});
     try {
-      const useReferenceRead=!!props.project.editorReferences&&!options?.nativeMediaApplied&&!options?.placement;
+      const useReferenceRead=referenceMode&&expectedVersion>0&&!options?.nativeMediaApplied&&!options?.placement;
       let latest = useReferenceRead?await fetchAuthoritativeReferenceShellProject({buildProjectId:props.project.buildProjectId}):await fetchAuthoritativeAppliedProject({
         buildProjectId: props.project.buildProjectId,
         expectedSourceVersion: expectedVersion,
@@ -1320,7 +1369,7 @@ export default function ProjectBuilderShell(props: {
       const expectedEdits=approvedEdits&&options?.nativeMediaApplied?await verifyAppliedZoeNativeMediaEdits(latest.workspace,approvedEdits):approvedEdits;
       const verifiedPaths = expectedEdits ? verifyAppliedZoeSource(latest.workspace, expectedEdits) : [];
       if(options?.placement)await verifyZoeMediaPlacement(latest.workspace,options.placement);
-      if(props.project.editorReferences&&!useReferenceRead){
+      if(referenceMode&&expectedVersion>0&&!useReferenceRead){
         const projected=await fetchAuthoritativeReferenceShellProject({buildProjectId:props.project.buildProjectId});
         if(projected.sourceVersion!==latest.sourceVersion||projected.codeProjectId!==latest.codeProjectId)throw Error("APPLIED_EDITOR_CHANGED");
         latest=projected;
@@ -1953,6 +2002,14 @@ export default function ProjectBuilderShell(props: {
                     </div>)}
                   </div>;
                 }
+                const steps=completedActivity.get(index);
+                if(steps===null)return null;
+                if(steps)return <details key={message.clientTurnId} className={activityStyles.completedGroup}>
+                  <summary>{steps.length} completed steps</summary>
+                  {steps.map(i=>chatModelGroups.get(i)===null?null:
+                    <ZoeChatActivityRow key={messages[i]!.clientTurnId} activity={messages[i]!.activity!}
+                      projectId={props.project.buildProjectId} active={false} modelGroup={chatModelGroups.get(i)??undefined}/>)}
+                </details>;
                 if(chatModelGroups.has(index)&&chatModelGroups.get(index)===null)return null;
                 if(message.activity)return <ZoeChatActivityRow key={message.clientTurnId} activity={message.activity}
                   projectId={props.project.buildProjectId} modelGroup={chatModelGroups.get(index)??undefined} active={(message.activity.kind==="step"||message.activity.kind==="browser")&&(
@@ -2185,6 +2242,14 @@ export default function ProjectBuilderShell(props: {
 
         <div className="zb-project-assistant-composer">
           <div className={resizeStyles.conversationColumn}>
+          {replacementVersion!==null && replacementVersion>=previewSourceVersion &&
+            (reactPreview?.confirmedSourceVersion!==replacementVersion||reactPreview.state==="error") ?
+            <p role="status">Replacement saved as revision {replacementVersion}.{" "}
+              {replacementVersion>previewSourceVersion?"Waiting for the editor to load the saved revision.":
+                reactPreview?.state==="error"?"Preview could not sync. Retry the preview without replacing the file again.":"Preview synchronization pending."}
+              {replacementVersion===previewSourceVersion&&reactPreview?.state==="error"&&reactPreview.onRetry?
+                <button type="button" disabled={codeDirty} onClick={()=>reactPreview.onRetry?.()}>Retry preview</button>:null}
+            </p>:null}
           {savedHeadSyncPending?<p role="status" className="zb-project-assistant-plan-error">{savedHeadSyncNotice??"A newer revision is saved. Synchronizing the editor automatically…"}</p>:null}
           {savedTaskNotice&&!selectedSavedTask?<div role="status" className="zb-project-assistant-plan-error"><p>{savedTaskNotice}</p>{savedTaskBillingAction?<ZoeBillingActionLinks action={savedTaskBillingAction}/>:null}</div>:null}
           {retainedInitial&&previewSourceVersion===0&&savedExecutionState==="idle"&&!assistantChecking&&!pendingWatchHandoff?<details><summary>Previous request</summary><div role="status">
@@ -2260,6 +2325,7 @@ export default function ProjectBuilderShell(props: {
           {props.generationEmailEnabled&&backgroundActive&&savedExecutionState==="running"&&recoveredExecutionId&&!stopRequested&&!retainedAuthorization&&savedTaskList?.stage!=="waiting-authorization"?<ZoeGenerationEmailNotice key={`${props.project.buildProjectId}:${recoveredExecutionId}`} projectId={props.project.buildProjectId} executionId={recoveredExecutionId}/>:null}
           <ZoeBuildPromptComposer
                     acceptanceManaged
+                    projectIdeas={ideas}
                     promptLocked={Boolean(pendingWatchHandoff)||backgroundActive||savedHeadSyncPending||(props.project.stackId==="tanstack-start-v1"&&(!preferencesReady||savedExecutionState===undefined))}
                     requestPhase={composerRequestPhase}
                     onCancel={stopComposerRequest}
@@ -2469,7 +2535,9 @@ export default function ProjectBuilderShell(props: {
               padding:24,background:"var(--zb-surface,var(--background,#fff))"}}>
             <p>Opening Revision {historySwitch.target} files…</p>
           </div> : null}
+          {openedCode || mode==="code" ? <Suspense fallback={<p role="status">Opening Code…</p>}>
           <BuildWorkspaceClient
+            importRequest={importRequest?.epoch===editorHydrationEpoch?importRequest.event:undefined}
             key={`${props.project.buildProjectId}:applied:${editorHydrationEpoch}`}
             project={editorProject}
             locale={props.locale}
@@ -2500,10 +2568,11 @@ export default function ProjectBuilderShell(props: {
               !settingsOpen && mode === "code"
             }
           />
+          </Suspense> : null}
         </div>
 
-
         {settingsOpen ? (
+          <Suspense fallback={<p role="status">Opening Manage…</p>}>
           <SiteSettingsWorkspacePanel
             onOpenCode={()=>{setSettingsOpen(false);setMode("code");}}
             key={`assistant-settings:${assistantNavigationVersion}`}
@@ -2517,6 +2586,7 @@ export default function ProjectBuilderShell(props: {
             commerceEnabled={commerceEnabled}
             shopifyConnectable={shopifyConnectable}
           />
+          </Suspense>
         ) : null}
       </section>
 

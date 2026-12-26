@@ -2,7 +2,9 @@ import type { ProductionBuildJobRequestV1 } from "@zoeskoul/build-executor-contr
 import { createHash } from "node:crypto";
 import { performance } from "node:perf_hooks";
 import { docker } from "../docker/dockerClient.js";
-import { normalizeWorkspaceEntries } from "../workspace/workspacePolicy.js";
+import { TrustedProductionBuildStepFailure } from "./productionBuildStepFailure.js";
+import { PreviewSetupError, storageStep } from "./previewSetupError.js";
+import { normalizeWorkspaceEntries, RunnerWorkspaceCapacityError } from "../workspace/workspacePolicy.js";
 import { createWorkspace, completeRegisteredStarterWorkspace } from "../workspace/createWorkspace.js";
 import { env } from "../../lib/env.js";
 import { createTanstackRecoveryJournal, removeTanstackWorkspaceStrict } from "./tanstackPreviewDurableRecovery.js";
@@ -30,7 +32,7 @@ import {
 import { trustedDependencyLayerMounts } from "./trustedDependencyLayerMount.js";
 import { trustedPrismaNativeToolCommand } from "./trustedBuildOperations.js";
 import { standalonePrismaClientCommands, runStandalonePrismaClientGeneration } from "./standalonePrismaClientGeneration.js";
-import { registeredStarterDependencyLayer } from "./registeredStarterDependencyLayer.js";
+import { registeredStarterDependencyLayer, mediaPreviewDependencyKey } from "./registeredStarterDependencyLayer.js";
 import { captureTanstackStartupEvidence } from "./tanstackPreviewStartupDiagnostics.js";
 import { StandaloneDatabasePreviewUnavailable, trackStandaloneDatabasePreview, forgetStandaloneDatabasePreview } from "./standaloneDatabasePreviewBinding.js";
 import { attachStandaloneDatabaseSandbox, type StandaloneDatabaseSandbox } from "./standaloneDatabaseSandbox.js";
@@ -108,6 +110,7 @@ export async function prepareTanstackPreviewDependencies(input: Readonly<{
   store: PreviewDependencyLayerStore;
   key: string;
   workspaceDir: string;
+  beforePrivateInstall?: () => Promise<void>;
   install: () => Promise<void>;
   telemetry?: PreviewOperationTelemetry;
   lookup?: () => Promise<DependencyLayerLookup>;
@@ -131,6 +134,8 @@ export async function prepareTanstackPreviewDependencies(input: Readonly<{
       throw error;
     }
   }
+  // Quota denial must never be timed or classified as a package install.
+  if(input.beforePrivateInstall)await storageStep("private_install_hold",input.beforePrivateInstall);
   const endDependency = input.telemetry?.begin("dependency_install");
   const endInstallMetric = previewObservability.beginDependencyInstall();
   try {
@@ -267,8 +272,8 @@ export function makeTanstackPreviewDockerDriver(
     releaseDependencyLease();
   }
   async function installWorkspace(workspaceDir: string) {
-    await beforePrivateInstall?.();
-    await ensureWorkspaceWritableForShellUser(workspaceDir);
+    try { await ensureWorkspaceWritableForShellUser(workspaceDir); }
+    catch { throw new PreviewSetupError("PREVIEW_WORKSPACE_PERMISSIONS","workspace_permissions"); }
     const options = {
       workspaceDir, step:"install" as const, resourceContext:"tanstack-preview-install" as const,
       strictCleanup:true, tanstackRunId:journal.runId,
@@ -276,9 +281,17 @@ export function makeTanstackPreviewDockerDriver(
       onContainerRemoved:async () => journal.write({containerId:null}),
       immutableImageId:identity.runtimeImageId,
     };
-    await executeBuildStep({...options,command:TANSTACK_PREVIEW_INSTALL_COMMAND});
-    const nativeTool = trustedPrismaNativeToolCommand(request,"prepare");
-    if (nativeTool) await executeBuildStep({...options,command:nativeTool});
+    try {
+      await executeBuildStep({...options,command:TANSTACK_PREVIEW_INSTALL_COMMAND});
+      const nativeTool = trustedPrismaNativeToolCommand(request,"prepare");
+      if (nativeTool) await executeBuildStep({...options,command:nativeTool});
+    } catch(error) {
+      if(error instanceof RunnerWorkspaceCapacityError)throw error;
+      const code=error instanceof TrustedProductionBuildStepFailure && error.stage==="install"
+        ? error.failure==="timeout"?"PREVIEW_DEPENDENCY_INSTALL_TIMEOUT":"PREVIEW_DEPENDENCY_INSTALL_FAILED"
+        : "PREVIEW_INSTALL_EXECUTOR_UNAVAILABLE";
+      throw new PreviewSetupError(code,"dependency_install");
+    }
   }
   async function prepareClient(workspaceDir: string) {
     if (!clientGeneration) return;
@@ -304,7 +317,16 @@ export function makeTanstackPreviewDockerDriver(
       try {
         if (hmrOptions.mode === "development") {
           const starter = await registeredStarterDependencyLayer(request, identity);
-          if (starter) {
+          if (request.binaryFiles?.length) {
+            const key=await mediaPreviewDependencyKey(request,identity);
+            if(key){
+              dependencyLease=(await dependencyStore.lookup(key)).lease;
+              if(dependencyLease){
+                privateLookupDone=true;
+                console.info("RUNNER registered starter dependency layer",{mode:"hit",media:true});
+              }
+            }
+          } else if (starter) {
             // A release profile is preferred so opening an existing approved
             // application can warm the shared compiler layer without AI calls.
             // Preserve private-first behavior for the original frontend starter.
@@ -389,7 +411,7 @@ export function makeTanstackPreviewDockerDriver(
             store:dependencyStore,key:starterMiss.key,workspaceDir:preparedWorkspaceDir,
             telemetry,publishDetached:true,
             registeredSource:{files:[...request.files],trustedFiles:starterMiss.files},
-            install:()=>installWorkspace(preparedWorkspaceDir),
+            beforePrivateInstall, install:()=>installWorkspace(preparedWorkspaceDir),
           });
           dependencyLease=prepared.lease;
           if(prepared.mode==="hit")console.info("RUNNER registered starter dependency layer",{mode:"hit"});
@@ -403,7 +425,7 @@ export function makeTanstackPreviewDockerDriver(
           telemetry,
           publishDetached: hmrOptions.mode === "development",
           ...(pendingLookup ? {lookup: () => pendingLookup.take()} : {}),
-          install: () => installWorkspace(preparedWorkspaceDir),
+          beforePrivateInstall, install: () => installWorkspace(preparedWorkspaceDir),
         });
         dependencyLease = dependencies.lease;
         await prepareClient(preparedWorkspaceDir);

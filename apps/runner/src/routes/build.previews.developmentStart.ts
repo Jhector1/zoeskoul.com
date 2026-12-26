@@ -1,3 +1,4 @@
+import { PreviewSetupError } from "../services/build/previewSetupError.js";
 import { PreviewUserPausedError } from "../services/build/sharedPreviewRegistry.js";
 import type { Request, RequestHandler } from "express";
 import { PreviewProjectDrainingError } from "../services/build/previewProjectDrainPolicy.js";
@@ -175,6 +176,12 @@ export function makeTanstackDevelopmentStartRoute(
         return res.status(429).json({ok:false,code:"PREVIEW_OWNER_LIMIT"});
       if (error instanceof ZoeBuildPreviewCapacityError)
         return res.status(429).json({ok:false,code:"PREVIEW_CAPACITY"});
+      if (error instanceof PreviewSetupError) {
+        console.warn("RUNNER development preview setup rejected", {
+          requestCorrelation: requestId ?? "unavailable", stage, step:error.step, code:error.code, status:503,
+        });
+        return res.status(503).json({ok:false,code:error.code});
+      }
       if (error instanceof RunnerWorkspaceCapacityError) {
         console.warn("RUNNER development preview capacity rejected", {
           requestCorrelation: requestId ?? "unavailable", stage, code: error.code, status: 503,

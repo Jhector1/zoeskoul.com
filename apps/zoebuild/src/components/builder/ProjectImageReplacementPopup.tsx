@@ -7,14 +7,15 @@ import {BOUNDED_ORIGINAL_BYTES} from "@/lib/build/originalMultipartPolicy";
 import {privateMediaPath,uploadPrivateProjectAsset,projectImageUploadMime,projectUploadKind,ZOE_IMAGE_ATTACHMENT_TYPES,type PrivateProjectMedia} from "./projectMediaClient";
 import {changeProjectFileOrganization} from "./projectFileOrganizationClient";
 import {isProjectAssetNameForMime,projectAssetDefaultName} from "@/lib/build/projectFileOrganizationContract";
-import {listReplacementCandidates,listReplacementActivity,submitImageReplacement,readImageReplacementStatus,replacementMessage,ZOE_MEDIA_REPLACEMENT_SAVED,type ReplacementSelection,type ReplacementPage} from "./projectImageReplacementClient";
+import {replacementNotifications,listReplacementCandidates,listReplacementActivity,submitImageReplacement,readImageReplacementStatus,replacementMessage,ZOE_MEDIA_REPLACEMENT_SAVED,type ReplacementSelection,type ReplacementPage} from "./projectImageReplacementClient";
 import {replacementMediaKind,type ImageReplacementCommand,type ImageReplacementStatus} from "@/lib/build/managedImageReplacementCommand";
 import {ZOE_MEDIA_UPDATED} from "./useZoeProjectMediaExplorer";
 import styles from "./ProjectMediaLibrary.module.css";
 import {EditorMediaThumbnail,editorThumbnailPath} from "./EditorMediaThumbnail";
 const pending=(s:ImageReplacementStatus)=>s.state==="queued"||s.state==="running";
+const isNewSuccess=replacementNotifications();
 function notify(projectId:string,s:ImageReplacementStatus){
- if(s.state!=="succeeded")return;
+ if(!isNewSuccess(projectId,s))return;
  window.dispatchEvent(new CustomEvent(ZOE_MEDIA_UPDATED,{detail:{buildProjectId:projectId}}));
  window.dispatchEvent(new CustomEvent(ZOE_MEDIA_REPLACEMENT_SAVED,{detail:{buildProjectId:projectId,sourceVersion:s.sourceVersion}}));
 }
@@ -24,7 +25,9 @@ export default function ProjectImageReplacementPopup({projectId,selection,onDism
  const [page,setPage]=useState<ReplacementPage|null>(null),[selected,setSelected]=useState<{id:string;name:string}|null>(null);
  const [busy,setBusy]=useState(false),[error,setError]=useState<string|null>(null),[operation,setOperation]=useState<ImageReplacementStatus|null>(null);
  const [command,setCommand]=useState<ImageReplacementCommand|null>(null);
+ const [filter,setFilter]=useState("");
  const [choicesEpoch,setChoicesEpoch]=useState(0);
+ const matches=page?.items.filter(item=>item.name.toLowerCase().includes(filter.trim().toLowerCase()))??[];
  const statusWake=useRef<(()=>void)|null>(null);
  const requestRef=useRef<AbortController|null>(null);
  const selectionRef=useRef(selection);
@@ -71,57 +74,67 @@ export default function ProjectImageReplacementPopup({projectId,selection,onDism
   }catch(e){if(!c.signal.aborted)setError(e instanceof Error?e.message:"Replacement could not be confirmed. Refresh before retrying.");}
   finally{if(!c.signal.aborted){setBusy(false);if(requestRef.current===c)requestRef.current=null;}}
  };
- const submit=async()=>{if(!page||!selected||busy||operation||blocked)return;
+ const submit=async()=>{if(!page||!selected||busy||operation||blocked||requestRef.current)return;
   // Retain the operation identity across an ambiguous POST response.
   const next=command??{operationId:crypto.randomUUID(),baseVersion:page.baseVersion,sourceAssetId:page.sourceAssetId,replacementAssetId:selected.id};setCommand(next);
   const c=new AbortController();requestRef.current=c;setBusy(true);setError(null);
-  try{const status=await submitImageReplacement(projectId,next,c.signal);if(c.signal.aborted)return;setOperation(status);notify(projectId,status);window.dispatchEvent(new CustomEvent(ZOE_MEDIA_UPDATED,{detail:{buildProjectId:projectId}}));}catch(e){if(!c.signal.aborted)setError(e instanceof Error?e.message:"Admission could not be confirmed. Retry this same request.");}finally{if(!c.signal.aborted){setBusy(false);requestRef.current=null;}}};
+  try{const status=await submitImageReplacement(projectId,next,c.signal);if(c.signal.aborted)return;setOperation(status);if(status.state==="succeeded")notify(projectId,status);else window.dispatchEvent(new CustomEvent(ZOE_MEDIA_UPDATED,{detail:{buildProjectId:projectId}}));}catch(e){if(!c.signal.aborted)setError(e instanceof Error?e.message:"Admission could not be confirmed. Retry this same request.");}finally{if(!c.signal.aborted){setBusy(false);requestRef.current=null;}}};
  if(libraryOnly&&libraryAsset)return <ZoeProjectPopup open title="Replace file" onDismiss={onDismiss} busy={busy}>
   <div className={styles.popupBody}>
    <p>Replace <strong>{libraryAsset.organization?.displayName??projectAssetDefaultName(libraryAsset)}</strong> in Files.</p>
    <p className={styles.note}>The previous file moves to Trash. Saved source and published websites are unchanged. Images can use a different supported format.</p>
    <label className={styles.fieldLabel}>Choose replacement<input type="file" accept={libraryAsset.kind==="image"?ZOE_IMAGE_ATTACHMENT_TYPES.join(","):libraryAsset.mimeType} disabled={busy||blocked} onChange={event=>{setLibraryFile(event.target.files?.[0]??null);setError(null);}}/></label>
-   {libraryFile?<p className={styles.note}>Selected: {libraryFile.name}</p>:null}
+   {libraryFile?<p role="status">New file <strong>{libraryFile.name}</strong> · {Math.ceil(libraryFile.size/1024)} KiB</p>:null}
+   {busy?<p role="status">Uploading and confirming the replacement…</p>:null}
    {error?<p role="alert" className={styles.error}>{error}</p>:null}
    <div className={styles.popupFooter}><button type="button" className={styles.button} disabled={busy} onClick={onDismiss}>Cancel</button><button type="button" className={styles.primaryButton} disabled={busy||blocked||!libraryFile} onClick={()=>void replaceLibrary()}>{busy?"Replacing…":"Replace file"}</button></div>
   </div>
  </ZoeProjectPopup>;
  return <ZoeProjectPopup open title="Replace asset" onDismiss={onDismiss} busy={busy} wide>
   <div className={styles.popupBody}>
-   {page?<><p>Replace <strong>{page.sourceName}</strong> in saved source version {page.baseVersion}.</p><p className={styles.note}>All verified references to this original will change together. The previous asset and published site are retained. The replacement will be saved only after verification.</p></>:null}
+   {!page&&busy?<p role="status">Checking saved references and compatible files…</p>:null}
+   {!page&&error&&!busy?<button type="button" className={styles.button} onClick={()=>setChoicesEpoch(n=>n+1)}>Retry loading files</button>:null}
+   {page?<><div className={styles.comparison}>
+     <div><span>Current · revision {page.baseVersion}</span><strong>{page.sourceName}</strong></div>
+     <div aria-live="polite"><span>Replacement · {page.mimeType}</span><strong>{selected?.name??"Choose a file"}</strong></div>
+   </div><p className={styles.note}>All verified references to this original will change together. The previous asset and published site are retained. The replacement will be saved only after verification.</p></>:null}
    {!operation&&page&&!command?<>
-    <div className={styles.grid}>{page.items.map(item=><button key={item.id} type="button" className={styles.button} aria-pressed={selected?.id===item.id} disabled={busy||blocked} onClick={()=>setSelected(item)}>{replacementMediaKind(page.mimeType)==="image"?<EditorMediaThumbnail src={editorThumbnailPath(projectId,{assetId:item.id})} alt=""/>:null}<span className={styles.cardLabel} title={item.name}>{item.name}</span></button>)}</div>
-    {!page.items.length?<p className={styles.note}>No compatible existing assets on this page.</p>:null}
+    {page.canUpload?<label className={styles.fieldLabel}>Upload a {page.mimeType} file<input type="file" accept={page.mimeType} disabled={busy||blocked} onChange={e=>{const file=e.target.files?.[0];e.target.value="";void upload(file);}}/></label>:null}
+    {page.items.length>0?<label className={styles.fieldLabel}>Compatible files<input type="search" placeholder="Filter loaded files" value={filter} onChange={e=>setFilter(e.target.value)}/></label>:null}
+    {busy?<p role="status">Preparing files…</p>:null}
+    <div className={styles.grid}>{matches.map(item=><button key={item.id} type="button" className={styles.button} aria-pressed={selected?.id===item.id} disabled={busy||blocked} onClick={()=>setSelected(item)}>{replacementMediaKind(page.mimeType)==="image"?<EditorMediaThumbnail src={editorThumbnailPath(projectId,{assetId:item.id})} alt=""/>:null}<span className={styles.cardLabel} title={item.name}>{item.name}</span></button>)}</div>
+    {!matches.length?<p className={styles.note}>{filter?"No loaded files match this filter.":"No compatible existing assets on this page."}</p>:null}
     {page.nextCursor?<button type="button" className={styles.button} disabled={busy} onClick={()=>void more()}>Load more</button>:null}
-    {page.canUpload?<label className={styles.fieldLabel}>Or upload a new asset<input type="file" accept={page.mimeType} disabled={busy||blocked} onChange={e=>{const file=e.target.files?.[0];e.target.value="";void upload(file);}}/></label>:null}
    </>:null}
-   {selected&&!operation?<p>Selected: <strong>{selected.name}</strong></p>:null}
    {operation?<p role="status">{operation.state==="succeeded"?`Replacement saved as source version ${operation.sourceVersion}.` : operation.state==="failed"||operation.state==="canceled"?replacementMessage(operation.code):operation.state==="queued"?"Replacement queued. You can close this dialog.":"Verifying replacement. You can close this dialog."}</p>:null}
    {error?<p role="alert" className={styles.error}>{error}</p>:null}
    {error&&operation&&pending(operation)?<button type="button" className={styles.button} onClick={()=>statusWake.current?.()}>Refresh replacement status</button>:null}
-   {libraryAsset&&operation?.state==="failed"&&operation.code==="MANAGED_REPLACEMENT_PROMOTION_BASE_CHANGED"?<button type="button" className={styles.button} disabled={busy||blocked} onClick={()=>{setOperation(null);setCommand(null);setPage(null);setSelected(null);setError(null);setChoicesEpoch(n=>n+1);}}>Refresh current replacement choices</button>:null}
+   {operation?.state==="failed"&&operation.code==="MANAGED_REPLACEMENT_PROMOTION_BASE_CHANGED"&&"sourceAssetId" in selection?<button type="button" className={styles.button} disabled={busy||blocked} onClick={()=>{selectionRef.current={sourceAssetId:operation.sourceAssetId};setOperation(null);setCommand(null);setFilter("");setPage(null);setSelected(null);setError(null);setChoicesEpoch(n=>n+1);}}>Refresh current replacement choices</button>:null}
    {blocked&&!operation?<p role="status">Finish or save current editor work before submitting the replacement.</p>:null}
-   <div className={styles.popupFooter}><button type="button" className={styles.button} disabled={busy} onClick={onDismiss}>{operation?"Close":"Cancel"}</button>{!operation?<button type="button" className={styles.primaryButton} disabled={!selected||busy||blocked} onClick={()=>void submit()}>{busy?"Working…":command?"Retry same request":"Replace"}</button>:null}</div>
+   <div className={styles.popupFooter}><button type="button" className={styles.button} disabled={busy} onClick={onDismiss}>{operation?"Close":"Cancel"}</button>{!operation?<button type="button" className={styles.primaryButton} disabled={!selected||busy||blocked} onClick={()=>void submit()}>{busy?"Working…":command?"Retry same request":"Verify & replace"}</button>:null}</div>
   </div>
  </ZoeProjectPopup>;
 }
 /** Durable activity is available even after closing the popup or refreshing.
  * It observes commands, never dispatches them. */
-export function ProjectImageReplacementActivity({projectId}:{projectId:string}){
+export function ProjectImageReplacementActivity({projectId,sourceVersion}:{projectId:string;sourceVersion:number}){
  const [rows,setRows]=useState<readonly ImageReplacementStatus[]>([]),[unavailable,setUnavailable]=useState(false);
  const activityWake=useRef<(()=>void)|null>(null);
  useEffect(()=>{
-  const notified=new Set<string>();setRows([]);setUnavailable(false);
+  let baseline=sourceVersion;setRows([]);setUnavailable(false);
   const poll=createReplacementReadPoll({visible:()=>document.visibilityState==="visible",onFailure:()=>setUnavailable(true),
    read:async signal=>{const next=await listReplacementActivity(projectId,signal);if(signal.aborted)return null;
-    setRows(next);setUnavailable(false);const fresh=next.filter(row=>row.state==="succeeded"&&!notified.has(row.operationId));
-    for(const row of fresh)notified.add(row.operationId);if(fresh.length)notify(projectId,fresh.reduce((a,b)=>(a.sourceVersion??0)>(b.sourceVersion??0)?a:b));
+    setRows(next);setUnavailable(false);
+    const newest=next.reduce<ImageReplacementStatus|null>((best,row)=>
+      row.state==="succeeded"&&(row.sourceVersion??0)>(best?.sourceVersion??baseline)?row:best,null);
+    if(newest?.sourceVersion){baseline=newest.sourceVersion;notify(projectId,newest);}
     return next.some(pending)?timing.replacementRead.activityMs:timing.replacementRead.idleActivityMs;}});
   const wake=()=>poll.wake(true),visibility=()=>poll.visibilityChanged();activityWake.current=wake;
   const event=(e:Event)=>{if(e instanceof CustomEvent&&e.detail?.buildProjectId===projectId)poll.wake();};
   window.addEventListener(ZOE_MEDIA_UPDATED,event);document.addEventListener("visibilitychange",visibility);window.addEventListener("online",wake);window.addEventListener("focus",wake);
   poll.start();return ()=>{poll.dispose();if(activityWake.current===wake)activityWake.current=null;window.removeEventListener(ZOE_MEDIA_UPDATED,event);document.removeEventListener("visibilitychange",visibility);window.removeEventListener("online",wake);window.removeEventListener("focus",wake);};
- },[projectId]);
+ },[projectId,sourceVersion]);
  if(!rows.length&&!unavailable)return null;
- return <div className={styles.popupBody} aria-label="File replacement activity">{unavailable?<p className={styles.note}>Replacement activity temporarily unavailable. <button type="button" className={styles.button} onClick={()=>activityWake.current?.()}>Refresh</button></p>:null}{rows.slice(0,5).map(row=><p className={styles.note} key={row.operationId}>{row.state==="succeeded"?`File replaced · Version ${row.sourceVersion}`:row.state==="failed"||row.state==="canceled"?replacementMessage(row.code):row.state==="queued"?"File replacement queued":"Verifying file replacement"}</p>)}</div>;
+ return <div className={styles.popupBody} aria-label="File replacement activity">{unavailable?<p className={styles.note}>Replacement activity temporarily unavailable. <button type="button" className={styles.button} onClick={()=>activityWake.current?.()}>Refresh</button></p>:null}{rows.filter(pending).slice(0,5).map(row=><p className={styles.note} key={row.operationId}>{row.state==="queued"?"File replacement queued":"Verifying file replacement"}</p>)}
+ {rows.some(row=>!pending(row))?<details><summary>Recent replacements</summary>{rows.filter(row=>!pending(row)).slice(0,5).map(row=><p className={styles.note} key={row.operationId}>{row.state==="succeeded"?`File replaced · Version ${row.sourceVersion}`:row.state==="failed"||row.state==="canceled"?replacementMessage(row.code):row.state==="queued"?"File replacement queued":"Verifying file replacement"}</p>)}</details>:null}</div>;
 }

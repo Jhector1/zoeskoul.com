@@ -289,6 +289,13 @@ def retained_gateway_control(policy):
 def verify_retired_rpc_controls(retained):
     # A direct static-reuse transition need not install the intermediate RPC
     # closure. If it exists, however, it must be exact and revoked as well.
+    if retained==a.OCCUPIED_PLATFORM_REDIRECT:
+        path=controller_path(a.ARTIFACT_HOTFIX_NEXT)
+        need(hosting.old_controller_pins(path)==a.ARTIFACT_HOTFIX_NEXT and
+             stat.S_IMODE(hosting.safe_file(path/control.CONTROL,(0,)).st_mode)==0o600,
+             'GATEWAY_PLATFORM_REDIRECT_PRIOR_CONTROL_REVOKED')
+        verify_retired_rpc_controls(a.ARTIFACT_HOTFIX_NEXT)
+        return
     if retained==a.ARTIFACT_HOTFIX_NEXT:
         path=controller_path(a.OCCUPIED_NEXT)
         need(hosting.old_controller_pins(path)==a.OCCUPIED_NEXT and
@@ -1201,6 +1208,35 @@ def retained_proof(c,m,doc,handoff):
             existing_infra(c,m,doc['release'],observed)
     else:control.fresh_grants(p,P(expected['controller']),expected['active'],min_remaining=1000,timeout=6)
 
+def reconcile_platform_redirect_policy(value,receipt):
+    """Derive a separate policy only after the journaled occupied switch.
+    No live access or receipt mutation. Preparation still proves the live pair.
+    """
+    import release_prepare
+    policy=release_prepare.application_policy(value)
+    prior=policy['hosted_renewal'].get('retained_redirect_controller_pins')
+    need(prior in (a.RPC_TRANSPORT_PRIOR_PINS,a.V154_CONTROLLER_PINS,a.OCCUPIED_NEXT,
+                   a.ARTIFACT_HOTFIX_NEXT,a.OCCUPIED_PLATFORM_REDIRECT),
+         'PLATFORM_REDIRECT_POLICY_PREDECESSOR')
+    need(receipt['schema']==1 and receipt['legacy_grants_preserved'] is True and
+         receipt['prior_control_revoked'] is True and receipt['customer_containers_replaced'] is False,
+         'PLATFORM_REDIRECT_SWITCH_RECEIPT')
+    before,after=receipt['before'],receipt['after']
+    selected=gateway.occupied_successor(before,a.OCCUPIED_PLATFORM_REDIRECT)
+    listener=receipt['gateway']
+    need(listener['schema']==1 and listener['customer_containers_replaced'] is False and
+         listener['before']==before,'PLATFORM_REDIRECT_LISTENER_RECEIPT')
+    keys=[k for k in before['configSha256'] if k.endswith('/authorized_keys')]
+    need(len(keys)==1,'PLATFORM_REDIRECT_KEYS')
+    gateway.stable(before,listener['after'],before['configSha256'][keys[0]],
+                   listener['candidate_unit_sha256'],a.OCCUPIED_PLATFORM_REDIRECT,selected)
+    gateway.stable(before,after,after['configSha256'][keys[0]],
+                   listener['candidate_unit_sha256'],a.OCCUPIED_PLATFORM_REDIRECT,selected)
+    need(after['configSha256'][keys[0]]!=before['configSha256'][keys[0]],'PLATFORM_REDIRECT_KEY_ROTATION')
+    policy['hosted_renewal']['retained_redirect_controller_pins']=a.OCCUPIED_PLATFORM_REDIRECT.copy()
+    return a.runtime_policy(policy)
+
+
 def refresh_runtime_policy(value,pins,retain_ingress=False,retain_shared_web=False,preview_budget=None,billing_acl_upgrade=False):
     prior=value.get('hosted_renewal')
     paired=value.get('custom_domains') is True
@@ -1227,9 +1263,13 @@ def refresh_runtime_policy(value,pins,retain_ingress=False,retain_shared_web=Fal
 
 if __name__=='__main__':
     import argparse
-    p=argparse.ArgumentParser();p.add_argument('--policy',required=True);p.add_argument('--compatibility');p.add_argument('--bundle',required=True);p.add_argument('--output',required=True);modes=p.add_mutually_exclusive_group();modes.add_argument('--paired-retained',action='store_true');modes.add_argument('--refresh-retained',action='store_true');p.add_argument('--retain-ingress',action='store_true');p.add_argument('--retain-shared-web',action='store_true');p.add_argument('--preview-budget-fragment');p.add_argument('--billing-acl-upgrade',action='store_true');n=p.parse_args()
+    p=argparse.ArgumentParser();p.add_argument('--policy',required=True);p.add_argument('--compatibility');p.add_argument('--bundle',required=True);p.add_argument('--output',required=True);modes=p.add_mutually_exclusive_group();modes.add_argument('--paired-retained',action='store_true');modes.add_argument('--refresh-retained',action='store_true');p.add_argument('--retain-ingress',action='store_true');p.add_argument('--retain-shared-web',action='store_true');p.add_argument('--preview-budget-fragment');p.add_argument('--billing-acl-upgrade',action='store_true');p.add_argument('--platform-redirect-receipt');n=p.parse_args()
     need(n.refresh_retained or (n.compatibility and not n.retain_ingress and not n.retain_shared_web and not n.preview_budget_fragment and not n.billing_acl_upgrade),'RENEWAL_REFRESH_OPTION_SCOPE')
     value=json.loads(P(n.policy).read_text());review=json.loads(P(n.compatibility).read_text()) if n.compatibility else value.get('hosted_renewal',{}).get('compatibility');pins={'bundle_sha256':sha(P(n.bundle).read_bytes()),'compose_sha256':sha(source_profile()),'compatibility':review}
+    if n.platform_redirect_receipt:
+        need(n.refresh_retained and not any((n.retain_ingress,n.retain_shared_web,n.preview_budget_fragment,n.billing_acl_upgrade,n.compatibility)),
+             'PLATFORM_REDIRECT_REFRESH_SCOPE')
+        value=reconcile_platform_redirect_policy(value,json.loads(P(n.platform_redirect_receipt).read_text()))
     if n.refresh_retained:
         value=refresh_runtime_policy(value,pins,n.retain_ingress,n.retain_shared_web,json.loads(P(n.preview_budget_fragment).read_text()) if n.preview_budget_fragment else None,n.billing_acl_upgrade)
         hosting.bundle_files(P(n.bundle),{'BUNDLE_SHA':pins['bundle_sha256']},{'controller_pins':review['candidate'],'new_controller':str(candidate_control(pins))})

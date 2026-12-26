@@ -9,7 +9,7 @@ import {ManagedBinaryRevisionError,type ManagedBinaryScope} from "./managedBinar
 import {readManagedBinaryRevisionInTransaction} from "./readManagedBinaryRevisionInTransaction";
 import {indexManagedSourceAssets,managedSourceAssetIdentity} from "./managedSourceAssetLinks";
 import {generalManagedProjectEligible} from "./managedBinaryPrismaPolicy";
-import {readManagedImageReplacementBindings} from "./managedBinaryNativePlacement";
+import {indexedReplacementBindings} from "./managedBinaryNativePlacement";
 import {readManagedReplacementAsset,readManagedReplacementSource} from "./managedImageReplacementOrganization";
 import {requireWritableMediaProject} from "./prismaBuildMediaCatalog";
 import {projectAssetDefaultName} from "./projectFileOrganizationContract";
@@ -25,7 +25,8 @@ function publicStatus(scope:ManagedBinaryScope,row:Row):ImageReplacementStatus{
  if(!m||m.ownerId!==scope.ownerId||row.id!==idFor(scope,m.operationId)||row.sourceVersion!==m.baseVersion)return fail("MANAGED_REPLACEMENT_JOURNAL_INVALID");
  return {operationId:m.operationId,sourceAssetId:m.sourceAssetId,replacementAssetId:m.replacementAssetId,baseVersion:m.baseVersion,state:row.status,code:row.errorCode,sourceVersion:row.status==="succeeded"?m.baseVersion+1:null};
 }
-async function linkedSource(tx:Prisma.TransactionClient,scope:ManagedBinaryScope,sourceAssetId:string,baseVersion?:number){
+async function linkedSource(tx:Prisma.TransactionClient,scope:ManagedBinaryScope,selection:{nodeId:string;baseVersion:number}|{sourceAssetId:string;baseVersion?:number}){
+ const {baseVersion}=selection;
  await requireWritableMediaProject(tx,scope);
  const head=await tx.buildProject.findFirst({where:{id:scope.buildProjectId,status:{not:"archived"},codeProject:{ownerId:scope.ownerId,archivedAt:null}},select:{stackId:true,codeProject:{select:{currentVersion:true,visibility:true,shareToken:true}}}});
  if(!head||!generalManagedProjectEligible(head)||head.codeProject.currentVersion<1||(baseVersion!==undefined&&baseVersion!==head.codeProject.currentVersion))return fail("MANAGED_REPLACEMENT_PROMOTION_BASE_CHANGED");
@@ -33,14 +34,23 @@ async function linkedSource(tx:Prisma.TransactionClient,scope:ManagedBinaryScope
  const prior=await readManagedBinaryRevisionInTransaction(tx,{scope,sourceVersion:version});
  if(prior?.kind!=="managed")return fail("MANAGED_REPLACEMENT_LINKS_UNAVAILABLE");
  const revision=prior.revision;
- const linked=readManagedImageReplacementBindings({scope,previous:revision,baseVersion:version,sourceAssetId});
+ // Use one verified snapshot and one index for Code, Manage and admission.
+ const index=indexManagedSourceAssets({scope,previous:revision,baseVersion:version});
+ const sourceAssetId="sourceAssetId" in selection?selection.sourceAssetId:sourceFromNode(index,selection.nodeId);
+ if(!IMAGE_REPLACEMENT_ASSET.test(sourceAssetId))return fail("MANAGED_REPLACEMENT_PROMOTION_INVALID");
+ const linked=indexedReplacementBindings(index,sourceAssetId);
  const source=await readManagedReplacementSource(tx,scope,sourceAssetId);
  if(linked.some(b=>managedSourceAssetIdentity(b).sha256!==source.sha256))return fail("MANAGED_REPLACEMENT_PROMOTION_ASSET_CHANGED");
  const profiles=[...new Set(linked.flatMap(b=>b.variant?[b.variant.profileId]:[]))];
  const kind=replacementMediaKind(source.mimeType);
  if(!kind||profiles.some(p=>buildMediaOptimizationProfile(p).sourceKind!==kind)||linked.some(b=>!b.variant&&b.mimeType!==source.mimeType))return fail("MANAGED_REPLACEMENT_LINKS_INVALID");
- const linkedIds=[...indexManagedSourceAssets({scope,previous:revision,baseVersion:version}).byAssetId.keys()];
- return {source,version,profiles,linkedIds,sourceName:source.native?linked[0]!.path:source.displayName??projectAssetDefaultName(source)};
+ const linkedIds=[...index.byAssetId.keys()];
+ return {sourceAssetId,source,version,profiles,linkedIds,sourceName:source.native?linked[0]!.path:source.displayName??projectAssetDefaultName(source)};
+}
+function sourceFromNode(index:ReturnType<typeof indexManagedSourceAssets>,nodeId:string){
+ const linked=index.byNodeId.get(nodeId);
+ if(!linked||!replacementMediaKind(linked.mimeType))return fail("MANAGED_REPLACEMENT_LINKS_UNAVAILABLE");
+ return managedSourceAssetIdentity(linked).assetId;
 }
 const canOptimize=(mime:string,profiles:readonly string[])=>supportsOriginalImageReplacement(mime)&&profiles.every(p=>p==="image-card-v1"||p==="image-hero-v1");
 /** Resolve a Code selection by the exact verified node identity, never by
@@ -50,7 +60,8 @@ export async function resolveManagedReplacementSourceId(tx:Prisma.TransactionCli
  const row=await readManagedBinaryRevisionInTransaction(tx,{scope,sourceVersion:baseVersion});
  if(row?.kind!=="managed")return fail("MANAGED_REPLACEMENT_LINKS_UNAVAILABLE");
  const links=indexManagedSourceAssets({scope,previous:row.revision,baseVersion});
- const linked="nodeId" in selection?links.byNodeId.get(selection.nodeId):row.revision.bindings.find(b=>b.path===selection.path);
+ if("nodeId" in selection)return sourceFromNode(links,selection.nodeId);
+ const linked=row.revision.bindings.find(b=>b.path===selection.path);
  if(!linked||!replacementMediaKind(linked.mimeType))return fail("MANAGED_REPLACEMENT_LINKS_UNAVAILABLE");
  return managedSourceAssetIdentity(linked).assetId;
 }
@@ -60,9 +71,8 @@ export async function resolveManagedReplacementSourceId(tx:Prisma.TransactionCli
 export async function listOwnedImageReplacementCandidates(scope:ManagedBinaryScope,selection:{sourceAssetId:string;baseVersion?:number}|{nodeId:string;baseVersion:number},cursor:string|null){
  if(cursor!==null&&!IMAGE_REPLACEMENT_ASSET.test(cursor))return fail("MANAGED_REPLACEMENT_PROMOTION_INVALID");
  return prisma.$transaction(async tx=>{
-  const sourceAssetId="sourceAssetId" in selection?selection.sourceAssetId:await resolveManagedReplacementSourceId(tx,scope,selection);
-  if(!IMAGE_REPLACEMENT_ASSET.test(sourceAssetId))return fail("MANAGED_REPLACEMENT_PROMOTION_INVALID");
-  const ctx=await linkedSource(tx,scope,sourceAssetId,selection.baseVersion);
+  const ctx=await linkedSource(tx,scope,selection);
+  const {sourceAssetId}=ctx;
   const kind=replacementMediaKind(ctx.source.mimeType);
   if(!kind)return fail("MANAGED_REPLACEMENT_LINKS_INVALID");
   const supportsLocal=canOptimize(ctx.source.mimeType,ctx.profiles);
@@ -75,7 +85,14 @@ export async function listOwnedImageReplacementCandidates(scope:ManagedBinarySco
 /** Admission is durable before acknowledgement. The current immutable head
  * and original library metadata are bound once and rechecked by the worker. */
 export async function admitOwnedImageReplacement(scope:ManagedBinaryScope,command:ImageReplacementCommand,supportActor?:QuickSupportActor):Promise<ImageReplacementStatus>{
- return prisma.$transaction(tx=>admitOwnedImageReplacementInTransaction(tx,scope,command,supportActor),{isolationLevel:"Serializable"});
+ const admit=()=>prisma.$transaction(tx=>admitOwnedImageReplacementInTransaction(tx,scope,command,supportActor),{isolationLevel:"Serializable"});
+ try{return await admit();}
+ catch(error){
+   // A concurrent admission may win the serializable predicate or unique ID.
+   // Re-read the same intent once, never mint a second operation ID.
+   if(!error||typeof error!=="object"||!("code" in error)||(error.code!=="P2034"&&error.code!=="P2002"))throw error;
+   return admit();
+ }
 }
 /** Call only in an existing serializable owner-admission transaction. */
 export async function admitOwnedImageReplacementInTransaction(tx:Prisma.TransactionClient,scope:ManagedBinaryScope,command:ImageReplacementCommand,supportActor?:QuickSupportActor):Promise<ImageReplacementStatus>{
@@ -84,7 +101,15 @@ export async function admitOwnedImageReplacementInTransaction(tx:Prisma.Transact
   await requireWritableMediaProject(tx,scope);
   const existing=await tx.buildRun.findFirst({where:{id,...scopeWhere(scope)},select});
   if(existing){const m=parseImageReplacementRecord(existing.meta);if(!m||m.supportSessionHash!==supportActor?.sessionHash||!sameImageReplacementCommand(m,command))return fail("MANAGED_REPLACEMENT_JOURNAL_CONFLICT");return publicStatus(scope,existing);}
-  const ctx=await linkedSource(tx,scope,command.sourceAssetId,command.baseVersion);
+  // Reopening the picker can produce a fresh browser UUID. Fence the same
+  // logical work inside the canonical serializable journal transaction.
+  const pending=await tx.buildRun.findFirst({where:{...scopeWhere(scope),sourceVersion:command.baseVersion,
+    status:{in:["queued","running"]},AND:[
+      {meta:{path:["sourceAssetId"],equals:command.sourceAssetId}},
+      {meta:{path:["replacementAssetId"],equals:command.replacementAssetId}},
+    ]},select:{id:true}});
+  if(pending)return fail("MANAGED_REPLACEMENT_ALREADY_PENDING");
+  const ctx=await linkedSource(tx,scope,command);
   const replacement=await readManagedReplacementAsset(tx,scope,command.replacementAssetId);
   if(ctx.linkedIds.includes(replacement.id)||replacement.mimeType!==ctx.source.mimeType||replacement.sha256===ctx.source.sha256)return fail("MANAGED_REPLACEMENT_PROMOTION_ASSET_CHANGED");
   const kind=replacementMediaKind(replacement.mimeType);

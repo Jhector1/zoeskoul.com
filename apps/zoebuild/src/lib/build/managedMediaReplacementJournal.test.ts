@@ -30,6 +30,15 @@ function fixture(opts:{oversize?:boolean;foreign?:boolean;wrongMime?:boolean;vid
  return {tx,queries,creates};
 }
 describe("MP4 admission through the existing replacement journal",()=>{
+ it("resolves Code picks and their eligibility from one transaction snapshot",async()=>{
+  fixture();
+  mocks.revision.mockClear();
+  const {listOwnedImageReplacementCandidates}=await import("./managedImageReplacementJournal");
+  const page=await listOwnedImageReplacementCandidates(scope,{nodeId:"node_intro",baseVersion:5},null);
+  assert.equal(page.sourceAssetId,sourceAssetId);
+  assert.equal(mocks.revision.mock.calls.length,1);
+  await assert.rejects(listOwnedImageReplacementCandidates(scope,{nodeId:"unknown",baseVersion:5},null),/LINKS_UNAVAILABLE/);
+ });
  it("lists exact-format library choices under the canonical source binary budget",async()=>{
   const f=fixture(),{listOwnedImageReplacementCandidates}=await import("./managedImageReplacementJournal");
   const page=await listOwnedImageReplacementCandidates(scope,{sourceAssetId,baseVersion:5},null);

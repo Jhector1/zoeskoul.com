@@ -53,18 +53,24 @@ export async function GET(req: Request, ctx: Context) {
     if (!access.userId) return reply(requestId, {ok:false, code:"BUILD_AUTH_REQUIRED"}, 401);
     if (!project) return reply(requestId, {ok:false, code:"BUILD_PROJECT_NOT_FOUND"}, 404);
     if (project.status === "archived") return reply(requestId, {ok:false, code:"BUILD_PROJECT_ARCHIVED"}, 409);
+    const url = new URL(req.url);
+    const scopeOnly = url.searchParams.size===1 && url.searchParams.get("scope")==="current";
     // Read the owner-scoped source head and its active-history marker. The
     // sourceVersion remains the internal CAS token used for save/restore.
     const currentSource = await prisma.codeProject.findFirst({
       where: {id: project.codeProjectId, ownerId: access.userId, archivedAt: null},
-      select: {currentVersion: true, meta: true, settings: true, visibility: true, shareToken: true},
+      select: {currentVersion: true, meta: true, settings: !scopeOnly, visibility: !scopeOnly, shareToken: !scopeOnly},
     });
     if (!currentSource) return reply(requestId, {ok:false,code:"BUILD_PROJECT_NOT_FOUND"},404);
     const activeVersion = activeSavedHistoryVersion(currentSource.currentVersion, currentSource.meta);
-    const url = new URL(req.url);
-    if (currentSource.currentVersion===0) return url.searchParams.size===0
+    if (currentSource.currentVersion===0) return scopeOnly || url.searchParams.size===0
       ? reply(requestId,{ok:true,currentVersion:0,activeVersion:null,hasMore:false,revisions:[]})
       : reply(requestId,{ok:false,code:"BUILD_REVISION_NOT_FOUND"},404);
+    if(scopeOnly){
+      const appliedRevision=await readOwnedCurrentAgentAppliedRevision(prisma,{userId:access.userId,
+        projectId:project.buildProjectId,sourceVersion:currentSource.currentVersion});
+      return reply(requestId,{ok:true,currentVersion:currentSource.currentVersion,activeVersion,appliedRevision});
+    }
     const rawVersion = url.searchParams.get("version");
     // Server-side, complete, read-only snapshot comparison. Never return source
     // content; the owner-scoped lookup above is required for both revisions.

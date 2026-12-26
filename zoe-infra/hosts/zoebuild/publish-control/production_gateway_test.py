@@ -395,9 +395,10 @@ class ProductionGateway(unittest.TestCase):
             t=threading.Thread(target=server.serve_forever,kwargs={'poll_interval':.01},daemon=True);t.start()
             try:
                 for method in ('GET','HEAD'):
-                    c=http.client.HTTPConnection('127.0.0.1',server.server_port,timeout=3)
-                    c.request(method,path,headers={'Host':public});r=c.getresponse()
-                    self.assertEqual((r.status,r.getheader('Location'),r.getheader('Cache-Control'),r.read()),(307,'https://customer.com'+path,'private, no-store',b''));c.close()
+                    for target in ('/', '/about?test=1', path):
+                        c=http.client.HTTPConnection('127.0.0.1',server.server_port,timeout=3)
+                        c.request(method,target,headers={'Host':public});r=c.getresponse()
+                        self.assertEqual((r.status,r.getheader('Location'),r.getheader('Cache-Control'),r.read()),(307,'https://customer.com'+target,'private, no-store',b''));c.close()
             finally:server.shutdown();t.join(2)
         # A route change between initial authorization and redirect is denied.
         before=self.routes.guard(self.host,self.project)

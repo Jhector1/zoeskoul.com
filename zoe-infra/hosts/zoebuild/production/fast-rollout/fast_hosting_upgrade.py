@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Operator for the exact occupied V15.4, V15.5 and V15.6 controller transitions.
+"""Operator for exact occupied controller transitions, including V16d.2 platform redirects.
 
 No app/Runner/image/DB change. Both host deployment locks, independent renewal,
 exact admitted and committed state, and the canonical occupied gateway switch
@@ -186,16 +186,19 @@ LIVE_RUNNER = 'ghcr.io/jhector1/zoeskoul-runner@sha256:352c8e7502314a30f66695392
 CANARY = Path('/var/lib/zoebuild-deploy/direct-rollouts/oj-canary-589pw56z/toolchain.json')
 
 
-def runner_baseline(c, wp):
+REDIRECT_BASELINE = '46e55e1eba281b552c9151d6d7ec45577d1d40a2'
+
+
+def runner_baseline(c, wp, runner_image=LIVE_RUNNER, revision=LIVE_REVISION):
     row = c.inspect(c.D,'container','zoebuild-runner-runner-1')
-    image = c.inspect(c.D,'image',LIVE_RUNNER)
+    image = c.inspect(c.D,'image',runner_image)
     cfg = row['Config']
     files = cfg['Labels']['com.docker.compose.project.config_files'].split(',')
     toolchain = sorted(x for x in cfg['Env'] if x.startswith(('ZOEBUILD_BUILD_TOOLCHAIN=',
                        'ZOEBUILD_PREVIEW_TOOLCHAIN=', 'ZOEBUILD_OJ_PREVIEW_PROJECTS=')))
     need(row['State']['Running'] and not row['State']['Restarting'] and
-         cfg['Image']==LIVE_RUNNER and LIVE_RUNNER in image['RepoDigests'] and row['Image']==image['Id'] and
-         image['Config']['Labels']['org.opencontainers.image.revision']==LIVE_REVISION and
+         cfg['Image']==runner_image and runner_image in image['RepoDigests'] and row['Image']==image['Id'] and
+         image['Config']['Labels']['org.opencontainers.image.revision']==revision and
          str(CANARY) in files and c.file_digest(CANARY)=='39ef6d13002c764266599a6b8511f77a62a79112a45e8746726864392d92b97b' and
          'ZOEBUILD_BUILD_TOOLCHAIN=vite' in toolchain and 'ZOEBUILD_PREVIEW_TOOLCHAIN=vite' in toolchain and
          len(toolchain)==3,'HOSTING_RUNNER_CANARY_DRIFT')
@@ -228,7 +231,8 @@ def remote_main(package_sha, role, mode, request_raw, approved):
     request = json.loads(request_raw)
     need(role in ('web', 'infra') and mode in ('plan', 'deploy') and
          set(request) in ({'web_prepared', 'infra_prepared', 'revision', 'image', 'admissions'},
-                          {'web_prepared', 'infra_prepared', 'revision', 'image', 'admissions', 'gateway'}),
+                          {'web_prepared', 'infra_prepared', 'revision', 'image', 'admissions', 'gateway'},
+                          {'web_prepared', 'infra_prepared', 'revision', 'image', 'admissions', 'gateway', 'runner'}),
          'HOSTING_FAST_REQUEST_SCOPE')
     need((mode == 'plan' and not approved) or (mode == 'deploy' and HEX.fullmatch(approved)),
          'HOSTING_FAST_PLAN_APPROVAL_REQUIRED')
@@ -286,15 +290,25 @@ def remote_main(package_sha, role, mode, request_raw, approved):
         bundle = HERE / 'v154-hosting.tar.gz'
         manual = request['web_prepared'] is None
         artifact_hotfix = request.get('gateway')=='v156'
-        need('gateway' not in request or (manual and artifact_hotfix),'HOSTING_ARTIFACT_HOTFIX_SCOPE')
+        platform = request.get('gateway')=='platform-redirect'
+        need('gateway' not in request or (manual and (artifact_hotfix or platform)), 'HOSTING_ARTIFACT_HOTFIX_SCOPE')
+        retained_runner = request.get('runner',LIVE_RUNNER)
+        def checked_runner():
+            return runner_baseline(c,wp,retained_runner,request['revision'])
         if manual:
-            need(request == dict(revision=LIVE_REVISION,image=LIVE_APP,web_prepared=None,
-                                 infra_prepared=None,admissions={},**({'gateway':'v156'} if artifact_hotfix else {})), 'HOSTING_MANUAL_SCOPE')
-            cfg = {'manualRevision':LIVE_REVISION,'retainedRunner':LIVE_RUNNER,'renewal':live_renewal(gw)}
+            if platform:
+                need(request['revision']==REDIRECT_BASELINE and request['infra_prepared'] is None and
+                     request['admissions']=={} and isinstance(request.get('runner'),str) and
+                     re.fullmatch(r'ghcr\.io/jhector1/zoeskoul-runner@sha256:[a-f0-9]{64}',retained_runner),
+                     'HOSTING_PLATFORM_REDIRECT_SCOPE')
+            else:
+                need(request == dict(revision=LIVE_REVISION,image=LIVE_APP,web_prepared=None,
+                                     infra_prepared=None,admissions={},**({'gateway':'v156'} if artifact_hotfix else {})), 'HOSTING_MANUAL_SCOPE')
+            cfg = {'manualRevision':request['revision'],'retainedRunner':retained_runner,'renewal':live_renewal(gw)}
             db = cfg['renewal']
-            target = {'bundle_sha256':sha(bundle.read_bytes()), 'controller_pins':gw.ARTIFACT_HOTFIX_NEXT if artifact_hotfix else gw.OCCUPIED_NEXT}
+            target = {'bundle_sha256':sha(bundle.read_bytes()), 'controller_pins':a.OCCUPIED_PLATFORM_REDIRECT if platform else gw.ARTIFACT_HOTFIX_NEXT if artifact_hotfix else gw.OCCUPIED_NEXT}
             if role == 'infra':
-                runner = runner_baseline(c,wp)
+                runner = checked_runner()
         else:
             doc = prepared(engine, a, m, role, request[role + '_prepared'])
             cfg = doc['release']
@@ -427,7 +441,7 @@ def remote_main(package_sha, role, mode, request_raw, approved):
                 need(owner.marker() == b'independent\n', 'HOSTING_FAST_RENEWAL_OWNER')
                 files=h.bundle_files(bundle, {**m, 'BUNDLE_SHA': target['bundle_sha256']},
                                {'controller_pins': target['controller_pins'], 'new_controller': str(selected)})
-                if artifact_hotfix:
+                if artifact_hotfix or platform:
                     gw.verify_artifact_hotfix_candidate(publisher,files,expected)
                 if os.path.lexists(selected):
                     need(h.old_controller_pins(selected) == target['controller_pins'] and
@@ -453,7 +467,7 @@ def remote_main(package_sha, role, mode, request_raw, approved):
                     need(ask('check') is True and owner.marker() == b'independent\n', 'HOSTING_FAST_WEB_FENCE_DRIFT')
 
                 guard()
-                if manual:need(runner_baseline(c,wp)==runner,'HOSTING_RUNNER_DRIFT')
+                if manual:need(checked_runner()==runner,'HOSTING_RUNNER_DRIFT')
                 need(snapshot() == expected, 'HOSTING_FAST_RETAINED_STATE_CHANGED_DURING_FENCE')
                 rc.retained_active_proof(cfg, expected['active'], ask('proof'), db['serviceIdentity'])
                 phase('controller-intent')
@@ -464,7 +478,7 @@ def remote_main(package_sha, role, mode, request_raw, approved):
                     work, guard, record, database_rollout=None if manual else db)
                 if manual:
                     need(result['after']==snapshot() and result['prior_control_revoked'] and
-                         result['customer_containers_replaced'] is False and runner_baseline(c,wp)==runner,
+                         result['customer_containers_replaced'] is False and checked_runner()==runner,
                          'HOSTING_OCCUPIED_RESULT_DRIFT')
                 else:
                     rc.redirect_selected(c, m, cfg, expected, result)
@@ -560,10 +574,11 @@ def main():
     mode.add_argument('--deploy', action='store_true', help='Switch the exact reviewed occupied controller')
     mode.add_argument('--rollback', action='store_true', help='Report occupied-transition recovery limitation; no mutation')
     parser.add_argument('--repo', type=Path, default=default_repo())
-    parser.add_argument('--revision', default='HEAD', help='Current deployed application-only build receipt')
+    parser.add_argument('--revision', default='HEAD', help='Current deployed build receipt for the selected transition')
     gateway_mode=parser.add_mutually_exclusive_group()
     gateway_mode.add_argument('--gateway-v155', action='store_true', help='Exact occupied static gateway and manual V15.5 image baseline')
     gateway_mode.add_argument('--gateway-v156', action='store_true', help='Exact artifact integrity hotfix from the deployed V15.5 gateway')
+    gateway_mode.add_argument('--platform-redirect', action='store_true', help='Only the V15.6 gateway on the verified V16d.1 application and Runner receipt')
     parser.add_argument('--web-prepared', help='Exact existing reviewed V15.4 Web preparation receipt')
     parser.add_argument('--infra-prepared', help='Exact existing reviewed V15.4 Infra preparation receipt')
     parser.add_argument('--admission', action='append', default=[], metavar='PROJECT=OPERATION')
@@ -573,7 +588,10 @@ def main():
     args = parser.parse_args()
     if args.rollback:
         parser.error('Occupied controller rollback is not authorized by the canonical forward transition. Review the retained root-only journals using the coordinated recovery path; no mutation dispatched.')
-    if args.gateway_v155 or args.gateway_v156:
+    if args.platform_redirect:
+        need(not args.admission and args.web_prepared is None and args.infra_prepared is None and
+             args.revision==REDIRECT_BASELINE and args.bundle is None,'HOSTING_PLATFORM_REDIRECT_SCOPE')
+    elif args.gateway_v155 or args.gateway_v156:
         need(not args.admission and args.web_prepared is None and args.infra_prepared is None and
              args.revision==LIVE_REVISION and args.bundle is None,'HOSTING_MANUAL_SCOPE')
     else:
@@ -581,7 +599,7 @@ def main():
     need((args.deploy and isinstance(args.plan_sha, str) and HEX.fullmatch(args.plan_sha)) or
          (not args.deploy and args.plan_sha is None), 'HOSTING_FAST_PLAN_APPROVAL_REQUIRED')
     need(not args.deploy or args.accept_forward_recovery, 'HOSTING_FAST_FORWARD_RECOVERY_ACK_REQUIRED')
-    reviewed = {} if args.gateway_v155 or args.gateway_v156 else admissions(args.admission)
+    reviewed = {} if args.platform_redirect or args.gateway_v155 or args.gateway_v156 else admissions(args.admission)
     root = Path(git(args.repo.resolve(), 'rev-parse', '--show-toplevel'))
     d = root / DEPLOYMENT
     sys.path.insert(0, str(d))
@@ -606,14 +624,21 @@ def main():
     m = engine.manifest(d / 'release-v1.json')
     with (state / 'automation.lock').open('a') as lock, tempfile.TemporaryDirectory(prefix='zb-fast-hosting-') as tmp:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        ref = LIVE_APP if args.gateway_v155 or args.gateway_v156 else build_receipt(state, revision, release)
+        if args.platform_redirect:
+            images = build_receipt(state,revision,release,platform=True)
+            need('runner_image' in images,'HOSTING_PLATFORM_RUNNER_RECEIPT_REQUIRED')
+            ref = images['app_image']
+        else:
+            ref = LIVE_APP if args.gateway_v155 or args.gateway_v156 else build_receipt(state, revision, release)
         request = {'revision': revision, 'image': ref, 'web_prepared': args.web_prepared,
                    'infra_prepared': args.infra_prepared, 'admissions': reviewed}
         if args.gateway_v156:request['gateway']='v156'
+        if args.platform_redirect:request.update(gateway='platform-redirect',runner=images['runner_image'])
         folder = Path(tmp)
         bundle = args.bundle.resolve() if args.bundle else folder / 'hosting.tar.gz'
         if not args.bundle:
-            subprocess.run([sys.executable, '-B', str(d.parent / 'package-hosting.py'), '--output', str(bundle)],
+            subprocess.run([sys.executable, '-B', str(d.parent / 'package-hosting.py'), '--output', str(bundle),
+                            *(['--occupied-platform-redirect','--self-test'] if args.platform_redirect else [])],
                            cwd=root, check=True, stdin=subprocess.DEVNULL)
         archive = folder / 'package.zip'
         package_sha, names = package(root, bundle, archive, app.PREPARE_MODULES)

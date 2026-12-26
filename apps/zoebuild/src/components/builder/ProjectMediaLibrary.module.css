@@ -145,3 +145,10 @@
  .previewLoading[data-visible="true"] .previewSpinner {animation:zb-preview-spin .8s linear infinite;}
  @keyframes zb-preview-spin {to {transform:rotate(360deg);}}
 }
+
+.comparison {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(175px,100%),1fr));gap:8px;}
+.comparison > div {min-width:0;padding:10px;border:1px solid var(--zb-border);border-radius:8px;display:grid;gap:4px;overflow-wrap:anywhere;}
+.comparison span {color:var(--zb-muted);font-size:11px;}
+.grid > .button[aria-pressed="true"] {border-color:currentColor;box-shadow:inset 0 0 0 1px currentColor;background:color-mix(in srgb,currentColor 8%,transparent);}
+.popupBody .grid {max-height:35dvh;overflow:auto;overscroll-behavior:contain;padding:3px;}
+.fieldLabel input[type="search"] {background:transparent;color:inherit;padding:7px 9px;border:1px solid var(--zb-border);border-radius:6px;min-width:0;}

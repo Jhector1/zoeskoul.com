@@ -198,9 +198,9 @@ function validateFullPaths(nodes: RawNode[]): string[] {
 
 /** Explicit replacement keeps the existing source identity and uses the same
  * workspace validator as the server save. Never creates or overwrites a binary. */
-export function replaceSelectedApplicationTextFile(workspace:WorkspaceStateV2,nodeId:string,bytes:Uint8Array,timestamp:number):WorkspaceStateV2 {
+export function replaceSelectedApplicationTextFile(workspace:WorkspaceStateV2,nodeId:string,bytes:Uint8Array,timestamp:number,references?:WorkspaceBinaryReferences):WorkspaceStateV2 {
   const target=workspace.nodes.find(node=>node.id===nodeId);
-  if(target?.kind!=="file"||target.binary||workspace.activeFileId!==nodeId||
+  if(target?.kind!=="file"||target.binary||references?.has(nodeId)||workspace.activeFileId!==nodeId||
       resolveWorkspaceFileCapability(target.name)?.storage!=="text")
     throw new BuildWorkspaceMutationError(["Select a supported text source file before replacing it."]);
   if(bytes.byteLength>BUILD_SOURCE_WORKSPACE_POLICY.maxFileContentBytes)
@@ -212,7 +212,7 @@ export function replaceSelectedApplicationTextFile(workspace:WorkspaceStateV2,no
   if(content.includes("\0")||new TextEncoder().encode(content).byteLength!==bytes.byteLength)
     throw new BuildWorkspaceMutationError(["Replacement contains unsupported text bytes."]);
   if(!Number.isSafeInteger(timestamp)||timestamp<0)throw new BuildWorkspaceMutationError(["Invalid edit timestamp."]);
-  return parseBuildWorkspaceMutation({...workspace,nodes:workspace.nodes.map(node=>node.id===nodeId?{...target,content,updatedAt:timestamp}:node)});
+  return parseBuildWorkspaceMutation({...workspace,nodes:workspace.nodes.map(node=>node.id===nodeId?{...target,content,updatedAt:timestamp}:node)},references);
 }
 
 /** Reference-aware callers must retain the trusted descriptor map through commit. */

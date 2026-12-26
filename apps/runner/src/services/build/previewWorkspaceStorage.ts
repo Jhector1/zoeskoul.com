@@ -34,3 +34,8 @@ export function previewWriteBytes(request:Pick<ProductionBuildJobRequestV1,"file
    request.files.reduce((n,f)=>n+allocate(f.path,Buffer.byteLength(f.content)),0)+
    (request.binaryFiles??[]).reduce((n,f)=>n+allocate(f.path,f.sizeBytes),0);
 }
+
+export function reservePrivateInstall(hold:{resize(bytes:number):Promise<void>}|undefined,workspaceBytes:number){
+ if(!hold)throw Error("PREVIEW_STORAGE_HOLD_REQUIRED");
+ return hold.resize(workspaceBytes+privateInstallBudget);
+}

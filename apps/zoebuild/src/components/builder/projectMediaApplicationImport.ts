@@ -1,3 +1,5 @@
+import type {WorkspaceBinaryReferences} from "@zoeskoul/learner-workspace/lib/ide/workspacePolicy";
+import {workspaceFileBinaryMetadata} from "@zoeskoul/learner-workspace/lib/ide/workspaceFileContent";
 import type {WorkspaceStateV2} from "@zoeskoul/learner-workspace/ide/types";
 import {ZOEBUILD_PROJECT_LIMITS} from "@zoeskoul/build-executor-contracts";
 import {workspaceBase64DecodedByteLength} from "@zoeskoul/code-contracts";
@@ -16,6 +18,7 @@ function reject(message: string): never { throw new Error(message); }
 
 export function copyPrivateRasterIntoApplication(args: Readonly<{
   source: WorkspaceStateV2;
+  binaryReferences?:WorkspaceBinaryReferences;
   asset: PrivateProjectImage;
   base64: string;
   checksum: string;
@@ -42,16 +45,17 @@ export function copyPrivateRasterIntoApplication(args: Readonly<{
   const target = args.replaceSelected
     ? nodes.find(node => node.id === source.activeFileId)
     : nodes.find(node => node.id === fileId);
+  const expected=target?.kind==="file"?workspaceFileBinaryMetadata(target,args.binaryReferences):undefined;
   if (args.replaceSelected) {
-    if (!target || target.kind !== "file" || target.binary?.mimeType !== asset.mimeType ||
+    if (!target || target.kind !== "file" || expected?.mimeType !== asset.mimeType ||
         !applicationBinaryPath(source,target.id).startsWith("public/") || !applicationBinaryPath(source,target.id).endsWith(`.${extension}`))
       return reject("Select an existing public PNG file in Code before replacing it.");
   }
   if (target) {
-    if (target.kind !== "file" || target.binary?.mimeType !== asset.mimeType ||
+    if (target.kind !== "file" || expected?.mimeType !== asset.mimeType ||
         !applicationBinaryPath(source,target.id).startsWith("public/") || !applicationBinaryPath(source,target.id).endsWith(`.${extension}`))
       return reject("An existing application node conflicts with this image.");
-    const changed=replaceApplicationBinaryNodes(source,[{nodeId:target.id,expectedPath:applicationBinaryPath(source,target.id),expected:target.binary,next:binary}],timestamp);
+    const changed=replaceApplicationBinaryNodes(source,[{nodeId:target.id,expectedPath:applicationBinaryPath(source,target.id),expected,next:binary}],timestamp,args.binaryReferences);
     nodes[nodes.indexOf(target)] = changed.nodes[nodes.indexOf(target)]!;
   } else {
     function folder(parentId:string|null,name:string):string {

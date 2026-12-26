@@ -1,7 +1,9 @@
 import "server-only";
+import {scopeForCodeProject,type ZoeVersionChatScope} from "./zoeVersionChatScope";
 import { committedPublishedSourceVersion } from "./committedPublicationSummary";
 
 import {
+  getBuildProjectCommand, type BuildAccessSnapshot,
   BUILD_PROJECT_LIFECYCLE_STATUSES,
   isBuildProjectLifecycleStatus,
   parseProjectSpecification,
@@ -58,6 +60,9 @@ function mapSummary(row: {
  */
 type ReaderOptions = Readonly<{readObject?: (key:string)=>Promise<Uint8Array|null>; allowUncommitted?: true; recentLimit?: 4}>;
 
+// Only the editor needs the selected version. Never expose raw CodeProject.meta.
+export function createPrismaBuildProjectReader(client: PrismaClient,
+  options: ReaderOptions & {metadataOnly:true;editorScope:true}): BuildProjectReadPort<BuildProjectMetadataRecord & {chatScope:ZoeVersionChatScope}>;
 // A typed projection, not an empty workspace masquerading as a full read.
 export function createPrismaBuildProjectReader(client: PrismaClient,
   options: ReaderOptions & {metadataOnly: true}): BuildProjectReadPort<BuildProjectMetadataRecord>;
@@ -65,7 +70,7 @@ export function createPrismaBuildProjectReader(client: PrismaClient,
   options?: ReaderOptions & {metadataOnly?: false}): BuildProjectReadPort;
 export function createPrismaBuildProjectReader(
   client: PrismaClient,
-  options?: ReaderOptions & {metadataOnly?: boolean},
+  options?: ReaderOptions & {metadataOnly?: boolean;editorScope?:true},
 ): BuildProjectReadPort<BuildProjectMetadataRecord> {
   return {
     async listOwnedBuildProjects(ownerId) {
@@ -136,6 +141,7 @@ export function createPrismaBuildProjectReader(
               entryPath: true,
               activePath: true,
               workspace: !options?.metadataOnly,
+              ...(options?.editorScope ? {meta:true} : {}),
             },
           },
         },
@@ -165,7 +171,9 @@ export function createPrismaBuildProjectReader(
           const head=await client.codeProject.findFirst({where:initialWorkspaceWhere({ownerId:userId,buildProjectId:projectId,codeProjectId:summary.codeProjectId}),select:{creationRequestKey:true}});
           if (!initialWorkspaceOperationId(head?.creationRequestKey)) return null;
         }
-        return metadata;
+        return options.editorScope
+          ? {...metadata,chatScope:scopeForCodeProject(summary.sourceVersion,row.codeProject.meta)}
+          : metadata;
       }
       const initialWorkspace = initial ? await (await import("./prismaManagedBinaryRead")).readOwnedUncommittedBuildWorkspace({client,ownerId:userId,buildProjectId:projectId}) : null;
       if (initial && !initialWorkspace) return null;
@@ -181,4 +189,26 @@ export function createPrismaBuildProjectReader(
       return detail;
     },
   };
+}
+
+/** Entry point for editor navigation only. Other consumers (execution, downloads
+ * and publication) keep their own immutable byte verification requirements. */
+export async function readOwnedEditorProject(client:PrismaClient,access:BuildAccessSnapshot,buildProjectId:string){
+  if(!access.userId)return null;
+  const metadata=await getBuildProjectCommand({access,buildProjectId,
+    reader:createPrismaBuildProjectReader(client,{metadataOnly:true,allowUncommitted:true,editorScope:true})});
+  if(!metadata||metadata.status==="archived")return null;
+  const referenceMode=process.env.ZOEBUILD_EDITOR_REFERENCE_MODE!=="0" &&
+    metadata.language==="web" && metadata.stackId==="tanstack-start-v1";
+  // Never retry a missing or corrupt manifest as an inline workspace.
+  const editor=referenceMode && metadata.sourceVersion>0
+    ? await (await import("./prismaManagedBinaryRead")).readOwnedEditorReferenceWorkspace({
+        client,ownerId:access.userId,buildProjectId,sourceVersion:metadata.sourceVersion})
+    : null;
+  const project=editor ? {...metadata,workspace:editor.workspace}
+    : await getBuildProjectCommand({access,buildProjectId,
+        reader:createPrismaBuildProjectReader(client,{allowUncommitted:true})});
+  if(!project||project.status==="archived"||metadata.codeProjectId!==project.codeProjectId)return null;
+  return {project,referenceMode,editorReferences:editor?.references,
+    initialScope:metadata.sourceVersion===project.sourceVersion?metadata.chatScope:undefined};
 }

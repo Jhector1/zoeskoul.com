@@ -9,14 +9,15 @@ import styles from "../../app/[locale]/projects/ProjectsPage.module.css";
 /** Server-rendered metadata only; both dashboards share one card and lazy thumbnail. */
 export function ProjectCards({projects,locale}:{projects:readonly BuildProjectSummaryRecord[];locale:string}){
  return <section className={styles.grid} aria-label="Projects">
-          {projects.map((project) => {
+          {projects.map((project,index) => {
             const href = `/${locale}/projects/${encodeURIComponent(project.buildProjectId)}`;
             const hasSavedVersion=project.sourceVersion>0;
             const published=project.publishedSourceVersion;
             const publicationLabel=published===undefined?"Status unavailable":published===null?"Draft":published===project.sourceVersion?"Published":"Published · changes";
             return (
               <article key={project.buildProjectId} className={styles.card}>
-                <Link href={href} className={styles.cardLink} prefetch={false}>
+                {/* Next auto-prefetch stops at the dynamic route's loading boundary. */}
+                <Link href={href} className={styles.cardLink} prefetch={index<3 ? null : false}>
                   <ProjectHomepageThumbnail
                     key={`${project.buildProjectId}:${project.sourceVersion}`}
                     title={project.title}

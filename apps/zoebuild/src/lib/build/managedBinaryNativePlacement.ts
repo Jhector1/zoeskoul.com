@@ -77,8 +77,12 @@ export function prepareManagedNativePlacement(input:Readonly<{scope:ManagedBinar
 /** Identify library-to-source links only from the authoritative version manifest.
  * Filename guesses and digest-only matching cannot establish provenance. */
 export function readManagedImageReplacementBindings(input:Readonly<{scope:ManagedBinaryScope;previous:ManagedBinaryRevision;baseVersion:number;sourceAssetId:string}>) {
- if(!/^asset_[a-f0-9]{32}$/.test(input.sourceAssetId))return fail("MANAGED_REPLACEMENT_ASSET_INVALID");
- const bindings=indexManagedSourceAssets(input).byAssetId.get(input.sourceAssetId)?.bindings??[];
+ return indexedReplacementBindings(indexManagedSourceAssets(input),input.sourceAssetId);
+}
+
+export function indexedReplacementBindings(index:ReturnType<typeof indexManagedSourceAssets>,sourceAssetId:string) {
+ if(!/^asset_[a-f0-9]{32}$/.test(sourceAssetId))return fail("MANAGED_REPLACEMENT_ASSET_INVALID");
+ const bindings=index.byAssetId.get(sourceAssetId)?.bindings??[];
  if(!bindings.length)return fail("MANAGED_REPLACEMENT_LINKS_UNAVAILABLE");
  const kinds=new Set(bindings.map(b=>b.variant?buildMediaOptimizationProfile(b.variant.profileId).sourceKind:replacementMediaKind(b.mimeType)));
  if(kinds.size!==1||kinds.has(null)||bindings.some(b=>(b.variant?buildMediaOptimizationProfile(b.variant.profileId).mimeType!==b.mimeType:!supportsOriginalMediaReplacement(b.mimeType))||!b.path.startsWith("public/")))

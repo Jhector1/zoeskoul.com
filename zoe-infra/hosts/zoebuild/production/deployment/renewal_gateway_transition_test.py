@@ -131,16 +131,17 @@ class RedirectProtocol(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError,'GATEWAY_REDIRECT_LEGACY_ROUTE_SCOPE'):
             g.redirect_successor_pins({**expected,'active':{'p':{'domainRedirects':[]}}},prior,candidate)
 
-    def run_transition(self,fail_fresh=False,rpc=False,database=False,occupied=False,hotfix=False):
+    def run_transition(self,fail_fresh=False,rpc=False,database=False,occupied=False,hotfix=False,platform=False):
         oldpins,priorpins,newpins=self.pins()
         if occupied:oldpins=priorpins=g.OCCUPIED_PRIOR;newpins=g.OCCUPIED_NEXT
+        if platform:oldpins=priorpins=g.ARTIFACT_HOTFIX_NEXT;newpins=g.a.OCCUPIED_PLATFORM_REDIRECT
         if hotfix:oldpins=priorpins=g.OCCUPIED_NEXT;newpins=g.ARTIFACT_HOTFIX_NEXT
         if rpc:oldpins=priorpins=g.a.RPC_TRANSPORT_PRIOR_PINS;newpins=g.a.RPC_TRANSPORT_NEXT_PINS
         if database:oldpins=priorpins=g.a.RPC_TRANSPORT_PRIOR_PINS;newpins=g.STATIC_REUSE_NEXT_PINS
         with tempfile.TemporaryDirectory() as tmp,contextlib.ExitStack() as stack:
             root=P(tmp);home=root/'home';home.mkdir();(home/'.ssh').mkdir()
             auth=home/'.ssh/authorized_keys';old=root/'listener';prior=root/'prior';new=root/'new'
-            if rpc or database or occupied or hotfix:prior=old
+            if rpc or database or occupied or hotfix or platform:prior=old
             for d in {old,prior}:d.mkdir()
             original=(f'restrict,command="/usr/bin/python3 -B {prior}/{g.control.CONTROL} --ssh" ssh-ed25519 oldkey worker\n'
                       f'restrict,command="/usr/bin/python3 -B {prior}/{g.control.CONTROL} --ssh-renewal" ssh-ed25519 newkey renewal\n').encode()
@@ -242,6 +243,23 @@ class RedirectProtocol(unittest.TestCase):
                 with self.assertRaises(RuntimeError):g.occupied_successor(expected,{**g.OCCUPIED_NEXT,key:'0'*64})
             for field in ('containers','controllerPins','controller'):
                 with self.assertRaises(RuntimeError):g.occupied_successor({**expected,field:{}},g.OCCUPIED_NEXT)
+
+    def test_platform_redirect_only_from_exact_hotfix(self):
+        self.run_transition(platform=True)
+        self.run_transition(fail_fresh=True,platform=True)
+        from renewal_coordinator import controller_path
+        prior=g.ARTIFACT_HOTFIX_NEXT
+        pins=g.a.OCCUPIED_PLATFORM_REDIRECT
+        self.assertEqual([k for k in pins if pins[k]!=prior[k]],['controller/production_gateway.py'])
+        expected={'controller':str(controller_path(prior)), 'controllerPins':prior,
+                  'configSha256':{str(g.h.POLICY):'c992ceac75efdf9b818b18b184ee800446ce1ef4c1b0ca3ccf73eb934d5cdacb'},
+                  'containers':{'test':[]}}
+        database_fixture(expected)
+        with patch.object(g,'OCCUPIED_ROUTES',g.owner.route_coverage(expected['active'])):
+            self.assertEqual(g.occupied_successor(expected,pins),controller_path(pins))
+            for other in (g.a.MULTI_DOMAIN_NEXT,g.a.PLATFORM_REDIRECT_NEXT,g.a.BRANDING_PRESENTATION_NEXT):
+                with self.assertRaises(RuntimeError):g.occupied_successor(expected,other)
+            with self.assertRaises(RuntimeError):g.occupied_successor({**expected,'controllerPins':g.OCCUPIED_NEXT},pins)
 
     def test_artifact_hotfix_exact_successor(self):
         self.run_transition(hotfix=True)

@@ -26,6 +26,19 @@ beforeEach(()=>{
 });
 afterEach(()=>vi.unstubAllEnvs());
 describe("Phase 4D server-only DB-authoritative development start",()=>{
+  it.each([[429,"PREVIEW_OWNER_LIMIT"],[429,"PREVIEW_CAPACITY"],[503,"PREVIEW_STORAGE_CAPACITY_REQUIRED"]] as const)(
+    "records sanitized Runner status %i and %s",async(status,code)=>{
+      const {RunnerHttpError}=await import("@zoeskoul/platform-server/server/runnerClient");
+      const info=vi.spyOn(console,"info").mockImplementation(()=>{});
+      try {
+        const failure=new RunnerHttpError(status,"private details",code);
+        vi.mocked(startTrustedReactDevelopmentPreviewAtRunner).mockRejectedValueOnce(failure);
+        await expect(startOwnedReactDevelopmentPreviewFromSavedSource({access,buildProjectId:"build-project",sourceVersion:4}))
+          .rejects.toBe(failure);
+        expect(JSON.parse(info.mock.calls.at(-1)![1])).toMatchObject({failureStatus:status,failureCode:code});
+        expect(JSON.stringify(info.mock.calls)).not.toContain("private details");
+      } finally { info.mockRestore(); }
+    });
   it("starts normally without a rollout flag",async()=>{
     await expect(startOwnedReactDevelopmentPreviewFromSavedSource({access,buildProjectId:"build-project",sourceVersion:4})).resolves.toEqual(preview);
     expect(startTrustedReactDevelopmentPreviewAtRunner).toHaveBeenCalledTimes(1);

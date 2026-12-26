@@ -1,3 +1,4 @@
+import {PreviewSetupError} from "../services/build/previewSetupError.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Request, Response, NextFunction } from "express";
 import * as admission from "../services/build/zoebuildPreviewAdmission.js";
@@ -55,6 +56,19 @@ beforeEach(()=>{vi.spyOn(admission,"assertZoebuildPreviewAdmissionOpen").mockImp
 afterEach(()=>{vi.restoreAllMocks();});
 
 describe("Canonical V1 private development lease startup gate",()=>{
+  it("distinguishes a cold hold rejection from permission and install errors",async()=>{
+    const requestCorrelation="838ad45e-378b-431d-a625-7867dcc8688e";
+    const warn=vi.spyOn(console,"warn").mockImplementation(()=>{});
+    for(const [code,step] of [["PREVIEW_STORAGE_CAPACITY_REQUIRED","private_install_hold"],
+        ["PREVIEW_WORKSPACE_PERMISSIONS","workspace_permissions"],
+        ["PREVIEW_DEPENDENCY_INSTALL_FAILED","dependency_install"]] as const){
+      const h=setup({start:async()=>{throw new PreviewSetupError(code,step);}});
+      expect(await h.call(requestCorrelation)).toEqual({status:503,payload:{ok:false,code}});
+      expect(warn).toHaveBeenCalledWith(expect.any(String),expect.objectContaining({requestCorrelation,code,step}));
+    }
+    const spoof=setup({start:async()=>{throw Error("PREVIEW_STORAGE_CAPACITY_REQUIRED");}});
+    expect((await spoof.call()).payload).toEqual({ok:false,code:"DEVELOPMENT_START_UNAVAILABLE"});
+  });
   it("reports bounded capacity without generic startup failure",async()=>{
     const h=setup({start:async()=>{throw new ZoeBuildPreviewCapacityError();}});
     expect(await h.call()).toEqual({status:429,payload:{ok:false,code:"PREVIEW_CAPACITY"}});

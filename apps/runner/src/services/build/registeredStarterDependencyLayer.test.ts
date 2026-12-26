@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { ProductionBuildJobRequestV1 } from "@zoeskoul/build-executor-contracts";
 import { PROJECT_DEPENDENCY_APPROVAL_PATH, REGISTERED_FULLSTACK_MANIFEST, REGISTERED_FULLSTACK_LOCK } from "@zoeskoul/build-preparation";
-import { registeredFullStackStartupLayer, registeredStarterDependencyLayer } from "./registeredStarterDependencyLayer.js";
+import { registeredFullStackStartupLayer, registeredStarterDependencyLayer, mediaPreviewDependencyKey } from "./registeredStarterDependencyLayer.js";
 import { registeredStarterLockIdentity } from "./executeDependencyLockBootstrap.js";
 
 vi.mock("../../lib/env.js", async importOriginal => {
@@ -65,6 +65,17 @@ describe("FAST14B2 registry-only dependency layer identity",()=>{
 
 describe("GEN12G3 exact full-stack release profile",()=>{
   const full=()=>({...request(),files:[...request().files.map(f=>f.path==="package.json"?{...f,content:REGISTERED_FULLSTACK_MANIFEST}:f.path==="pnpm-lock.yaml"?{...f,content:REGISTERED_FULLSTACK_LOCK}:f.path==="tsconfig.json"?{...f,content:"private compiler config"}:f),{path:"prisma.config.ts",content:"private config"},{path:"prisma/schema.prisma",content:"private schema"},{path:"prisma/migrations/0001/migration.sql",content:"private SQL"}]});
+  it("allows media to look up the verified startup key without becoming a shared publisher",async()=>{
+    const media={path:"public/hero.png",encoding:"base64" as const,mimeType:"image/png" as const,data:"AQ==",sizeBytes:1,checksum:"sha256:"+"c".repeat(64)};
+    const req={...full(),binaryFiles:[media]};
+    const warm=registeredFullStackStartupLayer(image.runtimeImageId);
+    expect(warm).not.toBeNull();
+    expect(await mediaPreviewDependencyKey(req,image)).toBe(warm!.key);
+    expect(await registeredStarterDependencyLayer(req,image)).toBeNull();
+    for(const path of ["src/hero.png","public/../hero.png","public/node_modules/icon.png"])
+      expect(await mediaPreviewDependencyKey({...req,binaryFiles:[{...media,path}]},image)).toBeNull();
+    expect(await mediaPreviewDependencyKey({...req,files:req.files.map(f=>f.path==="pnpm-lock.yaml"?{...f,content:"changed"}:f)},image)).toBeNull();
+  });
   it("derives the exact same immutable key before any customer exists",async()=>{
     const selected=await registeredStarterDependencyLayer(full(),image,async()=>null);
     expect(registeredFullStackStartupLayer(image.runtimeImageId)).toEqual(selected);

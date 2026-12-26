@@ -1,3 +1,184 @@
+# ZoeBuild V16d.2 local release review
+
+Uncommitted on main against `46e55e1eba281b552c9151d6d7ec45577d1d40a2`. Local implementation and verification only. No push, production access, image replacement, production migration, restart or activation. This section supersedes the earlier rollout guidance where it differs. The original V16d.1 record follows for baseline evidence.
+
+## Preview incident and decision
+
+Project `cmxqv4zay000619o1zg4c2ne2`, saved source v3, request `838ad45e-378b-431d-a625-7867dcc8688e`. The supplied trace confirms authorization in 136.2 ms, workspace creation in 803.4 ms and dependency failure after 124.4 ms. Five failures took roughly 118–173 ms. No preview launch or Vite readiness followed. Warmup and cached successes establish that some paths worked. There is no private response body, account inventory, permission error or trusted installer exit in the evidence. The exact production cause remains unconfirmed.
+
+* `tanstackPreviewSharedLifecycle` takes the initial workspace hold before creation. `previewWorkspaceStorage` adds 64 MiB for generated files plus rounded text/media bytes and path slack. On a miss, `tanstackPreviewDockerDriver` now runs the private hold before starting the installer timer. It requests an additional 640 MiB plus 60,000 × 4,096 bytes, or 874.375 MiB. A cold preview thus asks for **938.375 MiB plus workspace inputs**. A 1 GiB allowance leaves 85.625 MiB for those inputs and all other commitments. Account grants and overrides can change that limit.
+* The previous registry lookup excluded all binary revisions. A matching development preview can now consume an existing verified read-only starter layer with eligible public media. The profile, image, signed approval checks, exact trusted lock, source checks and workspace accounting still apply. Only the lookup key is reusable. No binary or private source enters a shared publication. A miss proceeds to the owner-specific lookup and full private reservation. A warmup hit does not establish that this incident had the same identity.
+* `sharedPreviewRegistry` serializes owner measurements and replaces the current hold in the aggregate. `tanstackSavedSourceAuthorityClient` sends that aggregate to `privateRunnerAuthority`. `managedBinaryResource.recordPreviewStorage` resolves the saved project owner and reads the independent database inventory. `platformResourceLedger.reconcileAccountStorage` locks that account, rejects invalid or stale observations and checks the retained storage floor including native media and outstanding commitments. Resizing does not create a second reservation. Rejection rolls back the ledger mutation and restores the prior local amount. Failed cleanup remains quarantined. Startup measurement and reconciliation continue using sampled allocated blocks, with independent host limits. This is not hard per-account filesystem enforcement.
+* The incident got past initial admission. A persistent missing account measurement, inventory error or unavailable database would usually have blocked that first hold too. A changed inventory, transient error, newer observation or insufficient residual storage can reject the second check. The PostgreSQL rehearsal reproduced quota and stale rejections under controlled inputs. It cannot establish the live allowance, exact manifest, database usage, permissions or install outcome.
+* Storage denials preserve the existing private 409 with an allowlisted reason. Only 200 and an acknowledgment matching the exact observation can authorize a write. Auth failures stay denied. Old generic replies, transport errors, malformed JSON and mismatched acknowledgments fail closed. Logs expose a bounded reason and the Runner correlation and step. Browser responses never echo exception text, private paths, credentials or installer output.
+
+| Runner evidence | Meaning and operator action |
+|---|---|
+| `workspace_hold`, `private_install_hold`, `workspace_measurement` with `PREVIEW_STORAGE_CAPACITY_REQUIRED` | Compare account allowance, retained files and revisions, databases, actual previews and other pending holds. Stop unused previews or free retained storage, then retry. Never clear holds by age. |
+| `PREVIEW_STORAGE_DATABASE_UNAVAILABLE`, `PREVIEW_STORAGE_MEASUREMENT_REQUIRED`, `PREVIEW_STORAGE_ACCOUNT_UNAVAILABLE` | Verify the independent database reader, initialized meter, current worker inventory and recovery. Preserve last verified charges. |
+| `PREVIEW_STORAGE_INVENTORY_UNAVAILABLE` | Review owner-scoped native object identity, media job and reservation consistency. Never treat ambiguous ownership as zero. |
+| `PREVIEW_STORAGE_STALE_MEASUREMENT`, `PREVIEW_STORAGE_INVALID_MEASUREMENT` | Compare Runner and authority clocks and last committed observations. Allow a new ordered scan to reconcile. |
+| `PREVIEW_STORAGE_AUTHORITY_UNAVAILABLE`, `PREVIEW_STORAGE_ADMISSION_UNCONFIRMED` | Check the private listener, authentication, migrated schema, transport and v1 probe. No fallback admission. |
+| `workspace_permissions`, `dependency_install` | Distinguish workspace access, unavailable executor, trusted nonzero exit and timeout. Inspect the relevant server or sandbox evidence. No automatic code repair from infrastructure errors. |
+
+The development route returns typed setup failures as 503. Both 429 responses now survive Web logging. `PREVIEW_OWNER_LIMIT` becomes `BUILD_PREVIEW_OWNER_LIMIT` with owner-scoped stop and switch. `PREVIEW_CAPACITY` becomes `BUILD_PREVIEW_CAPACITY` with bounded waiting, cancellation and retry. Storage capacity opens the existing preview management panel. Generic startup 503s no longer signal a Vite error to the editor. Earlier 429 logs lacked response bodies, so their individual classifications remain unknown.
+
+## Editor navigation and V17b suggestions
+
+Saved TanStack Start web projects now use the existing owner-scoped editor projection by default. The metadata query selects no workspace. Its version pins the existing manifest, owner, snapshot, digest and variant checks. A missing or corrupt marked manifest fails closed. Managed originals stay out of the initial payload. Legacy inline content can still be present. Version zero retains the private initial-workspace authority and transitions to references after the first saved head. Other stacks keep their existing read path.
+
+* The first three cards per list use Next automatic partial prefetch to the static loading boundary. Other cards opt out. There is no full-workspace prefetch. The shell can stream while the authorized page resolves.
+* Initial metadata provides the CAS head and selected saved version, including restored versions. The chat API verifies both independently. A scope refresh uses `source-history?scope=current` without a revision listing. The initial idle task snapshot shares the first conversation read. Later changes and reconnects refresh normally.
+* Code and Manage load on demand. The first Code mount loads FullIDE and persists across view switches until authoritative source replacement. Explicit media imports wait for that mount and are tied to the current editor instance. Capacity polling runs only while Code is active. Manage retains its storage panel. Preview preparation starts after the initial paint. No preview readiness or storage inventory response gates composer input. The existing Free allowance initialization, authentication, project metadata, text and manifest validation still cost time.
+* Selected media still uses the existing authenticated source delivery route and verified bytes. Text saves, renames, moves, deletions, PNG replacement, uncertain-save reconciliation and ordinary AI text refreshes use retained descriptors where applicable. Explicit native media AI verification, restore, execution, preview materialization, downloads and publication can still require actual bytes. There is no change to hydration concurrency, storage admission or the Runner quota model.
+* **V17b** ranks up to three fixed action drafts locally for the empty, focused editor composer. It uses title and description, current source filenames, code and markup signals, feature configuration and the latest verified conversation snapshot for the selected revision. It considers up to six user turns in the last 24 restored messages. It excludes matching recent instructions and avoids quoting private chat or source in suggestions. Examples include a gallery for existing images, inline form validation, keyboard navigation, storefront cart states, password recovery and empty filtered results. It suppresses unsupported or already detected features and hides ideas during dirty edits, scope transitions and unavailable chat. Heuristics inspect at most 32,768 characters per code file and 524,288 characters overall. They can miss dynamically generated or unusually named features. A suggestion confers no capability or provider grant.
+* **Autocomplete** remains a separate local prefix matcher for home and editor prompt starters. Click inserts a draft. Tab completes a typed prefix, Escape dismisses, and composition and attachment safeguards remain. Neither feature submits, invokes a paid model, calls an embedding service, fetches additional history or consumes AI credits. The normal explicit submission path retains its existing authorization and billing behavior.
+* Successful IDE steps remain collapsible. Errors, running steps and generated media remain visible. Marketing reuses the existing email integrations and SEO navigation. No new provider is enabled.
+
+### Local performance evidence
+
+Six measurements per path, medians, on synthetic private revision v2 with 72 distinct 384 × 384 PNGs totaling 31,940,928 bytes. PostgreSQL 18 used real owner-scoped Prisma reads and an in-memory private object store. The original path used the hydrated project command. The final path used the same `readOwnedEditorProject` as the page, with the mode unset. Order alternated. No artificial network delay.
+
+| Stage | Hydrated | Reference |
+|---|---:|---:|
+| Project read through JSON serialization | 2,684.95 ms | 14.60 ms |
+| Uncompressed serialized project props | 42,610,062 bytes | 23,143 bytes |
+| Simulated R2 original reads at open | 72 | 0 |
+| Chromium document navigation to visible writable composer | 2,253.70 ms | 300.35 ms |
+
+The final browser timing used Playwright with a fresh page per sample, a local production-mode esbuild bundle of the real shell and composer, intercepted HTML containing the measured project JSON, stubbed Next navigation, idle task and authorized chat fixtures. Input was verified by filling the composer. The earlier shell used files from `46e55e1e` for the navigation components. Browser timings exclude server retrieval. They include local interception and uncompressed data transfer, parse and React mount. Server and browser measurements are independent and should not be added. These are not public TTFB, compressed Next Flight sizes, production R2 timings, or an authenticated full Next route benchmark. All browser requests were intercepted. The final run served the pinned Monaco 0.55.1 files locally for both paths. The earlier run with the editor CDN blocked measured 2,274.00 ms and 272.95 ms respectively. The production-mode Next build contained the loading boundary and separate Code and Manage chunks outside the initial client manifest. A separate Chromium check selected a gallery suggestion without submission, edited source, switched Code → Preview → Code, retained the same mounted editor and draft, and observed a 21,054-character PATCH with all 72 descriptors and a simulated v3 acknowledgment. PostgreSQL verified the real PATCH, a selected-image read with one object fetch and matching checksum, a rename and unchanged upload count. Live CDN delivery, production account sizes, real network conditions, and visual acceptance on all devices remain unverified.
+
+### Replacement timing and recovery
+
+Code resolves identity and choices from one verified snapshot and one link index. In six paired large-project picker runs the baseline journal took 27.20 ms versus 13.25 ms with the shared snapshot. The picker now shows the current and selected names, local filtering, upload progress, review and retry states. The durable journal checks the identical operation ID before checking for the same already queued or running base, source and replacement tuple in its serializable transaction. A concurrent losing admission retries the transaction once only on serialization or unique conflict. A reopened picker cannot enqueue a second matching job while the first is pending. A successful promotion advances the base. Failed or canceled operations can be deliberately retried. Activity shows pending work and collapses terminal history. Only a newer success wakes the editor. The popup and activity share a bounded tab-local notification watermark. A saved revision remains successful when preview synchronization fails. Retry preview uses the existing preview action and never resubmits replacement.
+
+Paired timings used the V16d.1 journal from `46e55e1e` and the working journal against separate disposable PostgreSQL fixtures in alternating order. Each image fixture had two original aliases and a prebuilt card variant. Six runs per implementation. The baseline comparison adapter was temporary and is absent from released code.
+
+| Replacement stage | V16d.1 median | V16d.2 median |
+|---|---:|---:|
+| Resolve Code picker | 17.76 ms | 12.76 ms |
+| Serializable admission | 16.47 ms | 18.48 ms |
+| Claim, verified fixture hydration, candidate preparation and durable commit | 44.38 ms | 41.07 ms |
+| Picker through committed revision | 79.74 ms | 72.90 ms |
+
+The duplicate guard adds an admission query. Totals are medians of complete runs. A separate final run measured 76.64 ms total for V16d.2. Local timing varies. This excludes upload, actual R2, optimizer dispatch, worker scheduling, isolated application build, network, user selection and preview readiness. It establishes no live end-to-end guarantee. For the current implementation and the hydrated comparison run `ZOEBUILD_MEASURE_EDITOR=1 node scripts/run-isolated-billing-postgres.mjs --fresh-local --pg-bin=/usr/local/opt/postgresql@18/bin --managed-binary` on a disposable local installation. The two test files emit `EDITOR_MEASURE` and `REPLACE_MEASURE`.
+
+### Configuration and build scope
+
+* The editor needs no new variable. Unset or `ZOEBUILD_EDITOR_REFERENCE_MODE=1` uses references for eligible heads. Explicit `0` selects the legacy hydrated editor for rollback. Keep the existing private object store, trusted origin and authentication settings. Keep the existing `ZOEBUILD_MANAGED_REPLACEMENT=1` gate only where already authorized. Do not enable disabled capabilities for this release.
+* V16d.2 adds no database migration. Verify the existing `20261226140000_zoebuild_account_storage_measurements` checksum below and the retained `20261220130000_zoebuild_domain_redirects` migration before release. If absent or drifted, stop this procedure for separate schema review.
+* The editor changes belong to `app_image`. The full V16d.2 patch also changes Runner and the shared executor contract. The canonical candidate build requires all five immutable images from one verified clean main revision, including `app_image`, `runner_image`, `web_image`, `signer_image` and `hosted_runtime_image`. Observe the service mapping below. Web, generation worker and private authority share the application digest. Independent hosted renewal needs a separate paired handoff to the corrected digest. The occupied gateway uses the separate controller package. Neither is replaced by an ordinary application rollout.
+* The [redirect runbook](V16D2-REDIRECT-RUNBOOK.md) specifies the supported predecessor, signed coverage, retained state reconciliation, rollback and independent renewal checks. Verify existing domain and redirect policy flags across all applicable services. Require first-hop 307 to `https://myriamdumornee.com/` and `https://myriamdumornee.com/about?test=1` with no query mutation, including after the renewal cycles. No live evidence has been collected here.
+
+## Operator sequence for V16d.2
+
+1. Review these local changes and integrate accepted work on verified clean main. Preserve active and rollback image digests and receipts. No new migration. Verify the already applied V16d.1 storage migration SHA-256 `dd32ee654f2cd92807366c4bd1f6e4d8d7441b17d1fea3221bef9119697fbe1e` and the original domain enrollment. Stop on drift or unsupported topology.
+2. Review the [separate redirect runbook](V16D2-REDIRECT-RUNBOOK.md) **before replacing the V16d.1 application or Runner**. Its occupied listener switch is bound to those predecessor receipts. The live pins and retained routes are unknown. The exact gateway package changes one controller file and retains the old runtime, branding and hostname limits. The separate paired refresh must deliver corrected application code to independent renewal. Verify fresh signed coverage and first-hop GET and HEAD results through two renewal cycles. A direct application rollout cannot perform either transition.
+3. For the preview rollout follow the coordinated maintenance and recovery order below with the reconciled policy and new accepted receipts. Drain work and keep admission closed through orphan recovery and warmup. Start and prove the candidate private authority before opening the candidate Runner. Preserve the old v1 endpoint, require the exact storage probe receipt and verify Web understands the new codes. Older v1 peers still fail closed on denial, with reduced diagnostics. The initial pre-storage authority remains incompatible. Never replace the pair while new previews can start.
+4. Verify a saved media revision, exact registered hit, cold private install, denied concurrent start, both 429 branches, stale inventory, cleanup and retained renewal before restoring ingress. Keep only current and previous rollback images per logical service through the existing guarded two-image policy. Defer eviction on any active reference, pending transaction or unresolved rollback dependency. No forced cleanup, changed authentication, newly enabled provider or Learning changes.
+
+## Local checks for V16d.2
+
+This final editor pass reran ZoeBuild Vitest, ZoeBuild typecheck, the local Next webpack build and the disposable managed-binary suite, and checked the local migration SHA-256 and working diff. Runner, shared contracts, hosting and deployment results below are from the preceding V16d.2 checks on the unchanged corresponding files. The local Docker CLI targeted the desktop Unix socket. Its target was absent, so no real cold install was possible. Docker was not started.
+
+| Check | Result |
+|---|---|
+| Runner Vitest with three workers | 205 files passed, 1,799 tests passed, one skipped |
+| ZoeBuild Vitest with three workers | 723 files passed, three skipped. 5,226 tests passed, 49 skipped. Package script excludes acceptance files |
+| Focused Web authority, start and browser session rerun | 71 passed across four files |
+| Disposable PostgreSQL 18 managed binary rehearsal | 48 passed across two files, zero skipped, including the heavy-project and paired retry checks. The isolated cluster was dropped. The existing harness explicitly reconciled the historical Tutoring order issue across 189 migrations |
+| TypeScript | Runner, ZoeBuild, platform-server and build-executor-contracts passed |
+| Local builds | Runner and its runtime smoke passed. ZoeBuild Next production-mode build passed |
+| Compiled storage authority smoke | Three loopback cases passed |
+| Hosted renewal self-test | 20 Node tests passed. Python groups ran 97, 9, 14, 5, 46 and 33 tests. One Linux x86_64 listener fixture skipped in the last group. Package checks passed |
+| Occupied operator tests | 15 passed including a subprocess exercising GET and HEAD against the exact archived controller plus corrected gateway. Paths included root, `/about?test=1` and an encoded query |
+| Deployment self-test and image retention self-test | Both passed locally with fixtures. No production operations |
+| Previously reported Learning failures | Reproduced on unchanged baseline in the earlier review below. Neither assertions nor Learning code were modified or rerun for V16d.2 |
+
+The PostgreSQL case saves two PNG revisions through the real application writer, loads v3, starts with null preview measurements, uses the real Runner registry, empty layer store, dependency preparation, private request handler, database reader and canonical ledger. A simultaneous 96 MiB hold causes rejection before installation on a 1 GiB account. Canceling that hold permits the same install. An allocated-block measurement replaces the hold and an equal timestamp cannot lower it. Object storage, actor identity and the install payload are fixtures. The private transport uses an in-process Request. There was no live Docker, package registry, Vite, production account or public hostname test. The new receipt tests use local fixtures and cannot establish live transition eligibility.
+
+### Changed files relative to V16d.1
+
+73 paths. M denotes a modified path and A denotes a new path in the working tree.
+
+```text
+M apps/runner/src/routes/build.previews.developmentStart.test.ts
+M apps/runner/src/routes/build.previews.developmentStart.ts
+M apps/runner/src/routes/build.previews.developmentUpdate.ts
+A apps/runner/src/services/build/previewSetupError.ts
+M apps/runner/src/services/build/previewWorkspaceStorage.ts
+M apps/runner/src/services/build/registeredStarterDependencyLayer.test.ts
+M apps/runner/src/services/build/registeredStarterDependencyLayer.ts
+M apps/runner/src/services/build/tanstackDevelopmentPreviewUpdate.ts
+M apps/runner/src/services/build/tanstackPreviewDependencyReuse.test.ts
+M apps/runner/src/services/build/tanstackPreviewDockerDriver.ts
+M apps/runner/src/services/build/tanstackPreviewSharedLifecycle.ts
+M apps/runner/src/services/build/tanstackSavedSourceAuthorityClient.test.ts
+M apps/runner/src/services/build/tanstackSavedSourceAuthorityClient.ts
+M apps/zoebuild/src/app/[locale]/projects/[buildProjectId]/BuildWorkspaceClient.tsx
+M apps/zoebuild/src/app/[locale]/projects/[buildProjectId]/ProjectBuilderShell.tsx
+M apps/zoebuild/src/app/[locale]/projects/[buildProjectId]/SiteSettingsWorkspacePanel.tsx
+M apps/zoebuild/src/app/[locale]/projects/[buildProjectId]/ZoeActivityText.module.css
+A apps/zoebuild/src/app/[locale]/projects/[buildProjectId]/loading.tsx
+M apps/zoebuild/src/app/[locale]/projects/[buildProjectId]/page.tsx
+M apps/zoebuild/src/app/api/build/projects/[buildProjectId]/preview/development/start/route.test.ts
+M apps/zoebuild/src/app/api/build/projects/[buildProjectId]/source-history/route.ts
+M apps/zoebuild/src/app/api/internal/build/preview-source-authority/route.test.ts
+M apps/zoebuild/src/components/builder/DevelopmentRemoteWebPreview.tsx
+M apps/zoebuild/src/components/builder/PreviewOwnerControlPanel.tsx
+M apps/zoebuild/src/components/builder/ProjectCards.tsx
+M apps/zoebuild/src/components/builder/ProjectImageReplacementPopup.tsx
+M apps/zoebuild/src/components/builder/ProjectMediaLibrary.module.css
+M apps/zoebuild/src/components/builder/ZoeBuildPromptComposer.module.css
+M apps/zoebuild/src/components/builder/ZoeBuildPromptComposer.tsx
+M apps/zoebuild/src/components/builder/projectImageReplacementClient.test.ts
+M apps/zoebuild/src/components/builder/projectImageReplacementClient.ts
+M apps/zoebuild/src/components/builder/projectMediaApplicationImport.test.ts
+M apps/zoebuild/src/components/builder/projectMediaApplicationImport.ts
+A apps/zoebuild/src/components/builder/projectSuggestions.test.ts
+A apps/zoebuild/src/components/builder/projectSuggestions.ts
+M apps/zoebuild/src/components/builder/useReactDevelopmentPreview.ts
+M apps/zoebuild/src/components/builder/useZoeProjectMediaExplorer.ts
+A apps/zoebuild/src/components/builder/zoePromptSuggestions.test.ts
+A apps/zoebuild/src/components/builder/zoePromptSuggestions.ts
+M apps/zoebuild/src/lib/billing/useNativeStorageCapacity.ts
+M apps/zoebuild/src/lib/build/buildWorkspaceMutation.ts
+M apps/zoebuild/src/lib/build/managedBinaryApplicationIntegration.test.ts
+M apps/zoebuild/src/lib/build/managedBinaryNativePlacement.ts
+M apps/zoebuild/src/lib/build/managedBinaryPrismaIntegration.test.ts
+M apps/zoebuild/src/lib/build/managedImageReplacementJournal.ts
+M apps/zoebuild/src/lib/build/managedMediaReplacementJournal.test.ts
+M apps/zoebuild/src/lib/build/previewOwnerSessions.ts
+M apps/zoebuild/src/lib/build/privateRunnerAuthority.ts
+M apps/zoebuild/src/lib/build/projectApplicationBinary.ts
+M apps/zoebuild/src/lib/build/reactPreviewDevelopmentBrowserBoundary.ts
+M apps/zoebuild/src/lib/build/reactPreviewDevelopmentBrowserSession.test.ts
+M apps/zoebuild/src/lib/build/reactPreviewDevelopmentBrowserSession.ts
+M apps/zoebuild/src/lib/build/reactPreviewDevelopmentFailure.ts
+M apps/zoebuild/src/lib/build/reactPreviewDevelopmentStart.test.ts
+M apps/zoebuild/src/lib/build/reactPreviewDevelopmentStart.ts
+M apps/zoebuild/src/lib/build/readBuildProjects.ts
+M apps/zoebuild/src/lib/build/readBuildProjectsMetadata.test.ts
+M apps/zoebuild/src/lib/build/referenceEditorCutover.test.ts
+M apps/zoebuild/src/lib/build/zoeChatHistoryClient.ts
+A apps/zoebuild/src/lib/build/zoeCompletedActivity.test.ts
+M packages/build-executor-contracts/src/index.ts
+A packages/build-executor-contracts/src/previewAdmission.ts
+M zoe-infra/hosts/zoebuild/production/deployment/V16D-RELEASE.md
+A zoe-infra/hosts/zoebuild/production/deployment/V16D2-REDIRECT-RUNBOOK.md
+M zoe-infra/hosts/zoebuild/production/deployment/activation.py
+M zoe-infra/hosts/zoebuild/production/deployment/renewal_coordinator.py
+M zoe-infra/hosts/zoebuild/production/deployment/renewal_coordinator_test.py
+M zoe-infra/hosts/zoebuild/production/deployment/renewal_gateway_transition.py
+M zoe-infra/hosts/zoebuild/production/deployment/renewal_gateway_transition_test.py
+M zoe-infra/hosts/zoebuild/production/fast-rollout/fast_hosting_upgrade.py
+M zoe-infra/hosts/zoebuild/production/fast-rollout/fast_hosting_upgrade_test.py
+M zoe-infra/hosts/zoebuild/production/package-hosting.py
+M zoe-infra/hosts/zoebuild/publish-control/production_gateway_test.py
+```
+
+---
+
 # ZoeBuild V16d.1 local release review
 
 Local changes on main against `3cac1c34d0da09d84a7a4b30df5927c8f425a56a`. This document grants no authority. No production access, SSH, push, image creation, service restart, migration, activation, DNS change or eviction occurred. Live status and the deployed revision of each component are unknown.

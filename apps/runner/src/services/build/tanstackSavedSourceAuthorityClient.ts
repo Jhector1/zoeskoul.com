@@ -1,3 +1,5 @@
+import {isPreviewStorageFailure} from "@zoeskoul/build-executor-contracts";
+import {PreviewSetupError} from "./previewSetupError.js";
 import {PUBLICATION_RUNTIME_AUTHORITY_HTTP_MS,PublicationRuntimeAuthorityTimeout} from "./publicationRuntimeAuthorityBudget.js";
 import {parseCandidateCommerceReply,CANDIDATE_COMMERCE_MAX_IMAGE,type CandidateCommerceScope,type CandidateCommerceFrame,type CandidateCommerceReply} from "@zoeskoul/build-executor-contracts";
 import type {BrowserFailureObservation} from "@zoeskoul/build-executor-contracts";
@@ -240,12 +242,20 @@ export async function requestCandidateCommerceAuthority(scope:CandidateCommerceS
 /** Service-only measurements from the single, reconciled Runner. */
 export async function reportPreviewStorage(actorKey:string,project:{buildProjectId:string;sourceVersion:number},
  measurement:{bytes:number;pendingBytes:number;observedAt:number},admit:boolean,options:AuthorityOptions={}){
- const response=await postPrivateAuthority(authorityConnection(actorKey,options),{previewStorage:{
-   actorKey,buildProjectId:project.buildProjectId,sourceVersion:project.sourceVersion,admit,...measurement,
- }},AbortSignal.timeout(15000),options);
- const reply=await readPrivateAuthorityJson(response,1024) as {ok?:unknown;previewStorageObservedAt?:unknown};
- if(reply?.ok!==true||reply.previewStorageObservedAt!==measurement.observedAt)
-   throw Error("PREVIEW_STORAGE_ADMISSION_UNCONFIRMED");
+ try {
+   const response=await postPrivateAuthority(authorityConnection(actorKey,options),{previewStorage:{
+     actorKey,buildProjectId:project.buildProjectId,sourceVersion:project.sourceVersion,admit,...measurement,
+   }},AbortSignal.timeout(15000),options);
+   const reply=await readPrivateAuthorityJson(response,1024,true,true) as
+     {ok?:unknown;code?:unknown;previewStorageObservedAt?:unknown};
+   if(response.status===409 && reply?.ok===false && isPreviewStorageFailure(reply.code))
+     throw new PreviewSetupError(reply.code,"storage_report");
+   if(response.status!==200||reply?.ok!==true||reply.previewStorageObservedAt!==measurement.observedAt)
+     throw new PreviewSetupError("PREVIEW_STORAGE_ADMISSION_UNCONFIRMED","storage_report");
+ } catch(error) {
+   if(error instanceof PreviewSetupError)throw error;
+   throw new PreviewSetupError("PREVIEW_STORAGE_AUTHORITY_UNAVAILABLE","storage_report");
+ }
 }
 
 /** The release controller runs this from the closed candidate. A generic

@@ -211,3 +211,18 @@ it("accepts legacy source checks and binds storage acknowledgement to committed 
  expect(storageReport).toHaveBeenCalledWith(previewStorage);
  expect((await POST(makeRequest())).status).toBe(200);
 });
+
+it.each([
+ ["RESOURCE_DATABASE_MEASUREMENT_UNAVAILABLE","PREVIEW_STORAGE_DATABASE_UNAVAILABLE"],
+ ["RESOURCE_STORAGE_MEASUREMENT_REQUIRED","PREVIEW_STORAGE_MEASUREMENT_REQUIRED"],
+ ["RESOURCE_METERING_UNAVAILABLE","PREVIEW_STORAGE_ACCOUNT_UNAVAILABLE"],
+ ["RESOURCE_INVALID_MEASUREMENT","PREVIEW_STORAGE_INVALID_MEASUREMENT"],
+ ["NATIVE_STORAGE_DUPLICATE_RESERVATION","PREVIEW_STORAGE_INVENTORY_UNAVAILABLE"],
+ ["SQL error /private/details","PREVIEW_STORAGE_AUTHORITY_UNAVAILABLE"],
+])("only transmits the bounded rejection for %s",async(reason,code)=>{
+ storageReport.mockRejectedValueOnce(Error(reason));
+ const response=await POST(makeRequest({body:JSON.stringify({previewStorage:{admit:true}})}));
+ expect(response.status).toBe(409);
+ expect(response.headers.get("cache-control")).toContain("no-store");
+ expect(await response.json()).toEqual({ok:false,code});
+});

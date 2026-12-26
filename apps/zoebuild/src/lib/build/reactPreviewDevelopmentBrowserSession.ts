@@ -1,4 +1,4 @@
-import { ZOEBUILD_TIMING as timing } from "@zoeskoul/build-executor-contracts";
+import { ZOEBUILD_TIMING as timing, type PreviewSetupFailure } from "@zoeskoul/build-executor-contracts";
 /**
  * Phase 4E3A — browser-only control-plane session; opt-in integration pending.
  *
@@ -36,7 +36,7 @@ export class DevelopmentBrowserSessionError extends Error {
   constructor(readonly code: "INVALID_REVISION" | "RESTART_REQUIRED" |
     "RETRYABLE_UPDATE" | "BUSY" | "UNAVAILABLE" | "CLOSED" | "ACCESS_DENIED" |
     "START_CONFLICT" | "DEPENDENCY_PREPARATION_REQUIRED" | "START_UNAVAILABLE" | "PROJECT_DRAINING" |
-    "BUILD_PREVIEW_CAPACITY" | "BUILD_PREVIEW_OWNER_LIMIT" | "BUILD_PREVIEW_USER_PAUSED" | "CAPACITY_WAIT_CANCELED" | "RUNNER_DISK_LOW" | "RUNNER_WORKSPACE_STORAGE_LIMIT" | "FLY_PREVIEW_CAPACITY_FULL" | "BUILD_PREVIEW_ORIGIN_CAPACITY" | "ORIGIN_PROVISIONING", message: string,
+    PreviewSetupFailure | "BUILD_PREVIEW_CAPACITY" | "BUILD_PREVIEW_OWNER_LIMIT" | "BUILD_PREVIEW_USER_PAUSED" | "CAPACITY_WAIT_CANCELED" | "RUNNER_DISK_LOW" | "RUNNER_WORKSPACE_STORAGE_LIMIT" | "FLY_PREVIEW_CAPACITY_FULL" | "BUILD_PREVIEW_ORIGIN_CAPACITY" | "ORIGIN_PROVISIONING", message: string,
     readonly httpStatus?: number, readonly requestId?: string, readonly sourceVersion?: number,
     readonly preAllocationCapacity=false) {
     super(message);

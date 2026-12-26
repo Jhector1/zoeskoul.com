@@ -283,9 +283,8 @@ export function useReactDevelopmentPreview(input: Readonly<{
           const requestId=developmentFailureRequestId(error.requestId);
           setResult({projectId:buildProjectId,previewId:null,confirmed:null,attempted:version,
             preview:{src:null,state:"error",revision:0,
-              message:`Saved development preview could not start. Check the saved revision, save a correction, or retry manually.${requestId ? ` (request ${requestId})` : ""}`}});
-          if (version !== null && selectedRef.current.sourceVersion===version && selectedRef.current.savedSourceReady)
-            admissionCallbacksRef.current.onDevelopmentError?.(version,"startup");
+              message:`Saved development preview could not start. Retry or contact support.${requestId ? ` (request ${requestId})` : ""}`}});
+          // A generic 503 has no compiler evidence. Keep it out of source repair.
           return;
         }
         if(error?.code==="ACCESS_DENIED"){
@@ -322,8 +321,8 @@ export function useReactDevelopmentPreview(input: Readonly<{
           setResult({projectId:buildProjectId,previewId:null,confirmed:null,attempted:capacity.code==="BUILD_PREVIEW_USER_PAUSED"?selectedRef.current.sourceVersion:null,
             preview:{src:null,state:capacity.code==="BUILD_PREVIEW_USER_PAUSED"?"paused":"error",revision:0,
               message:`${capacity.message} (${capacity.code}${requestId ? `; request ${requestId}` : ""})`,
-              ...(capacity.code==="BUILD_PREVIEW_OWNER_LIMIT"||capacity.code==="BUILD_PREVIEW_USER_PAUSED"?
-                {ownerControl:{kind:capacity.code==="BUILD_PREVIEW_OWNER_LIMIT"?"limit":"paused",buildProjectId} as PreviewOwnerControl}:{})}});
+              ...(capacity.code==="BUILD_PREVIEW_OWNER_LIMIT"||capacity.code==="PREVIEW_STORAGE_CAPACITY_REQUIRED"||capacity.code==="BUILD_PREVIEW_USER_PAUSED"?
+                {ownerControl:{kind:capacity.code==="PREVIEW_STORAGE_CAPACITY_REQUIRED"?"storage":capacity.code==="BUILD_PREVIEW_OWNER_LIMIT"?"limit":"paused",buildProjectId} as PreviewOwnerControl}:{})}});
           return;
         }
         if(process.env.NODE_ENV==="development") console.info("[ZOE-HMR]",JSON.stringify({event:"lifecycle_failure"}));

@@ -30,7 +30,7 @@ export function browserError(requestId:string,error:unknown) {
       return response(requestId,{ok:false,code:"BUILD_PREVIEW_PROJECT_DRAINING",message:"Preview temporarily unavailable while project maintenance completes."},503);
     if (status===503 && error.code==="DEVELOPMENT_START_UNAVAILABLE")
       return response(requestId,{ok:false,code:"BUILD_PREVIEW_START_UNAVAILABLE",
-        message:"Saved development preview could not start. Check the saved revision or retry manually."},503);
+        message:"Saved development preview could not start. Retry or contact support with the request ID."},503);
     const retryableUpdate=status===503 && error.code==="UPDATE_PRE_WRITE_AUTHORITY_FAILED";
     const restartRequired=status===409 && error.code==="RESTART_REQUIRED";
     return response(requestId,{ok:false,

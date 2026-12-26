@@ -40,6 +40,22 @@ export async function registeredStarterDependencyLayer(
   return registeredLayerIdentity(files, trustedLock, identity.runtimeImageId, releaseLock!==null);
 }
 
+/** After normal owner, binary and source validation, a development preview
+ * may mount an already verified registry layer even with passive media.
+ * Return only a lookup key. A miss must materialize the entire private tree
+ * and cannot enroll a media-bearing project in shared publication. */
+export async function mediaPreviewDependencyKey(
+  request:ProductionBuildJobRequestV1,
+  identity:Pick<TanstackPreviewIdentity,"runtimeImageId">,
+  readLock:typeof readPersistedBootstrapLock=readPersistedBootstrapLock,
+){
+  const {binaryFiles,...text}=request;
+  if(!binaryFiles?.length||binaryFiles.some(file=>!file.path.startsWith("public/")||
+     file.path.split("/").some(part=>!part||part.startsWith(".")||part==="node_modules")))return null;
+  const registered=await registeredStarterDependencyLayer(text,identity,readLock);
+  return registered?.key??null;
+}
+
 /** Only the embedded release profile is eligible for ownerless startup preparation.
  * This is not an authorization path for projects or arbitrary caller files. */
 export function registeredFullStackStartupLayer(runtimeImageId: string) {

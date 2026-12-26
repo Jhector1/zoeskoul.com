@@ -56,7 +56,7 @@ export function previewSessionLabel(state:OwnerPreviewState) {
   }
 }
 
-export type PreviewOwnerControl={kind:"limit"|"paused"|"stopping";buildProjectId:string};
+export type PreviewOwnerControl={kind:"limit"|"storage"|"paused"|"stopping";buildProjectId:string};
 export async function requestPreviewOwnerControl(command:OwnerPreviewCommand,signal?:AbortSignal) {
   const result=await fetch("/api/build/preview-sessions",{method:"POST",credentials:"same-origin",cache:"no-store",
     headers:{"Content-Type":"application/json",Accept:"application/json"},body:JSON.stringify(command),signal});

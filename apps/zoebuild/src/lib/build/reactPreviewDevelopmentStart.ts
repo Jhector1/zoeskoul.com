@@ -1,4 +1,5 @@
 import "server-only";
+import {previewSetupFailures} from "@zoeskoul/build-executor-contracts";
 
 import { RunnerHttpError } from "@zoeskoul/platform-server/server/runnerClient";
 
@@ -31,7 +32,7 @@ export async function startOwnedReactDevelopmentPreviewFromSavedSource(input: Re
     "BUILD_PREVIEW_SOURCE_CONFLICT", "BUILD_PREVIEW_INVALID", "BUILD_FORBIDDEN",
     "BUILD_PROJECT_NOT_FOUND", "BUILD_PREVIEW_UNSUPPORTED", "BUILD_DEPENDENCY_LOCK_INVALID",
     "DEVELOPMENT_START_UNAVAILABLE", "PREVIEW_PROJECT_DRAINING",
-    "PREVIEW_MAINTENANCE", "PREVIEW_USER_PAUSED", "PREVIEW_OWNER_LIMIT", "RUNNER_DISK_LOW", "RUNNER_WORKSPACE_STORAGE_LIMIT",
+    ...previewSetupFailures, "PREVIEW_CAPACITY", "PREVIEW_MAINTENANCE", "PREVIEW_USER_PAUSED", "PREVIEW_OWNER_LIMIT", "RUNNER_DISK_LOW", "RUNNER_WORKSPACE_STORAGE_LIMIT",
     "INVALID_REQUEST", "NOT_FOUND", "UNAUTHORIZED", "FORBIDDEN",
   ]);
   try {

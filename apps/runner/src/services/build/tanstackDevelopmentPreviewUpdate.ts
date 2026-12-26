@@ -1,3 +1,4 @@
+import {PreviewSetupError} from "./previewSetupError.js";
 import {previewWriteBytes} from "./previewWorkspaceStorage.js";
 import type { ProductionBuildJobRequestV1 } from "@zoeskoul/build-executor-contracts";
 import type { FullStackPreviewLease, SharedFullStackPreviewRegistry } from "./sharedPreviewRegistry.js";
@@ -194,11 +195,12 @@ export async function coordinateTanstackDevelopmentPreviewUpdate(input: Readonly
         input.registry.assertDevelopmentUpdateOpen(input.previewId,committed.sourceVersion,committed.identity.fingerprint);
         await completeDatabaseRevision?.();
         input.registry.assertDevelopmentUpdateOpen(input.previewId,committed.sourceVersion,committed.identity.fingerprint);
-      } catch {
+      } catch (error) {
         const failedStage = stage ?? "workspace_write";
         finishStage("error");
         mustClose = true;
         input.registry.quarantineDevelopmentUpdate(input.previewId);
+        if(error instanceof PreviewSetupError)throw error;
         throw new DevelopmentPreviewUpdateFailure("quarantined", failedStage);
       }
       finishStage("ok");

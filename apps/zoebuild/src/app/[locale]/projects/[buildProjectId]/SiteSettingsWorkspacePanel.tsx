@@ -33,7 +33,7 @@ const SECTIONS: readonly { id: Section; title: string; description: string }[] =
   { id: "databases", title: "Databases", description: "Project databases and backend services" },
   { id: "commerce", title: "Store & commerce", description: "Products, cart and orders" },
   { id: "payments", title: "Payments", description: "Providers, webhooks and environments" },
-  { id: "marketing", title: "Email & marketing", description: "Campaigns and email providers" },
+  { id: "marketing", title: "Marketing", description: "Email providers and site discovery" },
   { id: "seo", title: "SEO & analytics", description: "Discoverability and measurement" },
   { id: "domains", title: "Domains & publishing", description: "Site addresses and release settings" },
   { id: "integrations", title: "Integrations", description: "Connected external services" },
@@ -82,7 +82,7 @@ export default function SiteSettingsWorkspacePanel(props: {
         <div className={styles.navTitle}>Manage</div>
         {SECTIONS.map((entry) => (
           <div key={entry.id} className={styles.navGroupEntry}>
-            {entry.id==="general"||entry.id==="commerce"||entry.id==="seo"||entry.id==="settings"?<span className={styles.groupLabel}>{entry.id==="general"?"Project":entry.id==="commerce"?"Business":entry.id==="seo"?"Deployment":"Administration"}</span>:null}
+            {entry.id==="general"||entry.id==="commerce"||entry.id==="domains"||entry.id==="settings"?<span className={styles.groupLabel}>{entry.id==="general"?"Project":entry.id==="commerce"?"Business":entry.id==="domains"?"Deployment":"Administration"}</span>:null}
           <button
             className={styles.navItem}
             data-active={section === entry.id ? "true" : "false"}
@@ -153,7 +153,9 @@ export default function SiteSettingsWorkspacePanel(props: {
         ) : section === "databases" ? (
           <section className={styles.page}><ProjectDatabaseOverview projectId={props.project.buildProjectId}/><button type="button" className={styles.control} onClick={()=>{navigate("integrations");setDirectoryCategory("databases");}}>Database integrations</button></section>
         ) : section === "marketing" ? (
-          <section className={styles.page}><h2>Email &amp; marketing</h2><div className={styles.resourceRow}><MenuIcon section="marketing"/><div><strong>Zoé Mail</strong><p>No email workspace connection verified.</p></div><span className={styles.resourceStatus}>Not configured</span></div><button type="button" className={styles.control} onClick={()=>{navigate("integrations");setDirectoryCategory("marketing");}}>Email integrations</button></section>
+          <section className={styles.page}><h2>Marketing</h2><p>Manage email providers, search visibility and site analytics.</p><div className={styles.resourceRow}><MenuIcon section="marketing"/><div><strong>Zoé Mail</strong><p>No email workspace connection verified.</p></div><span className={styles.resourceStatus}>Not configured</span></div><button type="button" className={styles.control} onClick={()=>{navigate("integrations");setDirectoryCategory("marketing");}}>Email integrations</button>
+            <button type="button" className={styles.resourceRow} onClick={()=>navigate("seo")}><MenuIcon section="seo"/><span>SEO &amp; analytics</span><span className={styles.resourceStatus} aria-hidden="true">›</span></button>
+          </section>
         ) : section === "seo" ? (
           <><NativeSeoSettings projectId={props.project.buildProjectId} blocked={props.projectActionsDisabled} hosted={props.project.stackId === "tanstack-start-v1"}/><section className={styles.page}><button type="button" className={styles.control} onClick={()=>{navigate("integrations");setDirectoryCategory("seo");}}>Analytics integrations</button></section></>
         ) : section === "domains" ? (

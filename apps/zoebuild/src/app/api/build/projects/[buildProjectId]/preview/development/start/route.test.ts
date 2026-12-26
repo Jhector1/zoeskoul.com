@@ -73,6 +73,16 @@ describe("Phase 4E1 owner-authenticated development-start HTTP",()=>{
     expect(payload.message).toContain("low on disk space");
     expect(JSON.stringify(payload)).not.toContain("/secrets");
   });
+  it.each(["PREVIEW_STORAGE_CAPACITY_REQUIRED","PREVIEW_STORAGE_STALE_MEASUREMENT",
+    "PREVIEW_STORAGE_INVENTORY_UNAVAILABLE","PREVIEW_WORKSPACE_PERMISSIONS","PREVIEW_DEPENDENCY_INSTALL_FAILED"])(
+    "preserves %s without blaming source",async(code)=>{
+      vi.mocked(startOwnedReactDevelopmentPreviewFromSavedSource).mockRejectedValueOnce(new RunnerHttpError(503,"private details",code));
+      const result=await POST(req(),ctx);
+      expect(result.status).toBe(503);
+      const payload=await result.json();
+      expect(payload).toMatchObject({ok:false,code,requestId:expect.any(String)});
+      expect(payload.message).not.toMatch(/private details|saved revision|source code/i);
+    });
   it("reports Runner preview slot exhaustion without exposing upstream details",async()=>{
     vi.mocked(startOwnedReactDevelopmentPreviewFromSavedSource).mockRejectedValueOnce(new RunnerHttpError(429,"private details","PREVIEW_CAPACITY"));
     const result=await POST(req(),ctx);

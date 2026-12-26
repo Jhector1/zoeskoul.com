@@ -20,6 +20,7 @@ vi.mock("@/lib/build/projectDeletionCommand",()=>({requestOwnedProjectDeletion:a
 vi.mock("@/lib/build/deleteOwnedBuildProject",()=>({BuildProjectDeleteBlockedError:class extends Error{}}));
 const previewFixture=vi.hoisted(()=>({userId:"zz_storage_reconcile",actor:"u:"+"c".repeat(64),post:vi.fn()}));
 vi.mock("@/lib/server/runnerActorKey",()=>({requireRunnerActorKey:async(userId:string)=>{
+  if(userId===owner && httpActor.userId===owner)return "u:"+"d".repeat(64);
   if(userId!==previewFixture.userId)throw Error("UNEXPECTED_RUNNER_AUTH");
   return previewFixture.actor;
 }}));
@@ -518,6 +519,19 @@ describe.skipIf(!enabled)("AI4B4E2G canonical application save and load rehearsa
     expect(mock.read).not.toHaveBeenCalled(); // Both read-only history inspections are metadata-only.
     expect((await restore(2,1)).status).toBe(409);
     const restored=await restore(3,2);expect(restored.status).toBe(200);expect(await restored.json()).toMatchObject({ok:true,sourceVersion:4,activeVersion:2,restoredFromVersion:2});
+    expect(mock.read).toHaveBeenCalledTimes(1); // Restore verifies the original before commit.
+    mock.read.mockClear();
+    const metadata=await getCommand({access:{userId:owner,entitlements:[]},buildProjectId:f.buildProjectId,
+      reader:reader(prisma,{metadataOnly:true,editorScope:true})});
+    expect(metadata?.chatScope).toEqual({sourceVersion:4,savedVersion:2});
+    expect(metadata).not.toHaveProperty("meta");
+    const scope=await (await list("?scope=current")).json();
+    expect(scope).toMatchObject({ok:true,currentVersion:4,activeVersion:2});
+    expect(scope).not.toHaveProperty("revisions");
+    httpActor.userId=other;
+    expect((await list("?scope=current")).status).toBe(404);
+    httpActor.userId=owner;
+    expect(mock.read).not.toHaveBeenCalled();
     const after=await list();expect(after.status).toBe(200);expect(await after.json()).toMatchObject({currentVersion:4,activeVersion:2,revisions:[{version:3,restoreAvailable:true},{version:2,restoreAvailable:true},{version:1,restoreAvailable:false}]});
     expect(imageData((await get(f.buildProjectId))?.workspace)).toBe(red);expect(mock.put).toHaveBeenCalledTimes(2);
   },20000);
@@ -527,4 +541,183 @@ describe.skipIf(!enabled)("AI4B4E2G canonical application save and load rehearsa
     const record=await portFactory(prisma).readOwnedRevision({scope:{ownerId:owner,buildProjectId:f.buildProjectId},sourceVersion:1});
     expect(record).toMatchObject({kind:"legacy",workspace:{stdin:"fresh head"}});
   });
+  it("opens a large saved media head without object reads, verifies the selection and saves retained edits",async()=>{
+    const {default:sharp}=await import("sharp");
+    const {readOwnedEditorReferenceWorkspace}=await import("./prismaManagedBinaryRead");
+    const {encodeEditorReferenceDraft}=await import("./editorReferenceWorkspace");
+    const {listOwnedImageReplacementCandidates}=await import("./managedImageReplacementJournal");
+    const {buildProjectId,codeProjectId}=await fixture("heavy");
+    const scope={ownerId:owner,buildProjectId};
+    const source=workspace(),count=72;
+    const pixels=Buffer.alloc(384*384*3);
+    let seed=173;
+    for(let i=0;i<pixels.length;i++){
+      seed=(Math.imul(seed,1664525)+1013904223)>>>0;
+      pixels[i]=seed>>>24;
+    }
+    for(let i=0;i<count;i++){
+      pixels[0]=i;
+      const png=await sharp(pixels,{raw:{width:384,height:384,channels:3}}).png().toBuffer();
+      const file=workspace(png.toString("base64"),`photo-${i}.png`).nodes[2]!;
+      source.nodes.push({...file,id:`photo_node_${i}`});
+    }
+    expect(await save(buildProjectId,1,source)).toMatchObject({sourceVersion:2});
+    const input={client:prisma,...scope,sourceVersion:2};
+    await expect(readOwnedEditorReferenceWorkspace({...input,ownerId:other})).rejects.toThrow();
+    const selection={nodeId:"photo_node_0",baseVersion:2};
+    const times:Record<string,number[]>={};
+    async function measure<T>(key:string,run:()=>Promise<T>){
+      const start=performance.now(),result=await run();
+      (times[key]??=[]).push(Math.round((performance.now()-start)*10)/10);
+      return result;
+    }
+    const {readOwnedEditorProject}=await import("./readBuildProjects");
+    const open=(userId=owner)=>readOwnedEditorProject(prisma,{userId,entitlements:[]},buildProjectId);
+    vi.stubEnv("ZOEBUILD_EDITOR_REFERENCE_MODE",undefined);
+    expect(await open(other)).toBeNull();
+    const sample=async(reference:boolean)=>{
+      mock.read.mockClear();
+      const data=await measure(reference?"reference":"hydrated",async()=>{
+        const entry=reference?await open():null;
+        const project=reference?entry?.project:await get(buildProjectId);
+        if(!project||project.sourceVersion!==2)throw Error("Unexpected head");
+        const {language,status,stackId,title,description,sourceVersion,workspace}=project;
+        return JSON.stringify({project:{buildProjectId,codeProjectId,title,description,status,stackId,language,
+          sourceVersion,workspace,editorReferences:entry?.editorReferences}});
+      });
+      expect(mock.read).toHaveBeenCalledTimes(reference?0:count);
+      if(reference){
+        expect(data).not.toContain("project-media/");
+        expect(data).not.toContain('"encoding":"base64"');
+        expect(Buffer.byteLength(data)).toBeLessThan(64*1024);
+      }
+      return Buffer.byteLength(data);
+    };
+    let hydrated=0,reference=0;
+    const rounds=process.env.ZOEBUILD_MEASURE_EDITOR==="1"?6:1;
+    for(let i=0;i<rounds;i++){
+      if(i%2)reference=await sample(true);
+      hydrated=await sample(false);
+      if(!(i%2))reference=await sample(true);
+      mock.read.mockClear();
+      const page=await measure("picker",()=>listOwnedImageReplacementCandidates(scope,selection,null));
+      expect(page.sourceAssetId).toMatch(/^asset_/);
+      expect(mock.read).not.toHaveBeenCalled();
+    }
+    if(rounds>1)console.log("EDITOR_MEASURE",JSON.stringify({count,hydrated,reference,times}));
+    vi.stubEnv("ZOEBUILD_EDITOR_REFERENCE_MODE","1");
+    expect((await open())?.editorReferences).toHaveLength(count);
+    expect(mock.read).not.toHaveBeenCalled();
+    httpActor.userId=owner;
+    const ctx={params:Promise.resolve({buildProjectId})};
+    vi.stubEnv("APP_ORIGIN","http://localhost:3004");
+    const url="http://localhost:3004/api/build/projects/"+buildProjectId;
+    const {GET}=await import("../../app/api/build/projects/[buildProjectId]/route");
+    const response=await GET(new Request(url+"?editorReferences=1"),ctx);
+    const {editor}=await response.json();
+    expect(editor.references).toHaveLength(count);
+    expect(mock.read).not.toHaveBeenCalled();
+    const {GET:media}=await import("../../app/api/build/projects/[buildProjectId]/media/source/route");
+    const selected=await media(new Request(url+"/media/source?sourceVersion=2&nodeId="+selection.nodeId),ctx);
+    expect(selected.status).toBe(200);
+    expect(mock.read).toHaveBeenCalledTimes(1);
+    expect(createHash("sha256").update(Buffer.from(await selected.arrayBuffer())).digest("hex")).toBe(
+      editor.references.find((r:{nodeId:string})=>r.nodeId===selection.nodeId).checksum.slice(7));
+    const draft:WorkspaceStateV2=editor.workspace;
+    const payload=encodeEditorReferenceDraft(editor,{...draft,nodes:draft.nodes.map(n=>
+      n.id===selection.nodeId?{...n,name:"feature.png"}:n.kind==="file"&&n.name==="index.tsx"?{...n,content:n.content+"\n// edited"}:n)});
+    expect(payload.retainedBinaries).toHaveLength(count);
+    const {PATCH}=await import("../../app/api/build/projects/[buildProjectId]/source/route");
+    const saved=await PATCH(new Request(url+"/source",{method:"PATCH",headers:{host:"localhost:3004","Content-Type":"application/json",Origin:new URL(url).origin},body:JSON.stringify({baseVersion:2,...payload})}),ctx);
+    expect(saved.status).toBe(200);
+    const next=await readOwnedEditorReferenceWorkspace({...input,sourceVersion:3});
+    expect(next.references).toContainEqual(expect.objectContaining({nodeId:selection.nodeId,path:"public/feature.png"}));
+    expect(mock.put).toHaveBeenCalledTimes(count);
+  },90000);
+  it("admits a media-bearing v3 cold miss through Runner and the real storage authority only when the whole install fits",async()=>{
+    const secret="a".repeat(64), actor="u:"+"d".repeat(64);
+    vi.stubEnv("RUNNER_SHARED_SECRET","e".repeat(64));
+    vi.stubEnv("ZOEBUILD_PREVIEW_AUTHORITY_SHARED_SECRET",secret);
+    const {handlePrivateRunnerAuthority}=await import("./privateRunnerAuthority");
+    const {reportPreviewStorage}=await import("../../../../runner/src/services/build/tanstackSavedSourceAuthorityClient");
+    const {SharedFullStackPreviewRegistry}=await import("../../../../runner/src/services/build/sharedPreviewRegistry");
+    // Keep Next's globally augmented ProcessEnv out of the Docker driver.
+    // Load the real modules in Vitest without importing them into the Web build.
+    const {PreviewDependencyLayerStore}=await vi.importActual<{PreviewDependencyLayerStore:new(root:string)=>object}>(
+      "../../../../runner/src/services/build/previewDependencyLayerStore");
+    const {prepareTanstackPreviewDependencies}=await vi.importActual<{
+      prepareTanstackPreviewDependencies(input:{store:object;workspaceDir:string;key:string;
+        beforePrivateInstall:()=>Promise<void>;install:()=>Promise<void>}):Promise<{mode:string}>;
+    }>("../../../../runner/src/services/build/tanstackPreviewDockerDriver");
+    const {previewWriteBytes,privateInstallBudget,reservePrivateInstall,measurePreviewWorkspace}=
+      await import("../../../../runner/src/services/build/previewWorkspaceStorage");
+    const fs=await import("node:fs/promises"), {join}=await import("node:path"), {tmpdir}=await import("node:os");
+    const {buildProjectId}=await fixture("cold");
+    await save(buildProjectId,1,workspace(red));
+    await save(buildProjectId,2,workspace(blue));
+    const saved=await get(buildProjectId);
+    expect(saved?.sourceVersion).toBe(3);
+    const bytes=Buffer.from(imageData(saved?.workspace)!,"base64");
+    expect(bytes.equals(Buffer.from(blue,"base64"))).toBe(true);
+    vi.stubEnv("ZOEBUILD_RETAINED_STORAGE_ADMISSION","1");
+    httpActor.userId=owner;
+    const registry=new SharedFullStackPreviewRegistry();
+    const options={secret,endpoint:"https://authority.test/api/internal/build/preview-source-authority",
+      fetchImpl:async(url:RequestInfo|URL,init?:RequestInit)=>handlePrivateRunnerAuthority(new Request(url,init))};
+    const report=(sample:{bytes:number;pendingBytes:number;observedAt:number},admit:boolean)=>
+      reportPreviewStorage(actor,{buildProjectId,sourceVersion:3},sample,admit,options);
+    const where={userId_resource:{userId:owner,resource:"build_managed_binary_bytes" as const}};
+    const account=()=>prisma.platformResourceAccount.findUniqueOrThrow({where});
+    const previous=await account();
+    const source={files:[{path:"index.tsx",content:"export default function Home(){return null;}"}],
+      binaryFiles:[{path:"public/hero.png",sizeBytes:bytes.length,encoding:"base64" as const,data:blue,mimeType:"image/png" as const,
+        checksum:"sha256:"+createHash("sha256").update(bytes).digest("hex")}]};
+    const budget=previewWriteBytes(source);
+    const root=await fs.mkdtemp(join(tmpdir(),"cold-storage-"));
+    const workspaceDir=join(root,"zoeskoul-run-"+crypto.randomUUID());
+    try {
+      const store=new PreviewDependencyLayerStore(root);
+      // Legacy owner with media history, no initial Runner measurement.
+      await prisma.platformResourceAccount.update({where,data:{includedUnits:1073741824n,
+        previewBytes:null,previewPendingBytes:null,previewObservedAt:null}});
+      const otherBudget=96*1024**2;
+      const [hold,otherHold]=await Promise.all([
+        registry.holdStorage(actor,budget,report),registry.holdStorage(actor,otherBudget,report),
+      ]);
+      await fs.mkdir(join(workspaceDir,"public"),{recursive:true});
+      await fs.writeFile(join(workspaceDir,"public","hero.png"),bytes);
+      await fs.writeFile(join(workspaceDir,"index.tsx"),source.files[0]!.content);
+      const install=vi.fn(async()=>{
+        expect((await account()).previewPendingBytes).toBe(BigInt(budget+privateInstallBudget));
+        await fs.mkdir(join(workspaceDir,"node_modules"));
+        await fs.writeFile(join(workspaceDir,"node_modules","test.js"),Buffer.alloc(65536,1));
+      });
+      const cold=()=>prepareTanstackPreviewDependencies({store,workspaceDir,key:"a".repeat(64),
+        beforePrivateInstall:()=>reservePrivateInstall(hold,budget),install});
+      await expect(cold()).rejects.toMatchObject({step:"private_install_hold",code:"PREVIEW_STORAGE_CAPACITY_REQUIRED"});
+      expect(install).not.toHaveBeenCalled();
+      expect((await account()).previewPendingBytes).toBe(BigInt(budget+otherBudget));
+      // The concurrent start was canceled before writing. Only release its hold.
+      otherHold.release();
+      await registry.syncStorage(actor,report,false);
+      expect((await account()).previewPendingBytes).toBe(BigInt(budget));
+      await expect(cold()).resolves.toMatchObject({mode:"private-install"});
+      expect(install).toHaveBeenCalledTimes(1);
+      const measured=await measurePreviewWorkspace(root,workspaceDir);
+      expect(measured).toBeGreaterThan(bytes.length);
+      await hold.resize(measured);
+      const row=await account();
+      expect(row.previewPendingBytes).toBe(BigInt(measured));
+      await expect(report({bytes:0,pendingBytes:0,observedAt:row.previewObservedAt!.getTime()},true))
+        .rejects.toMatchObject({code:"PREVIEW_STORAGE_STALE_MEASUREMENT"});
+      expect((await account()).previewPendingBytes).toBe(BigInt(measured));
+      await fs.rm(workspaceDir,{recursive:true});
+      hold.release();
+      await registry.syncStorage(actor,report,false);
+      expect((await account()).previewPendingBytes).toBe(0n);
+    } finally {
+      await fs.rm(root,{recursive:true,force:true});
+      await prisma.platformResourceAccount.update({where,data:{includedUnits:previous.includedUnits}});
+    }
+  },30000);
 });

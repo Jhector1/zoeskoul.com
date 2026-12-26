@@ -2,7 +2,7 @@ import "server-only";
 import { readBoundedRequestBody } from "../commerce/readBoundedRequestBody";
 import { timingSafeEqual } from "node:crypto";
 import {databaseBrowserConfiguration} from "./projectDatabaseBrowserConfiguration";
-import { BUILD_EXECUTOR_HTTP_BODY_LIMIT_BYTES } from "@zoeskoul/build-executor-contracts";
+import { BUILD_EXECUTOR_HTTP_BODY_LIMIT_BYTES, type PreviewStorageFailure } from "@zoeskoul/build-executor-contracts";
 import { attestCurrentTanstackSavedPreviewSource, readCurrentDetachedTanstackSavedPreviewMedia, type DetachedAuthorityStage } from "@/lib/build/reactPreviewSourceAttestationServer";
 
 import { resolveStandaloneDatabaseRuntimeAuthority, StandaloneDatabaseRuntimeAuthorityUnavailable } from "@/lib/build/standaloneDatabaseRuntimeAuthority";
@@ -11,6 +11,23 @@ import { resolveStandaloneVerificationDatabaseAuthority } from "@/lib/build/stan
 
 import { resolveStandaloneDevelopmentMigrationAuthority } from "@/lib/build/standaloneDevelopmentMigrationAuthority";
 
+
+function storageFailure(error: unknown): PreviewStorageFailure {
+  const reason = error instanceof Error ? error.message : "";
+  switch (reason) {
+    case "RESOURCE_STORAGE_CAPACITY_REQUIRED": return "PREVIEW_STORAGE_CAPACITY_REQUIRED";
+    case "RESOURCE_DATABASE_MEASUREMENT_UNAVAILABLE": return "PREVIEW_STORAGE_DATABASE_UNAVAILABLE";
+    case "RESOURCE_STORAGE_MEASUREMENT_REQUIRED": return "PREVIEW_STORAGE_MEASUREMENT_REQUIRED";
+    case "RESOURCE_STALE_MEASUREMENT": return "PREVIEW_STORAGE_STALE_MEASUREMENT";
+    case "RESOURCE_INVALID_MEASUREMENT":
+    case "RESOURCE_INVALID_UNITS": return "PREVIEW_STORAGE_INVALID_MEASUREMENT";
+    case "RESOURCE_ACCOUNT_UNAVAILABLE":
+    case "RESOURCE_METERING_UNAVAILABLE": return "PREVIEW_STORAGE_ACCOUNT_UNAVAILABLE";
+    default:
+      return reason === "RESOURCE_STORAGE_INVENTORY_UNAVAILABLE" || /^NATIVE_STORAGE_[A-Z_]+$/.test(reason)
+        ? "PREVIEW_STORAGE_INVENTORY_UNAVAILABLE" : "PREVIEW_STORAGE_AUTHORITY_UNAVAILABLE";
+  }
+}
 
 const LIMIT = BUILD_EXECUTOR_HTTP_BODY_LIMIT_BYTES;
 function respond(ok: boolean, status: number) {
@@ -98,7 +115,13 @@ export async function handlePrivateRunnerAuthority(req: Request) {
       return Response.json({ok:true,previewStorageObservedAt:(input.previewStorage as {observedAt:number}).observedAt},
         {headers:{"Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff"}});
     }
-    catch{return respond(false,409);}
+    catch(error){
+      const code=storageFailure(error);
+      console.warn("Preview storage report rejected", {code});
+      return Response.json({ok:false,code},{status:409,headers:{
+        "Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff",
+      }});
+    }
   }
   if (Object.keys(input).length===1 && "candidateCommerce" in input) {
     const {resolveCandidateCommerceAuthority}=await import("@/lib/commerce/candidateCommerceAuthority");

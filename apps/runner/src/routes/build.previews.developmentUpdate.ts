@@ -1,3 +1,4 @@
+import { PreviewSetupError } from "../services/build/previewSetupError.js";
 import type { Request, RequestHandler } from "express";
 import {
   parseTrustedBuildJobRequest, parseDetachedTanstackBuildRequest,
@@ -162,6 +163,9 @@ export function makeTanstackDevelopmentUpdateRoute(
       return res.status(200).json({ ok: true, action: "updated",
         sourceVersion: result.sourceVersion });
     } catch (error) {
+      if (error instanceof PreviewSetupError) {
+        return res.status(503).json({ok:false,code:error.code});
+      }
       if (error instanceof DevelopmentPreviewUpdateFailure) {
         return res.status(503).json({ok:false,code:error.category === "quarantined" ?
           "UPDATE_QUARANTINED" : "UPDATE_PRE_WRITE_AUTHORITY_FAILED"});

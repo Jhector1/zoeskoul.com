@@ -35,6 +35,28 @@ class FastHostingUpgradeTest(unittest.TestCase):
             with patch.dict(cfg,{key:value}), self.assertRaisesRegex(RuntimeError,'CANARY_DRIFT'):
                 upgrade.runner_baseline(c,wp)
 
+    def test_platform_redirect_archive_runs_with_the_retained_controller(self):
+        import runpy
+        root=Path(__file__).resolve().parents[1]
+        d=root/'deployment'
+        pack=runpy.run_path(str(root/'package-hosting.py'))
+        files=pack['occupied_platform_redirect'](pack['contents']())
+        with tempfile.TemporaryDirectory() as tmp, patch.object(sys,'path',[str(d),*sys.path]):
+            import activation as a
+            import hosting_upgrade as h
+            from renewal_coordinator import controller_path
+            bundle=Path(tmp)/'candidate.tar.gz'
+            bundle.write_bytes(pack['archive'](files))
+            pins=a.OCCUPIED_PLATFORM_REDIRECT
+            checked=h.bundle_files(bundle,{'BUNDLE_SHA':upgrade.sha(bundle.read_bytes())},
+                {'controller_pins':pins,'new_controller':str(controller_path(pins))})
+            for name,data in checked.items():(Path(tmp)/name).write_bytes(data)
+            test=root.parent/'publish-control'/'production_gateway_test.py'
+            (Path(tmp)/test.name).write_bytes(test.read_bytes())
+            subprocess.run([sys.executable,'-B','-m','unittest',
+                'production_gateway_test.ProductionGateway.test_direct_platform_redirect_parity_and_fail_closed'],
+                cwd=tmp,check=True,timeout=30)
+
     def test_exact_operator_scope_is_shared(self):
         application = 'apps/zoebuild/src/example.ts'
         infra = str(upgrade.DEPLOYMENT / 'hosting_upgrade.py')

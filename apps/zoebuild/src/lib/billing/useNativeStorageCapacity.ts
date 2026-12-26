@@ -1,7 +1,7 @@
 "use client";
 import {useCallback,useEffect,useRef,useState} from "react";
 import {parseNativeStorageCapacity,type NativeStorageCapacity} from "./nativeStorageDisplay";
-export function useNativeStorageCapacity(refreshKey?:string|number){
+export function useNativeStorageCapacity(refreshKey?:string|number,enabled=true){
  const [snapshot,setSnapshot]=useState<NativeStorageCapacity|null>(null);
  const [loading,setLoading]=useState(true);
  const [error,setError]=useState("");
@@ -17,8 +17,8 @@ export function useNativeStorageCapacity(refreshKey?:string|number){
   }catch{if(active.current!==controller)return;setSnapshot(null);setError("Storage information is temporarily unavailable. Refresh to try again.");}
   finally{window.clearTimeout(timeout);if(active.current===controller){active.current=null;setLoading(false);}}
  },[]);
- useEffect(()=>{void reload();const refresh=()=>{if(document.visibilityState==="visible")void reload();};
+ useEffect(()=>{if(!enabled)return;void reload();const refresh=()=>{if(document.visibilityState==="visible")void reload();};
   window.addEventListener("focus",refresh);const timer=window.setInterval(refresh,60000);
-  return()=>{const prior=active.current;active.current=null;prior?.abort();window.removeEventListener("focus",refresh);window.clearInterval(timer);};},[reload,refreshKey]);
+  return()=>{const prior=active.current;active.current=null;prior?.abort();window.removeEventListener("focus",refresh);window.clearInterval(timer);};},[reload,refreshKey,enabled]);
  return {snapshot,loading,error,reload};
 }

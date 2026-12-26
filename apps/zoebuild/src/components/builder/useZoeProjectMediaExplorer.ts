@@ -25,8 +25,12 @@ export function useZoeProjectMediaExplorer(args:Readonly<{
   buildProjectId:string;
   sourceWorkspaceRef:{current:WorkspaceStateV2};
   onCanonicalWorkspaceChange:WorkspaceChange;
+  binaryReferences?:import("@zoeskoul/learner-workspace/lib/ide/workspacePolicy").WorkspaceBinaryReferences;
+  importRequest?:CustomEvent;
 }>) {
-  const {buildProjectId,sourceWorkspaceRef,onCanonicalWorkspaceChange}=args;
+  const {buildProjectId,sourceWorkspaceRef,onCanonicalWorkspaceChange,binaryReferences,importRequest}=args;
+  const referenceMap=useRef(binaryReferences);
+  useLayoutEffect(()=>{referenceMap.current=binaryReferences;},[binaryReferences]);
   const canonicalChangeRef=useRef(onCanonicalWorkspaceChange);
   useLayoutEffect(()=>{canonicalChangeRef.current=onCanonicalWorkspaceChange;},[onCanonicalWorkspaceChange]);
   const emitCanonicalChange=useCallback<WorkspaceChange>((workspace,meta)=>canonicalChangeRef.current(workspace,meta),[]);
@@ -39,6 +43,7 @@ export function useZoeProjectMediaExplorer(args:Readonly<{
   const importIntoApplication=useCallback(async(assetId:string,replaceSelected:boolean)=>{
     if(pendingApplicationImportRef.current){setStatus("An application image import is already running.");return;}
     const before=sourceWorkspaceRef.current;
+    const references=referenceMap.current;
     if(hasRetiredPrivateMediaProjection(before)){setStatus("Reload Code before importing an image.");return;}
     const controller=new AbortController();
     pendingApplicationImportRef.current=controller;
@@ -75,9 +80,9 @@ export function useZoeProjectMediaExplorer(args:Readonly<{
       const hashBuffer = await crypto.subtle.digest("SHA-256",Uint8Array.from(bytes).buffer);
       const digest = Array.from(new Uint8Array(hashBuffer),byte=>byte.toString(16).padStart(2,"0")).join("");
       if (!componentAliveRef.current || controller.signal.aborted) return;
-      if (sourceWorkspaceRef.current !== before)
+      if (sourceWorkspaceRef.current !== before || referenceMap.current!==references)
         throw Error("Source changed while loading the image. Retry without losing your edits.");
-      const next = copyPrivatePngIntoApplication({source:before,asset,base64:encodeBase64(bytes),
+      const next = copyPrivatePngIntoApplication({source:before,binaryReferences:references,asset,base64:encodeBase64(bytes),
         checksum:`sha256:${digest}`,replaceSelected,timestamp:Date.now(),newFolderId:()=>crypto.randomUUID()});
       emitCanonicalChange(next,{origin:"user"});
       setOverlay({workspace:next,revision:++revisionRef.current});
@@ -103,7 +108,7 @@ export function useZoeProjectMediaExplorer(args:Readonly<{
       const bytes=new Uint8Array(await file.arrayBuffer());
       if(!componentAliveRef.current||controller.signal.aborted)return;
       if(sourceWorkspaceRef.current!==before||!stillAllowed())throw Error("Source or selection changed. Choose the replacement again.");
-      const next=replaceSelectedApplicationTextFile(before,nodeId,bytes,Date.now());
+      const next=replaceSelectedApplicationTextFile(before,nodeId,bytes,Date.now(),binaryReferences);
       emitCanonicalChange(next,{origin:"user"});
       setOverlay({workspace:next,revision:++revisionRef.current});
       setStatus("Selected source file replaced. Save to update the live preview.");
@@ -112,24 +117,30 @@ export function useZoeProjectMediaExplorer(args:Readonly<{
     }finally{
       if(pendingApplicationImportRef.current===controller)pendingApplicationImportRef.current=null;
     }
-  },[emitCanonicalChange,sourceWorkspaceRef]);
+  },[emitCanonicalChange,sourceWorkspaceRef,binaryReferences]);
 
   useEffect(()=>{
     componentAliveRef.current=true;
-    const importRequested=(event:Event)=>{
-      if(!(event instanceof CustomEvent)||event.detail?.buildProjectId!==buildProjectId||
-        typeof event.detail?.assetId!=="string"||!/^asset_[a-f0-9]{32}$/.test(event.detail.assetId)||
-        typeof event.detail?.replaceSelected!=="boolean")return;
-      void importIntoApplication(event.detail.assetId,event.detail.replaceSelected);
-    };
-    window.addEventListener(ZOE_MEDIA_IMPORT,importRequested);
     return ()=>{
       componentAliveRef.current=false;
       pendingApplicationImportRef.current?.abort();
       pendingApplicationImportRef.current=null;
-      window.removeEventListener(ZOE_MEDIA_IMPORT,importRequested);
     };
-  },[buildProjectId,importIntoApplication]);
+  },[buildProjectId]);
+
+  const consumed=useRef<CustomEvent|undefined>(undefined);
+  useEffect(()=>{
+    if(!importRequest||importRequest===consumed.current)return;
+    const {detail}=importRequest;
+    if(detail?.buildProjectId!==buildProjectId||typeof detail.assetId!=="string"||
+      !/^asset_[a-f0-9]{32}$/.test(detail.assetId)||typeof detail.replaceSelected!=="boolean")return;
+    // Consume once, after the StrictMode mount probe and lazy Code initialization.
+    const timer=setTimeout(()=>{
+      consumed.current=importRequest;
+      void importIntoApplication(detail.assetId,detail.replaceSelected);
+    },0);
+    return ()=>clearTimeout(timer);
+  },[buildProjectId,importIntoApplication,importRequest]);
 
   const applyApplicationDraft=useCallback((before:WorkspaceStateV2,next:WorkspaceStateV2)=>{
     if(!componentAliveRef.current||pendingApplicationImportRef.current||sourceWorkspaceRef.current!==before)

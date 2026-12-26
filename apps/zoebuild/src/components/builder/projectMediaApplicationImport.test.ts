@@ -69,3 +69,14 @@ it("stages supported SEO raster formats in the canonical public source tree",()=
   expect(()=>copyPrivatePngIntoApplication(args)).toThrow("Only verified PNG");
  }
 });
+
+it("replaces a selected reference without changing its path or injecting placeholder bytes",()=>{
+  const source=apply();
+  const active=source.activeFileId!;
+  const projected={...source,nodes:source.nodes.map(node=>node.id===active?{...node,binary:undefined}:node)};
+  const binaryReferences=new Map([[active,{mimeType:"image/png",sizeBytes:110,checksum:sha}]]);
+  const replacement=copyPrivatePngIntoApplication({source:projected,asset,binaryReferences,replaceSelected:true,
+    base64:png,checksum:sha,timestamp:105,newFolderId:()=>"unused"});
+  expect(replacement.nodes.at(-1)).toMatchObject({id:active,name:asset.id+".png",binary:{data:png}});
+  expect(()=>apply(projected,true)).toThrow("Select an existing");
+});

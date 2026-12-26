@@ -93,6 +93,14 @@ describe("native-origin development browser session",()=>{
     await expect(session.update(8)).rejects.toMatchObject({code:"UNAVAILABLE",httpStatus:404});
     expect(session.snapshot()).toBeNull();
   });
+  it.each(["PREVIEW_STORAGE_CAPACITY_REQUIRED","PREVIEW_STORAGE_DATABASE_UNAVAILABLE","PREVIEW_WORKSPACE_PERMISSIONS"])(
+    "keeps %s out of source reconciliation and slot retries",async code=>{
+      const {session,fetchClient}=fixture();
+      fetchClient.mockResolvedValueOnce(json({ok:false,code,message:"private"},503));
+      await expect(session.start(7)).rejects.toMatchObject({code,httpStatus:503,preAllocationCapacity:false,
+        message:expect.not.stringContaining("private")});
+      expect(session.snapshot()).toBeNull();
+    });
   it("does not reclassify a missing initial admission as a stale lease",async()=>{
     const {session,fetchClient}=fixture();
     fetchClient.mockResolvedValueOnce(json({ok:false,code:"BUILD_PREVIEW_NOT_FOUND"},404));

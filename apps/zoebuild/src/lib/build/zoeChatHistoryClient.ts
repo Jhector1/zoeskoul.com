@@ -117,3 +117,29 @@ export function groupZoeChatModelRows(rows:readonly ZoeChatTurn[]):Map<number,{e
   }
   return groups;
 }
+
+/** Collapse only adjacent successful work. Keep progress, user-facing updates,
+ * failures, generated media and revision boundaries in the transcript. */
+export function groupCompletedActivity(rows:readonly ZoeChatTurn[]){
+  const groups=new Map<number,number[]|null>();
+  let start=-1;
+  let previous:string|undefined;
+  for(const [index,row] of rows.entries()){
+    const a=row.activity;
+    const eligible=row.role==="assistant"&&row.clientTurnId&&row.savedVersion!==undefined&&
+      ((a?.kind==="step"&&a.stage!=="image"&&a.state==="completed"&&!a.publicUpdate&&
+        !a.checks?.some(check=>!check.endsWith("-passed")))||
+       (a?.kind==="browser"&&a.step.state==="completed"));
+    if(!eligible){start=-1;continue;}
+    if(start<0||previous!==a.executionId||rows[start]?.savedVersion!==row.savedVersion){
+      start=index;
+      previous=a.executionId;
+      continue;
+    }
+    const group=groups.get(start)??[start];
+    group.push(index);
+    groups.set(start,group);
+    groups.set(index,null);
+  }
+  return groups;
+}

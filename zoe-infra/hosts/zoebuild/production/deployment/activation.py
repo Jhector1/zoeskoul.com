@@ -332,6 +332,11 @@ ARTIFACT_HOTFIX_NEXT={**OCCUPIED_NEXT,
     'controller/publication_http.py':'ac83a4744f5d5f800cca33eeb30377c2c32fe2c78c03b8b928d0f23c239034e8',
 }
 
+# Static gateway-only successor. Keep V15.6 branding, domain limits and runtime.
+OCCUPIED_PLATFORM_REDIRECT={**ARTIFACT_HOTFIX_NEXT,
+    'controller/production_gateway.py':'7d2a1316589e75e7a480a5b835af38a9b7c2586508e284a072f2c4ff02b81a7c',
+}
+
 # Exact presentation-only candidate for local packaging and CI evidence.
 # Deliberately NOT admitted to a live gateway transition or renewal policy.
 BRANDING_PRESENTATION_NEXT={**ARTIFACT_HOTFIX_NEXT,
@@ -509,7 +514,7 @@ def renewal_handoff_policy(value):
         need(value['retained_gateway_sha256']==RECOVERED_GATEWAY_SHA256 and v['candidate']['controller/production_gateway.py']!=RECOVERED_GATEWAY_SHA256,'RENEWAL_RETAINED_GATEWAY_PIN')
     if 'retained_redirect_controller_pins' in value:
         pins=value['retained_redirect_controller_pins'];base={**v['candidate'],'controller/production_gateway.py':RECOVERED_GATEWAY_SHA256}
-        need(isinstance(pins,dict) and set(pins)==set(base) and all(isinstance(h,str) and re.fullmatch('[a-f0-9]{64}',h) for h in pins.values()) and ({k for k in base if base[k]!=pins[k]}=={'controller/production_gateway.py','controller/production_route_grants.py','controller/publication_http.py'} or pins in (RPC_TRANSPORT_NEXT_PINS,STATIC_REUSE_NEXT_PINS,V154_CONTROLLER_PINS,OCCUPIED_NEXT,ARTIFACT_HOTFIX_NEXT) and {k for k in base if base[k]!=RPC_TRANSPORT_PRIOR_PINS[k]}=={'controller/production_gateway.py','controller/production_route_grants.py','controller/publication_http.py'}),'RENEWAL_RETAINED_REDIRECT_CLOSURE')
+        need(isinstance(pins,dict) and set(pins)==set(base) and all(isinstance(h,str) and re.fullmatch('[a-f0-9]{64}',h) for h in pins.values()) and ({k for k in base if base[k]!=pins[k]}=={'controller/production_gateway.py','controller/production_route_grants.py','controller/publication_http.py'} or pins in (RPC_TRANSPORT_NEXT_PINS,STATIC_REUSE_NEXT_PINS,V154_CONTROLLER_PINS,OCCUPIED_NEXT,ARTIFACT_HOTFIX_NEXT,OCCUPIED_PLATFORM_REDIRECT) and {k for k in base if base[k]!=RPC_TRANSPORT_PRIOR_PINS[k]}=={'controller/production_gateway.py','controller/production_route_grants.py','controller/publication_http.py'}),'RENEWAL_RETAINED_REDIRECT_CLOSURE')
     return value
 
 def renewal_handoff_settings(policy):return renewal_handoff_policy(policy['hosted_renewal']) if policy and 'hosted_renewal' in policy else None

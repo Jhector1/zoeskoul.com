@@ -72,3 +72,11 @@ describe("reference editor browser/host cutover",()=>{
   expect(verifyAppliedZoeSource(workspace,proposal("index.html","hello"))).toEqual(["index.html"]);
  });
 });
+
+it("retains media when replacing a text file and rejects replacing the referenced image as text",async()=>{
+ const {replaceSelectedApplicationTextFile}=await import("./buildWorkspaceMutation");
+ const bytes=new TextEncoder().encode("Updated title");
+ const draft=replaceSelectedApplicationTextFile({...workspace,activeFileId:"main"},"main",bytes,10,references);
+ expect(encodeEditorReferenceDraft(base,draft).retainedBinaries?.[0]?.nodeId).toBe("hero");
+ expect(()=>replaceSelectedApplicationTextFile(workspace,"hero",bytes,10,references)).toThrow();
+});

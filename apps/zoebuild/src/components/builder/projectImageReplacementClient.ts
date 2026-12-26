@@ -22,6 +22,7 @@ export function readReplacementStatus(value:unknown):ImageReplacementStatus{
 }
 export function replacementMessage(code:unknown):string{
  switch(code){
+ case "MANAGED_REPLACEMENT_ALREADY_PENDING":return "This replacement is already being verified. Follow its status in Code instead of submitting again.";
  case "MANAGED_REPLACEMENT_LINKS_UNAVAILABLE":return "This asset has no eligible verified source link. No source files were changed.";
  case "MANAGED_REPLACEMENT_PROMOTION_BASE_CHANGED":return "A newer source version is available. Reopen Replace after synchronization.";
  case "MANAGED_REPLACEMENT_MANIFEST_INTEGRITY_FAILED":case "MANAGED_DB_MANIFEST_INTEGRITY_FAILED":return "The saved media manifest could not be verified. No replacement was committed. Contact support.";
@@ -57,4 +58,16 @@ export async function readImageReplacementStatus(projectId:string,operationId:st
 }
 export async function listReplacementActivity(projectId:string,signal:AbortSignal,transport:typeof fetch=fetch){
  const p=await request(projectId,new URLSearchParams(),signal,transport);if(!Array.isArray(p.operations)||p.operations.length>20)throw Error("Replacement activity could not be verified.");return p.operations.map(readReplacementStatus);
+}
+
+/** Only a new durable revision may wake the editor. Popup and Code share the
+ * same per-tab high-water mark. Historical rows remain available in activity. */
+export function replacementNotifications(){
+  const latest=new Map<string,number>();
+  return (projectId:string,row:ImageReplacementStatus)=>{
+    if(row.state!=="succeeded"||!row.sourceVersion||row.sourceVersion<=(latest.get(projectId)??0))return false;
+    latest.set(projectId,row.sourceVersion);
+    if(latest.size>64)latest.delete(latest.keys().next().value!);
+    return true;
+  };
 }

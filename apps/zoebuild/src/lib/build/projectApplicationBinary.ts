@@ -1,3 +1,5 @@
+import type {WorkspaceBinaryReferences} from "@zoeskoul/learner-workspace/lib/ide/workspacePolicy";
+import {workspaceFileBinaryMetadata,type WorkspaceBinaryMetadata} from "@zoeskoul/learner-workspace/lib/ide/workspaceFileContent";
 import type {BinaryFileContent,FileNode,WorkspaceStateV2} from "@zoeskoul/learner-workspace/ide/types";
 import { ZOEBUILD_PROJECT_LIMITS } from "@zoeskoul/build-executor-contracts";
 import {resolveWorkspaceFileCapability,workspaceBase64DecodedByteLength} from "@zoeskoul/code-contracts";
@@ -20,20 +22,23 @@ export function applicationBinaryPath(source:WorkspaceStateV2,id:string):string 
  }
  return parts.join("/");
 }
-export type ApplicationBinaryReplacement=Readonly<{nodeId:string;expectedPath:string;expected:Readonly<BinaryFileContent>;next:Readonly<BinaryFileContent>}>;
+export type ApplicationBinaryReplacement=Readonly<{nodeId:string;expectedPath:string;expected:Readonly<BinaryFileContent|WorkspaceBinaryMetadata>;next:Readonly<BinaryFileContent>}>;
 /** Replace all explicitly identified binary nodes or none. Keep text references,
  * node identity, folder placement and editor state exactly as they were. */
-export function replaceApplicationBinaryNodes(source:WorkspaceStateV2,replacements:readonly ApplicationBinaryReplacement[],timestamp:number):WorkspaceStateV2 {
+export function replaceApplicationBinaryNodes(source:WorkspaceStateV2,replacements:readonly ApplicationBinaryReplacement[],timestamp:number,references?:WorkspaceBinaryReferences):WorkspaceStateV2 {
  if(!Number.isSafeInteger(timestamp)||timestamp<0||!replacements.length)return fail();
  const byId=new Map(source.nodes.map(node=>[node.id,node]));
  if(byId.size!==source.nodes.length)return fail();
  const changed=new Map<string,FileNode>();
  for(const item of replacements){
   const node=byId.get(item.nodeId),next=item.next,expected=item.expected;
-  if(changed.has(item.nodeId)||node?.kind!=="file"||node.content!==""||!node.binary||
+  const actual=node?.kind==="file"?workspaceFileBinaryMetadata(node,references):undefined;
+  if(changed.has(item.nodeId)||node?.kind!=="file"||node.content!==""||!actual||
    applicationBinaryPath(source,node.id)!==item.expectedPath||
-   node.binary.encoding!==expected.encoding||node.binary.mimeType!==expected.mimeType||node.binary.sizeBytes!==expected.sizeBytes||node.binary.checksum!==expected.checksum||node.binary.data!==expected.data||
-   next.encoding!=="base64"||next.mimeType!==node.binary.mimeType||resolveWorkspaceFileCapability(node.name)?.mimeType!==next.mimeType||
+   actual.mimeType!==expected.mimeType||actual.sizeBytes!==expected.sizeBytes||actual.checksum!==expected.checksum||
+   (node.binary ? !("data" in expected)||node.binary.encoding!==expected.encoding||node.binary.data!==expected.data
+      : "data" in expected||!actual.checksum)||
+   next.encoding!=="base64"||next.mimeType!==actual.mimeType||resolveWorkspaceFileCapability(node.name)?.mimeType!==next.mimeType||
    !Number.isSafeInteger(next.sizeBytes)||next.sizeBytes<1||next.sizeBytes>MAX_APPLICATION_IMAGE_BYTES||
    !/^sha256:[0-9a-f]{64}$/.test(next.checksum??"")||/\s/.test(next.data)||workspaceBase64DecodedByteLength(next.data)!==next.sizeBytes)return fail();
   changed.set(node.id,{...node,binary:{...next},updatedAt:timestamp});

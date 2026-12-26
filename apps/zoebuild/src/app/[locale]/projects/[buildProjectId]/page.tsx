@@ -9,14 +9,10 @@ import {
 } from "next/navigation";
 
 import {
-  getBuildProjectCommand,
-} from "@zoeskoul/build-application";
-
-import {
   loadCurrentBuildAccessSnapshot,
 } from "@/lib/build/currentBuildAccess";
 import {
-  createPrismaBuildProjectReader,
+  readOwnedEditorProject,
 } from "@/lib/build/readBuildProjects";
 import {
   readLatestOwnedPublishedDeployment,
@@ -25,6 +21,7 @@ import {
   prisma,
 } from "@zoeskoul/platform-server/prisma";
 
+import {readOwnedCurrentAgentAppliedRevision} from "@/lib/build/zoeSavedRepairProvenance";
 import ProjectBuilderShell from "./ProjectBuilderShell";
 import {generationEmailEnabled} from "@/lib/build/zoeGenerationEmailConfig";
 import {projectThumbnailEnabled} from "@/lib/build/projectThumbnail";
@@ -67,16 +64,8 @@ export default async function ZoeBuildWorkspacePage({
     );
   }
 
-  const referenceMetadata=process.env.ZOEBUILD_EDITOR_REFERENCE_MODE==="1"?await getBuildProjectCommand({access,buildProjectId,reader:createPrismaBuildProjectReader(prisma,{metadataOnly:true,allowUncommitted:true})}):null;
-  const editor=referenceMetadata&&referenceMetadata.sourceVersion>0&&referenceMetadata.language==="web"&&referenceMetadata.stackId==="tanstack-start-v1"?await (await import("@/lib/build/prismaManagedBinaryRead")).readOwnedEditorReferenceWorkspace({client:prisma,ownerId:access.userId,buildProjectId,sourceVersion:referenceMetadata.sourceVersion}):null;
-  const project = editor&&referenceMetadata?{...referenceMetadata,workspace:editor.workspace}:
-    await getBuildProjectCommand({
-      access,
-      buildProjectId,
-      reader:
-        createPrismaBuildProjectReader(prisma,{allowUncommitted:true}),
-    });
-
+  const entry=await readOwnedEditorProject(prisma,access,buildProjectId);
+  const project=entry?.project;
   if (!project) notFound();
 
   // Direct editor entry must not require a visit to Projects or Billing to
@@ -87,17 +76,16 @@ export default async function ZoeBuildWorkspacePage({
     catch { console.warn("[ZoeBuild workspace] Free allowance unavailable"); }
   }
 
-  // Both are independently owner-scoped reads, after project authorization
-  // and Free allowance initialization. Avoid serializing their database I/O.
-  const [initialReceipt,initialDeployment]=await Promise.all([
+  // Independent owner-scoped reads can run together after authorization.
+  const [initialReceipt,initialDeployment,showOlderDrafts,initialAppliedRevision]=await Promise.all([
     (requestedOperation||(project.sourceVersion===0&&project.status==="draft"))&&project.stackId==="tanstack-start-v1"
       ? readOwnedInitialBuildGeneration(prisma,{ownerId:access.userId,buildProjectId:project.buildProjectId,codeProjectId:project.codeProjectId},prisma) : null,
     readLatestOwnedPublishedDeployment(prisma,{ownerId:access.userId,buildProjectId:project.buildProjectId}),
+    isBuildActorAdmin(prisma,access).catch(()=>false),
+    readOwnedCurrentAgentAppliedRevision(prisma,{userId:access.userId,projectId:project.buildProjectId,
+      sourceVersion:project.sourceVersion}).catch(()=>null),
   ]);
   const initialGeneration=initialReceipt?.queued??initialReceipt?.retry??null;
-  // Admin-only historical draft presentation; this does not change task ownership or permissions.
-  const showOlderDrafts=await isBuildActorAdmin(prisma,access).catch(()=>false);
-
   return (
     <ProjectBuilderShell
       key={project.buildProjectId}
@@ -116,8 +104,12 @@ export default async function ZoeBuildWorkspacePage({
           project.sourceVersion,
         language: project.language,
         workspace: project.workspace,
-        ...(editor?{editorReferences:editor.references}:{}),
+        ...(entry.editorReferences?{editorReferences:entry.editorReferences}:{}),
       }}
+      referenceMode={entry.referenceMode}
+      initialScope={entry.initialScope}
+      initialAppliedRevision={initialAppliedRevision}
+      suggestionFeatures={project.specification?.requirements}
       showOlderDrafts={showOlderDrafts}
       thumbnailsEnabled={projectThumbnailEnabled() && project.stackId==="tanstack-start-v1"}
       commerceEnabled={hasReactCommerceCapability(project)}

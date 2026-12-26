@@ -518,6 +518,61 @@ describe.skipIf(!enabled)("AI4B4E2E actual Prisma transaction against isolated t
     expect((await f.hydrate(4))?.nodes).toEqual((await f.hydrate(2))?.nodes);
   },20000);
 
+  it("serializes independent browser retries of the same in-flight replacement",async()=>{
+    const f=await library("concurrent_picker");
+    const journal=await import("./managedImageReplacementJournal");
+    const request={baseVersion:2,sourceAssetId:f.original.assetId,replacementAssetId:f.replacement.assetId};
+    const pair=await Promise.allSettled([randomUUID(),randomUUID()].map(operationId=>
+      journal.admitOwnedImageReplacement(f.scope,{...request,operationId})));
+    expect(pair.filter(r=>r.status==="fulfilled")).toHaveLength(1);
+    const rows=await journal.listOwnedImageReplacementStatuses(f.scope);
+    expect(rows).toHaveLength(1);
+    expect(await journal.admitOwnedImageReplacement(f.scope,{...request,operationId:rows[0]!.operationId})).toEqual(rows[0]);
+    await expect(journal.admitOwnedImageReplacement(f.scope,{...request,operationId:randomUUID()})).rejects.toThrow("MANAGED_REPLACEMENT_ALREADY_PENDING");
+  });
+
+  it("measures picker to durable replacement on the actual admitted journal",async()=>{
+    const journal=await import("./managedImageReplacementJournal");
+    const {readManagedReplacementAsset}=await import("./managedImageReplacementOrganization");
+    const {prepareManagedNativeImageReplacement}=await import("./managedBinaryNativePlacement");
+    const {prepareAndCommitManagedBinaryRevision}=await import("./managedBinaryCommit");
+    const {createPrismaManagedBinaryPort}=await import("./prismaManagedBinaryPort");
+    const trials=process.env.ZOEBUILD_MEASURE_EDITOR==="1"?6:1;
+    for(let i=0;i<trials;i++){
+      const f=await library("speed_"+i),{scope}=f;
+      const start=performance.now();
+      const page=await journal.listOwnedImageReplacementCandidates(scope,{nodeId:"node_hero",baseVersion:2},null);
+      const chosen=page.items.find(item=>item.id===f.replacement.assetId);
+      if(!chosen)throw Error("Missing replacement choice");
+      const picked=performance.now();
+      const command={operationId:randomUUID(),baseVersion:2,sourceAssetId:page.sourceAssetId,replacementAssetId:chosen.id};
+      const receipt=await journal.admitOwnedImageReplacement(scope,command);
+      const admitted=performance.now();
+      const {id}=await prisma.buildRun.findFirstOrThrow({where:{buildProjectId:scope.buildProjectId,status:"queued"}});
+      const execution=await journal.claimOwnedImageReplacement(prisma,scope,id);
+      if(!execution)throw Error("Not claimed");
+      const source=await readManagedReplacementAsset(prisma,scope,f.original.assetId);
+      const replacement=await readManagedReplacementAsset(prisma,scope,f.replacement.assetId);
+      const previous={...scope,sourceVersion:2,bindings:f.initial};
+      const variants=await prisma.buildMediaVariant.findMany({where:{...scope,sourceAssetId:replacement.id}});
+      const candidate=prepareManagedNativeImageReplacement({scope,previous,baseVersion:2,workspace:(await f.hydrate(2))!,
+        sourceAssetId:source.id,replacementAssetId:replacement.id,timestamp:2,
+        original:{asset:f.replacement,bytes:f.objects.get(f.replacement.objectKey)!},
+        variants:variants.map(row=>({variant:{...row,byteLength:Number(row.byteLength)},bytes:f.objects.get(row.objectKey)!}))});
+      const result=await prepareAndCommitManagedBinaryRevision({
+        scope,baseVersion:2,previous,...candidate,allowVerifiedOriginals:true,
+        upload:async()=>{throw Error("unexpected upload");},journal:async()=>{throw Error("unexpected upload journal");},
+        port:createPrismaManagedBinaryPort(prisma,{general:true,allowCatalogVariants:true,
+          imageReplacement:{operationId:receipt.operationId,source,replacement,execution}}),
+      });
+      const done=performance.now();
+      expect(result.sourceVersion).toBe(3);
+      expect(await journal.admitOwnedImageReplacement(scope,command)).toMatchObject({state:"succeeded",sourceVersion:3});
+      expect(await prisma.buildRun.count({where:{buildProjectId:scope.buildProjectId}})).toBe(1);
+      if(trials>1)console.log("REPLACE_MEASURE",JSON.stringify({i,picker:picked-start,admit:admitted-picked,commit:done-admitted,total:done-start}));
+    }
+  },45000);
+
   for(const kind of ["image","video","file"] as const)it(`recovers an AI ${kind} replacement, preserves publication and reverses only unchanged aliases`,async()=>{
     const f=await library("replace_"+kind,kind,true),{scope}=f;
     const {buildProjectId}=scope;

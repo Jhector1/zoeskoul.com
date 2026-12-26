@@ -74,6 +74,7 @@ describe("Wave 3 verified TanStack dependency reuse", () => {
       .beginOperation({ startKind: "cold", reuseCandidate: false });
     const hit = await prepareTanstackPreviewDependencies({
       store, key, workspaceDir: second,
+      beforePrivateInstall:async()=>{throw Error("cache hit reserved private install");},
       telemetry,
       install: async () => { installs += 1; throw new Error("cache hit launched install"); },
     });

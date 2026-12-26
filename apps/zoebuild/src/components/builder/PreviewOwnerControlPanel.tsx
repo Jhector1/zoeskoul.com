@@ -18,7 +18,8 @@ function Icon({name,spin=false}:{name:keyof typeof paths;spin?:boolean}){
 export default function PreviewOwnerControlPanel({control,onRetry}:{control:PreviewOwnerControl;onRetry?:()=>void}){
   const titleId=useId();
   const [usage,setUsage]=useState<OwnerPreviewUsage|null>(null);
-  const [loading,setLoading]=useState(control.kind==="limit");
+  const manage=control.kind==="limit"||control.kind==="storage";
+  const [loading,setLoading]=useState(manage);
   const [stopping,setStopping]=useState<string|null>(null);
   const [resuming,setResuming]=useState(false);
   const [error,setError]=useState("");
@@ -38,9 +39,9 @@ export default function PreviewOwnerControlPanel({control,onRetry}:{control:Prev
     mounted.current=true;
     const abort=new AbortController();
     // Schedule beyond Strict Mode's setup/cleanup probe.
-    const timer=setTimeout(()=>{if(control.kind==="limit")void load(abort.signal);},0);
+    const timer=setTimeout(()=>{if(manage)void load(abort.signal);},0);
     return ()=>{mounted.current=false;clearTimeout(timer);abort.abort();};
-  },[control.kind,control.buildProjectId]);
+  },[manage,control.kind,control.buildProjectId]);
   async function stop(session:OwnerPreviewSession){
     if(inFlight.current||!retry.current||!previewSessionCanStop(session.state)||session.buildProjectId===control.buildProjectId)return;
     inFlight.current=true;setError("");setStopping(session.previewId);
@@ -68,11 +69,11 @@ export default function PreviewOwnerControlPanel({control,onRetry}:{control:Prev
   return <section className={styles.panel} aria-labelledby={titleId} aria-busy={busy}>
     <div className={styles.heading}>
       <span className={styles.headingIcon}><Icon name={control.kind==="stopping"?"loader":"monitor"} spin={control.kind==="stopping"}/></span>
-      <div><h2 id={titleId}>{control.kind==="limit"?"Preview limit reached":control.kind==="paused"?"Preview paused":"Stopping preview…"}</h2>
-      <p>{control.kind==="limit"?"Stop one of your previews to open this project.":control.kind==="paused"?"Resume this preview when you're ready.":"Waiting for the runner to release the preview slot."}</p></div>
+      <div><h2 id={titleId}>{control.kind==="storage"?"More preview storage needed":control.kind==="limit"?"Preview limit reached":control.kind==="paused"?"Preview paused":"Stopping preview…"}</h2>
+      <p>{control.kind==="storage"?"Stop unused previews or free account storage, then retry.":control.kind==="limit"?"Stop one of your previews to open this project.":control.kind==="paused"?"Resume this preview when you're ready.":"Waiting for the runner to release the preview slot."}</p></div>
       {control.kind==="limit"&&usage?<span className={styles.count}>{used}/{usage.limit}</span>:null}
     </div>
-    {control.kind==="limit"?<>
+    {manage?<>
       {loading?<div className={styles.wait} role="status"><Icon name="loader" spin/> Loading your previews…</div>:null}
       {!loading&&usage?<div className={styles.list}>
         {usage.sessions.map(session=>{
@@ -91,7 +92,7 @@ export default function PreviewOwnerControlPanel({control,onRetry}:{control:Prev
       {stopping?<div className={styles.wait} role="status"><Icon name="loader" spin/> Waiting for shutdown confirmation…</div>:null}
       <div className={styles.footer}>
         <button type="button" className={styles.button} disabled={busy} onClick={()=>void load()}><Icon name="refresh"/>Refresh</button>
-        {usage&&used<usage.limit?<button type="button" className={styles.primary} disabled={busy||!onRetry} onClick={()=>retry.current?.()}><Icon name="play"/>Start preview</button>:null}
+        {control.kind==="storage"||usage&&used<usage.limit?<button type="button" className={styles.primary} disabled={busy||!onRetry} onClick={()=>retry.current?.()}><Icon name="play"/>Start preview</button>:null}
       </div>
     </>:null}
     {control.kind==="paused"?<div className={styles.footer}><button className={styles.primary} type="button" disabled={busy||!onRetry} onClick={()=>void resume()}><Icon name={resuming?"loader":"play"} spin={resuming}/>{resuming?"Resuming…":"Resume preview"}</button></div>:null}

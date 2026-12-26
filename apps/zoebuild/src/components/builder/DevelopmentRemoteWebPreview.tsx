@@ -168,7 +168,7 @@ function DevelopmentPreviewDocument({preview}: Readonly<{
     delivery === "loading" ? "Loading saved development preview…" :
     !hmrOff && applicationRuntime === "loading" ? "Development document delivered. Client hydration has not yet been confirmed." :
     "Development document delivered.";
-  const status = native.ownerControl?.kind==="limit" ? "Preview limit" : native.ownerControl?.kind==="paused" || paused ? "Paused" : native.ownerControl?.kind==="stopping" ? "Stopping…" : preview.waitingForCapacity ? "Waiting for capacity" : preview.state === "error" || delivery === "unavailable" ? "Preview error" :
+  const status = native.ownerControl?.kind==="storage" ? "Storage limit" : native.ownerControl?.kind==="limit" ? "Preview limit" : native.ownerControl?.kind==="paused" || paused ? "Paused" : native.ownerControl?.kind==="stopping" ? "Stopping…" : preview.waitingForCapacity ? "Waiting for capacity" : preview.state === "error" || delivery === "unavailable" ? "Preview error" :
     connectionNotice ? "Reconnecting" :
     preview.state === "syncing" ? "Updating" :
     preview.state === "ready" && delivery === "delivered" && (preview.hmrConnection === "live" || hmrOff) ? "Live" :

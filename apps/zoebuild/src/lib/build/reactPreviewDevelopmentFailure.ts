@@ -1,3 +1,4 @@
+import {isPreviewSetupFailure} from "@zoeskoul/build-executor-contracts";
 /** Public, allowlisted persistent capacity failures. Never render upstream text. */
 export function developmentCapacityFailure(code: unknown) {
   if (code === "BUILD_PREVIEW_USER_PAUSED") return {code,message:"This preview was stopped. Resume it when you are ready."} as const;
@@ -11,6 +12,18 @@ export function developmentCapacityFailure(code: unknown) {
     "The preview server has reached its workspace storage limit. Your saved project is unchanged. Retry after an administrator restores capacity."} as const;
   if (code === "FLY_PREVIEW_CAPACITY_FULL" || code === "BUILD_PREVIEW_ORIGIN_CAPACITY") return {code, message:
     "Preview capacity is temporarily full. Your saved project is unchanged. Retry when capacity is available."} as const;
+  if (isPreviewSetupFailure(code)) {
+    const message = code === "PREVIEW_STORAGE_CAPACITY_REQUIRED"
+      ? "Your account needs more storage to prepare this preview. Stop unused previews or free account storage, then retry."
+      : code === "PREVIEW_WORKSPACE_PERMISSIONS"
+        ? "The preview server could not prepare a writable workspace. Retry or contact support."
+        : code === "PREVIEW_DEPENDENCY_INSTALL_FAILED" || code === "PREVIEW_DEPENDENCY_INSTALL_TIMEOUT"
+          ? "The preview server could not finish installing dependencies. Retry or contact support."
+          : code === "PREVIEW_INSTALL_EXECUTOR_UNAVAILABLE"
+            ? "The preview installation service is unavailable. Retry shortly or contact support."
+            : "We could not verify available preview storage. Retry shortly. If this continues, contact support with the request ID.";
+    return {code,message} as const;
+  }
   return null;
 }
 

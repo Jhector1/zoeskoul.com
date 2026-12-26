@@ -27,3 +27,15 @@ it("does not report manifest integrity failures as newer source versions",()=>{
  for(const code of ["MANAGED_REPLACEMENT_MANIFEST_INTEGRITY_FAILED","MANAGED_DB_MANIFEST_INTEGRITY_FAILED"])assert.match(replacementMessage(code),/manifest could not be verified/);
  assert.match(replacementMessage("MANAGED_REPLACEMENT_PROMOTION_BASE_CHANGED"),/newer source version/);
 });
+
+it("notifies once across popup and activity and ignores delayed smaller revisions",async()=>{
+ const {replacementNotifications}=await import("./projectImageReplacementClient");
+ const accept=replacementNotifications();
+ const saved=readReplacementStatus({...status,state:"succeeded",sourceVersion:6});
+ assert.equal(accept("one",readReplacementStatus(status)),false);
+ assert.equal(accept("one",saved),true);
+ assert.equal(accept("one",saved),false);
+ assert.equal(accept("one",{...saved,baseVersion:3,sourceVersion:4}),false);
+ assert.equal(accept("two",saved),true);
+ assert.match(replacementMessage("MANAGED_REPLACEMENT_ALREADY_PENDING"),/already being verified/);
+});

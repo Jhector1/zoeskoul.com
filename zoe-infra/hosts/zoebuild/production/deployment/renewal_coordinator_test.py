@@ -506,6 +506,42 @@ class Coordinator(unittest.TestCase):
             command.return_value=lines(result);read.side_effect=[b'fixture',b'changed']
             with self.assertRaisesRegex(RuntimeError,'CREDENTIAL_DRIFT'):r.refresh_projection(cfg,env,expected)
 
+    def test_platform_redirect_receipt_reconciles_only_the_occupied_controller(self):
+        import copy
+        a=r.a
+        names=['controller/'+name for name in ['production_gateway.py','publication_http.py','production_route_grants.py']]
+        candidate={**a.RPC_TRANSPORT_PRIOR_PINS,**{key:'e'*64 for key in names}}
+        predecessor={**candidate,**{key:'f'*64 for key in names+['controller/production_hosted_control.py']}}
+        pins={'bundle_sha256':'b'*64,'compose_sha256':'c'*64,'compatibility':{
+              'schema':1,'candidate':candidate,'predecessor':predecessor,'canonical_transition':'passed',
+              'old_controller_revocation_required':True,'paired_domains_require_gateway_upgrade':True}}
+        policy={'custom_domains':True,'retained_ingress_signer_image':'ghcr.io/jhector1/zoeskoul-zoebuild-ingress-signer@sha256:'+'d'*64,
+                'hosted_renewal':{**pins,'paired_domains':True,'retained_gateway_sha256':a.RECOVERED_GATEWAY_SHA256,
+                                  'retained_redirect_controller_pins':a.RPC_TRANSPORT_PRIOR_PINS}}
+        original=copy.deepcopy(policy)
+        key='/home/fixture/.ssh/authorized_keys'
+        unit=str(r.hosting.UNIT)
+        before={'active':{'project':{}},'projectsSha256':'a'*64,'containers':{'container':[]},
+                'controllerPins':a.ARTIFACT_HOTFIX_NEXT,'controller':str(r.controller_path(a.ARTIFACT_HOTFIX_NEXT)),
+                'configSha256':{key:'b'*64,unit:'c'*64,str(r.hosting.POLICY):'c992ceac75efdf9b818b18b184ee800446ce1ef4c1b0ca3ccf73eb934d5cdacb'}}
+        selected={**before,'controllerPins':a.OCCUPIED_PLATFORM_REDIRECT,
+                  'controller':str(r.controller_path(a.OCCUPIED_PLATFORM_REDIRECT)),
+                  'configSha256':{**before['configSha256'],unit:'d'*64}}
+        after={**selected,'configSha256':{**selected['configSha256'],key:'e'*64}}
+        receipt={'schema':1,'before':before,'after':after,'prior_control_revoked':True,
+                 'customer_containers_replaced':False,'legacy_grants_preserved':True,
+                 'gateway':{'schema':1,'before':before,'after':selected,'candidate_unit_sha256':'d'*64,
+                            'customer_containers_replaced':False}}
+        with patch.object(r.owner,'route_coverage',return_value=r.gateway.OCCUPIED_ROUTES):
+            output=r.reconcile_platform_redirect_policy(policy,receipt)
+            new=r.refresh_runtime_policy(output,pins)
+            self.assertEqual(new['hosted_renewal'],{**policy['hosted_renewal'],'refresh_service':True,
+                             'retained_redirect_controller_pins':a.OCCUPIED_PLATFORM_REDIRECT})
+            self.assertEqual(policy,original)
+            for bad in [{'prior_control_revoked':False},{'after':selected},{'after':{**after,'active':{}}},
+                        {'customer_containers_replaced':True},{'after':{**after,'controllerPins':a.MULTI_DOMAIN_NEXT}}]:
+                with self.assertRaises(RuntimeError):r.reconcile_platform_redirect_policy(policy,{**receipt,**bad})
+
     def test_retained_redirect_refresh_rechecks_enabled_contract_without_changing_acl(self):
         cfg={'app':'new','release':'new-rev','runtime_policy':{'hosted_renewal':{'refresh_service':True,
              'paired_domains':True,'retained_redirect_controller_pins':{'controller/production_gateway.py':'a'*64}}}}

@@ -232,3 +232,8 @@
   cursor: pointer;
 }
 .removeImage:focus-visible { outline: 2px solid #15803d; outline-offset: 2px; }
+
+.suggestions {display:flex;gap:5px;overflow-x:auto;padding:4px 6px;min-width:0;}
+.suggestions button {flex:0 0 auto;max-width:min(90%,340px);text-align:start;border:1px solid var(--zb-border);border-radius:9px;padding:6px 9px;font-size:12px;line-height:1.35;color:var(--zb-muted);cursor:pointer;}
+.suggestions button:hover,.suggestions button:focus-visible {color:var(--zb-text);background:color-mix(in srgb,currentColor 6%,transparent);}
+.suggestions kbd {font:inherit;font-weight:600;margin-inline-end:6px;}

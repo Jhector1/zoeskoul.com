@@ -9,6 +9,7 @@ import {
   type FormEvent,
 } from "react";
 
+import {promptSuggestions} from "./zoePromptSuggestions";
 import Tooltip from "@zoeskoul/learner-workspace/ui/Tooltip";
 import composerStyles from "./ZoeBuildPromptComposer.module.css";
 import {PROJECT_UPLOAD_ACCEPT,projectUploadKind} from "./projectMediaClient";
@@ -94,6 +95,7 @@ export function ZoeBuildPromptComposer(props: {
   placeholder?: string;
   variant?: "home";
   promptLocked?: boolean;
+  projectIdeas?:readonly string[];
   messageDraft?: Readonly<{ text: string; reattachMedia: boolean }>;
 }) {
   const [value, setValue] = useState("");
@@ -385,13 +387,32 @@ export function ZoeBuildPromptComposer(props: {
   const canSubmit = Boolean(value.trim()) || files.length > 0;
 
   const isHome = props.variant === "home";
+  const [showIdeas,setShowIdeas]=useState(false);
+  const [composing,setComposing]=useState(false);
+  const suggestions=showIdeas&&!composing&&!props.promptLocked&&!requestActive&&!recording&&!files.length
+    ?(!value&&props.projectIdeas ? props.projectIdeas : promptSuggestions(value,isHome)):[];
+  function acceptIdea(idea:string){
+    if(!suggestions.includes(idea)||submitInFlightRef.current)return;
+    draftRevisionRef.current+=1;
+    setValue(idea);
+    promptInputRef.current?.focus();
+    setShowIdeas(false);
+  }
   const promptInput = (
     <textarea
       ref={promptInputRef}
       className="zb-prompt-textarea"
       value={value}
+      onCompositionStart={()=>setComposing(true)}
+      onCompositionEnd={()=>setComposing(false)}
+      onFocus={()=>setShowIdeas(true)}
+      onSelect={event=>{
+        const input=event.currentTarget;
+        setShowIdeas(input.selectionStart===input.value.length&&input.selectionEnd===input.value.length);
+      }}
       onChange={(event) => {
         draftRevisionRef.current += 1;
+        setShowIdeas(event.target.selectionStart===event.target.value.length);
         setValue(event.target.value);
       }}
       onPaste={(event) => {
@@ -406,6 +427,15 @@ export function ZoeBuildPromptComposer(props: {
         addFiles([result.file]);
       }}
       onKeyDown={(event) => {
+        if(suggestions.length&&!event.nativeEvent.isComposing&&event.nativeEvent.keyCode!==229){
+          if(event.key==="Escape"){setShowIdeas(false);return;}
+          if(value&&event.key==="Tab"&&!event.shiftKey&&!event.metaKey&&!event.ctrlKey&&!event.altKey&&
+             event.currentTarget.selectionStart===value.length){
+            event.preventDefault();
+            acceptIdea(suggestions[0]!);
+            return;
+          }
+        }
         if (!shouldSubmitZoePromptOnEnter({
           key: event.key,
           shiftKey: event.shiftKey,
@@ -520,9 +550,14 @@ export function ZoeBuildPromptComposer(props: {
       <form
         className={`zb-prompt-composer ${composerStyles.rowComposer}`}
         data-density={isHome ? "roomy" : "compact"}
+        onBlur={event=>{if(!event.currentTarget.contains(event.relatedTarget))setShowIdeas(false);}}
         onSubmit={submitPrompt}
       >
         {feedback}
+        {suggestions.length>0?<div className={composerStyles.suggestions} role="group" aria-label={!value&&props.projectIdeas?"Project suggestions":"Prompt suggestions"}>
+          {suggestions.map((idea,i)=><button key={idea} type="button" onMouseDown={e=>e.preventDefault()}
+            onClick={()=>acceptIdea(idea)}>{value&&i===0?<kbd>Tab</kbd>:null}{idea}</button>)}
+        </div>:null}
         <div ref={composerRowRef} className={composerStyles.composerRow}>
           {mediaInput}
           {attachedMedia}

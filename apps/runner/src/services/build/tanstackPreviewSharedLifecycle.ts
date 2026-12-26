@@ -1,5 +1,6 @@
 import {reportPreviewStorage} from "./tanstackSavedSourceAuthorityClient.js";
-import {measurePreviewWorkspace,previewWriteBytes,privateInstallBudget} from "./previewWorkspaceStorage.js";
+import {PreviewSetupError,storageStep} from "./previewSetupError.js";
+import {measurePreviewWorkspace,previewWriteBytes,reservePrivateInstall} from "./previewWorkspaceStorage.js";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { ZOEBUILD_PREVIEW_RETENTION } from "@zoeskoul/build-executor-contracts";
 import { assertZoebuildPreviewAdmissionOpen } from "./zoebuildPreviewAdmission.js";
@@ -291,13 +292,10 @@ async function startAdmittedPreviewWithMode(
               {mode,websocketGatewayReady:mode==="development" &&
                 process.env.RUNNER_EXECUTION_POOL==="zoebuild"},
               mode==="development"?makeStandaloneDatabasePreviewBindingFactory({ownerKey,projectId:request.buildProjectId,sourceVersion:request.sourceVersion,source:request,workspaceRoot:env.workspaceRoot,filesystemPolicy:env.workspaceFilesystemPolicy,sandboxUser:`${env.execUid}:${env.execGid}`}):undefined,
-              report?async()=>{
-                if(!storageHold)throw Error("PREVIEW_STORAGE_HOLD_REQUIRED");
-                await storageHold.resize(workspaceBudget+privateInstallBudget);
-              }:undefined,
+              report?()=>reservePrivateInstall(storageHold,workspaceBudget):undefined,
             );
         driver = createdDriver;
-        if(report)storageHold=await sharedFullStackPreviews.holdStorage(ownerKey,workspaceBudget,report);
+        if(report)storageHold=await storageStep("workspace_hold",()=>sharedFullStackPreviews.holdStorage(ownerKey,workspaceBudget,report));
         handle = await startIsolatedTanstackPreview(createdDriver,{
           signal:input.signal,onPhase:input.onPhase,telemetry:input.telemetry,
           diagnosticCorrelation,
@@ -314,8 +312,10 @@ async function startAdmittedPreviewWithMode(
         const createdAt = Date.now();
         const owned = handle;
         if(report){
-          const actual=await measurePreviewWorkspace(env.workspaceRoot,owned.workspaceDir);
-          await storageHold!.resize(actual);
+          await storageStep("workspace_measurement",async()=>{
+            const actual=await measurePreviewWorkspace(env.workspaceRoot,owned.workspaceDir);
+            await storageHold!.resize(actual);
+          });
           if(input.signal?.aborted)throw Error("Preview cancelled.");
         }
         // Mint the trusted handle only from the ready Docker driver's result.
@@ -368,6 +368,7 @@ async function startAdmittedPreviewWithMode(
             createdAt: now - TANSTACK_PREVIEW_HARD_LIFETIME_MS, lastActivityAt: now - ZOEBUILD_PREVIEW_RETENTION.developmentIdleMs,
             ...storageFor(error.orphan.workspaceDir),close: error.recover,
           });
+          if(error.cause instanceof PreviewSetupError)throw error.cause;
           throw new Error("Preview failed; sandbox cleanup requires reconciliation.", { cause: error });
         }
         if (handle && driver) {
@@ -386,6 +387,7 @@ async function startAdmittedPreviewWithMode(
               createdAt:now-TANSTACK_PREVIEW_HARD_LIFETIME_MS,lastActivityAt:now-ZOEBUILD_PREVIEW_RETENTION.developmentIdleMs,
               ...storageFor(held.workspaceDir),close:()=>stopIsolatedTanstackPreview(controller,held),
             });
+            if(error instanceof PreviewSetupError)throw error;
             throw new Error("Preview failed; sandbox cleanup requires reconciliation.",{cause:error});
           }
         }

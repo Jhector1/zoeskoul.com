@@ -273,6 +273,12 @@ it("requires storage acknowledgement from the new private authority before start
   const send=(status:number,body:unknown)=>reportPreviewStorage(actor,request,sample,true,
     {endpoint,secret,fetchImpl:async()=>Response.json(body,{status})});
   await expect(send(400,{ok:false})).rejects.toThrow();
+  await expect(send(409,{ok:false,code:"PREVIEW_STORAGE_CAPACITY_REQUIRED"}))
+    .rejects.toMatchObject({code:"PREVIEW_STORAGE_CAPACITY_REQUIRED"});
+  for(const body of [{ok:false},{ok:true,previewStorageObservedAt:sample.observedAt},
+      {ok:false,code:"PRIVATE_ERROR",message:"secret"}]){
+    await expect(send(409,body)).rejects.toMatchObject({message:"PREVIEW_STORAGE_ADMISSION_UNCONFIRMED"});
+  }
   await expect(send(200,{ok:true})).rejects.toThrow("ADMISSION_UNCONFIRMED");
   await expect(send(200,{ok:true,previewStorageObservedAt:sample.observedAt-1})).rejects.toThrow();
   await expect(send(200,{ok:true,previewStorageObservedAt:sample.observedAt})).resolves.toBeUndefined();

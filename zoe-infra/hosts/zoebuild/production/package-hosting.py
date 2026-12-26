@@ -117,6 +117,23 @@ def historical_contents(files, manifest_name, manifest_sha, overrides):
     return result
 
 
+def occupied_platform_redirect(files):
+    # Validate the complete archived V15.6 predecessor, then replace one file.
+    old = historical_contents(files, 'CONTROLLER.fff84ef3.sha256',
+        'fff84ef3ea579e1060905daea4deea8ab19e15e7184ed4f209106742761ad6e6', {
+            'controller/publication_http.py': 'publication_http.ac83a474.py',
+            'controller/production_gateway.py': 'production_gateway.e440ea28.py',
+        })
+    gateway = 'controller/production_gateway.py'
+    if hashlib.sha256(files[gateway]).hexdigest() != '7d2a1316589e75e7a480a5b835af38a9b7c2586508e284a072f2c4ff02b81a7c':
+        raise ValueError('Occupied platform redirect gateway drift')
+    old[gateway] = files[gateway]
+    old['CONTROLLER.sha256'] = ''.join(
+        hashlib.sha256(old[name]).hexdigest() + '  ' + name + '\n'
+        for name in sorted(old) if name.startswith('controller/')).encode('ascii')
+    return old
+
+
 def recovered_contents(files):
     return historical_contents(files, 'CONTROLLER.7bcea012.sha256',
                                RECOVERED_MANIFEST_SHA, RECOVERED_OVERRIDES)
@@ -217,6 +234,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', type=pathlib.Path)
     parser.add_argument('--self-test', action='store_true')
+    parser.add_argument('--occupied-platform-redirect', action='store_true')
     parser.add_argument('--retained-gateway-source', type=pathlib.Path,
                         help='Exact historical reviewed source, offline reconstruction only')
     parser.add_argument('--expected-bundle-sha256',
@@ -225,6 +243,10 @@ def main():
     if bool(args.retained_gateway_source) != bool(args.expected_bundle_sha256):
         parser.error('retained source and reviewed archive digest must be supplied together')
     files = contents()
+    if args.occupied_platform_redirect:
+        if args.retained_gateway_source:
+            parser.error('select one closure only')
+        files = occupied_platform_redirect(files)
     if args.retained_gateway_source is not None:
         source = args.retained_gateway_source
         if source.is_symlink() or not source.is_file() or source.stat().st_size > 131072:
@@ -238,10 +260,10 @@ def main():
             raise ValueError('Retained archive does not match reviewed bundle digest')
         print('HISTORICAL_RETAINED_BUNDLE=PASS OFFLINE_ONLY=YES')
     else:
-        print('CANONICAL_HOSTING_SOURCE_BUNDLE=YES')
+        print('OCCUPIED_PLATFORM_REDIRECT_BUNDLE=YES' if args.occupied_platform_redirect else 'CANONICAL_HOSTING_SOURCE_BUNDLE=YES')
     if args.self_test:
         self_test(files, data)
-        if args.retained_gateway_source is None:
+        if args.retained_gateway_source is None and not args.occupied_platform_redirect:
             recovered = recovered_contents(files)
             # Verify exact historical closure independently of candidate pins.
             self_test(recovered, archive(recovered))

@@ -59,6 +59,7 @@ export default function BuildWorkspaceClient({
   onManageStorage,
   fileOpenRequest,
   applicationAssetMutationRef,
+  importRequest,
 }: {
   project: BuildWorkspaceShellProject;
   locale: string;
@@ -72,6 +73,7 @@ export default function BuildWorkspaceClient({
   replacementBlocked?: boolean;
   onManageStorage?:()=>void;
   fileOpenRequest?:Readonly<{nodeId:string;requestId:string}>;
+  importRequest?:CustomEvent;
   applicationAssetMutationRef?:{current:ApplyApplicationAssetMutation|null};
 }) {
   const [referenceBase,setReferenceBase]=useState<EditorReferenceWorkspace|undefined>(()=>{
@@ -105,7 +107,7 @@ export default function BuildWorkspaceClient({
     !hasUnsavedZoeWorkspaceSource(savedWorkspaceRef.current,latestWorkspaceRef.current,binaryReferences);
 
   const capacityBlocked = saveState.kind === "error" && saveState.capacityRequired === true;
-  const {snapshot:storageCapacity}=useNativeStorageCapacity(`${sourceVersion}:${capacityBlocked}`);
+  const {snapshot:storageCapacity}=useNativeStorageCapacity(`${sourceVersion}:${capacityBlocked}`,remotePreviewActive);
   const storageWarning=nativeStorageWarning(storageCapacity);
 
   useEffect(() => {
@@ -146,6 +148,7 @@ export default function BuildWorkspaceClient({
     buildProjectId:project.buildProjectId,
     sourceWorkspaceRef:latestWorkspaceRef,
     onCanonicalWorkspaceChange:handleWorkspaceChange,
+    binaryReferences,importRequest,
   });
 
   const saveSource = useCallback(async (explicitDraft?:WorkspaceStateV2):Promise<boolean> => {
@@ -339,7 +342,7 @@ export default function BuildWorkspaceClient({
           event.currentTarget.value="";replacementSelectionRef.current=null;
           if(file&&selection)void mediaExplorer.replaceTextFile(file,selection.nodeId,selection.workspace,()=>replacementAllowed(selection.baseVersion));
         }}/>
-      <ProjectImageReplacementActivity projectId={project.buildProjectId}/>
+      <ProjectImageReplacementActivity projectId={project.buildProjectId} sourceVersion={sourceVersion}/>
       {replacementNode?<ProjectImageReplacementPopup key={`${replacementNode.nodeId}:${replacementNode.baseVersion}`} projectId={project.buildProjectId} selection={replacementNode} blocked={replacementBlocked||dirty||saveState.kind==="saving"||sourceVersion!==replacementNode.baseVersion} onDismiss={()=>setReplacementNode(null)}/>:null}
       {mediaExplorer.status ? (
         <div role="status" className="zb-code-save-message">{mediaExplorer.status}</div>
