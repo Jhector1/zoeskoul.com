@@ -255,11 +255,42 @@ class RedirectProtocol(unittest.TestCase):
                   'configSha256':{str(g.h.POLICY):'c992ceac75efdf9b818b18b184ee800446ce1ef4c1b0ca3ccf73eb934d5cdacb'},
                   'containers':{'test':[]}}
         database_fixture(expected)
-        with patch.object(g,'OCCUPIED_ROUTES',g.owner.route_coverage(expected['active'])):
+        with patch.object(g,'OCCUPIED_PLATFORM_REDIRECT_ROUTES',g.owner.route_coverage(expected['active'])):
             self.assertEqual(g.occupied_successor(expected,pins),controller_path(pins))
             for other in (g.a.MULTI_DOMAIN_NEXT,g.a.PLATFORM_REDIRECT_NEXT,g.a.BRANDING_PRESENTATION_NEXT):
                 with self.assertRaises(RuntimeError):g.occupied_successor(expected,other)
             with self.assertRaises(RuntimeError):g.occupied_successor({**expected,'controllerPins':g.OCCUPIED_NEXT},pins)
+
+    def test_reviewed_platform_redirect_coverage_preserves_exact_deployment(self):
+        from renewal_coordinator import controller_path
+        from copy import deepcopy
+        prior=g.ARTIFACT_HOTFIX_NEXT
+        pins=g.a.OCCUPIED_PLATFORM_REDIRECT
+        key='cmxy6c0jl00010xpblpuxrvo3'
+        route={'activatedAt':'2026-12-25T11:32:11.513949+00:00',
+               'artifactHash':'e8c4da5bb0f37aaed8828b9e0dbe8263048fb71ec3fcfae3b16dec52974aeccb',
+               'customHostnames':['myriamdumornee.com','www.myriamdumornee.com'],
+               'deploymentId':'hosted-53fa6f6ec9e051fbeba2d93e60787dc5dc8d57e9160a361ad8abe8332e0b4e37',
+               'domainRedirects':[['myriam-du-mornee.sites.zoebuild.test','myriamdumornee.com','project'],
+                                  ['www.myriamdumornee.com','myriamdumornee.com','project']],
+               'fence':'2','hostname':'myriam-du-mornee.sites.zoebuild.test',
+               'objectSha256':'df91da76ec5f05b5009b37a2a954908e3ee3c3604d4c6ac569c3570c98c3f484',
+               'operationId':'730b39f8-75de-4ee6-9bfc-4136924e231c','redirectCustomHostname':None,'sourceVersion':16}
+        expected={'controller':str(controller_path(prior)), 'controllerPins':prior,
+                  'configSha256':{str(g.h.POLICY):'c992ceac75efdf9b818b18b184ee800446ce1ef4c1b0ca3ccf73eb934d5cdacb'},
+                  'containers':{'fixture':[]},'active':{key:route}}
+        self.assertEqual(g.owner.route_coverage(expected['active']),g.OCCUPIED_PLATFORM_REDIRECT_ROUTES)
+        self.assertEqual(g.occupied_successor(expected,pins),controller_path(pins))
+        self.assertEqual(g.occupied_route_coverage(g.OCCUPIED_NEXT),g.OCCUPIED_ROUTES)
+        self.assertEqual(g.occupied_route_coverage(g.ARTIFACT_HOTFIX_NEXT),g.OCCUPIED_ROUTES)
+        for field,value in [('sourceVersion',17),('fence','3'),('artifactHash','a'*64),
+                            ('domainRedirects',route['domainRedirects'][1:])]:
+            changed=deepcopy(expected);changed['active'][key][field]=value
+            with self.assertRaisesRegex(RuntimeError,'OCCUPIED_RELEASE_DRIFT'):
+                g.occupied_successor(changed,pins)
+        with patch.object(g.owner,'route_coverage',return_value=g.OCCUPIED_ROUTES):
+            with self.assertRaisesRegex(RuntimeError,'OCCUPIED_RELEASE_DRIFT'):
+                g.occupied_successor(expected,pins)
 
     def test_artifact_hotfix_exact_successor(self):
         self.run_transition(hotfix=True)

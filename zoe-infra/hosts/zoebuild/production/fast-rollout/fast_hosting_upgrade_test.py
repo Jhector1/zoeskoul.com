@@ -16,6 +16,15 @@ OP='12345678-1234-4234-8234-123456789abc'
 
 
 class FastHostingUpgradeTest(unittest.TestCase):
+    def test_platform_renewal_uses_separate_reviewed_coverage(self):
+        from types import SimpleNamespace
+        pins=object()
+        gw=SimpleNamespace(a=SimpleNamespace(OCCUPIED_PLATFORM_REDIRECT=pins),
+                           OCCUPIED_ROUTES='historical',occupied_route_coverage=Mock(return_value='reviewed'))
+        self.assertEqual(upgrade.live_renewal(gw)['routeCoverage'],'historical')
+        self.assertEqual(upgrade.live_renewal(gw,platform=True)['routeCoverage'],'reviewed')
+        gw.occupied_route_coverage.assert_called_once_with(pins)
+
     def test_manual_runner_canary_and_image_drift(self):
         c=Mock()
         wp=Mock()

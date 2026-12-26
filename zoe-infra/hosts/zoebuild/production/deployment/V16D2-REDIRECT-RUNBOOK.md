@@ -25,7 +25,9 @@ The dedicated mode requires main revision `46e55e1eba281b552c9151d6d7ec45577d1d4
 | Target directory | `/opt/zoebuild-hosting-b9253bc9c121dd06` |
 | Only changed controller file | `production_gateway.py` at `7d2a1316589e75e7a480a5b835af38a9b7c2586508e284a072f2c4ff02b81a7c` |
 | Offline archive SHA-256 in this rehearsal | `982e2e60946dd4fd1f33d6915e9fc7a31491973cabefe469050d6681c712e077` |
-| Required prior route coverage | `97e59eb11a5ce3c93d72dc4ed7b3836bb71784556fef98da979f85e907b80af7` |
+| Separately reviewed platform-redirect predecessor route coverage | `0e8da486d62cb917a23a6512ff4be06feae517f42f4b58e7bba58dfb9ca460e5` |
+
+The 2026-12-26 two-host observation showed the same deployment, independent renewal container and route coverage across two fresh grant observations; the historical checksum did not match even with the platform rule removed. The new exact platform-only predecessor pin does not change older V15.5/V15.6 guards. The observation is not activation authorization. Recheck the exact live state in the plan, original enrollment and retained-policy receipts, and require independent operator approval before activation.
 
 The normal package includes other candidate changes. This mode uses the historical manifest plus the single reviewed gateway file. It retains existing hostname limits, branding, runtime and grant validation. No database, signer, customer container or application image change is authorized by the switch.
 

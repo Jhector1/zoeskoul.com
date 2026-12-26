@@ -205,11 +205,11 @@ def runner_baseline(c, wp, runner_image=LIVE_RUNNER, revision=LIVE_REVISION):
     return {'identity':wp.identity(row),'overlays':sha(canonical(files)),'toolchains':sha(canonical(toolchain))}
 
 
-def live_renewal(gw):
+def live_renewal(gw, *, platform=False):
     digest='b2bd24a44046f4d6ca4bfdfa137e21ddf1a239988520d6aa071c84abaa1be35b'
     return {'renewalImage':'ghcr.io/jhector1/zoeskoul-zoebuild@sha256:'+digest,
             'renewalRevision':'0165a2c5ff5b98ddc73d6904a7d1d52c45bbc38f',
-            'routes':1,'routeCoverage':gw.OCCUPIED_ROUTES,
+            'routes':1,'routeCoverage':gw.occupied_route_coverage(gw.a.OCCUPIED_PLATFORM_REDIRECT) if platform else gw.OCCUPIED_ROUTES,
             'serviceIdentity':{'id':'193d1732093b39fdd4d2d0667ea5da4a1b5c25e2fe3e1bc1646a30b26c837ff4',
                 'image_id':'sha256:'+digest,'started_at':'2026-12-24T22:52:02.619218439Z','restart_count':0}}
 
@@ -304,7 +304,7 @@ def remote_main(package_sha, role, mode, request_raw, approved):
             else:
                 need(request == dict(revision=LIVE_REVISION,image=LIVE_APP,web_prepared=None,
                                      infra_prepared=None,admissions={},**({'gateway':'v156'} if artifact_hotfix else {})), 'HOSTING_MANUAL_SCOPE')
-            cfg = {'manualRevision':request['revision'],'retainedRunner':retained_runner,'renewal':live_renewal(gw)}
+            cfg = {'manualRevision':request['revision'],'retainedRunner':retained_runner,'renewal':live_renewal(gw,platform=platform)}
             db = cfg['renewal']
             target = {'bundle_sha256':sha(bundle.read_bytes()), 'controller_pins':a.OCCUPIED_PLATFORM_REDIRECT if platform else gw.ARTIFACT_HOTFIX_NEXT if artifact_hotfix else gw.OCCUPIED_NEXT}
             if role == 'infra':

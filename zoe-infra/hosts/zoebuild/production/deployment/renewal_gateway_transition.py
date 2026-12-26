@@ -229,6 +229,14 @@ OCCUPIED_PRIOR=a.OCCUPIED_PRIOR
 OCCUPIED_NEXT=a.OCCUPIED_NEXT
 ARTIFACT_HOTFIX_NEXT=a.ARTIFACT_HOTFIX_NEXT
 OCCUPIED_ROUTES='97e59eb11a5ce3c93d72dc4ed7b3836bb71784556fef98da979f85e907b80af7'
+# Separately reviewed occupied platform-redirect predecessor, 2026-12-26.
+# Web independent-owner proof and two fresh Infra grants agreed on this exact
+# active deployment identity. Historical V15.5/V15.6 transitions keep their pin.
+OCCUPIED_PLATFORM_REDIRECT_ROUTES='0e8da486d62cb917a23a6512ff4be06feae517f42f4b58e7bba58dfb9ca460e5'
+
+
+def occupied_route_coverage(pins):
+    return OCCUPIED_PLATFORM_REDIRECT_ROUTES if pins==a.OCCUPIED_PLATFORM_REDIRECT else OCCUPIED_ROUTES
 
 
 def occupied_predecessor(pins):
@@ -246,7 +254,7 @@ def occupied_successor(expected,pins):
          expected['controller']=='/opt/zoebuild-hosting-'+h.sha(manifest(prior))[:16] and
          expected['configSha256'][str(h.POLICY)]=='c992ceac75efdf9b818b18b184ee800446ce1ef4c1b0ca3ccf73eb934d5cdacb' and
          len(expected['containers'])==len(expected['active'])==1 and
-         owner.route_coverage(expected['active'])==OCCUPIED_ROUTES,
+         owner.route_coverage(expected['active'])==occupied_route_coverage(pins),
          'GATEWAY_OCCUPIED_RELEASE_DRIFT')
     return P('/opt/zoebuild-hosting-'+h.sha(manifest(pins))[:16])
 

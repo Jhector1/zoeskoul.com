@@ -532,7 +532,7 @@ class Coordinator(unittest.TestCase):
                  'customer_containers_replaced':False,'legacy_grants_preserved':True,
                  'gateway':{'schema':1,'before':before,'after':selected,'candidate_unit_sha256':'d'*64,
                             'customer_containers_replaced':False}}
-        with patch.object(r.owner,'route_coverage',return_value=r.gateway.OCCUPIED_ROUTES):
+        with patch.object(r.owner,'route_coverage',return_value=r.gateway.OCCUPIED_PLATFORM_REDIRECT_ROUTES):
             output=r.reconcile_platform_redirect_policy(policy,receipt)
             new=r.refresh_runtime_policy(output,pins)
             self.assertEqual(new['hosted_renewal'],{**policy['hosted_renewal'],'refresh_service':True,
