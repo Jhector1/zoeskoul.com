@@ -13,7 +13,7 @@ import type { ZoeBuildVerifiedAttemptPolicy } from "./verifiedAiCreditReservatio
  * Production price changes require a reviewed operator publication, not an env var.
  */
 export type ZoeBuildPublishedPriceReview = Readonly<{
-  provider: "openai";
+  provider: "openai" | "deepseek";
   model: string;
   sourceUrl: string;
   observedAt: string;
@@ -85,7 +85,7 @@ export function assertPublishedZoeBuildStandardPrice(input: Readonly<{
   if (!Number.isFinite(occurredAt.getTime())) {
     throw new ZoeBuildPublishedPriceError("AI_BILLING_REVIEW_TIME_INVALID");
   }
-  if (candidate.provider !== "openai") {
+  if (candidate.provider !== "openai" && candidate.provider !== "deepseek") {
     throw new ZoeBuildPublishedPriceError("AI_BILLING_REVIEW_PROVIDER_UNSUPPORTED");
   }
   const matches = (input.reviews ?? ZOEBUILD_PUBLISHED_STANDARD_PRICE_REVIEWS)
@@ -97,7 +97,7 @@ export function assertPublishedZoeBuildStandardPrice(input: Readonly<{
   const review = matches[0]!;
   const observed = Date.parse(review.observedAt);
   const age = occurredAt.getTime() - observed;
-  if (!Number.isFinite(observed) || age < 0 || age > MAX_REVIEW_AGE_MS) {
+  if (!Number.isFinite(observed) || age < 0 || age >= MAX_REVIEW_AGE_MS) {
     throw new ZoeBuildPublishedPriceError("AI_BILLING_REVIEW_EXPIRED");
   }
   if (review.sourceUrl !== policy.evidence.sourceUrl ||
@@ -131,7 +131,7 @@ export function assertPublishedZoeBuildStandardPrice(input: Readonly<{
       !Number.isFinite(Date.parse(price.effectiveFrom))) {
     throw new ZoeBuildPublishedPriceError("AI_BILLING_REVIEW_PRICE_DATE_INVALID");
   }
-  if (price.rates.length !== CATEGORIES.length) {
+  if (price.rates.length !== CATEGORIES.length || Object.keys(review.rates).length !== CATEGORIES.length) {
     throw new ZoeBuildPublishedPriceError("AI_BILLING_REVIEW_RATE_MATRIX_MISMATCH");
   }
   const given = new Map<AiPriceCategory, string>();

@@ -1,5 +1,5 @@
 import {localProjectTextScope,resolveLocalProjectTextPolicy} from "./v1LocalProjectTextBilling";
-import {PROJECT_TEXT_CANDIDATE,boundReviewedProjectTextPolicy} from "./projectTextPolicyBounds";
+import {PROJECT_TEXT_CANDIDATE} from "./projectTextPolicyBounds";
 import { generationReservationKey, type GenerationFundingScope } from "./generationFundingIdentity";
 import { ZOE_AGENT_MAX_NEXT_STEP } from "./zoeAgentStepBudget";
 import type { PrismaClient } from "@zoeskoul/db";
@@ -12,15 +12,14 @@ import {
 import type { BuildModelCandidate } from "@zoeskoul/build-routing";
 import { executeMeteredAiJsonRequest, meteredTextPayloadBudget } from "./meteredAiJsonExecution";
 import type { ZoeBuildMeteredPlanningContext } from "./meteredZoeBuildPlanning";
-import { assertZoeProductionBillingReady } from "./zoeProductionBillingGate";
-import { resolveProductionZoeBuildBillingProfile } from "./reviewedAiBillingRegistry";
+import { resolveProductionTextOperation } from "./zoeProductionBillingGate";
 import { deriveZoeBuildAttemptReservation } from "./verifiedAiCreditReservationPolicy";
 import { createPrismaAiCreditResultJournal } from "./aiCreditResultJournal";
 
 /**
  * V12J.9C: compose the EXISTING ledger-backed executor for the three ZoeBuild
  * AI routes. This does not grant production provider or commercial approval.
- * The production registry stays closed;
+ * Production requires current approval and credentials, while
  * the separate explicitly scoped local test policy permits bounded acceptance.
  *
  * Never supply billing policy from browser input, LLM output or env JSON.
@@ -67,9 +66,9 @@ export function createRequiredZoeBuildPlanningMetering(input: Readonly<{
 }>): ZoeBuildMeteredPlanningContext {
   identity(input.userId, input.operationId);
   return {
-    // V1 paid and Free use the same canonical reviewed text model. No
-    // unapproved fallback is selected by the routing planner.
-    pinnedCandidate:PROJECT_TEXT_CANDIDATE,
+    // Each funding lane pins one exact route before the planner can dispatch.
+    pinnedCandidate:localProjectTextScope(input.userId) ? PROJECT_TEXT_CANDIDATE :
+      resolveProductionTextOperation(input.fundingScope==="free_generation"?"freePlan":"paidPlan").candidate,
     client: input.client ?? prisma,
     userId: input.userId,
     operationId: input.operationId,
@@ -78,10 +77,8 @@ export function createRequiredZoeBuildPlanningMetering(input: Readonly<{
       // Keep planning on the same local-or-production gate as answer/edit/intent.
       const at = new Date();
       if(localProjectTextScope(input.userId))return resolveLocalProjectTextPolicy({userId:input.userId,fundingScope:input.fundingScope,candidate,at,client:input.client});
-      assertZoeProductionBillingReady(candidate, at);
-      // Resolve again for the attempt's policy object. Approval cannot be
-      // supplied by the planner or the user.
-      return boundReviewedProjectTextPolicy(resolveProductionZoeBuildBillingProfile(candidate, at), "short_text");
+      return resolveProductionTextOperation(input.fundingScope==="free_generation"?"freePlan":"paidPlan",
+        {at,expected:candidate}).policy;
     },
   };
 }
@@ -132,16 +129,13 @@ export function createRequiredZoeBuildAssistantTransport(input: Readonly<{
       // Validate full input before looking up any model policy, wallet or provider.
       assertAiJsonInputEnvelope(request, meteredTextPayloadBudget(input.purpose==="edit" && input.stepIndex!==undefined));
       const occurredAt = new Date();
-      // Production and nonpilot requests retain the existing compiled gate.
+      // Production and nonpilot requests retain the operator-controlled gate.
       // The explicitly scoped local acceptance path has independent DB and funding checks.
       const reviewed = localProjectTextScope(input.userId)
         ? await resolveLocalProjectTextPolicy({userId:input.userId,fundingScope,candidate,at:occurredAt,client:input.client,
           purpose:input.purpose==="edit"&&input.stepIndex!==undefined?"agent_step":"short_text"})
-        : (()=>{
-          assertZoeProductionBillingReady(candidate, occurredAt);
-          return boundReviewedProjectTextPolicy(resolveProductionZoeBuildBillingProfile(candidate, occurredAt),
-            input.purpose==="edit"&&input.stepIndex!==undefined?"agent_step":"short_text");
-        })();
+        : resolveProductionTextOperation(fundingScope==="free_generation"?"freeEdit":"paidEdit",
+          {at:occurredAt,expected:candidate,purpose:input.purpose==="edit"&&input.stepIndex!==undefined?"agent_step":"short_text"}).policy;
       const ceiling = deriveZoeBuildAttemptReservation({
         candidate, policy: reviewed, occurredAt,
       });
@@ -172,6 +166,7 @@ export function createRequiredZoeBuildAssistantTransport(input: Readonly<{
         conversion: ceiling.conversion,
         maximumUnits: ceiling.maximumUnits,
         maxCombinedInputTokens: reviewed.maxCombinedInputTokens,
+        providerEnforcedInputLimit: reviewed.evidence.providerEnforcedInputLimit,
         maxBillableOutputTokens: reviewed.maxBillableOutputTokens,
         occurredAt,
         resultJournal: createPrismaAiCreditResultJournal({

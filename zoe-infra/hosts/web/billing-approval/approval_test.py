@@ -1,7 +1,7 @@
 import copy
 import datetime as dt
 import unittest
-from approval import check_renewal, status, FIELDS, UTC
+from approval import check_renewal, renewal_reviews, status, FIELDS, UTC
 
 NOW=dt.datetime(2026,12,19,12,tzinfo=UTC)
 def at(days): return (NOW-dt.timedelta(days=days)).isoformat().replace('+00:00','Z')
@@ -15,6 +15,28 @@ class ApprovalTests(unittest.TestCase):
         self.assertEqual(status(fixture(0,'a/'),NOW)['state'],'current')
         self.assertEqual(status(fixture(7,'a/'),NOW)['state'],'expired')
         with self.assertRaises(ValueError): status(fixture(-1,'a/'),NOW)
+    def test_old_ops_warns_without_expiring_price(self):
+        doc=fixture(0,'old/')
+        doc['operationalReviews'][0]['reviewedAt']=at(12)
+        result=status(doc,NOW)
+        self.assertEqual(result['state'],'renewal_due')
+        self.assertTrue(result['operationsReviewDue'])
+        self.assertEqual(result['remainingHours'],168)
+    def test_multi_model_renewal(self):
+        def bundle(days,label):
+            models={key:fixture(days,key+label) for key in ('openai/example','deepseek/unit')}
+            for entry in models.values():
+                del entry['schemaVersion']
+            return {'schemaVersion':2,'routes':{'freeEdit':'deepseek/unit'},'models':models}
+        old,new=bundle(8,'a/'),bundle(0,'b/')
+        self.assertEqual(len(renewal_reviews(old,new,NOW)),2)
+        self.assertEqual(status(new,NOW)['state'],'current')
+        new['models']['deepseek/unit']['profiles'][0]['pricingCatalog']=[{'effectiveUntil':at(0)}]
+        self.assertEqual(status(new,NOW)['state'],'expired')
+        with self.assertRaises(ValueError): renewal_reviews(old,new,NOW)
+        new=bundle(0,'c/')
+        new['routes']['freeEdit']='openai/example'
+        with self.assertRaises(ValueError): renewal_reviews(old,new,NOW)
     def test_renewal(self):
         old,new=fixture(8,'old/'),fixture(0,'new/')
         self.assertEqual(check_renewal(old,new,NOW)['reviewedAt'],at(0))

@@ -30,13 +30,13 @@ describe("V12J.19 one fail-closed production billing gate",()=>{
     expect(inspectZoeProductionSecrets({providerId:"openai",providerKey:"present",keys:{v3:newest,activeKeyId:"v3"}}).writerKeyId)
       .toBe("v3");
   });
-  it("production compiled approval registry still fails closed, regardless of secrets",()=>{
+  it("missing production approval registry still fails closed, regardless of secrets",()=>{
     expect(()=>assertZoeProductionBillingReady(candidate,new Date("2026-10-24T10:00:00Z")))
       .toThrow("AI_BILLING_MODEL_NOT_REVIEWED");
   });
   it("wires the same gate into paid planning, intent, edit and answer operations",()=>{
-    expect(source).toContain("assertZoeProductionBillingReady(candidate, at);");
-    expect(source).toContain("assertZoeProductionBillingReady(candidate, occurredAt);");
+    expect(source).toContain("{at,expected:candidate}).policy;");
+    expect(source).toContain("{at:occurredAt,expected:candidate,");
     expect(source).toContain('purpose: "intent" | "edit" | "answer"');
     expect(source).not.toContain('process.env.NODE_ENV === "development"');
   });

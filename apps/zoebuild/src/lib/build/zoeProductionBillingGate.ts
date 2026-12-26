@@ -1,16 +1,10 @@
 import { aiCreditResultKeyring, AiCreditResultError } from "./aiCreditResultCrypto";
-import { resolveProductionZoeBuildBillingProfile } from "./reviewedAiBillingRegistry";
+import { validateProductionZoeBuildBillingRegistry } from "./reviewedAiBillingRegistry";
+import { readProductionAiBillingRegistry, type TextOperation, type ProductionAiBillingRegistry } from "./productionAiBillingRegistry";
+import { PROJECT_TEXT_CANDIDATE, boundReviewedProjectTextPolicy, type ProjectTextPurpose } from "./projectTextPolicyBounds";
 import type { BuildModelCandidate } from "@zoeskoul/build-routing";
 
-/**
- * V12J.19 — one identical, fail-closed runtime gate for paid planning,
- * classification, professional answers and targeted edits. This is a
- * prerequisite check, NOT an approval authority: only the compiled model,
- * published price and operations registries may authorize spend.
- *
- * No NODE_ENV branch, test-only billing policy, browser-supplied prices,
- * database mutation, provider request, or legacy-key substitution.
- */
+/** A server-selected model is never itself an authorization to spend. */
 export class ZoeProductionBillingGateError extends Error {
   constructor(readonly code: string) { super(code); this.name = "ZoeProductionBillingGateError"; }
 }
@@ -41,26 +35,87 @@ export function inspectZoeProductionSecrets(input: Readonly<{
   providerKey: string | undefined;
   keys: ZoeProductionKeyConfiguration;
 }>): Readonly<{writerKeyId: "v1" | "v2" | "v3"}> {
-  if (input.providerId !== "openai")
+  if (input.providerId !== "openai" && input.providerId !== "deepseek")
     throw new ZoeProductionBillingGateError("AI_BILLING_PROVIDER_NOT_REVIEWED");
   if (!input.providerKey?.trim())
     throw new ZoeProductionBillingGateError("AI_BILLING_PROVIDER_KEY_MISSING");
   return {writerKeyId: assertZoeProductionResultWriter(input.keys)};
 }
 
-/** Runtime wiring: candidate is server-selected and price-approved, never browser-authorized. */
-export function assertZoeProductionBillingReady(candidate: BuildModelCandidate, occurredAt = new Date()): void {
-  // Model, published price, credit conversion, and independent operational
-  // sign-off must ALL pass. Empty compiled registries intentionally block.
-  resolveProductionZoeBuildBillingProfile(candidate, occurredAt);
+export function providerCredential(provider: BuildModelCandidate["provider"]) {
+  switch (provider) {
+    case "openai": return process.env.OPENAI_API_KEY;
+    case "deepseek": return process.env.DEEPSEEK_API_KEY;
+    case "claude": return process.env.ANTHROPIC_API_KEY;
+    case "gemini": return process.env.GEMINI_API_KEY;
+  }
+}
+
+export function assertZoeProductionBillingReady(candidate: BuildModelCandidate, occurredAt = new Date(),
+  registry = readProductionAiBillingRegistry()) {
+  const policy = validateProductionZoeBuildBillingRegistry(registry,candidate,occurredAt);
+  assertEndpoint(candidate);
   inspectZoeProductionSecrets({
-    providerId: candidate.provider,
-    providerKey: process.env.OPENAI_API_KEY,
-    keys: {
+    providerId:candidate.provider,providerKey:providerCredential(candidate.provider),
+    keys:{
       v1: process.env.ZOEBUILD_AI_RESULT_KEY_V1,
       v2: process.env.ZOEBUILD_AI_RESULT_KEY_V2,
       v3: process.env.ZOEBUILD_AI_RESULT_KEY_V3,
       activeKeyId: process.env.ZOEBUILD_AI_RESULT_ACTIVE_KEY_ID,
     },
   });
+  return policy;
+}
+
+function assertEndpoint(candidate:BuildModelCandidate) {
+  if (candidate.provider === "deepseek" && process.env.DEEPSEEK_BASE_URL !== undefined &&
+      process.env.DEEPSEEK_BASE_URL !== "https://api.deepseek.com")
+    throw new ZoeProductionBillingGateError("AI_BILLING_ENDPOINT_UNAPPROVED");
+}
+function assertProviderReady(candidate:BuildModelCandidate) {
+  assertEndpoint(candidate);
+  if (!providerCredential(candidate.provider)?.trim())
+    throw new ZoeProductionBillingGateError("AI_BILLING_PROVIDER_KEY_MISSING");
+}
+
+export function operationCandidate(registry:ProductionAiBillingRegistry, operation:TextOperation):BuildModelCandidate {
+  if (registry.schemaVersion === 1) return PROJECT_TEXT_CANDIDATE;
+  const key=registry.routes?.[operation];
+  if (!key) throw new ZoeProductionBillingGateError("AI_BILLING_ROUTE_NOT_APPROVED");
+  const [provider,model]=key.split("/");
+  if ((provider!=="openai" && provider!=="deepseek") || !model)
+    throw new ZoeProductionBillingGateError("AI_BILLING_PROVIDER_NOT_REVIEWED");
+  return {provider,model,tier:"economy",reason:"Operator-approved ZoeBuild "+operation};
+}
+
+/** Authorization, pricing and credentials come from one snapshot per attempt.
+ * Reject a changed route rather than applying new terms to a different transport. */
+export function resolveProductionTextOperation(operation:TextOperation, options:{
+  at?:Date; expected?:BuildModelCandidate; purpose?:ProjectTextPurpose; registry?:ProductionAiBillingRegistry;
+}={}) {
+  const registry=options.registry ?? readProductionAiBillingRegistry();
+  const candidate=operationCandidate(registry,operation);
+  if (options.expected && (candidate.provider!==options.expected.provider || candidate.model!==options.expected.model))
+    throw new ZoeProductionBillingGateError("AI_BILLING_ROUTE_CHANGED");
+  const policy=operation==="conversation"
+    ? validateProductionZoeBuildBillingRegistry(registry,candidate,options.at)
+    : assertZoeProductionBillingReady(candidate,options.at,registry);
+  if (operation==="conversation") assertProviderReady(candidate);
+  const purpose=options.purpose ?? (operation.endsWith("Edit")?"agent_step":"short_text");
+  return {candidate,policy:boundReviewedProjectTextPolicy(policy,purpose)};
+}
+
+/** The established platform-funded conversation model has no dependency on
+ * customer wallet setup. Explicit opt-in pins the conversation route in the
+ * same publication. A failed opt-in never falls back to the legacy model. */
+export function conversationRoute(registry?:ProductionAiBillingRegistry, at?:Date) {
+  if (!process.env.ZOEBUILD_CONVERSATION_ROUTE) {
+    assertProviderReady(PROJECT_TEXT_CANDIDATE);
+    return {candidate:PROJECT_TEXT_CANDIDATE,policy:null};
+  }
+  if (process.env.ZOEBUILD_CONVERSATION_ROUTE!=="reviewed")
+    throw new ZoeProductionBillingGateError("AI_BILLING_ROUTE_NOT_APPROVED");
+  const source=registry??readProductionAiBillingRegistry();
+  if (source.schemaVersion!==2) throw new ZoeProductionBillingGateError("AI_BILLING_ROUTE_NOT_APPROVED");
+  return resolveProductionTextOperation("conversation",{registry:source,at});
 }

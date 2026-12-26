@@ -21,7 +21,18 @@ async function main(){
   const {validateProductionZoeBuildBillingRegistry}=load('src/lib/build/reviewedAiBillingRegistry.ts');
   const {PROJECT_TEXT_CANDIDATE}=load('src/lib/build/projectTextPolicyBounds.ts');
   const candidate=parseProductionAiBillingRegistry(Buffer.concat(chunks).toString('utf8'));
-  validateProductionZoeBuildBillingRegistry(candidate,PROJECT_TEXT_CANDIDATE);
+  if(candidate.schemaVersion===1) validateProductionZoeBuildBillingRegistry(candidate,PROJECT_TEXT_CANDIDATE);
+  else {
+    if(candidate.invalidModels.length)throw Error('INVALID_MODEL');
+    const {operationCandidate}=load('src/lib/build/zoeProductionBillingGate.ts');
+    const {boundReviewedProjectTextPolicy}=load('src/lib/build/projectTextPolicyBounds.ts');
+    for(const {evidence:{provider,model}} of candidate.profiles)
+      validateProductionZoeBuildBillingRegistry(candidate,{provider,model,tier:'economy',reason:'offline'});
+    for(const [operation,key] of Object.entries(candidate.routes))if(key){
+      const policy=validateProductionZoeBuildBillingRegistry(candidate,operationCandidate(candidate,operation));
+      boundReviewedProjectTextPolicy(policy,operation.endsWith('Edit')?'agent_step':'short_text');
+    }
+  }
   console.log('BILLING_APPROVAL_CANDIDATE=PASS');
 }
 main().catch(()=>{console.error('BILLING_APPROVAL_CANDIDATE=FAIL');process.exitCode=1;});

@@ -1,3 +1,4 @@
+import {billingDenial,billingFailureReason,generationDenial} from "./zoeBillingDiagnostic";
 import {prepareCompatibleProject} from "@zoeskoul/build-preparation";
 import {verificationFailure} from "./verificationFailure";
 import {checkV1DatabaseAuthoring} from "@/lib/billing/v1DatabaseAuthoringAccess";
@@ -68,8 +69,7 @@ import { deserializeZoeConversationHistory } from "@/lib/build/zoeConversationCo
 import { loadCurrentBuildAccessSnapshot } from "@/lib/build/currentBuildAccess";
 import { createPrismaBuildProjectReader } from "@/lib/build/readBuildProjects";
 import { createPrismaBuildProjectSourceWriter } from "@/lib/build/saveBuildProjectSource";
-import { createZoeBuildAiJsonTransport, type ZoeBuildAiProviderId } from "@/lib/build/createZoeBuildAiPlanner";
-import { resolveBuildModelRoute } from "@zoeskoul/build-routing";
+import { createZoeBuildAiJsonTransport } from "@/lib/build/createZoeBuildAiPlanner";
 import { listZoeEditableFiles, sha256, validateZoeEdits, previewZoeEdits, applyZoeEditsToWorkspace, ZoeEditInputError,
   assertStaticPageProposal,
   ZOE_EDIT_MAX_CONTEXT_CHARS, ZOE_EDIT_MAX_PROMPT_CHARS } from "@/lib/build/zoeTargetedSourceEdit";
@@ -147,19 +147,6 @@ function requirePlacementReference(edits:readonly {content:string}[],receipt:Zoe
   }
   catch {throw new ZoeEditInputError("BUILD_EDIT_INVALID","The proposed source did not reference the selected media. The website is unchanged.");}
 }
-function editingTransport() {
-  // Reuse ZoeBuild's configured model routing without classifying the prompt.
-  const route = resolveBuildModelRoute();
-  const keys: Record<string, string | undefined> = {
-    openai: process.env.OPENAI_API_KEY,
-    gemini: process.env.GEMINI_API_KEY,
-    claude: process.env.ANTHROPIC_API_KEY,
-    deepseek: process.env.DEEPSEEK_API_KEY,
-  };
-  const candidate = route.candidates.find((item) => Boolean(keys[item.provider]?.trim()));
-  if (!candidate) throw new Error("No configured ZoeBuild AI provider is available.");
-  return createZoeBuildAiJsonTransport({ provider: candidate.provider as ZoeBuildAiProviderId, model: candidate.model });
-}
 function editSchema() {
   return {
     type: "object", additionalProperties: false, required: ["summary", "edits"],
@@ -209,7 +196,7 @@ export async function readZoeEdit(req: Request, ctx: { params: Promise<{buildPro
   const freeFunding = access.entitlements.length===0;
   if (freeFunding) {
     const admission = await admitV1FreeTextOperation(access,"edit");
-    if (admission.kind === "denied") return result(requestId,{ok:false,code:admission.code},admission.status);
+    if (admission.kind === "denied") return result(requestId,{ok:false,code:admission.code,message:generationDenial(admission.code)},admission.status);
   } else {
     const denial = await checkV1Feature(access.userId,"ai_edit");
     if (denial) return result(requestId,{ok:false,code:denial.code},denial.status);
@@ -244,7 +231,7 @@ export async function executeZoeEdit(req: Request, ctx: { params: Promise<{build
   const executionId=suppliedExecutionId??requestId;
   const freeFunding = access.entitlements.length===0;
   const paidDenial = freeFunding ? null : await reviewedEditDenial(access,false);
-  if (paidDenial) return result(requestId,{ok:false,code:paidDenial.code},paidDenial.status);
+  if (paidDenial) return result(requestId,{ok:false,code:paidDenial.code,message:generationDenial(paidDenial.code)},paidDenial.status);
   const limited = await rateLimit(`zoebuild-ai-edit:${access.userId}:${buildProjectId}`, { bucket: "zoebuild-ai-edit", limit: 24, window: "1 h" }).catch(() => null);
   if (!limited) return result(requestId, { ok: false, code: "BUILD_SERVICE_UNAVAILABLE" }, 503);
   if (!limited.ok) return result(requestId, { ok: false, code: "BUILD_RATE_LIMITED" }, 429);
@@ -378,7 +365,7 @@ export async function executeZoeEdit(req: Request, ctx: { params: Promise<{build
         return result(requestId,{ok:false,code:"BUILD_AI_MEDIA_METERING_REQUIRED"},403);
       if (freeFunding) {
         const admission = resumeRequested ? await authorizeV1FreeTextOperation(access,"edit") : await admitV1FreeTextOperation(access,"edit");
-        if (admission.kind === "denied") return result(requestId,{ok:false,code:admission.code},admission.status);
+        if (admission.kind === "denied") return result(requestId,{ok:false,code:admission.code,message:generationDenial(admission.code)},admission.status);
       }
       if (!project.specification || project.specification.stackId !== "tanstack-start-v1")
         return result(requestId,{ok:false,code:"BUILD_EDIT_STACK_UNSUPPORTED",
@@ -697,9 +684,7 @@ export async function executeZoeEdit(req: Request, ctx: { params: Promise<{build
       if(!standaloneDraft && restored?.state.phase==="working" && zoeAgentExecutionEnd(restored.state.nextStep,resumeRequested)===restored.state.nextStep)
         return result(requestId,{ok:false,code:"AGENT_CHECKPOINT_STEP_LIMIT",message:`This execution slice has ended. ${checkpointFiles} generated file(s) are preserved. Resume the saved task to continue.`},409);
       // No manual/unpriced fallback is permitted when customer credits are required.
-      let selectedTransport = restored ? null : requiredMetering
-        ? createZoeBuildAiJsonTransport(await resolveProjectAssistantTextModel(access.userId,freeFunding?"free_generation":undefined))
-        : editingTransport();
+      let selectedTransport = restored ? null : createZoeBuildAiJsonTransport(await resolveProjectAssistantTextModel(access.userId,freeFunding?"free_generation":undefined));
       // Presentation-only sink owned by this authenticated edit response. Paid
       // transport, request fingerprints and durable settlement stay unchanged.
       let sendActivity: ((event:string,payload:Record<string,unknown>)=>void)|undefined;
@@ -1336,9 +1321,11 @@ export async function executeZoeEdit(req: Request, ctx: { params: Promise<{build
             if(pause){executionSucceeded=true;send("paused",await withStoredReply({ok:true,paused:pause,requestId},pause.message));return;}
             const diagnostic = diagnoseZoeEditFailure(error,generationStage);
             // Never log model output, user source, prompts or provider credentials.
-            console.error("[ZoeBuild TanStack edit] generation failed",{requestId,diagnostic,checkpointFiles,
+            console.error("[ZoeBuild TanStack edit] generation failed",{requestId,diagnostic,checkpointFiles,billingReason:billingFailureReason(error),
               ...(error instanceof ZoeAgentCheckpointError?{checkpointCode:error.code}:{}),
               ...(error instanceof ZoeProjectAgentError && error.progress ? {agentProgress:error.progress} : {})});
+            const denial=billingDenial(error);
+            if (denial) {send("failure",await withStoredReply({ok:false,requestId,diagnostic,...denial},denial.message));return;}
             const notReady = error instanceof ZoeBuildBillingRegistryError ||
               error instanceof ZoeBuildPublishedPriceError ||
               error instanceof ZoeBuildOperationalReadinessError ||
@@ -1460,7 +1447,7 @@ export async function executeZoeEdit(req: Request, ctx: { params: Promise<{build
         .map(file => ({path: file.path, content: file.content.slice(0, 6000)})),
     ] : selected;
     // Preserve the existing economical model selection, then put its paid
-    // generation behind source-reviewed pricing + the canonical credit ledger.
+    // generation behind operator-reviewed pricing and the canonical credit ledger.
     // Empty production registry/operational approval remains fail-closed.
     generationStage = "transport_setup";
     const requiredMetering = true;
@@ -1473,15 +1460,11 @@ export async function executeZoeEdit(req: Request, ctx: { params: Promise<{build
     // multi-provider router or the manual ZOEBUILD_AI_MODEL configuration.
     // The production price + operational approvals are checked BEFORE a model
     // transport is constructed. Failure cannot downgrade to an unmetered call.
-    const selectedTransport = requiredMetering
-      ? createZoeBuildAiJsonTransport(await resolveProjectAssistantTextModel(access.userId,freeFunding?"free_generation":undefined))
-      : editingTransport();
-    const transport = requiredMetering
-      ? createRequiredZoeBuildAssistantTransport({
-          transport: selectedTransport, userId: access.userId, operationId: meteringOperationId,
-          purpose: "edit",
-        })
-      : selectedTransport;
+    const selectedTransport = createZoeBuildAiJsonTransport(await resolveProjectAssistantTextModel(access.userId,freeFunding?"free_generation":undefined));
+    const transport = createRequiredZoeBuildAssistantTransport({
+      transport:selectedTransport,userId:access.userId,operationId:meteringOperationId,purpose:"edit",
+      ...(freeFunding?{fundingScope:"free_generation" as const}:{}),
+    });
     const capabilityEvidence = await resolveZoeCapabilityReality({ownerId:access.userId??"",buildProjectId,project,
       aiEditAllowed:!requiredMetering||resolveBuildAccess(access).canEditWithAi});
     const makeProposal = async (onSummary?: (delta: string) => void) => {
@@ -1685,6 +1668,8 @@ export async function executeZoeEdit(req: Request, ctx: { params: Promise<{build
             requestId, diagnostic,
             ...(error instanceof ZoeProjectAgentError && error.progress ? {agentProgress:error.progress} : {}),
           });
+          const unavailable=billingDenial(error);
+          if (unavailable) {send("failure",{ok:false,requestId,diagnostic,...unavailable});return;}
           const notReady = error instanceof ZoeBuildBillingRegistryError ||
             error instanceof ZoeBuildPublishedPriceError ||
             error instanceof ZoeBuildOperationalReadinessError ||
@@ -1709,9 +1694,11 @@ export async function executeZoeEdit(req: Request, ctx: { params: Promise<{build
     if(pause){executionSucceeded=true;return result(requestId,await storeGenerationReply({ok:true,paused:pause}));}
     if (isAiCreditShortage(error)) return await terminalResult({ok:false,code:"INSUFFICIENT_CREDITS",message:creditShortageMessage()},402);
     const diagnostic = diagnoseZoeEditFailure(error, generationStage);
-    console.error("[ZoeBuild targeted edit] generation failure", {requestId, diagnostic,checkpointFiles,
+    console.error("[ZoeBuild targeted edit] generation failure", {requestId, diagnostic,checkpointFiles,billingReason:billingFailureReason(error),
       ...(error instanceof ZoeAgentCheckpointError?{checkpointCode:error.code}:{}),
       ...(error instanceof ZoeProjectAgentError && error.progress?{agentProgress:error.progress}:{})});
+    const denial=billingDenial(error);
+    if (denial) return await terminalResult({ok:false,...denial},503);
     if (error instanceof ZoeBuildBillingRegistryError ||
         error instanceof ZoeBuildPublishedPriceError ||
         error instanceof ZoeBuildOperationalReadinessError ||

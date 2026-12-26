@@ -37,9 +37,15 @@ export function normalizeAiJsonUsage(
     provider === "claude" ? raw.output_tokens :
     provider === "openai" ? raw.output_tokens : raw.completion_tokens);
   if (input === null || output === null) return null;
+  if (provider === "deepseek" && ("prompt_cache_hit_tokens" in raw || "prompt_cache_miss_tokens" in raw)) {
+    const hit = tokens(raw.prompt_cache_hit_tokens), miss = tokens(raw.prompt_cache_miss_tokens);
+    if (hit === null || miss === null || hit + miss !== input ||
+        (details?.cached_tokens !== undefined && details.cached_tokens !== hit) ||
+        (raw.total_tokens !== undefined && raw.total_tokens !== input + output)) return null;
+  }
   const cached = optionalTokens(provider === "gemini" ? raw.cachedContentTokenCount :
     provider === "claude" ? raw.cache_read_input_tokens :
-    details?.cached_tokens);
+    provider === "deepseek" ? raw.prompt_cache_hit_tokens ?? details?.cached_tokens : details?.cached_tokens);
   // OpenAI Responses reports cache writes separately from cache reads. These
   // are mutually exclusive portions of input_tokens, not additive usage fees.
   const cacheWrite = provider === "openai" ? optionalTokens(details?.cache_write_tokens) :

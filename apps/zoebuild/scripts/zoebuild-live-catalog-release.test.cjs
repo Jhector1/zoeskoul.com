@@ -19,7 +19,7 @@ const fixture=()=>{
  return {mode:'review',staged,env:{...configuration},deps,calls};
 };
 test('review invokes provider and portal checks, never DB or approval',async()=>{const f=fixture();assert.equal((await releaseCatalog(f)).mutations,false);assert.deepEqual(f.calls,['price','portal']);});
-test('binding calls approval, platform identity and capability before immutable writes',async()=>{const f=fixture();f.mode='bind';assert.equal((await releaseCatalog(f)).mutations,true);assert.deepEqual(f.calls,['price','portal','approval','platform','capability','write-revision','bind']);});
+test('binding checks platform identity and capability independently of text billing before immutable writes',async()=>{const f=fixture();f.mode='bind';assert.equal((await releaseCatalog(f)).mutations,true);assert.deepEqual(f.calls,['price','portal','platform','capability','write-revision','bind']);});
 for(const [name,mutate] of [
  ['revision',f=>{f.deps.selectedLiveBuilderRevision=()=>null}],
  ['configuration',f=>{f.env.ZOEBUILD_AI_STRIPE_PRICE_IDS='other'}],
@@ -29,7 +29,6 @@ for(const [name,mutate] of [
  ['duplicate products',f=>{f.deps.stripe.prices.retrieve=async id=>({id,product:'prod_basic'})}],
  ['price validator',f=>{f.deps.assertLiveBuilderCatalog=()=>{throw Error('denied')}}],
  ['portal validator',f=>{f.deps.requireRestrictedLivePortalConfiguration=async()=>{throw Error('denied')}}],
- ['approval',f=>{f.deps.assertZoeProductionBillingReady=()=>{throw Error('denied')}}],
  ['platform',f=>{f.deps.verifyPlatform=async()=>{throw Error('denied')}}],
  ['capability',f=>{f.deps.readBuilderCapabilityRevision=async()=>{throw Error('denied')}}],
  ['binding conflict',f=>{f.deps.client.platformBuilderCatalogPriceBinding.findMany=async()=>[{priceId:'price_basic',revisionId:'wrong',packageKey:'basic'}]}],

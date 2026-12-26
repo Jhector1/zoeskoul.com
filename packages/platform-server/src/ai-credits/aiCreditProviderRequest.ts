@@ -16,7 +16,7 @@ function id(value: string, label: string): string {
 /** Must commit BEFORE the paid HTTP request. No retry may create another paid dispatch. */
 export async function bindAiCreditProviderRequest(input: Readonly<{
   client: PrismaClient; userId: string; reservationId: string;
-  idempotencyKey: string; provider: "openai"; model: string;
+  idempotencyKey: string; provider: "openai" | "deepseek"; model: string;
   clientRequestId: string; requestSha256: string;
 }>): Promise<{ id: string; created: boolean }> {
   const userId = id(input.userId, "USER");
@@ -24,7 +24,7 @@ export async function bindAiCreditProviderRequest(input: Readonly<{
   const idempotencyKey = id(input.idempotencyKey, "KEY");
   const model = id(input.model, "MODEL");
   const clientRequestId = id(input.clientRequestId, "CLIENT_REQUEST");
-  if (input.provider !== "openai") throw new AiCreditProviderRequestError("AI_DISPATCH_PROVIDER_UNSUPPORTED");
+  if (input.provider !== "openai" && input.provider !== "deepseek") throw new AiCreditProviderRequestError("AI_DISPATCH_PROVIDER_UNSUPPORTED");
   if (!DIGEST.test(input.requestSha256)) throw new AiCreditProviderRequestError("AI_DISPATCH_INVALID_DIGEST");
   return input.client.$transaction(async tx => {
     const reservation = await tx.aiCreditReservation.findUnique({
@@ -54,6 +54,7 @@ export async function bindAiCreditProviderRequest(input: Readonly<{
 /** Record identity obtained through the original HTTPS provider response. Not independent billing verification. */
 export async function captureAiCreditProviderResponse(input: Readonly<{
   client: PrismaClient; userId: string; reservationId: string; clientRequestId: string;
+  provider?: "openai" | "deepseek";
   providerResponseId: string; providerHttpRequestId?: string;
   observedAt?: Date;
 }>): Promise<{ captured: boolean }> {
@@ -77,16 +78,16 @@ export async function captureAiCreditProviderResponse(input: Readonly<{
       throw new AiCreditProviderRequestError("AI_DISPATCH_RESERVATION_NOT_HELD");
     // Only fill the identifiers once. Races cannot overwrite a competing response.
     const result = await tx.aiCreditProviderRequest.updateMany({
-      where: { reservationId, clientRequestId, provider: "openai",
+      where: { reservationId, clientRequestId, provider: input.provider ?? "openai",
         providerResponseId: null, providerHttpRequestId: null },
       data: { providerResponseId: input.providerResponseId,
         providerHttpRequestId: input.providerHttpRequestId ?? null, observedAt },
     });
     const existing = await tx.aiCreditProviderRequest.findUnique({
       where: { reservationId },
-      select: { clientRequestId: true, providerResponseId: true, providerHttpRequestId: true },
+      select: { provider:true, clientRequestId: true, providerResponseId: true, providerHttpRequestId: true },
     });
-    if (!existing || existing.clientRequestId !== clientRequestId ||
+    if (!existing || existing.provider !== (input.provider ?? "openai") || existing.clientRequestId !== clientRequestId ||
         existing.providerResponseId !== input.providerResponseId ||
         existing.providerHttpRequestId !== (input.providerHttpRequestId ?? null))
       throw new AiCreditProviderRequestError("AI_DISPATCH_RESPONSE_IDENTITY_CONFLICT");
@@ -103,6 +104,7 @@ export async function captureAiCreditProviderResponse(input: Readonly<{
  */
 export async function recordAiCreditPricedProviderReceipt(input: Readonly<{
   client: PrismaClient; userId: string; reservationId: string;
+  provider?: "openai" | "deepseek";
   clientRequestId: string; providerResponseId: string;
   pricingVersionId: string; costUsdNano: string; usageSha256: string;
   recordedAt?: Date;
@@ -134,7 +136,7 @@ export async function recordAiCreditPricedProviderReceipt(input: Readonly<{
       throw new AiCreditProviderRequestError("AI_RECEIPT_PRICE_MISMATCH");
 
     const changed = await tx.aiCreditProviderRequest.updateMany({
-      where: { reservationId, clientRequestId, provider: "openai", providerResponseId,
+      where: { reservationId, clientRequestId, provider: input.provider ?? "openai", providerResponseId,
         receiptPricingVersionId: null, receiptCostUsdNano: null, receiptUsageSha256: null },
       data: { receiptPricingVersionId: pricingVersionId,
         receiptCostUsdNano: input.costUsdNano,
@@ -145,7 +147,7 @@ export async function recordAiCreditPricedProviderReceipt(input: Readonly<{
       select: { clientRequestId: true, provider: true, providerResponseId: true,
         receiptPricingVersionId: true, receiptCostUsdNano: true, receiptUsageSha256: true },
     });
-    if (!found || found.provider !== "openai" ||
+    if (!found || found.provider !== (input.provider ?? "openai") ||
         found.clientRequestId !== clientRequestId || found.providerResponseId !== providerResponseId ||
         found.receiptPricingVersionId !== pricingVersionId ||
         found.receiptCostUsdNano !== input.costUsdNano ||

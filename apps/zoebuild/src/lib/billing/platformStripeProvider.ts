@@ -35,9 +35,7 @@ import { classifyBuilderCheckoutSession } from "./platformBillingFlowEvidence";
 import {selectedLiveBuilderRevision,assertLiveBuilderCatalog} from "./productionBuilderCheckoutPolicy";
 import {resolveBuilderLiveCatalogRevision} from "@zoeskoul/platform-server/billing/platformBuilderLiveCatalog";
 import {createHash} from "node:crypto";
-import {assertZoeProductionBillingReady} from "../build/zoeProductionBillingGate";
 import {readLiveCheckoutPresentation} from "./liveCheckoutPresentation";
-import {PROJECT_TEXT_CANDIDATE} from "../build/projectTextPolicyBounds";
 import {readBuilderCapabilityRevision} from "@zoeskoul/platform-server/billing/platformCapabilityPolicy";
 
 let client: Stripe | null = null;
@@ -419,9 +417,8 @@ async function readLiveBuilderCatalog() {
   return {revisionId,catalog,stripe,plans,bindings,capabilityPolicy};
 }
 
-/** All paid mutations continue to require current AI spending approval. */
+/** Subscription mutations require the verified live catalog and account checks. */
 async function readLiveBuilderCheckoutCatalog() {
-  assertZoeProductionBillingReady(PROJECT_TEXT_CANDIDATE);
   return readLiveBuilderCatalog();
 }
 
@@ -510,9 +507,8 @@ export async function readBuilderV1FreeCheckoutOffers(userId:string,revisionId:s
 export async function readBuilderLiveBillingPlans(userId:string,canChoose:boolean){
   const live=await readLiveBuilderCatalog();
   const {checkoutAvailability,freeCheckoutOffers}=await readLiveCheckoutPresentation<BuilderFreeCheckoutOffer>(
-    ()=>assertZoeProductionBillingReady(PROJECT_TEXT_CANDIDATE),
     async()=>{
-      const state=canChoose?await readBuilderCheckoutOfferState(userId,true).catch(()=>null):null;
+      const state=canChoose?await readBuilderCheckoutOfferState(userId,true):null;
       return state?projectLiveCheckoutOffers(live.plans,state):[];
     });
   return {configured:true,checkoutAvailability,plans:live.plans.map(({priceId,label,currency,unitAmountMinor,interval,intervalCount})=>({priceId,label,currency,unitAmountMinor,interval,intervalCount})),

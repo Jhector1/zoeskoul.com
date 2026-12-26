@@ -1,0 +1,130 @@
+/** Never forward arbitrary error strings, provider bodies or credential names. */
+const reasons = new Set([
+  "AI_BILLING_ENDPOINT_UNAPPROVED",
+  "AI_BILLING_PUBLICATION_MISSING",
+  "AI_BILLING_TERMS_CHANGED",
+  "AI_CREDIT_COMMERCIAL_CONVERSION_MISMATCH",
+  "PRICE_VERSION_NOT_UNIQUE",
+  "INVALID_EFFECTIVE_DATE",
+  "INVALID_RATE",
+  "MISSING_RATE",
+  "INVALID_PRICE_VERSION",
+  "AI_BILLING_EVIDENCE_MISMATCH",
+  "AI_BILLING_EVIDENCE_SOURCE_INVALID",
+  "AI_BILLING_EVIDENCE_STALE",
+  "AI_BILLING_GEMINI_POLICY_UNVERIFIED",
+  "AI_BILLING_LONG_CONTEXT_TIER_UNSUPPORTED",
+  "AI_BILLING_MODEL_NOT_REVIEWED",
+  "AI_BILLING_MODEL_REGISTRY_AMBIGUOUS",
+  "AI_BILLING_OPERATIONS_AMBIGUOUS",
+  "AI_BILLING_OPERATIONS_EVIDENCE_INCOMPLETE",
+  "AI_BILLING_OPERATIONS_NOT_APPROVED",
+  "AI_BILLING_OPERATIONS_PROVIDER_UNSUPPORTED",
+  "AI_BILLING_OPERATIONS_REVIEWER_INVALID",
+  "AI_BILLING_OPERATIONS_REVIEW_INVALID",
+  "AI_BILLING_OPERATIONS_SCOPE_MISMATCH",
+  "AI_BILLING_OPERATIONS_TIME_INVALID",
+  "AI_BILLING_OUTPUT_LIMIT_MISSING",
+  "AI_BILLING_PRICE_EXPIRED",
+  "AI_BILLING_PRICE_VERSION_MISMATCH",
+  "AI_BILLING_PROVIDER_KEY_MISSING",
+  "AI_BILLING_PROVIDER_NOT_REVIEWED",
+  "AI_BILLING_REASONING_CAP_INVALID",
+  "AI_BILLING_REASONING_CAP_UNVERIFIED",
+  "AI_BILLING_REGISTRY_INVALID",
+  "AI_BILLING_REVIEW_AMBIGUOUS",
+  "AI_BILLING_REVIEW_CONTEXT_TIER_UNSUPPORTED",
+  "AI_BILLING_REVIEW_EXPIRED",
+  "AI_BILLING_REVIEW_MODEL_MISSING",
+  "AI_BILLING_REVIEW_PRICE_DATE_INVALID",
+  "AI_BILLING_REVIEW_PRICE_VERSION_MISMATCH",
+  "AI_BILLING_REVIEW_PROVIDER_UNSUPPORTED",
+  "AI_BILLING_REVIEW_RATE_INVALID",
+  "AI_BILLING_REVIEW_RATE_MATRIX_MISMATCH",
+  "AI_BILLING_REVIEW_SCOPE_MISMATCH",
+  "AI_BILLING_REVIEW_TIME_INVALID",
+  "AI_BILLING_ROUTE_CHANGED",
+  "AI_BILLING_ROUTE_NOT_APPROVED",
+  "AI_BILLING_TIME_INVALID",
+  "AI_BILLING_ZERO_UNIT_RESERVATION",
+  "AI_CREDIT_WALLET_RISK_FROZEN",
+  "AI_METERING_ALREADY_RESERVED",
+  "AI_METERING_INPUT_COUNT_FAILED",
+  "AI_METERING_PROVIDER_BINDING_FAILED",
+  "AI_METERING_PROVIDER_OUTCOME_UNKNOWN",
+  "AI_METERING_REPLAY_REVIEW_REQUIRED",
+  "AI_METERING_SETTLEMENT_PENDING",
+  "AI_PROJECT_TEXT_POLICY_OUT_OF_SCOPE",
+  "AI_RESULT_ACTIVE_KEY_ID_INVALID",
+  "AI_RESULT_ACTIVE_KEY_MISSING",
+  "AI_RESULT_AUTHENTICATION_FAILED",
+  "AI_RESULT_CONFIGURATION_INVALID",
+  "AI_RESULT_ENCRYPTION_KEY_INVALID",
+  "AI_RESULT_ENCRYPTION_KEY_REQUIRED",
+  "AI_RESULT_IDENTITY_INVALID",
+  "AI_RESULT_KEY_ROTATION_REQUIRES_DISTINCT_KEY",
+  "AI_RESULT_KEY_VERSION_UNAVAILABLE",
+  "AI_RESULT_PAYLOAD_INVALID",
+  "AI_RESULT_RESPONSE_MISMATCH",
+  "AI_RESULT_TOO_LARGE",
+  "AI_RESULT_V1_KEY_RETAIN_UNTIL_AUDIT",
+  "BUILDER_V1_FEATURE_NOT_INCLUDED",
+  "BUILD_AI_ACCESS_UNAVAILABLE",
+  "BUILD_AI_BILLING_NOT_READY",
+  "BUILD_AI_EDIT_NOT_ENTITLED",
+  "BUILD_AI_NOT_CONFIGURED",
+  "BUILD_EDIT_INPUT_INVALID",
+  "BUILD_EDIT_STACK_UNSUPPORTED",
+  "BUILD_PREPARATION_INVALID",
+  "BUILD_RATE_LIMITED",
+  "BUILD_SERVICE_UNAVAILABLE",
+  "INSUFFICIENT_CREDITS",
+  "RESERVATION_AGENT_STEP_FUNDING_CONFLICT",
+  "RESERVATION_FUNDING_SCOPE_MISMATCH",
+  "RESERVATION_KEY_CONFLICT",
+  "SESSION_AUTHORITY_UNAVAILABLE",
+  "V1_FREE_ACTIVATION_REQUIRED",
+  "V1_FREE_ELIGIBILITY_REQUIRED",
+  "V1_FREE_FUNDING_CONFLICT",
+]);
+export function billingFailureReason(error:unknown):string {
+  const code=error instanceof Error ? ("code" in error ? error.code : error.message) : error;
+  return typeof code==="string" && reasons.has(code) ? code : "UNCLASSIFIED_FAILURE";
+}
+
+export function generationDenial(code:unknown) {
+  switch (code) {
+    case "V1_FREE_ACTIVATION_REQUIRED": return "Activate your free monthly allowance before starting a build.";
+    case "V1_FREE_ELIGIBILITY_REQUIRED": return "Check your free allowance eligibility in Billing before trying again.";
+    case "RESERVATION_AGENT_STEP_FUNDING_CONFLICT":
+    case "RESERVATION_KEY_CONFLICT":
+    case "RESERVATION_FUNDING_SCOPE_MISMATCH":
+    case "V1_FREE_FUNDING_CONFLICT": return "We could not match this task to its original funding. Contact support before starting another build.";
+    case "BUILD_AI_ACCESS_UNAVAILABLE": return "We could not verify your allowance or plan. Check Billing and retry the saved task later.";
+    case "BUILD_AI_EDIT_NOT_ENTITLED":
+    case "BUILDER_V1_FEATURE_NOT_INCLUDED": return "Your current plan does not include this operation. Check your plan in Billing.";
+    case "BUILD_AI_BILLING_NOT_READY": return "AI generation is temporarily unavailable. Your saved work is preserved. Retry later or contact support if this continues.";
+    case "BUILD_AI_NOT_CONFIGURED": return "The conversation service is unavailable. Retry your saved request later.";
+    case "BUILD_PREPARATION_INVALID": return "The initial workspace could not be verified. Refresh Saved generation work and resume the original task.";
+    case "AI_CREDIT_WALLET_RISK_FROZEN": return "Credit spending is restricted. Contact support before retrying.";
+    case "BUILD_RATE_LIMITED": return "The request limit was reached. Wait before retrying the saved task.";
+    case "BUILD_EDIT_INPUT_INVALID": return "The edit request could not be validated. Refresh the project and review your saved request.";
+    case "SESSION_AUTHORITY_UNAVAILABLE": return "Sign in again and resume the original task once your session is verified.";
+    case "AI_METERING_PROVIDER_BINDING_FAILED":
+    case "AI_METERING_SETTLEMENT_PENDING":
+    case "AI_METERING_REPLAY_REVIEW_REQUIRED": return "A credit reservation needs review. Keep the original task and contact support before retrying.";
+    default: return "Generation could not start or continue. Check Saved generation work and refresh the project before retrying.";
+  }
+}
+
+export function billingDenial(error:unknown) {
+  const reason=billingFailureReason(error);
+  const code=reason.startsWith("AI_BILLING_") || reason.startsWith("AI_RESULT_") ||
+    ["AI_PROJECT_TEXT_POLICY_OUT_OF_SCOPE","AI_CREDIT_COMMERCIAL_CONVERSION_MISMATCH",
+      "PRICE_VERSION_NOT_UNIQUE","INVALID_EFFECTIVE_DATE","INVALID_RATE","MISSING_RATE","INVALID_PRICE_VERSION"].includes(reason) ? "BUILD_AI_BILLING_NOT_READY" : reason;
+  if (["BUILD_AI_BILLING_NOT_READY","BUILD_AI_NOT_CONFIGURED","BUILD_PREPARATION_INVALID","AI_CREDIT_WALLET_RISK_FROZEN",
+      "RESERVATION_AGENT_STEP_FUNDING_CONFLICT","RESERVATION_KEY_CONFLICT","RESERVATION_FUNDING_SCOPE_MISMATCH",
+      "V1_FREE_FUNDING_CONFLICT","AI_METERING_PROVIDER_BINDING_FAILED","AI_METERING_SETTLEMENT_PENDING","AI_METERING_REPLAY_REVIEW_REQUIRED"].includes(code))
+    return {code,message:generationDenial(code)};
+  return null;
+}

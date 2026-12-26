@@ -61,7 +61,7 @@ function validIdentifier(value: unknown): value is string {
   return typeof value === "string" && ID_PATTERN.test(value);
 }
 function validEvidence(value: Evidence, now: Date): boolean {
-  if (value.provider !== "openai" ||
+  if ((value.provider !== "openai" && value.provider !== "deepseek") ||
       !SOURCES.some(source => source === value.sourceType) ||
       !EVIDENCE_REF_PATTERN.test(value.referenceId) ||
       !EVIDENCE_REF_PATTERN.test(value.reviewerId) ||
@@ -97,6 +97,7 @@ export async function assessAiCreditReconciliationEvidence(input: Readonly<{
     where: { idempotencyKey: input.idempotencyKey },
     select: {
       id: true, userId: true, status: true,
+      providerRequest:{select:{provider:true}},
       reconciliationCase: {
         select: {
           id: true, userId: true,
@@ -132,7 +133,7 @@ export async function assessAiCreditReconciliationEvidence(input: Readonly<{
   if (!caseId) return basic("CASE_NOT_RECORDED");
   if (!evidence.length) return basic("EVIDENCE_MISSING");
   if (evidence.length > MAX_EVIDENCE) return basic("EVIDENCE_LIMIT_EXCEEDED");
-  if (evidence.some(row => !validEvidence(row, now)))
+  if (evidence.some(row => !validEvidence(row, now) || row.provider !== (reservation.providerRequest?.provider ?? "openai")))
     return basic("EVIDENCE_INTEGRITY_REVIEW_REQUIRED");
 
   // A reference reused with different content is suspicious even if the

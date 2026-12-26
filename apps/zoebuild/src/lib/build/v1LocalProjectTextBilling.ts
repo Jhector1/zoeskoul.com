@@ -71,7 +71,7 @@ export async function resolveLocalProjectTextPolicy(input:{userId:string;funding
 /** Model selection alone cannot dispatch. The actual metered execution repeats
  * this check before reserving, counting input, and submitting a request. */
 export async function resolveProjectAssistantTextModel(userId:string,fundingScope?:GenerationFundingScope){
-  if(!localProjectTextScope(userId))return resolveFirstReviewedPaidEditModel();
+  if(!localProjectTextScope(userId))return resolveFirstReviewedPaidEditModel(new Date(),fundingScope==="free_generation");
   await resolveLocalProjectTextPolicy({userId,fundingScope,candidate:LOCAL_PROJECT_TEXT_CANDIDATE,at:new Date()});
   return {provider:LOCAL_PROJECT_TEXT_CANDIDATE.provider,model:LOCAL_PROJECT_TEXT_CANDIDATE.model};
 }

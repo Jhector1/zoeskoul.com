@@ -129,6 +129,7 @@ export function createMeteredZoeBuildAttemptPlanner(input: Readonly<{
             conversion: policy.conversion,
             maximumUnits: policy.maximumUnits,
             maxCombinedInputTokens: verified.maxCombinedInputTokens,
+            providerEnforcedInputLimit: verified.evidence.providerEnforcedInputLimit,
             maxBillableOutputTokens: verified.maxBillableOutputTokens,
             occurredAt,
             resultJournal: createPrismaAiCreditResultJournal({

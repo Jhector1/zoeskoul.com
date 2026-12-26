@@ -21,7 +21,7 @@ function fake(input: { owner?: string; status?: "reserved" | "settled"; key?: st
       }),
       findUnique: vi.fn(async () => row),
       updateMany: vi.fn(async ({ where, data }: any) => {
-        if (!row || row.reservationId !== where.reservationId ||
+        if (!row || row.provider !== where.provider || row.reservationId !== where.reservationId ||
             row.clientRequestId !== where.clientRequestId) return {count:0};
         if ("receiptPricingVersionId" in where) {
           if (row.providerResponseId !== where.providerResponseId ||
@@ -40,6 +40,16 @@ const bind = (client: PrismaClient) => ({client, userId:"user-123", reservationI
 const capture = (client: PrismaClient) => ({client, userId:"user-123",reservationId:"r-1",
   clientRequestId:trace,providerResponseId:"resp-openai-1",providerHttpRequestId:"req-provider-1"});
 describe("E16C4E1B2B1 provider request identity (no financial authorization)", () => {
+  it("enforces the original DeepSeek binding through capture and priced receipt replay",async()=>{
+    const {client,getRow}=fake();
+    await bindAiCreditProviderRequest({...bind(client),provider:"deepseek"});
+    await expect(captureAiCreditProviderResponse(capture(client))).rejects.toThrow("IDENTITY_CONFLICT");
+    expect(getRow().providerResponseId).toBeNull();
+    await captureAiCreditProviderResponse({...capture(client),provider:"deepseek"});
+    await expect(recordAiCreditPricedProviderReceipt(priced(client))).rejects.toThrow("IDENTITY_CONFLICT");
+    await recordAiCreditPricedProviderReceipt({...priced(client),provider:"deepseek"});
+    expect(getRow().receiptPricingVersionId).toBe("price-reviewed-v1");
+  });
   const priced = (client: PrismaClient) => ({client, userId:"user-123", reservationId:"r-1",
     clientRequestId:trace, providerResponseId:"resp-openai-1",
     pricingVersionId:"price-reviewed-v1",costUsdNano:"2500000",usageSha256:"a".repeat(64)});

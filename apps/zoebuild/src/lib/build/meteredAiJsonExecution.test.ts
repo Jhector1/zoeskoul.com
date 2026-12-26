@@ -706,3 +706,41 @@ describe("server-owned agent public-summary request identity",()=>{
     expect(countInputTokens).not.toHaveBeenCalled();expect(mocks.reserve).not.toHaveBeenCalled();expect(generate).not.toHaveBeenCalled();
   });
 });
+
+import {createDeepSeekAiJsonTransport} from "@zoeskoul/ai-json";
+describe("DeepSeek adapter through the canonical meter with synthetic HTTPS and ledger ports",()=>{
+  function deepseek(overrides:Record<string,unknown>={}) {
+    const response={id:"test-response",model:"unit-model",choices:[{finish_reason:"stop",message:{content:'{"ok":true}'}}],
+      usage:{prompt_tokens:1000,prompt_cache_hit_tokens:200,prompt_cache_miss_tokens:800,completion_tokens:100,total_tokens:1100,
+        completion_tokens_details:{reasoning_tokens:40}},...overrides};
+    const create=vi.fn(async(_args:unknown,_opts?:unknown)=>{events.push("provider");return response;});
+    const adapter=createDeepSeekAiJsonTransport({model:price.model,apiKey:"unit",baseURL:"https://api.deepseek.com",
+      clientFactory:()=>({chat:{completions:{create}}})});
+    return {create,input:{...params,transport:adapter,providerEnforcedInputLimit:1000,
+      pricingCatalog:[{...price,provider:"deepseek" as const}]}};
+  }
+  it("binds the approved model and charges hits, misses and inclusive output exactly once",async()=>{
+    const {input,create}=deepseek();
+    const journal={preserve:vi.fn(),restore:vi.fn()};
+    const result=await executeMeteredAiJsonRequest({...input,resultJournal:journal});
+    expect(events).toEqual(["reserve","bind","provider","capture","receipt","settle"]);
+    expect(result.usage).toMatchObject({cachedInputTokens:200,reasoningOutputTokens:40});
+    for (const port of [mocks.bind,mocks.capture,mocks.receipt]) expect(port.mock.calls[0]![0].provider).toBe("deepseek");
+    expect(create.mock.calls[0]![0]).toMatchObject({model:"unit-model",max_tokens:1024});
+    expect(create.mock.calls[0]![1]).toMatchObject({headers:{"X-Client-Request-Id":mocks.bind.mock.calls[0]![0].clientRequestId}});
+    expect(mocks.settle.mock.calls[0]![0].pricedUsage.costUsdNano).toBe("2500000");
+    mocks.reserve.mockResolvedValueOnce({created:false,status:"settled"});journal.restore.mockResolvedValueOnce(result);
+    expect(await executeMeteredAiJsonRequest({...input,resultJournal:journal})).toEqual(result);
+    expect(create).toHaveBeenCalledOnce();
+  });
+  it("refuses guessed or narrowed input limits before funding",async()=>{
+    const {input}=deepseek();
+    await expect(executeMeteredAiJsonRequest({...input,providerEnforcedInputLimit:2000})).rejects.toThrow("INPUT_COUNT_UNVERIFIED");
+    expect(events).toEqual([]);
+  });
+  it.each([{model:"another-model"},{service_tier:"priority"},{id:null},{usage:{prompt_tokens:1000,completion_tokens:100,total_tokens:1100}},
+    {usage:{prompt_tokens:1000,prompt_cache_hit_tokens:200,prompt_cache_miss_tokens:801,completion_tokens:100,total_tokens:1100}}])("holds unverifiable results %#",async override=>{
+    await expect(executeMeteredAiJsonRequest(deepseek(override).input)).rejects.toThrow("SETTLEMENT_PENDING");
+    expect(mocks.settle).not.toHaveBeenCalled();expect(mocks.journal).toHaveBeenCalledOnce();
+  });
+});

@@ -70,19 +70,12 @@ describe("V12J.9C required metering composition and production-review gates", ()
     const {transport,calls} = fakeTransport();
     const metered = createRequiredZoeBuildAssistantTransport({transport,userId:"test-user",operationId:"free-operation",purpose:"edit",fundingScope:"free_generation"});
     await expect(metered.generateJsonText(request)).rejects.toThrow("AI_BILLING_MODEL_NOT_REVIEWED");
-    const context = createRequiredZoeBuildPlanningMetering({userId:"test-user",operationId:"free-operation",fundingScope:"free_generation"});
-    expect(context.fundingScope).toBe("free_generation");
-    expect(context.pinnedCandidate).toMatchObject({provider:"openai",model:"gpt-6-luna"});
+    expect(()=>createRequiredZoeBuildPlanningMetering({userId:"test-user",operationId:"free-operation",fundingScope:"free_generation"}))
+      .toThrow("AI_BILLING_MODEL_NOT_REVIEWED");
     expect(calls).toEqual({generation:0,counting:0});
   });
   it("nonpilot planning policies come exclusively from the production-approved registry", async () => {
-    const context = createRequiredZoeBuildPlanningMetering({
-      userId:"test-user", operationId:"server-operation",
-    });
-    expect(context.pinnedCandidate).toMatchObject({provider:"openai",model:"gpt-6-luna"});
-    await expect(context.resolveAttemptPolicy(
-      {provider:"openai",model:"unreviewed-v12j9c-test-model",tier:"economy",reason:"test"},
-      0,request,
-    )).rejects.toThrow("AI_BILLING_MODEL_NOT_REVIEWED");
+    expect(()=>createRequiredZoeBuildPlanningMetering({userId:"test-user",operationId:"server-operation"}))
+      .toThrow("AI_BILLING_MODEL_NOT_REVIEWED");
   });
 });

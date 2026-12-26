@@ -66,12 +66,32 @@ def dates(doc):
     return [date(a['verifiedAt']),date(b['observedAt']),date(c['reviewedAt'])]
 
 
+def models(doc):
+    if doc.get('schemaVersion') == 1:
+        return {'legacy':doc}
+    need(doc.get('schemaVersion') == 2 and set(doc) == {'schemaVersion','models','routes'}, 'REGISTRY_SHAPE')
+    need(isinstance(doc['models'],dict) and 1 <= len(doc['models']) <= 16, 'REGISTRY_CARDINALITY')
+    need(all(set(entry)=={'profiles','priceReviews','operationalReviews'} for entry in doc['models'].values()), 'REGISTRY_SHAPE')
+    return {key:dict(entry,schemaVersion=1) for key,entry in doc['models'].items()}
+
+
 def status(doc, now):
+    rows=[model_status(m,now) for m in models(doc).values()]
+    earliest=min(rows,key=lambda r:r['expiresAt'])
+    return {**earliest,'operationsReviewDue':any(row['operationsReviewDue'] for row in rows),
+            'state':max((r['state'] for r in rows), key=('current','renewal_due','expired').index)}
+
+
+def model_status(doc, now):
     times = dates(doc)
     need(all(t <= now for t in times), 'FUTURE_REVIEW')
-    deadline = min(times) + WEEK
-    state = 'expired' if deadline <= now else 'renewal_due' if deadline-now <= WARN else 'current'
-    return {'state':state,'expiresAt':deadline.isoformat(),'remainingHours':round((deadline-now).total_seconds()/3600,2)}
+    deadline = min(times[:2]) + WEEK
+    for price in doc['profiles'][0].get('pricingCatalog',[]):
+        if 'effectiveUntil' in price:
+            deadline=min(deadline,date(price['effectiveUntil']))
+    operations_due = times[2] + WEEK - now <= WARN
+    state = 'expired' if deadline <= now else 'renewal_due' if deadline-now <= WARN or operations_due else 'current'
+    return {'state':state,'operationsReviewDue':operations_due,'expiresAt':deadline.isoformat(),'remainingHours':round((deadline-now).total_seconds()/3600,2)}
 
 
 def check_renewal(old, new, now):
@@ -91,7 +111,18 @@ def check_renewal(old, new, now):
     return ops
 
 
-def verify_evidence(ops):
+def renewal_reviews(old,new,now):
+    need(old.get('schemaVersion') == new.get('schemaVersion') and old.get('routes') == new.get('routes'), 'IMMUTABLE_TERMS_CHANGED')
+    before,after=models(old),models(new)
+    need(set(before)==set(after),'IMMUTABLE_TERMS_CHANGED')
+    reviews={key:check_renewal(before[key],after[key],now) for key in before}
+    refs=[ref for ops in reviews.values() for ref in ops['evidenceRefs'].values()]
+    prior={ref for model in before.values() for ref in parts(model)[2]['evidenceRefs'].values()}
+    need(len(set(refs))==len(refs) and not prior.intersection(refs),'NEW_DISTINCT_EVIDENCE_REQUIRED')
+    return reviews
+
+
+def verify_evidence(ops, model_key):
     protected_dir(EVIDENCE)
     pins={}
     for key,ref in ops['evidenceRefs'].items():
@@ -102,7 +133,11 @@ def verify_evidence(ops):
         raw,_=read_protected(p)
         pins[key]=sha(raw)
         evidence=json.loads(raw)
-        need(evidence.get('reviewerId')==ops['reviewerId'] and evidence.get('reviewedAt')==ops['reviewedAt'] and evidence.get('operatorApproval')=='APPROVE REVIEWED METERED V1 RENEWAL' and isinstance(evidence.get('evidence'),dict) and bool(evidence['evidence']), 'EVIDENCE_ATTESTATION')
+        approval='APPROVE REVIEWED METERED V1 RENEWAL'
+        if model_key!='legacy':
+            approval='APPROVE REVIEWED METERED V2 RENEWAL'
+            need(evidence.get('modelKey')==model_key and evidence.get('pricingVersionId')==ops['pricingVersionId'],'EVIDENCE_SCOPE')
+        need(evidence.get('reviewerId')==ops['reviewerId'] and evidence.get('reviewedAt')==ops['reviewedAt'] and evidence.get('operatorApproval')==approval and isinstance(evidence.get('evidence'),dict) and bool(evidence['evidence']), 'EVIDENCE_ATTESTATION')
     return pins
 
 
@@ -155,11 +190,13 @@ def main():
         protected_dir(args.candidate.parent)
         next_raw,_=read_protected(args.candidate)
         need(sha(raw)==args.current_sha256 and sha(next_raw)==args.candidate_sha256,'REVIEWED_DIGEST_MISMATCH')
-        ops=check_renewal(json.loads(raw),json.loads(next_raw),now)
-        evidence_pins=verify_evidence(ops)
+        reviews=renewal_reviews(json.loads(raw),json.loads(next_raw),now)
+        def verify_all():
+            return {key:verify_evidence(ops,key) for key,ops in reviews.items()}
+        evidence_pins=verify_all()
         runtime_validate(next_raw)
         need(read_protected(REGISTRY)[0]==raw and read_protected(args.candidate)[0]==next_raw,'CONCURRENT_CHANGE')
-        need(verify_evidence(ops)==evidence_pins,'EVIDENCE_CHANGED')
+        need(verify_all()==evidence_pins,'EVIDENCE_CHANGED')
         if not args.confirm_reviewed:
             print('BILLING_APPROVAL_RENEWAL_PREFLIGHT=PASS REGISTRY_MUTATED=NO')
             return 0

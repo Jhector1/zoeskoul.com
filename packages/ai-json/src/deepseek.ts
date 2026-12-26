@@ -1,3 +1,4 @@
+import { AiJsonIncompleteResponseError, AiJsonResponseRejectedError } from "./openai";
 import { normalizeAiJsonUsage } from "./usage";
 import OpenAI from "openai";
 
@@ -15,7 +16,7 @@ type DeepSeekClientLike = {
   chat: {
     completions: {
       create(
-        args: unknown,
+        args: unknown, options?: {headers:Record<string,string>},
       ): Promise<unknown>;
     };
   };
@@ -93,10 +94,7 @@ async function createClient(
 ): Promise<DeepSeekClientLike> {
   const apiKey =
     getApiKey(options.apiKey);
-  const baseURL =
-    options.baseURL ??
-    process.env.DEEPSEEK_BASE_URL ??
-    "https://api.deepseek.com";
+  const baseURL = options.baseURL!;
 
   if (options.clientFactory) {
     return await options.clientFactory({
@@ -106,6 +104,10 @@ async function createClient(
   }
 
   return new OpenAI({
+    // The shared SDK otherwise inherits unrelated OpenAI account headers.
+    organization: null, project: null, webhookSecret: null, logLevel: "off",
+    maxRetries: 0,
+    fetchOptions: {redirect:"error"},
     apiKey,
     baseURL,
   }) as unknown as DeepSeekClientLike;
@@ -170,7 +172,9 @@ export function createDeepSeekAiJsonTransport(
     );
   }
 
+  const baseURL = options.baseURL ?? process.env.DEEPSEEK_BASE_URL ?? "https://api.deepseek.com";
   const transport: AiJsonTransport = {
+    billingEndpointBaseUrl: baseURL,
     providerId: "deepseek",
     model,
     capabilities: {
@@ -206,7 +210,7 @@ export function createDeepSeekAiJsonTransport(
           : request.user;
 
       const client =
-        await createClient(options);
+        await createClient({...options,baseURL});
 
       const response =
         await client.chat.completions.create({
@@ -214,7 +218,8 @@ export function createDeepSeekAiJsonTransport(
           messages: [
             {
               role: "system",
-              content: request.system,
+              content: request.system + "\nReturn only a JSON object." +
+                (request.responseJsonSchema ? "\nRequired JSON schema: "+JSON.stringify(request.responseJsonSchema) : ""),
             },
             {
               role: "user",
@@ -227,21 +232,28 @@ export function createDeepSeekAiJsonTransport(
           ...(maxOutputTokens === undefined ? {} : { max_tokens: maxOutputTokens }),
           temperature:
             AI_JSON_DEFAULT_TEMPERATURE,
-        });
+        },request.clientRequestId ? {headers:{"X-Client-Request-Id":request.clientRequestId}} : undefined);
 
-      return {
-        usage: normalizeAiJsonUsage("deepseek", response),
-        text:
-          getResponseText(response),
+      const body = response as {id?:unknown; model?:unknown; service_tier?:unknown;
+        choices?:Array<{finish_reason?:string}>};
+      const receipt = {
+        usage: normalizeAiJsonUsage("deepseek",response),
         metadata: {
-          provider: "deepseek",
-          model,
-          temperature:
-            AI_JSON_DEFAULT_TEMPERATURE,
-          schemaName:
-            request.schemaName,
+          provider:"deepseek",
+          model:typeof body.model==="string" ? body.model : request.clientRequestId ? "" : model,
+          temperature:AI_JSON_DEFAULT_TEMPERATURE, schemaName:request.schemaName,
+          providerResponseId:typeof body.id==="string" ? body.id : undefined,
+          serviceTier:body.service_tier===undefined ? undefined : String(body.service_tier),
         },
       };
+      if (request.clientRequestId) {
+        if (body.choices?.length!==1) throw new AiJsonResponseRejectedError(receipt,"ambiguous_output");
+        const reason=body.choices[0]?.finish_reason;
+        if (reason!=="stop") throw new AiJsonIncompleteResponseError(receipt,
+          reason==="length"?"max_output_tokens":reason==="content_filter"?"content_filter":"unknown");
+      }
+      try { return {...receipt,text:getResponseText(response)}; }
+      catch { throw new AiJsonResponseRejectedError(receipt,"no_text"); }
     },
   };
 

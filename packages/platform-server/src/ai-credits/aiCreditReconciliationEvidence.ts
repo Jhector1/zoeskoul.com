@@ -38,7 +38,7 @@ export type AiCreditEvidenceInput = Readonly<{
   userId: string;
   idempotencyKey: string;
   evidenceKey: string;
-  provider: "openai";
+  provider: "openai" | "deepseek";
   sourceType: AiCreditEvidenceSource;
   referenceId: string;
   statementSha256: string;
@@ -62,7 +62,7 @@ export async function recordAiCreditReconciliationEvidence(input: AiCreditEviden
   const evidenceKey = identifier(input.evidenceKey, "KEY", true);
   const reviewerId = identifier(input.reviewerId, "REVIEWER", true);
   const referenceId = identifier(input.referenceId, "REFERENCE", true);
-  if (input.provider !== "openai") throw new AiCreditEvidenceError("AI_EVIDENCE_PROVIDER_UNSUPPORTED");
+  if (input.provider !== "openai" && input.provider !== "deepseek") throw new AiCreditEvidenceError("AI_EVIDENCE_PROVIDER_UNSUPPORTED");
   if (!SOURCES.includes(input.sourceType)) throw new AiCreditEvidenceError("AI_EVIDENCE_SOURCE_UNSUPPORTED");
   if (!OUTCOMES.includes(input.outcome)) throw new AiCreditEvidenceError("AI_EVIDENCE_OUTCOME_INVALID");
   if (typeof input.statementSha256 !== "string" || !SHA256_PATTERN.test(input.statementSha256))
@@ -81,10 +81,12 @@ export async function recordAiCreditReconciliationEvidence(input: AiCreditEviden
   return input.client.$transaction(async (tx) => {
     const reservation = await tx.aiCreditReservation.findUnique({
       where: { idempotencyKey },
-      select: { id: true, userId: true, status: true },
+      select: { id: true, userId: true, status: true, providerRequest:{select:{provider:true}} },
     });
     if (!reservation || reservation.userId !== userId)
       throw new AiCreditEvidenceError("AI_EVIDENCE_RESERVATION_NOT_FOUND");
+    if ((reservation.providerRequest?.provider ?? "openai") !== input.provider)
+      throw new AiCreditEvidenceError("AI_EVIDENCE_PROVIDER_MISMATCH");
     if (reservation.status !== "reserved")
       throw new AiCreditEvidenceError("AI_EVIDENCE_RESERVATION_NOT_HELD");
     const caseRow = await tx.aiCreditReconciliationCase.findUnique({

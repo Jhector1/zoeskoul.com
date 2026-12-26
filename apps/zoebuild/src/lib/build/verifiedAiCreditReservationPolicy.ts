@@ -25,6 +25,8 @@ export type VerifiedAiBillingEvidence = Readonly<{
   inputLimitCoversAllBilledInput: true;
   outputLimitCoversReasoningTokens: true;
   noOtherBillableFeatures: true;
+  /** Full provider-enforced inclusive input ceiling. Never a tokenizer estimate. */
+  providerEnforcedInputLimit?: number;
 }>;
 
 export type ZoeBuildVerifiedAttemptPolicy = Readonly<{
@@ -91,7 +93,7 @@ function verifiedEvidence(
   const verified = Date.parse(proof.verifiedAt);
   const elapsed = occurredAt.getTime() - verified;
   if (!Number.isFinite(verified) || !Number.isFinite(elapsed) ||
-      elapsed < 0 || elapsed > SEVEN_DAYS_MS) {
+      elapsed < 0 || elapsed >= SEVEN_DAYS_MS) {
     throw new ZoeBuildReservationPolicyError("AI_BILLING_EVIDENCE_STALE");
   }
 }

@@ -12,12 +12,21 @@ export const PRODUCTION_AI_BILLING_DIRECTORY = "/run/zoebuild-billing-approval";
 const MAX_BYTES = 64 * 1024;
 const categories = ["input", "cached_input", "cache_write", "output"] as const;
 export type ProductionAiBillingRegistry = Readonly<{
-  schemaVersion: 1;
+  schemaVersion: 1 | 2;
+  routes?: Readonly<Record<TextOperation,string|null>>;
+  invalidModels?: readonly string[];
+  changedModels?: readonly string[];
   profiles: readonly ZoeBuildVerifiedAttemptPolicy[];
   priceReviews: readonly ZoeBuildPublishedPriceReview[];
   operationalReviews: readonly ZoeBuildOperationalBillingReview[];
 }>;
-function invalid(): never { throw Error("AI_BILLING_REGISTRY_INVALID"); }
+export const textOperations = ["freePlan","paidPlan","freeEdit","paidEdit","conversation"] as const;
+export type TextOperation = typeof textOperations[number];
+const modelKey = /^(openai|deepseek)\/[a-zA-Z0-9][a-zA-Z0-9._-]{0,119}$/;
+class RegistryFailure extends Error {
+  constructor(readonly code:string,message="AI_BILLING_REGISTRY_INVALID") { super(message); }
+}
+function invalid(): never { throw new RegistryFailure("AI_BILLING_REGISTRY_INVALID"); }
 function record(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value)) return invalid();
   return value as Record<string, unknown>;
@@ -40,10 +49,11 @@ export function productionPriceVersionId(price: Omit<AiPricingVersion,"id">): st
         !/^(?:0|[1-9]\d*)(?:\.\d{1,9})?$/.test(entries[0]!.usdPerMillionTokens)) return invalid();
     return [category,entries[0]!.usdPerMillionTokens];
   });
-  if (price.provider !== "openai" || price.model !== "gpt-6-luna" || price.currency !== "USD" ||
-      !iso(price.effectiveFrom) || price.effectiveUntil !== undefined || price.rates.length !== categories.length) return invalid();
+  if (!modelKey.test(price.provider+"/"+price.model) || price.currency !== "USD" ||
+      (price.provider === "deepseek" && price.rates.some(rate=>rate.category==="cache_write" && Number(rate.usdPerMillionTokens)!==0)) ||
+      !iso(price.effectiveFrom) || (price.effectiveUntil !== undefined && (!iso(price.effectiveUntil) || price.effectiveUntil <= price.effectiveFrom)) || price.rates.length !== categories.length) return invalid();
   return "zb-v1-price-" + createHash("sha256").update(JSON.stringify([
-    price.provider,price.model,price.currency,price.effectiveFrom,ordered,
+    price.provider,price.model,price.currency,price.effectiveFrom,ordered,...(price.effectiveUntil ? [price.effectiveUntil] : []),
   ])).digest("hex");
 }
 /** Parsing validates the immutable shape. Current timestamps, independent rate
@@ -54,18 +64,52 @@ export function parseProductionAiBillingRegistry(raw: string): ProductionAiBilli
   if (Buffer.byteLength(raw,"utf8") > MAX_BYTES) return invalid();
   try {
     const data = record(JSON.parse(raw));
-    exactKeys(data,["schemaVersion","profiles","priceReviews","operationalReviews"]);
-    if (data.schemaVersion !== 1) return invalid();
+    if (data.schemaVersion === 1) {
+      exactKeys(data,["schemaVersion","profiles","priceReviews","operationalReviews"]);
+      return parseModel(data);
+    }
+    if (data.schemaVersion !== 2) return invalid();
+    exactKeys(data,["schemaVersion","routes","models"]);
+    const routes = record(data.routes);
+    exactKeys(routes,textOperations);
+    const models = Object.entries(record(data.models));
+    if (models.length < 1 || models.length > 16) return invalid();
+    for (const route of Object.values(routes))
+      if (route !== null && (typeof route !== "string" || !modelKey.test(route))) return invalid();
+    const entries: ProductionAiBillingRegistry[] = [];
+    const invalidModels: string[] = [], changedModels:string[]=[];
+    for (const [key, entry] of models) {
+      if (!modelKey.test(key)) return invalid();
+      // An unusable price, missing evidence or invalid approval is local to
+      // its exact key. The offline publisher rejects any invalid entry.
+      try {
+        const model = record(entry);
+        exactKeys(model,["profiles","priceReviews","operationalReviews"]);
+        entries.push(parseModel(model,key));
+      } catch (error) {
+        invalidModels.push(key);
+        if (error instanceof RegistryFailure && error.code==="AI_BILLING_TERMS_CHANGED") changedModels.push(key);
+      }
+    }
+    return {schemaVersion:2, routes:routes as Record<TextOperation,string|null>, invalidModels, changedModels,
+      profiles:entries.flatMap(x=>x.profiles), priceReviews:entries.flatMap(x=>x.priceReviews),
+      operationalReviews:entries.flatMap(x=>x.operationalReviews)};
+  } catch (error) { if (error instanceof RegistryFailure) throw error; return invalid(); }
+}
+
+function parseModel(data:Record<string,unknown>, key?:string):ProductionAiBillingRegistry {
+    const legacy = key === undefined;
     const profile = record(only(data.profiles));
     exactKeys(profile,["pricingCatalog","pricingVersionId","conversion","maxCombinedInputTokens","maxOutputTokens","maxBillableOutputTokens","evidence"]);
     const price = record(only(profile.pricingCatalog));
-    exactKeys(price,["id","provider","model","currency","effectiveFrom","rates"]);
+    if (typeof price.provider!=="string" || typeof price.model!=="string" || (price.provider+"/"+price.model) !== (key ?? "openai/gpt-6-luna")) return invalid();
+    exactKeys(price,["id","provider","model","currency","effectiveFrom","rates",...(!legacy && price.effectiveUntil !== undefined ? ["effectiveUntil"] : [])]);
     const review = record(only(data.priceReviews));
     exactKeys(review,["provider","model","sourceUrl","observedAt","initialObservedAt","processingTier","region","longContextStartsAboveInputTokens","maximumModelOutputTokens","rates"]);
     const ops = record(only(data.operationalReviews));
     exactKeys(ops,["provider","model","pricingVersionId","conversionVersionId","reviewedAt","reviewerId","processingTier","processingEndpoint","regionScope","evidenceRefs"]);
     const evidence = record(profile.evidence);
-    exactKeys(evidence,["sourceUrl","verifiedAt","verifierId","provider","model","pricingVersionId","inputLimitCoversAllBilledInput","outputLimitCoversReasoningTokens","noOtherBillableFeatures"]);
+    exactKeys(evidence,["sourceUrl","verifiedAt","verifierId","provider","model","pricingVersionId","inputLimitCoversAllBilledInput","outputLimitCoversReasoningTokens","noOtherBillableFeatures",...(price.provider==="deepseek"?["providerEnforcedInputLimit"]:[])]);
     const conversion = record(profile.conversion);
     exactKeys(conversion,["versionId","creditUnitsPerCredit","creditValueUsdNano","markupNumerator","markupDenominator"]);
     if (Object.values(conversion).some(v=>typeof v!=="string")) return invalid();
@@ -73,16 +117,20 @@ export function parseProductionAiBillingRegistry(raw: string): ProductionAiBilli
     if (Object.values(rates).some(v=>typeof v!=="string") || !Array.isArray(price.rates)) return invalid();
     for (const rate of price.rates) exactKeys(record(rate),["category","usdPerMillionTokens"]);
     const id = productionPriceVersionId(price as unknown as AiPricingVersion);
-    if (price.id !== id || profile.pricingVersionId !== id || evidence.pricingVersionId !== id || ops.pricingVersionId !== id ||
-        profile.maxCombinedInputTokens !== 272_000 || profile.maxOutputTokens !== 16_384 || profile.maxBillableOutputTokens !== 16_384 ||
-        evidence.provider !== "openai" || evidence.model !== "gpt-6-luna" || review.provider !== "openai" || review.model !== "gpt-6-luna" || ops.provider !== "openai" || ops.model !== "gpt-6-luna" ||
+    if (price.id !== id || profile.pricingVersionId !== id || evidence.pricingVersionId !== id || ops.pricingVersionId !== id)
+      throw new RegistryFailure("AI_BILLING_TERMS_CHANGED");
+    if ((legacy && (profile.maxCombinedInputTokens !== 272_000 || profile.maxOutputTokens !== 16_384)) ||
+        !Number.isSafeInteger(profile.maxCombinedInputTokens) || Number(profile.maxCombinedInputTokens)<1 || Number(profile.maxCombinedInputTokens)>272_000 ||
+        !Number.isSafeInteger(profile.maxOutputTokens) || Number(profile.maxOutputTokens)<1 || Number(profile.maxOutputTokens)>16_384 ||
+        profile.maxBillableOutputTokens !== profile.maxOutputTokens ||
+        (price.provider==="deepseek" && evidence.providerEnforcedInputLimit !== profile.maxCombinedInputTokens) ||
+        [evidence,review,ops].some(x=>x.provider!==price.provider || x.model!==price.model) ||
         evidence.inputLimitCoversAllBilledInput !== true || evidence.outputLimitCoversReasoningTokens !== true || evidence.noOtherBillableFeatures !== true ||
         typeof evidence.sourceUrl !== "string" || typeof evidence.verifierId !== "string" || typeof review.sourceUrl !== "string" ||
         !iso(evidence.verifiedAt) || !iso(review.initialObservedAt) || !iso(review.observedAt) || !iso(ops.reviewedAt) ||
         review.initialObservedAt !== price.effectiveFrom || review.initialObservedAt > review.observedAt ||
         ops.conversionVersionId !== conversion.versionId) return invalid();
-    return data as unknown as ProductionAiBillingRegistry;
-  } catch { return invalid(); }
+    return {...data,schemaVersion:legacy?1:2} as unknown as ProductionAiBillingRegistry;
 }
 /** Only the operator can replace this regular file. The directory bind (not
  * a file bind) makes atomic rename visible without recreating containers. */
@@ -96,7 +144,9 @@ export function readProductionAiBillingRegistry(): ProductionAiBillingRegistry {
     if (!st.isFile() || st.uid !== 0 || (st.mode & 0o022) !== 0 || st.size < 1 || st.size > MAX_BYTES) return invalid();
     return parseProductionAiBillingRegistry(readFileSync(fd,"utf8"));
   } catch (error) {
-    if ((error as NodeJS.ErrnoException)?.code === "ENOENT") throw Error("AI_BILLING_MODEL_NOT_REVIEWED");
+    if (error instanceof RegistryFailure) throw error;
+    if ((error as NodeJS.ErrnoException)?.code === "ENOENT")
+      throw new RegistryFailure("AI_BILLING_PUBLICATION_MISSING","AI_BILLING_MODEL_NOT_REVIEWED");
     return invalid();
   } finally { if (fd !== undefined) closeSync(fd); }
 }

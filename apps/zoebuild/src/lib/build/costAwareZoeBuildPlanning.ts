@@ -1,3 +1,4 @@
+import {providerCredential} from "./zoeProductionBillingGate";
 import { V1_FREE_FAST_MODEL } from "../billing/v1PlanCapabilityPolicy";
 import {
   BuildAiPlanningError,
@@ -57,39 +58,8 @@ export type CostAwareBuildPlanResult =
       ZoeBuildAiRoutingMetadata;
   }>;
 
-function hasCredential(
-  provider:
-    BuildModelCandidate["provider"],
-): boolean {
-  switch (provider) {
-    case "openai":
-      return Boolean(
-        process.env
-          .OPENAI_API_KEY
-          ?.trim(),
-      );
-
-    case "gemini":
-      return Boolean(
-        process.env
-          .GEMINI_API_KEY
-          ?.trim(),
-      );
-
-    case "claude":
-      return Boolean(
-        process.env
-          .ANTHROPIC_API_KEY
-          ?.trim(),
-      );
-
-    case "deepseek":
-      return Boolean(
-        process.env
-          .DEEPSEEK_API_KEY
-          ?.trim(),
-      );
-  }
+function hasCredential(provider:BuildModelCandidate["provider"]):boolean {
+  return Boolean(providerCredential(provider)?.trim());
 }
 
 function mediaKinds(

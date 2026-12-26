@@ -45,3 +45,24 @@ describe("E17L.5 bounded intent diagnostics and no double-spend retry", () => {
     expect(route).not.toContain('console.error(error)');
   });
 });
+
+import {billingDenial,billingFailureReason,generationDenial} from "./zoeBillingDiagnostic";
+describe("initial intent edit handoff",()=>{
+  it("explains code-only denials without leaking private causes",()=>{
+    expect(generationDenial("BUILD_AI_BILLING_NOT_READY")).toContain("saved work");
+    expect(generationDenial("V1_FREE_FUNDING_CONFLICT")).toContain("original funding");
+    expect(generationDenial("BUILD_AI_ACCESS_UNAVAILABLE")).toContain("allowance");
+    expect(generationDenial("BUILD_PREPARATION_INVALID")).toContain("workspace");
+    expect(route).toContain("payload?.message??generationDenial(payload?.code)");
+    expect(route).not.toContain("The authorized request could not continue");
+  });
+  it("logs only allowlisted codes and reserves the detailed cause for operators",()=>{
+    const error=Object.assign(Error("SECRET"),{code:"AI_BILLING_PROVIDER_KEY_MISSING"});
+    expect(billingFailureReason(error)).toBe(error.code);
+    const denial=billingDenial(error);
+    expect(denial?.code).toBe("BUILD_AI_BILLING_NOT_READY");
+    expect(JSON.stringify(denial)).not.toMatch(/KEY_MISSING|SECRET/);
+    expect(billingFailureReason(Error("AI_BILLING_SECRET"))).toBe("UNCLASSIFIED_FAILURE");
+    expect(billingDenial(Error("AI_METERING_PROVIDER_OUTCOME_UNKNOWN"))).toBeNull();
+  });
+});

@@ -39,6 +39,7 @@ export type OpenAiAiJsonTransportOptions =
 type OpenAiResponsePayload =
   Readonly<{
     id?: unknown;
+    model?: unknown;
     /** Responses API status is authoritative: partial outputs are not valid JSON. */
     status?: unknown;
     incomplete_details?: unknown;
@@ -161,8 +162,7 @@ function resolveFetch(
     );
   }
 
-  return globalThis.fetch as unknown as
-    OpenAiFetchLike;
+  return (url,init)=>globalThis.fetch(url,{...init,redirect:"error"});
 }
 
 function safeSchemaName(
@@ -699,7 +699,7 @@ export function createOpenAiJsonTransport(
           usage: normalizeAiJsonUsage("openai", payload),
           metadata: {
             provider: "openai",
-            model,
+            model: typeof payload.model==="string" ? payload.model : request.clientRequestId ? "" : model,
 
             // Compatibility metadata only. We intentionally do not send
             // temperature to reasoning models such as GPT-6.1 Sol.

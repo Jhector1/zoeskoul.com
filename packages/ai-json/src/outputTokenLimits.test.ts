@@ -51,3 +51,28 @@ describe("provider-neutral bounded JSON execution", () => {
     expect(create.mock.calls[0]![0]).toMatchObject({max_tokens:1536});
   });
 });
+
+it("isolates the DeepSeek SDK request from ambient OpenAI configuration and never retries a failure",async()=>{
+  vi.stubEnv("OPENAI_ORG_ID","org-private");
+  vi.stubEnv("OPENAI_PROJECT_ID","project-private");
+  vi.stubEnv("OPENAI_API_KEY","other-key");
+  vi.stubEnv("OPENAI_BASE_URL","https://wrong.invalid");
+  vi.stubEnv("DEEPSEEK_API_KEY","unit-deepseek");
+  vi.stubEnv("DEEPSEEK_BASE_URL",undefined);
+  const http=vi.fn(async (_url:unknown,_init?:RequestInit)=>new Response("{}",{status:503}));
+  vi.stubGlobal("fetch",http);
+  try {
+    const adapter=createDeepSeekAiJsonTransport({model:"unit-deepseek"});
+    await expect(adapter.generateJsonText({system:"s",user:"u",schemaName:"x",maxOutputTokens:1024,
+      clientRequestId:"zb-unit"})).rejects.toThrow();
+    expect(http).toHaveBeenCalledOnce();
+    const [url,init]=http.mock.calls[0]!;
+    expect(String(url)).toBe("https://api.deepseek.com/chat/completions");
+    expect(init?.redirect).toBe("error");
+    const headers=new Headers(init?.headers);
+    expect(headers.get("authorization")).toBe("Bearer unit-deepseek");
+    expect(headers.get("openai-organization")).toBeNull();
+    expect(headers.get("openai-project")).toBeNull();
+    expect(headers.get("x-client-request-id")).toBe("zb-unit");
+  } finally { vi.unstubAllGlobals();vi.unstubAllEnvs(); }
+});

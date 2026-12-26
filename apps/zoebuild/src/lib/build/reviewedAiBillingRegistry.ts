@@ -86,6 +86,12 @@ export function validateProductionZoeBuildBillingRegistry(
   candidate: BuildModelCandidate,
   occurredAt: Date = new Date(),
 ): ZoeBuildVerifiedAttemptPolicy {
+  const key = candidate.provider + "/" + candidate.model;
+  if (registry.changedModels?.includes(key)) throw new ZoeBuildBillingRegistryError("AI_BILLING_TERMS_CHANGED");
+  if (registry.invalidModels?.includes(key)) throw new ZoeBuildBillingRegistryError("AI_BILLING_REGISTRY_INVALID");
+  const price = registry.profiles.find(p=>p.evidence.provider===candidate.provider && p.evidence.model===candidate.model)?.pricingCatalog[0];
+  if (price?.effectiveUntil && occurredAt.getTime() >= Date.parse(price.effectiveUntil))
+    throw new ZoeBuildBillingRegistryError("AI_BILLING_PRICE_EXPIRED");
   const policy = resolveReviewedZoeBuildBillingProfile({
     registry: { profiles: registry.profiles },
     candidate,

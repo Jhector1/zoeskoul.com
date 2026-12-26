@@ -1,5 +1,6 @@
 import {beforeEach,describe,it,expect,vi} from "vitest";
-const m=vi.hoisted(()=>({access:vi.fn(),balance:vi.fn(),activity:vi.fn(),wallet:vi.fn(),localText:vi.fn(),free:vi.fn(),admit:vi.fn()}));
+const m=vi.hoisted(()=>({text:vi.fn(),chat:vi.fn(),access:vi.fn(),balance:vi.fn(),activity:vi.fn(),wallet:vi.fn(),localText:vi.fn(),free:vi.fn(),admit:vi.fn()}));
+vi.mock("@/lib/build/zoeProductionBillingGate",()=>({resolveProductionTextOperation:m.text,conversationRoute:m.chat}));
 vi.mock("@/lib/billing/v1FreeWebsitePlanningAdmission",()=>({admitV1FreeTextOperation:m.admit}));
 vi.mock("@/lib/billing/v1LocalTextStatus",()=>({readLocalTextStatus:m.localText}));
 vi.mock("@/lib/build/currentBuildAccess",()=>({loadCurrentBuildAccessSnapshot:m.access}));
@@ -18,6 +19,8 @@ beforeEach(()=>{
   m.localText.mockResolvedValue(null);
   m.free.mockRejectedValue(Object.assign(new Error("ineligible"),{code:"V1_FREE_ELIGIBILITY_REQUIRED"}));
   m.admit.mockResolvedValue({kind:"denied"});
+  m.text.mockImplementation(()=>{throw Error("unapproved")});
+  m.chat.mockReset();
 });
 describe("user credit ledger read only",()=>{
   it("rejects unauthenticated access before any wallet query",async()=>{
@@ -115,4 +118,16 @@ it("reports the bounded Free account conflict without claiming an exhausted allo
   const body=await (await GET(request())).json();
   expect(body.freeAccountIssue).toBe(issue);expect(body.freeAccount).toBeUndefined();expect(JSON.stringify(body)).not.toContain("private detail");
  }
+});
+
+it("separates paid entitlements and balances from operation readiness",async()=>{
+  m.access.mockResolvedValue({userId:"self",entitlements:["build_ai_generate","build_ai_edit"]});
+  m.text.mockImplementation((route:string)=>{if(route!=="paidEdit")throw Error("private diagnostic")});
+  m.chat.mockImplementation(()=>{throw Error("private diagnostic")});
+  const body=await (await GET(request())).json();
+  expect(body.textReadiness).toEqual({chat:false,website:false,edit:true});
+  expect(body.aiAccess.canEditWithAi).toBe(true);
+  expect(body.subscriptionAvailableUnits).toBe("1500");
+  expect(JSON.stringify(body)).not.toContain("private diagnostic");
+  expect(m.free).not.toHaveBeenCalled();
 });

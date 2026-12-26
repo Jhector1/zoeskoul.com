@@ -3,7 +3,7 @@ import type { ZoeBuildVerifiedAttemptPolicy } from "./verifiedAiCreditReservatio
 import {boundReviewedProjectTextPolicy,projectTextBounds} from "./projectTextPolicyBounds";
 
 const policy={maxCombinedInputTokens:272_000,maxOutputTokens:16_384,maxBillableOutputTokens:16_384,
-  evidence:{provider:"openai",model:"gpt-6-luna"},pricingVersionId:"fixture",conversion:{versionId:"fixture"},pricingCatalog:[]} as unknown as ZoeBuildVerifiedAttemptPolicy;
+  evidence:{provider:"openai",model:"gpt-6-luna"},pricingVersionId:"fixture",conversion:{versionId:"fixture"},pricingCatalog:[{id:"fixture",provider:"openai",model:"gpt-6-luna"}]} as unknown as ZoeBuildVerifiedAttemptPolicy;
 describe("V1 purpose-bound text approval",()=>{
   it("narrows short requests without changing the reviewed profile or its accounting identity",()=>{
     const short=boundReviewedProjectTextPolicy(policy,"short_text");

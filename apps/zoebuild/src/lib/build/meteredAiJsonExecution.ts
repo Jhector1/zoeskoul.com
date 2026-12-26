@@ -56,6 +56,7 @@ export type MeteredAiJsonExecution = Readonly<{
   onReasoningSummaryDelta?: AiJsonRequest["onReasoningSummaryDelta"];
   /** Server-reviewed ceiling on the SAME provider request input tokens. */
   maxCombinedInputTokens: number;
+  providerEnforcedInputLimit?: number;
   /** Must equal the provider-enforced max_output_tokens, including reasoning. */
   maxBillableOutputTokens: number;
   occurredAt?: Date;
@@ -250,28 +251,35 @@ export async function executeMeteredAiJsonRequest(
       input.transport.billingEndpointBaseUrl !== METERED_OPENAI_GLOBAL_ENDPOINT) {
     throw new MeteredAiJsonError("AI_METERING_PROCESSING_REGION_UNVERIFIED");
   }
-  // D5A: OpenAI has a provider input-count endpoint that accepts the same
-  // Responses envelope. Other provider token counts are not certified by this
-  // integration; never convert estimates to spend permission.
-  if (provider !== "openai" || typeof input.transport.countInputTokens !== "function") {
+  if (provider !== "openai" && provider !== "deepseek")
     throw new MeteredAiJsonError("AI_METERING_INPUT_COUNT_UNVERIFIED");
-  }
   if (!Number.isSafeInteger(input.maxCombinedInputTokens) || input.maxCombinedInputTokens < 1) {
     throw new MeteredAiJsonError("AI_METERING_INPUT_CEILING_INVALID");
   }
-  let providerCount: number;
-  try {
-    providerCount = await input.transport.countInputTokens(requestToDispatch);
-  } catch (error) {
-    // Only a typed count-only context rejection is safe to resize before a hold.
-    if(error instanceof AiJsonInputEnvelopeError && error.code==="AI_INPUT_PAYLOAD_TOO_LARGE")throw error;
-    throw new MeteredAiJsonError("AI_METERING_INPUT_COUNT_FAILED", { cause: error });
-  }
-  if (!Number.isSafeInteger(providerCount) || providerCount < 1) {
-    throw new MeteredAiJsonError("AI_METERING_INPUT_COUNT_INVALID");
-  }
-  if (providerCount > input.maxCombinedInputTokens) {
-    throw new MeteredAiJsonError("AI_METERING_INPUT_CEILING_EXCEEDED");
+  if (provider === "deepseek") {
+    // No trusted counting endpoint. Reserve the *entire* attested hard
+    // provider limit, including framing, hidden input and cache reads.
+    if (input.providerEnforcedInputLimit !== input.maxCombinedInputTokens)
+      throw new MeteredAiJsonError("AI_METERING_INPUT_COUNT_UNVERIFIED");
+    if (input.transport.billingEndpointBaseUrl !== "https://api.deepseek.com")
+      throw new MeteredAiJsonError("AI_METERING_PROCESSING_REGION_UNVERIFIED");
+  } else {
+    if (typeof input.transport.countInputTokens !== "function")
+      throw new MeteredAiJsonError("AI_METERING_INPUT_COUNT_UNVERIFIED");
+    let providerCount: number;
+    try {
+      providerCount = await input.transport.countInputTokens(requestToDispatch);
+    } catch (error) {
+      // Only a typed count-only context rejection is safe to resize before a hold.
+      if(error instanceof AiJsonInputEnvelopeError && error.code==="AI_INPUT_PAYLOAD_TOO_LARGE")throw error;
+      throw new MeteredAiJsonError("AI_METERING_INPUT_COUNT_FAILED", { cause: error });
+    }
+    if (!Number.isSafeInteger(providerCount) || providerCount < 1) {
+      throw new MeteredAiJsonError("AI_METERING_INPUT_COUNT_INVALID");
+    }
+    if (providerCount > input.maxCombinedInputTokens) {
+      throw new MeteredAiJsonError("AI_METERING_INPUT_CEILING_EXCEEDED");
+    }
   }
 
   await input.beforeReserve?.();
@@ -311,7 +319,7 @@ export async function executeMeteredAiJsonRequest(
   try {
     await bindAiCreditProviderRequest({
       client: input.client, userId, reservationId: reservation.id, idempotencyKey,
-      provider: "openai", model, clientRequestId, requestSha256,
+      provider, model, clientRequestId, requestSha256,
     });
   } catch (error) {
     await journalHeld("AI_METERING_SETTLEMENT_PENDING");
@@ -344,7 +352,7 @@ export async function executeMeteredAiJsonRequest(
         const {providerResponseId,providerHttpRequestId,bytes,events}=error.evidence;
         let identityCaptured=false;
         if(providerResponseId)try{
-          await captureAiCreditProviderResponse({client:input.client,userId,reservationId:reservation.id,clientRequestId,
+          await captureAiCreditProviderResponse({client:input.client,userId,reservationId:reservation.id,clientRequestId,provider,
             providerResponseId,...(providerHttpRequestId?{providerHttpRequestId}:{})});
           identityCaptured=true;
         }catch{/* Still hold and reconcile. */}
@@ -361,54 +369,15 @@ export async function executeMeteredAiJsonRequest(
     // Persist HTTPS-origin response identifiers BEFORE possible financial settlement.
     // A missing/failed capture keeps the reservation held for independent review.
     await captureAiCreditProviderResponse({
-      client: input.client, userId, reservationId: reservation.id, clientRequestId,
+      client: input.client, userId, reservationId: reservation.id, clientRequestId, provider,
       providerResponseId: output.metadata.providerResponseId,
       ...(output.metadata.providerHttpRequestId === undefined ? {} : {
         providerHttpRequestId: output.metadata.providerHttpRequestId,
       }),
     });
-    if (!output.usage || output.usage.provider !== provider ||
-        output.metadata.provider !== provider || output.metadata.model !== model) {
-      throw new MeteredAiJsonError("AI_METERING_USAGE_OR_MODEL_MISMATCH");
-    }
-    // OpenAI may return a different actual tier than requested. Never settle a
-    // Standard-rate credit price against Fast/Ultrafast or an unknown tier.
-    if (output.metadata.serviceTier !== "default") {
-      throw new MeteredAiJsonError("AI_METERING_PROVIDER_TIER_UNVERIFIED");
-    }
-    // A higher billed-input total than the provider preflight promised is an
-    // uncertain cost. Hold reservation for reconciliation; never undercharge.
-    if (output.usage.inputTokens > input.maxCombinedInputTokens) {
-      throw new MeteredAiJsonError("AI_METERING_INPUT_COUNT_MISMATCH");
-    }
-    // Never settle usage outside the server-reserved generation bound.
-    // The OpenAI cap includes hidden reasoning tokens; reasoning is a subset
-    // of output_tokens, not an extra priced output category.
-    const outputTokens = output.usage.outputTokens;
-    const reasoningTokens = output.usage.reasoningOutputTokens;
-    if (!Number.isSafeInteger(outputTokens) || outputTokens < 0 ||
-        outputTokens > input.maxBillableOutputTokens ||
-        (reasoningTokens !== null &&
-          (!Number.isSafeInteger(reasoningTokens) || reasoningTokens < 0 ||
-            reasoningTokens > outputTokens))) {
-      throw new MeteredAiJsonError("AI_METERING_OUTPUT_USAGE_OUTSIDE_RESERVATION");
-    }
-    if (output.usage.inputTokens === 0 && output.usage.outputTokens === 0) {
-      throw new MeteredAiJsonError("AI_METERING_EMPTY_USAGE");
-    }
-    // Only OpenAI reaches this point: all other providers, including Gemini
-    // thinking-token billing, fail closed before any credit reservation.
-    // V12J.16E: the provider's actual cache-write TTL breakdown, not only
-    // the request's 30m setting, must match the one-rate billing policy.
-    // A 12h write or unverified positive write keeps the reservation held.
-    assertOpenAi30mCacheBilling(output.usage);
-    const priced = priceAiJsonUsage({
-      usage: output.usage, provider, model,
-      occurredAt: now.toISOString(), catalog: input.pricingCatalog,
-    });
-    if (priced.pricingVersionId !== pricingVersionId) {
-      throw new MeteredAiJsonError("AI_METERING_PRICE_SNAPSHOT_MISMATCH");
-    }
+    const priced=priceReviewedTextReceipt({provider,model,output,occurredAt:now,
+      maxCombinedInputTokens:input.maxCombinedInputTokens,maxBillableOutputTokens:input.maxBillableOutputTokens,
+      pricingCatalog:input.pricingCatalog,pricingVersionId});
     // Only after every tier/usage/price/ceiling check, preserve a trusted
     // original-response receipt BEFORE trying the financial transaction.
     // A failure here retains the hold; it never makes a claim of zero usage.
@@ -419,7 +388,7 @@ export async function executeMeteredAiJsonRequest(
         costUsdNano: priced.costUsdNano }))
       .digest("hex");
     await recordAiCreditPricedProviderReceipt({
-      client: input.client, userId, reservationId: reservation.id, clientRequestId,
+      client: input.client, userId, reservationId: reservation.id, clientRequestId, provider,
       providerResponseId: output.metadata.providerResponseId,
       pricingVersionId: priced.pricingVersionId, costUsdNano: priced.costUsdNano,
       usageSha256,
@@ -456,4 +425,63 @@ export async function executeMeteredAiJsonRequest(
   if (incomplete) throw new MeteredAiJsonError("AI_METERING_INCOMPLETE_SETTLED", {cause:incomplete});
   if (rejected) throw new MeteredAiJsonError("AI_METERING_RESPONSE_REJECTED_SETTLED", {cause:rejected});
   return output;
+}
+
+/** One set of provider-specific receipt checks for reviewed platform usage
+ * and customer reservations. This function never moves funds. */
+export function priceReviewedTextReceipt(input:Pick<MeteredAiJsonExecution,
+  "pricingCatalog"|"pricingVersionId"|"maxCombinedInputTokens"|"maxBillableOutputTokens"> & {
+  provider:AiJsonUsage["provider"]; model:string; occurredAt:Date; output:Pick<AiJsonTextResult,"usage"|"metadata">;
+}) {
+  const {output,provider,model,occurredAt,pricingVersionId}=input;
+  if ((provider!=="openai"&&provider!=="deepseek") || !output.metadata.providerResponseId)
+    throw new MeteredAiJsonError("AI_METERING_PROVIDER_RESPONSE_ID_MISSING");
+  if (!output.usage || output.usage.provider !== provider ||
+      output.metadata.provider !== provider || output.metadata.model !== model) {
+    throw new MeteredAiJsonError("AI_METERING_USAGE_OR_MODEL_MISMATCH");
+  }
+  // OpenAI may return a different actual tier than requested. Never settle a
+  // Standard-rate credit price against Fast/Ultrafast or an unknown tier.
+  if (output.metadata.serviceTier !== "default" && !(provider==="deepseek" && output.metadata.serviceTier===undefined)) {
+    throw new MeteredAiJsonError("AI_METERING_PROVIDER_TIER_UNVERIFIED");
+  }
+  // A higher billed-input total than the provider preflight promised is an
+  // uncertain cost. Hold reservation for reconciliation; never undercharge.
+  if (output.usage.inputTokens > input.maxCombinedInputTokens) {
+    throw new MeteredAiJsonError("AI_METERING_INPUT_COUNT_MISMATCH");
+  }
+  // Never settle usage outside the server-reserved generation bound.
+  // The OpenAI cap includes hidden reasoning tokens; reasoning is a subset
+  // of output_tokens, not an extra priced output category.
+  const outputTokens = output.usage.outputTokens;
+  const reasoningTokens = output.usage.reasoningOutputTokens;
+  if (!Number.isSafeInteger(outputTokens) || outputTokens < 0 ||
+      outputTokens > input.maxBillableOutputTokens ||
+      (reasoningTokens !== null &&
+        (!Number.isSafeInteger(reasoningTokens) || reasoningTokens < 0 ||
+          reasoningTokens > outputTokens))) {
+    throw new MeteredAiJsonError("AI_METERING_OUTPUT_USAGE_OUTSIDE_RESERVATION");
+  }
+  if (output.usage.inputTokens === 0 && output.usage.outputTokens === 0) {
+    throw new MeteredAiJsonError("AI_METERING_EMPTY_USAGE");
+  }
+  if (provider==="openai") assertOpenAi30mCacheBilling(output.usage);
+  else {
+    const {inputTokens,outputTokens,cachedInputTokens,cacheWriteInputTokens,providerRaw:raw}=output.usage;
+    const details=raw.prompt_tokens_details as Record<string,unknown>|undefined;
+    if (raw.prompt_tokens!==inputTokens || raw.completion_tokens!==outputTokens ||
+        raw.total_tokens!==inputTokens+outputTokens || cachedInputTokens===null ||
+        raw.prompt_cache_hit_tokens!==cachedInputTokens || raw.prompt_cache_miss_tokens!==inputTokens-cachedInputTokens ||
+        cacheWriteInputTokens!==null || raw.cache_creation_input_tokens!==undefined || raw.cache_write_tokens!==undefined ||
+        details?.cache_write_tokens!==undefined)
+      throw new MeteredAiJsonError("AI_METERING_DEEPSEEK_USAGE_UNVERIFIED");
+  }
+  const priced = priceAiJsonUsage({
+    usage: output.usage, provider, model,
+    occurredAt: occurredAt.toISOString(), catalog: input.pricingCatalog,
+  });
+  if (priced.pricingVersionId !== pricingVersionId) {
+    throw new MeteredAiJsonError("AI_METERING_PRICE_SNAPSHOT_MISMATCH");
+  }
+  return priced;
 }

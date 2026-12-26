@@ -36,8 +36,6 @@ async function releaseCatalog({mode, staged, env, deps, mark=()=>{}}) {
 
   // This is explicit operator publication of metadata only. Keep the actual
   // runtime checkout selection unset until the separate release cutover.
-  // A reviewed registry is required; this command cannot create or approve it.
-  deps.assertZoeProductionBillingReady(deps.PROJECT_TEXT_CANDIDATE);
   await deps.verifyPlatform();
   await deps.readBuilderCapabilityRevision(deps.client);
   const prior=await deps.client.platformBuilderCatalogPriceBinding.findMany({where:{OR:[{priceId:{in:bindings.map(b=>b.priceId)}},{revisionId:revision.id}]},select:{priceId:true,revisionId:true,packageKey:true}});
@@ -78,8 +76,6 @@ async function main() {
   const catalog=appRequire('@zoeskoul/platform-server/billing/productCatalog');
   const portal=appRequire('@zoeskoul/platform-server/billing/platformPortalLifecycle');
   const capability=appRequire('@zoeskoul/platform-server/billing/platformCapabilityPolicy');
-  const gate=load('src/lib/build/zoeProductionBillingGate.ts');
-  const bounds=load('src/lib/build/projectTextPolicyBounds.ts');
   const {resolveWorkerPlatformIdentity}=load('scripts/zoebuild-worker-platform-identity.cjs');
   need(policy.selectedLiveBuilderRevision(env)===staged?.revision?.id && typeof staged?.revision?.id==='string','CATALOG_SELECTION_INVALID');
   const Stripe=appRequire('stripe');
@@ -92,7 +88,7 @@ async function main() {
     need(rows.length===1&&rows[0].ok===true,'CATALOG_PLATFORM_IDENTITY_INVALID');
   };
   try{
-    const result=await releaseCatalog({mode:flag.slice(2),staged,env,deps:{...policy,...paid,...products,...catalog,...portal,...capability,...gate,...bounds,stripe,client,verifyPlatform},mark:m=>console.log(m.endsWith('=3/3')?m:m+'=PASS')});
+    const result=await releaseCatalog({mode:flag.slice(2),staged,env,deps:{...policy,...paid,...products,...catalog,...portal,...capability,stripe,client,verifyPlatform},mark:m=>console.log(m.endsWith('=3/3')?m:m+'=PASS')});
     console.log('CATALOG_REVISION='+result.revisionId);
     console.log('CATALOG_METADATA_MUTATIONS='+ (result.mutations?'YES':'NO'));
     console.log('CHECKOUT_ACTIVATED=NO');

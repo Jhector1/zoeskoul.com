@@ -2,7 +2,7 @@ import type { BuildModelCandidate } from "@zoeskoul/build-routing";
 import type { ZoeBuildVerifiedAttemptPolicy } from "./verifiedAiCreditReservationPolicy";
 
 /** One V1 text model and transport envelope. These are bounds, not pricing
- * evidence or permission to dispatch. The compiled registry and ledger remain
+ * evidence or permission to dispatch. The operator registry and ledger remain
  * independently authoritative. A short operation never inherits the agent cap. */
 export const PROJECT_TEXT_CANDIDATE = Object.freeze({
   provider: "openai", model: "gpt-6-luna", tier: "economy",
@@ -20,7 +20,11 @@ export function projectTextBounds(purpose: ProjectTextPurpose) {
  * and reserves the cost from the narrowed policy before dispatch. */
 export function boundReviewedProjectTextPolicy(policy: ZoeBuildVerifiedAttemptPolicy, purpose: ProjectTextPurpose): ZoeBuildVerifiedAttemptPolicy {
   const {maxCombinedInputTokens, maxOutputTokens, maxBillableOutputTokens, evidence} = policy;
-  if (evidence.provider !== PROJECT_TEXT_CANDIDATE.provider || evidence.model !== PROJECT_TEXT_CANDIDATE.model ||
+  if (!policy.pricingCatalog.some(price=>price.provider===evidence.provider &&
+        price.model===evidence.model && price.id===policy.pricingVersionId) ||
+      (evidence.provider !== "openai" && evidence.provider !== "deepseek") ||
+      (evidence.provider === "deepseek" && (evidence.providerEnforcedInputLimit !== maxCombinedInputTokens ||
+       maxCombinedInputTokens > projectTextBounds(purpose).maxCombinedInputTokens)) ||
       !Number.isSafeInteger(maxCombinedInputTokens) || maxCombinedInputTokens < 1 || maxCombinedInputTokens > AGENT.maxCombinedInputTokens ||
       !Number.isSafeInteger(maxOutputTokens) || maxOutputTokens < 1 || maxOutputTokens > AGENT.maxOutputTokens ||
       maxBillableOutputTokens !== maxOutputTokens) {

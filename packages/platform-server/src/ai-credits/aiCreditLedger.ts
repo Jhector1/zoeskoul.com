@@ -443,7 +443,7 @@ async function finalizeInTransaction(tx: Tx, input: FinalizeInput) {
         requestSha256: true, receiptPricingVersionId: true,
         receiptCostUsdNano: true, receiptUsageSha256: true },
     });
-    if (!receipt || receipt.provider !== "openai" ||
+    if (!receipt || (receipt.provider !== "openai" && receipt.provider !== "deepseek") ||
         !receipt.providerResponseId || !receipt.clientRequestId ||
         !/^[a-f0-9]{64}$/.test(receipt.requestSha256) ||
         !receipt.receiptUsageSha256 || !/^[a-f0-9]{64}$/.test(receipt.receiptUsageSha256) ||

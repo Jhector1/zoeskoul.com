@@ -1,10 +1,11 @@
+import {billingFailureReason} from "../build/zoeBillingDiagnostic";
 import "server-only";
 import type { BuildAccessSnapshot } from "@zoeskoul/build-application";
 import { readBuilderCapabilityRevision, resolveBuilderCapability } from "@zoeskoul/platform-server/billing/platformCapabilityPolicy";
 import { prisma } from "@zoeskoul/platform-server/prisma";
 import { readBuilderFreeMonth } from "@zoeskoul/platform-server/ai-credits/ledger";
 import {localProjectTextScope,resolveLocalProjectTextPolicy} from "../build/v1LocalProjectTextBilling";
-import { assertZoeProductionBillingReady } from "../build/zoeProductionBillingGate";
+import { resolveProductionTextOperation } from "../build/zoeProductionBillingGate";
 import { V1_FREE_FAST_MODEL } from "./v1PlanCapabilityPolicy";
 
 export type FreeTextOperation = "plan" | "edit";
@@ -30,9 +31,10 @@ export async function admitV1FreeTextOperation(access: BuildAccessSnapshot, oper
     const candidate={...V1_FREE_FAST_MODEL,tier:"economy",reason:"V1 metered Free text operation"} as const;
     if(access.userId&&localProjectTextScope(access.userId))
       await resolveLocalProjectTextPolicy({userId:access.userId,fundingScope:"free_generation",candidate,at:new Date()});
-    else assertZoeProductionBillingReady(candidate);
+    else resolveProductionTextOperation(operation==="plan"?"freePlan":"freeEdit");
     return {kind:"metered",fundingScope:"free_generation"};
-  } catch {
+  } catch (error) {
+    console.warn("[ZoeBuild free admission]",{operation,reason:billingFailureReason(error)});
     return denied("BUILD_AI_BILLING_NOT_READY",503);
   }
 }
@@ -54,10 +56,11 @@ export async function authorizeV1FreeTextOperation(access: BuildAccessSnapshot, 
     return {kind:"authorized"};
   } catch (error) {
     const code = error instanceof Error && "code" in error ? error.code : null;
-    if (code === "V1_FREE_ELIGIBILITY_REQUIRED" || code === "V1_FREE_FUNDING_CONFLICT" ||
+    if (code === "V1_FREE_FUNDING_CONFLICT") return denied(code,403);
+    if (code === "V1_FREE_ELIGIBILITY_REQUIRED" ||
         code === "V1_FREE_STORAGE_CONFLICT" || code === "V1_FREE_PRESENTATION_CONFLICT")
       return denied("V1_FREE_ELIGIBILITY_REQUIRED", 403);
-    return denied("BUILD_AI_BILLING_NOT_READY", 503);
+    return denied("BUILD_AI_ACCESS_UNAVAILABLE", 503);
   }
 }
 

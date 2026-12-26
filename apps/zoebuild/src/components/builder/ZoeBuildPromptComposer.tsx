@@ -120,7 +120,7 @@ export function ZoeBuildPromptComposer(props: {
       try{
         const response=await fetch("/api/billing/credits",{credentials:"same-origin",cache:"no-store"});
         if(!response.ok){if(active)setCreditStatus(null);return;}
-        const data=await response.json() as {subscriptionAvailableUnits:string;purchasedAvailableUnits:string;meteringStatus:string;unit:string;mediaCreditGuide?:MediaCreditGuide|null;aiAccess?:{canGenerateWithAi:boolean;canEditWithAi:boolean};walletFrozen?:boolean;freeAccountIssue?:"eligibility"|"funding"|"storage";freeAccount?:{kind:"active"|"eligible";availableUnits:string|null};freeTextAccess?:{chat:boolean;website:boolean;edit:boolean};billingReviews?:{operationalApprovalsRegistered:boolean};localTextAcceptance?:{state:"ready"|"blocked";funding:"free"|"paid";freeAvailableUnits:string|null;chat:boolean;website:boolean;edit:boolean}};
+        const data=await response.json() as {subscriptionAvailableUnits:string;purchasedAvailableUnits:string;meteringStatus:string;unit:string;mediaCreditGuide?:MediaCreditGuide|null;aiAccess?:{canGenerateWithAi:boolean;canEditWithAi:boolean};walletFrozen?:boolean;freeAccountIssue?:"eligibility"|"funding"|"storage";freeAccount?:{kind:"active"|"eligible";availableUnits:string|null};freeTextAccess?:{chat:boolean;website:boolean;edit:boolean};textReadiness?:{chat:boolean;website:boolean;edit:boolean};localTextAcceptance?:{state:"ready"|"blocked";funding:"free"|"paid";freeAvailableUnits:string|null;chat:boolean;website:boolean;edit:boolean}};
         if(!active)return;
         if(data.unit!=="ledger_unit"){setCreditStatus(null);return;}
         const units=(BigInt(data.subscriptionAvailableUnits)+BigInt(data.purchasedAvailableUnits)).toString();
@@ -129,13 +129,11 @@ export function ZoeBuildPromptComposer(props: {
         const credits=free ? (free.availableUnits===null?"Unavailable":formatCustomerCredits(free.availableUnits,billingLocale)) : formatCustomerCredits(units,billingLocale);
         const localAvailable = localText?.state === "ready" && (props.variant === "home" ? localText.website : localText.chat || localText.edit || localText.website);
         const accessInactive = localText ? !localAvailable : free ? !(props.variant === "home" ? data.freeTextAccess?.website : (data.freeTextAccess?.chat || data.freeTextAccess?.edit || data.freeTextAccess?.website)) : props.variant === "home" ? data.aiAccess?.canGenerateWithAi !== true : data.aiAccess?.canEditWithAi !== true;
-        const meteringLabel = localAvailable ? "local text setup ready" : data.meteringStatus === "not_activated"
-          ? "metering not active"
-          : data.meteringStatus === "activation_incomplete"
-            ? "AI spending setup incomplete"
-            : data.billingReviews?.operationalApprovalsRegistered ? "metered generation" : "AI spending setup incomplete";
-        const creditWarning=data.walletFrozen ? "spending restricted" : accessInactive ? localText ? "local text setup unavailable" : "generation access inactive" : meteringLabel === "metered generation" || meteringLabel === "local text setup ready" ? null : meteringLabel;
-        setCreditStatus({label:`Free chat · ${data.freeAccountIssue?(units==="0"?"Free allowance not confirmed":`${credits} paid build credits · Free allowance not confirmed`):`${credits} build credits`}${creditWarning ? ` · ${creditWarning}` : ""}`,accessInactive,mediaCreditGuide:data.mediaCreditGuide});
+        const serviceReady=props.variant==="home"?data.textReadiness?.website:data.textReadiness?.edit;
+        const creditWarning=data.walletFrozen ? "spending restricted" : localText ? (localAvailable?null:"local text setup unavailable")
+          : serviceReady===false ? (props.variant==="home"?"AI generation temporarily unavailable":"AI editing temporarily unavailable")
+          : accessInactive ? "generation access inactive" : null;
+        setCreditStatus({label:`${data.textReadiness?.chat===false?"Chat temporarily unavailable":"Free chat"} · ${data.freeAccountIssue?(units==="0"?"Free allowance not confirmed":`${credits} paid build credits · Free allowance not confirmed`):`${credits} build credits`}${creditWarning ? ` · ${creditWarning}` : ""}`,accessInactive,mediaCreditGuide:data.mediaCreditGuide});
       }catch{if(active)setCreditStatus(null); /* No stale balance claim if unavailable. */}
     };
     void reload();const onFocus=()=>{if(document.visibilityState==="visible")void reload();};

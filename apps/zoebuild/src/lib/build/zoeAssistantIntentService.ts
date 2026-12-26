@@ -1,3 +1,4 @@
+import {billingDenial,billingFailureReason,generationDenial} from "./zoeBillingDiagnostic";
 import {retryZoeReadOnlyIntent,isRecoverableIntentCategory} from "./zoeReadOnlyIntentRecovery";
 import {isSimpleFrontendRequest,hasFrontendOnlyBase} from "@/lib/build/zoeFrontendRecoveryPolicy";
 import {runZoeDatabaseRecordQuery,databaseQueryPromptEnvironment,makeZoeProductionQueryCard} from "./zoeDatabaseRecordQuery";
@@ -170,7 +171,7 @@ export async function executeZoeIntent(req: Request, ctx: {params: Promise<{buil
       if(initialLaunch&&editOperationId&&await initialBuildHasPriorWork(prisma,{ownerId:userId,buildProjectId,operationId:editOperationId}))return result(requestId,{ok:false,code:"BUILD_INITIAL_WORK_RETAINED",message:"Your earlier build is preserved. Resume it from Saved generation work before starting a different build. You can still chat with Zoé without credits."},409);
       const permission=freeFunding?await authorizeV1FreeTextOperation(fresh,"edit"):null;
       const denial=freeFunding?(permission?.kind==="denied"?permission:null):(await checkV1Feature(userId,"ai_edit")??(!resolveBuildAccess(fresh).canEditWithAi?{code:"BUILD_AI_EDIT_NOT_ENTITLED",status:403}:null));
-      if(denial)return result(requestId,{ok:false,code:denial.code,message:"Your current plan does not authorize this edit. You can still chat without credits. No source was changed."},denial.status);
+      if(denial)return result(requestId,{ok:false,code:denial.code,message:generationDenial(denial.code)},denial.status);
       if(standalone||existingStandaloneApplication){
         const databaseDenial=await checkV1DatabaseAuthoring(fresh);
         if(databaseDenial)return result(requestId,{ok:false,code:databaseDenial.code,message:databaseDenial.status===403?"This change requires a plan with full-stack and database access. Your existing application and data are preserved; no source or database change was started.":"Database plan authorization is temporarily unavailable. Your existing application and data are preserved."},databaseDenial.status);
@@ -180,6 +181,7 @@ export async function executeZoeIntent(req: Request, ctx: {params: Promise<{buil
     };
     const handoff=async(pagePath:string|null,standalone:boolean,imageRequired:boolean,placement?:{assetId:string;usage:NonNullable<ZoeSemanticIntent["placementUsage"]>}):Promise<Response>=>{
       if(!execution||!editOperationId||!executionId)throw Error("AGENT_INTENT_HANDOFF_SCOPE_INVALID");
+      phase="authorization";
       const denial=await checkActionAuthority(standalone);if(denial)return denial;
       // The already admitted intent execution now owns the canonical edit.
       // No browser round trip, second claim, new billing ID or replay.
@@ -190,6 +192,7 @@ export async function executeZoeIntent(req: Request, ctx: {params: Promise<{buil
       forwardDurableGenerationBinding(req,editRequest);
       if(initialLaunch)await execution.markInitialHandoff();
       bindZoeIntentEditHandoff(editRequest,{scope:{userId:userId,buildProjectId,sourceVersion:project.sourceVersion,operationId:editOperationId,executionId,funding:freeFunding?"free_generation":"paid"},execution,retain:work=>{retained=work;}});
+      phase="edit_handoff";
       handedToEdit=true;
       const response=await postReviewedEdit(editRequest,ctx,retainAfterResponse);
       response.headers.set(ZOE_INTENT_EDIT_HANDOFF_HEADER,"edit");
@@ -651,6 +654,11 @@ export async function executeZoeIntent(req: Request, ctx: {params: Promise<{buil
       if(mediaError.code==="BUILDER_V1_FEATURE_NOT_INCLUDED"&&mediaError.status===403)return result(requestId,{ok:false,code:mediaError.code,message:AI_PLAN_ACCESS_MESSAGE},403);
       return result(requestId,{ok:false,code:mediaError.code,message:"Media generation could not be confirmed. Review the retained request and project assets before retrying."},mediaError.status);
     }
+    const denial=billingDenial(error);
+    if (denial) {
+      console.warn("[ZoeBuild intent admission]",{requestId,phase,initialLaunch,reason:billingFailureReason(error)});
+      return result(requestId,{ok:false,...denial},503);
+    }
     if (error instanceof ZoeBuildBillingRegistryError ||
         error instanceof ZoeBuildPublishedPriceError ||
         error instanceof ZoeBuildOperationalReadinessError ||
@@ -674,7 +682,9 @@ export async function executeZoeIntent(req: Request, ctx: {params: Promise<{buil
       if(execution&&!response.ok&&!retained&&!intentRecoveryPending){
         const payload=await response.clone().json().catch(()=>null) as {message?:string;code?:string;storedReply?:unknown}|null;
         if(!payload?.storedReply){
-          const message=payload?.message??"The authorized request could not continue. Review the retained request and saved work before retrying.";
+          console.warn("[ZoeBuild intent refusal]",{requestId,phase,initialLaunch,handedToEdit,
+            status:response.status,reason:billingFailureReason(payload?.code)});
+          const message=payload?.message??generationDenial(payload?.code);
           const storedReply=await execution.appendReply(message).catch(()=>undefined);
           if(storedReply){const reply=result(requestId,{...payload,ok:false,message,storedReply},response.status);if(handedToEdit)reply.headers.set(ZOE_INTENT_EDIT_HANDOFF_HEADER,"edit");return reply;}
         }

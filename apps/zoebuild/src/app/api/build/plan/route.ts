@@ -1,3 +1,4 @@
+import {billingDenial,billingFailureReason,generationDenial} from "@/lib/build/zoeBillingDiagnostic";
 import { ZoeBuildPaidEditSelectionError } from "@/lib/build/firstReviewedPaidEditModelV12J16B";
 import { admitV1FreeWebsitePlanning } from "@/lib/billing/v1FreeWebsitePlanningAdmission";
 import { isAiCreditShortage } from "@/lib/billing/creditShortage";
@@ -193,7 +194,7 @@ export async function POST(req: Request) {
       catch { return json(requestId,{ok:false,code:"SESSION_AUTHORITY_UNAVAILABLE"},503); }
       if (fresh.userId !== userId) return json(requestId,{ok:false,code:"BUILD_AUTH_REQUIRED"},401);
       const admission = await admitV1FreeWebsitePlanning(fresh);
-      if (admission.kind === "denied") return json(requestId,{ok:false,code:admission.code},admission.status);
+      if (admission.kind === "denied") return json(requestId,{ok:false,code:admission.code,message:generationDenial(admission.code)},admission.status);
       fundingScope = admission.fundingScope;
     }
     // Both funding lanes use the same required meter and provider path.
@@ -243,6 +244,11 @@ export async function POST(req: Request) {
   } catch (error) {
     if (isAiCreditShortage(error)) {
       return json(requestId,{ok:false,code:"INSUFFICIENT_CREDITS",message:"Insufficient AI credits for this request."},402);
+    }
+    const refusal=billingDenial(error);
+    if (refusal) {
+      console.warn("[ZoeBuild planning admission]",{requestId,reason:billingFailureReason(error)});
+      return json(requestId,{ok:false,...refusal},503);
     }
     if (error instanceof ZoeBuildPaidEditSelectionError) {
       return json(requestId,{ok:false,code:"BUILD_AI_BILLING_NOT_READY",message:"Local text generation admission could not be verified."},503);

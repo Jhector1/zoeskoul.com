@@ -1,6 +1,6 @@
 /** Safe, bounded intent diagnostics: DO NOT log provider messages or user text. */
 export type ZoeIntentFailurePhase =
-  "project" | "transport_setup" | "model_request" | "response_validation";
+  "project" | "authorization" | "edit_handoff" | "transport_setup" | "model_request" | "response_validation";
 
 export const ZOE_INTENT_CONTRACT_FIELDS = [
   "object", "action", "page_path", "provider", "reply", "runtime_support",

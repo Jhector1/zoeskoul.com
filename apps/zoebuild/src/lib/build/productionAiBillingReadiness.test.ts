@@ -69,15 +69,15 @@ describe("E16C4D9 independently reviewed operational sign-off (not activation)",
     ]) expect(() => check(model, [changed]))
       .toThrow("AI_BILLING_OPERATIONS_SCOPE_MISMATCH");
   });
-  it("rejects future, expired, malformed and invalid review times", () => {
+  it("accepts old administrative review but rejects future and invalid times", () => {
     expect(() => check(model, [review], new Date("2026-10-26T17:00:01Z")))
-      .toThrow("AI_BILLING_OPERATIONS_REVIEW_STALE");
+      .not.toThrow();
     expect(() => check(model, [review], new Date("2026-10-19T16:59:59Z")))
-      .toThrow("AI_BILLING_OPERATIONS_REVIEW_STALE");
+      .toThrow("AI_BILLING_OPERATIONS_REVIEW_INVALID");
     expect(() => check(model, [review], new Date("invalid")))
       .toThrow("AI_BILLING_OPERATIONS_TIME_INVALID");
     expect(() => check(model, [{...review, reviewedAt: "not-a-date"}]))
-      .toThrow("AI_BILLING_OPERATIONS_REVIEW_STALE");
+      .toThrow("AI_BILLING_OPERATIONS_REVIEW_INVALID");
   });
   it("requires independent references for funding, reversals and reconciliation", () => {
     for (const field of Object.keys(evidenceRefs) as (keyof typeof evidenceRefs)[]) {

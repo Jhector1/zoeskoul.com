@@ -3,7 +3,7 @@ const m=vi.hoisted(()=>({read:vi.fn(),ready:vi.fn(),policy:vi.fn(),configured:vi
 vi.mock("server-only",()=>({}));
 vi.mock("@zoeskoul/platform-server/prisma",()=>({prisma:{}}));
 vi.mock("@zoeskoul/platform-server/ai-credits/ledger",()=>({readBuilderFreeMonth:m.read}));
-vi.mock("../build/zoeProductionBillingGate",()=>({assertZoeProductionBillingReady:m.ready}));
+vi.mock("../build/zoeProductionBillingGate",()=>({resolveProductionTextOperation:m.ready}));
 vi.mock("@zoeskoul/platform-server/billing/platformCapabilityPolicy",()=>({readBuilderCapabilityRevision:m.policy,resolveBuilderCapability:m.configured}));
 import {admitV1FreeWebsitePlanning,admitV1FreeTextOperation,authorizeV1FreeTextOperation} from "./v1FreeWebsitePlanningAdmission";
 const access={userId:"free-pilot",entitlements:[]};
@@ -13,7 +13,7 @@ describe("Free website text planning admission",()=>{
   it("uses explicit Free funding only after all existing reviews pass",async()=>{
     expect(await admitV1FreeWebsitePlanning(access)).toEqual({kind:"metered",fundingScope:"free_generation"});
     expect(m.read).toHaveBeenCalledWith(expect.objectContaining({userId:"free-pilot"}));
-    expect(m.ready).toHaveBeenCalledWith(expect.objectContaining({provider:"openai",model:"gpt-6-luna"}));
+    expect(m.ready).toHaveBeenCalledWith("freePlan");
   });
   it("honors a disabled Free website switch before pricing or dispatch",async()=>{m.configured.mockReturnValue(false);expect(await admitV1FreeWebsitePlanning(access)).toMatchObject({kind:"denied",status:403});expect(m.ready).not.toHaveBeenCalled();});
   it("does not bypass missing operational or price approval",async()=>{

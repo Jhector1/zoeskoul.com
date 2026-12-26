@@ -44,9 +44,9 @@ describe("minimal V1 customer chat and revision chrome",()=>{
  it("keeps credit warnings and billing access",()=>{
   expect(composer).toContain('data.walletFrozen ? "spending restricted"');
   expect(composer).toContain('generation access inactive');
-  expect(composer).toContain('AI spending setup incomplete');
+  expect(composer).toContain('AI editing temporarily unavailable');
   expect(composer).toContain('creditStatus.accessInactive ? "access" : "wallet"');
-  expect(composer).toContain('Free chat · ${data.freeAccountIssue?(units==="0"?"Free allowance not confirmed":`${credits} paid build credits · Free allowance not confirmed`):`${credits} build credits`}');
+  expect(composer).toContain('Free chat"} · ${data.freeAccountIssue?(units==="0"?"Free allowance not confirmed":`${credits} paid build credits · Free allowance not confirmed`):`${credits} build credits`}');
   expect(composer).toContain('creditWarning ? ` · ${creditWarning}`');
  });
 });

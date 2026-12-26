@@ -1,22 +1,16 @@
 import type { BuildModelCandidate } from "@zoeskoul/build-routing";
 import type { ZoeBuildVerifiedAttemptPolicy } from "./verifiedAiCreditReservationPolicy";
 
-/**
- * E16C4D9: a SEPARATE, server-compiled operational sign-off for a model that
- * already passed the independent D2/D3/D6 pricing checks. Evidence references
- * are operator review records, NOT automatic verification of external systems.
- * Production remains blocked until the underlying implementations exist, have
- * been independently tested, and this source-controlled record is reviewed.
- */
+/** Operational approval is bound to exact financial terms and trusted evidence. */
 export type ZoeBuildOperationalBillingReview = Readonly<{
-  provider: "openai";
+  provider: "openai" | "deepseek";
   model: string;
   pricingVersionId: string;
   conversionVersionId: string;
   reviewedAt: string;
   reviewerId: string;
   processingTier: "default";
-  processingEndpoint: "https://api.openai.com/v1";
+  processingEndpoint: "https://api.openai.com/v1" | "https://api.deepseek.com";
   regionScope: "global";
   evidenceRefs: Readonly<{
     /** Account/project configuration & billable region confirmation. */
@@ -45,7 +39,7 @@ export class ZoeBuildOperationalReadinessError extends Error {
 export const ZOEBUILD_APPROVED_BILLING_OPERATIONS: readonly ZoeBuildOperationalBillingReview[] =
   Object.freeze([]);
 
-const MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+
 const EVIDENCE_FIELDS = [
   "providerAccountRegion",
   "creditConversionEconomics",
@@ -57,11 +51,7 @@ const EVIDENCE_FIELDS = [
 // These are identifiers of external reviewed documents/CI proofs, not secrets.
 const REF_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:/#-]{7,199}$/;
 
-/**
- * Pure reviewer-record gate. An explicit `reviews` argument is for unit tests
- * and offline audits ONLY. Production entrypoint omits it, using compiled []
- * until actual funding/reconciliation/route work has been independently proven.
- */
+/** Production supplies the reviews from the root-controlled publication. */
 export function assertZoeBuildOperationalBillingReadiness(input: Readonly<{
   candidate: BuildModelCandidate;
   policy: ZoeBuildVerifiedAttemptPolicy;
@@ -72,7 +62,7 @@ export function assertZoeBuildOperationalBillingReadiness(input: Readonly<{
   if (!Number.isFinite(occurredAt.getTime())) {
     throw new ZoeBuildOperationalReadinessError("AI_BILLING_OPERATIONS_TIME_INVALID");
   }
-  if (candidate.provider !== "openai") {
+  if (candidate.provider !== "openai" && candidate.provider !== "deepseek") {
     throw new ZoeBuildOperationalReadinessError("AI_BILLING_OPERATIONS_PROVIDER_UNSUPPORTED");
   }
   const matches = (input.reviews ?? ZOEBUILD_APPROVED_BILLING_OPERATIONS)
@@ -85,14 +75,14 @@ export function assertZoeBuildOperationalBillingReadiness(input: Readonly<{
   if (review.pricingVersionId !== policy.pricingVersionId ||
       review.conversionVersionId !== policy.conversion.versionId ||
       review.processingTier !== "default" ||
-      review.processingEndpoint !== "https://api.openai.com/v1" ||
+      review.processingEndpoint !== (candidate.provider === "deepseek" ? "https://api.deepseek.com" : "https://api.openai.com/v1") ||
       review.regionScope !== "global") {
     throw new ZoeBuildOperationalReadinessError("AI_BILLING_OPERATIONS_SCOPE_MISMATCH");
   }
   const reviewedAt = Date.parse(review.reviewedAt);
   const ageMs = occurredAt.getTime() - reviewedAt;
-  if (!Number.isFinite(reviewedAt) || ageMs < 0 || ageMs > MAX_AGE_MS) {
-    throw new ZoeBuildOperationalReadinessError("AI_BILLING_OPERATIONS_REVIEW_STALE");
+  if (!Number.isFinite(reviewedAt) || ageMs < 0) {
+    throw new ZoeBuildOperationalReadinessError("AI_BILLING_OPERATIONS_REVIEW_INVALID");
   }
   if (typeof review.reviewerId !== "string" ||
       !/^[A-Za-z0-9][A-Za-z0-9._-]{2,159}$/.test(review.reviewerId)) {

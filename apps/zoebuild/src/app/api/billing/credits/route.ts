@@ -3,8 +3,7 @@ import {readLocalTextStatus} from "@/lib/billing/v1LocalTextStatus";
 import {mediaCreditReservationGuide} from "@/lib/build/mediaCreditReservationGuide";
 import {NextResponse} from "next/server";
 import {resolveBuildAccess} from "@zoeskoul/build-application";
-import {resolveProductionZoeBuildBillingProfile} from "@/lib/build/reviewedAiBillingRegistry";
-import {PROJECT_TEXT_CANDIDATE} from "@/lib/build/projectTextPolicyBounds";
+import {conversationRoute,resolveProductionTextOperation} from "@/lib/build/zoeProductionBillingGate";
 import {prisma} from "@zoeskoul/platform-server/prisma";
 import {getAiCreditBalance,readBuilderFreeMonth} from "@zoeskoul/platform-server/ai-credits/ledger";
 import {CREDIT_DOMAINS} from "@zoeskoul/platform-server/credits/core";
@@ -23,6 +22,11 @@ export async function GET(request:Request){
   if(!access.userId)return json({error:"Unauthorized"},401);
   try{
     const decision=resolveBuildAccess(access);
+    const ready=(check:()=>unknown)=>{try{check();return true;}catch{return false;}};
+    const chat=ready(()=>conversationRoute());
+    const free=access.entitlements.length===0;
+    const textReadiness={chat,website:ready(()=>resolveProductionTextOperation(free?"freePlan":"paidPlan")),
+      edit:ready(()=>resolveProductionTextOperation(free?"freeEdit":"paidEdit"))};
     const [balance,activity,wallet,localTextAcceptance]=await Promise.all([
       getAiCreditBalance({client:prisma,userId:access.userId}),
       // Recent customer usage is settled consumption, not reservation churn.
@@ -46,12 +50,9 @@ export async function GET(request:Request){
         const [website,edit]=freeAccount.kind==="active"?await Promise.all([
           admitV1FreeTextOperation(access,"plan"),admitV1FreeTextOperation(access,"edit")
         ]):[{kind:"denied"},{kind:"denied"}];
-        freeTextAccess={chat:true,website:website.kind==="metered",edit:edit.kind==="metered"};
+        freeTextAccess={chat,website:website.kind==="metered",edit:edit.kind==="metered"};
       }
     }
-    let productionReviewed=false;
-    try { resolveProductionZoeBuildBillingProfile(PROJECT_TEXT_CANDIDATE); productionReviewed=true; }
-    catch { /* No valid current approval. Keep the ledger view available. */ }
     return json({
       unit:"ledger_unit",creditDomain:CREDIT_DOMAINS.builder,subscriptionAvailableUnits:balance.subscriptionAvailableUnits,
       purchasedAvailableUnits:balance.purchasedAvailableUnits,reservedUnits:balance.reservedUnits,
@@ -60,11 +61,11 @@ export async function GET(request:Request){
       ...(freeAccount?{freeAccount,freeTextAccess}:{}),
       ...(freeAccountIssue?{freeAccountIssue}:{}),
       ...(localTextAcceptance?{localTextAcceptance}:{}),
-      billingReviews:{
-        modelProfilesRegistered:productionReviewed,
-        operationalApprovalsRegistered:productionReviewed,
-      },
-      conversationAccess:{included:true,metered:false},
+      // Compatibility summary only. Current clients use the operation-specific flags.
+      billingReviews:{modelProfilesRegistered:textReadiness.website||textReadiness.edit,
+        operationalApprovalsRegistered:textReadiness.website||textReadiness.edit},
+      textReadiness,
+      conversationAccess:{included:true,metered:false,ready:chat},
       meteringStatus:"required",
       creditTopUpsAvailable:false,
       mediaCreditGuide:mediaCreditReservationGuide(),
