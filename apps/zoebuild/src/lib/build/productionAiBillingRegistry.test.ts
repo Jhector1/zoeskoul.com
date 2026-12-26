@@ -1,3 +1,6 @@
+import {createHash} from "node:crypto";
+import {approvalDigest,controlFields,verifierId,type VerificationPolicy,type Verification} from "./billingVerification";
+import type {ProductionAiBillingRegistry} from "./productionAiBillingRegistry";
 import { describe, expect, it, vi, beforeEach } from "vitest";
 import type { AiPricingVersion } from "@zoeskoul/ai-json";
 import { ZOEBUILD_OWNER_APPROVED_COMMERCIAL_TARGET } from "@zoeskoul/platform-server/ai-credits/math";
@@ -34,7 +37,26 @@ function fixture(observedAt=initial) {
         uncertainChargeReconciliation:"fixture/reconciliation",generationAndEditRouteEnforcement:"fixture/routes",billingOperationsAndAudit:"fixture/operations"}}]};
 }
 const parse=(input:unknown)=>parseProductionAiBillingRegistry(JSON.stringify(input));
-function resolve(input:unknown,at=initial){mocked.read.mockReturnValue(parse(input));return resolveProductionZoeBuildBillingProfile(candidate,new Date(at));}
+const scopes=Object.fromEntries(controlFields.map(field=>[field,"a".repeat(64)]));
+function seal(input:unknown,at:string){
+  const entry=input as ProductionAiBillingRegistry;
+  const ops=entry.operationalReviews[0]!;
+  const key=ops.provider==="openai"?"fixture-only":"fixture-deepseek";
+  const policy:VerificationPolicy={
+    authorizedOperations:ops.provider==="openai"?["freePlan","paidEdit"]:["freeEdit","paidPlan","conversation"],sourceUrl:entry.priceReviews[0]!.sourceUrl,contextTokens:400000,verifierId,
+    maxUnverifiedHours:72,exposureUsdNano:"100000000",accountKeySha256:createHash("sha256").update(key).digest("hex"),
+    controls:Object.fromEntries(controlFields.map(field=>[field,{scopeSha256:scopes[field],evidenceSha256:"c".repeat(64)}])) as VerificationPolicy["controls"]};
+  const approvalSha256=approvalDigest(entry.profiles[0]!,entry.priceReviews[0]!,ops,policy);
+  const verification:Verification={policy,approvalSha256,lastSuccess:{observedAt:at,verifierId,sourceSha256:"b".repeat(64),approvalSha256},
+    outcome:"verified",attemptedAt:at,degradedSince:null};
+  Object.assign(ops,{verification});
+  return verification;
+}
+function resolve(input:unknown,at=initial){
+  seal(input,at);
+  mocked.read.mockReturnValue(parse(input));
+  return resolveProductionZoeBuildBillingProfile(candidate,new Date(at));
+}
 beforeEach(() => {
   mocked.read.mockReset();
 });
@@ -49,10 +71,11 @@ describe("renewable production AI billing approval",()=>{
     expect(a.pricingVersionId).toBe(b.pricingVersionId);expect(a.pricingCatalog).toEqual(b.pricingCatalog);
     expect(deriveZoeBuildAttemptReservation({candidate,policy:a,occurredAt:new Date(initial)})).toEqual(deriveZoeBuildAttemptReservation({candidate,policy:b,occurredAt:new Date("2026-12-23T00:00:00.000Z")}));
   });
-  it("refuses stale model and price evidence independently of administrative freshness",()=>{
+  it("permits old reviews with actual observations and refuses an unconfigured legacy file",()=>{
     const at="2026-12-23T00:00:00.000Z";
-    for(const kind of ["model","price","ops"]){const data=fixture(refreshed);if(kind==="model")data.profiles[0]!.evidence.verifiedAt=initial;else if(kind==="price")data.priceReviews[0]!.observedAt=initial;else data.operationalReviews[0]!.reviewedAt=initial;
-      if(kind==="ops")expect(()=>resolve(data,at)).not.toThrow();else expect(()=>resolve(data,at)).toThrow(/STALE|EXPIRED/);}
+    mocked.read.mockReturnValue(parse(fixture()));
+    expect(()=>resolveProductionZoeBuildBillingProfile(candidate,new Date(at))).toThrow("CONTINUITY_NOT_APPROVED");
+    expect(()=>resolve(fixture(),at)).not.toThrow();
   });
   it("rejects mutation under an existing immutable price ID",()=>{const data=fixture();const price=data.profiles[0]!.pricingCatalog[0]!;Object.assign(price,{rates:price.rates.map(r=>r.category==="output"?{...r,usdPerMillionTokens:"0.60"}:r)});expect(()=>parse(data)).toThrow("AI_BILLING_REGISTRY_INVALID");});
   it("rejects rate disagreements and incomplete operational evidence",()=>{
@@ -86,6 +109,7 @@ function multi(limit=16000,effectiveUntil="2026-12-24T00:00:00.000Z"){
   Object.assign(profile.evidence,identity,{pricingVersionId,providerEnforcedInputLimit:limit,sourceUrl});
   Object.assign(review,identity,{sourceUrl});review.rates.cache_write="0";
   Object.assign(ops,identity,{pricingVersionId,processingEndpoint:"https://api.deepseek.com",reviewedAt:initial});
+  seal(openai,now.toISOString());seal(deepseek,now.toISOString());
   return {schemaVersion:2,routes:{freePlan:oa,paidPlan:ds,freeEdit:ds,paidEdit:oa,conversation:ds},models:{[oa]:openai,[ds]:deepseek}};
 }
 describe("operator-routed billing",()=>{
@@ -96,9 +120,48 @@ describe("operator-routed billing",()=>{
     vi.stubEnv("DEEPSEEK_API_KEY","fixture-deepseek");
     vi.stubEnv("DEEPSEEK_BASE_URL",undefined);
     vi.stubEnv("ZOEBUILD_CONVERSATION_ROUTE",undefined);
+    for(const name of ["OPENAI","DEEPSEEK"])vi.stubEnv("ZOEBUILD_"+name+"_CONTROL_DIGESTS",JSON.stringify(scopes));
     mocked.read.mockReturnValue(parse(multi()));
   });
   afterEach(()=>vi.unstubAllEnvs());
+  it("rechecks outage, duration, incident latches and configuration at admission",()=>{
+    const data=multi(),v=seal(data.models[oa],now.toISOString());
+    const check=resolveProductionTextOperation("paidEdit",{at:now}).policy.checkTextAuthorization!;
+    expect(check(now)).toBeNull();
+    const due=new Date(now.getTime()+86400000);
+    expect(check(due)).toEqual({since:due,limitUsdNano:"100000000"});
+    v.outcome="unavailable";v.attemptedAt=v.degradedSince=new Date(now.getTime()+3600000).toISOString();
+    mocked.read.mockReturnValue(parse(data));
+    expect(check(due)?.since.toISOString()).toBe(v.degradedSince);
+    expect(()=>check(new Date(now.getTime()+72*3600000))).toThrow("CONTINUITY_EXPIRED");
+    for(const outcome of ["revoked","changed","controls_changed","ambiguous"] as const){
+      v.outcome=outcome;mocked.read.mockReturnValue(parse(data));
+      expect(()=>check(new Date(now.getTime()+7200000))).toThrow(/REVOKED|TERMS_CHANGED|CONTROL_REVIEW|AMBIGUOUS/);
+      expect(resolveProductionTextOperation("freeEdit",{at:now}).candidate.provider).toBe("deepseek");
+    }
+  });
+  it("reports affected controls and credential changes without yielding secrets",async()=>{
+    vi.stubEnv("OPENAI_API_KEY","wrong");
+    expect(()=>resolveProductionTextOperation("paidEdit",{at:now})).toThrow("ACCOUNT_CHANGED");
+    vi.stubEnv("OPENAI_API_KEY","fixture-only");
+    vi.stubEnv("ZOEBUILD_OPENAI_CONTROL_DIGESTS",JSON.stringify({...scopes,verifiedFundingAndReversals:"changed"}));
+    const report=await billingReadinessDetail(now);
+    expect(report.models.find(m=>m.key===oa)).toMatchObject({controlsRequiringReview:["verifiedFundingAndReversals"],
+      reason:"AI_BILLING_CONTROL_REVIEW_REQUIRED",affected:["freePlan","paidEdit"]});
+    expect(report.operations.find(m=>m.operation==="conversation")?.ready).toBe(true);
+  });
+  it("reports degraded capacity by route and isolates a failed ledger read",async()=>{
+    const at=new Date(now.getTime()+86400000);
+    const used=vi.fn().mockResolvedValue(90000000n);
+    const report=await billingReadinessDetail(at,undefined,used);
+    expect(used).toHaveBeenCalledOnce();
+    expect(report.models.find(m=>m.key===oa)).toMatchObject({continuity:{state:"degraded",remainingUsdNano:"10000000"},
+      affected:["paidEdit"],verification:{lastSuccess:now.toISOString()}});
+    used.mockResolvedValue(100000000n);
+    expect((await billingReadinessDetail(at,undefined,used)).models.find(m=>m.key===oa)?.reason).toBe("AI_BILLING_EXPOSURE_EXHAUSTED");
+    used.mockRejectedValue(Error("private"));
+    expect((await billingReadinessDetail(at,undefined,used)).models.find(m=>m.key===oa)?.reason).toBe("AI_BILLING_EXPOSURE_UNAVAILABLE");
+  });
   it("uses a single snapshot, never switches on credential loss, and supports the approved alternative",()=>{
     vi.stubEnv("OPENAI_API_KEY","");
     expect(resolveProductionTextOperation("freeEdit",{at:now}).candidate.provider).toBe("deepseek");
@@ -108,7 +171,7 @@ describe("operator-routed billing",()=>{
     expect(conversationRoute(undefined,now).candidate.provider).toBe("deepseek");
     vi.stubEnv("DEEPSEEK_API_KEY","");
     expect(()=>conversationRoute(undefined,now)).toThrow("AI_BILLING_PROVIDER_KEY_MISSING");
-    vi.stubEnv("OPENAI_API_KEY","fixture");
+    vi.stubEnv("OPENAI_API_KEY","fixture-only");
     expect(resolveProductionTextOperation("freePlan",{at:now}).policy.maxOutputTokens).toBe(4096);
     expect(()=>resolveProductionTextOperation("paidPlan",{at:now})).toThrow("AI_BILLING_PROVIDER_KEY_MISSING");
   });
@@ -117,17 +180,19 @@ describe("operator-routed billing",()=>{
     expect(()=>resolveProductionTextOperation("freeEdit",{registry:parse(bad),at:now})).toThrow("AI_BILLING_REGISTRY_INVALID");
     expect(resolveProductionTextOperation("paidEdit",{registry:parse(bad),at:now}).candidate.provider).toBe("openai");
     const mismatch=multi();mismatch.models[ds].priceReviews[0]!.rates.output="212";
-    expect(()=>resolveProductionTextOperation("paidPlan",{registry:parse(mismatch),at:now})).toThrow("RATE_MATRIX_MISMATCH");
+    expect(()=>resolveProductionTextOperation("paidPlan",{registry:parse(mismatch),at:now})).toThrow("TERMS_CHANGED");
     expect(()=>resolveProductionTextOperation("freePlan",{registry:parse(mismatch),at:now})).not.toThrow();
   });
-  it("distinguishes immutable price expiry from an overdue operational review",()=>{
-    const report=billingReadinessDetail(now);
+  it("distinguishes immutable price expiry from an overdue operational review",async()=>{
+    const report=await billingReadinessDetail(now);
     expect(report.models.find(m=>m.key===ds)).toMatchObject({reviewDue:true,reason:null,health:{state:"renewal_due"}});
     expect(JSON.stringify(report)).not.toMatch(/fixture-|evidenceRefs|sourceUrl/);
     expect(()=>resolveProductionTextOperation("paidPlan",{at:new Date("2026-12-24T00:00:00.000Z")})).toThrow("AI_BILLING_PRICE_EXPIRED");
   });
   it("distinguishes changed economic terms from an absent route",()=>{
     const doc=multi();
+    const reassigned=parse({...doc,routes:{...doc.routes,freePlan:ds}});
+    expect(()=>resolveProductionTextOperation("freePlan",{at:now,registry:reassigned})).toThrow("ROUTE_NOT_APPROVED");
     Object.assign(doc.models[ds].profiles[0]!.pricingCatalog[0]!,{id:"wrong-id"});
     expect(()=>resolveProductionTextOperation("paidPlan",{at:now,registry:parse(doc)})).toThrow("AI_BILLING_TERMS_CHANGED");
     expect(()=>resolveProductionTextOperation("paidPlan",{at:now,registry:parse({...doc,routes:{...doc.routes,paidPlan:null}})})).toThrow("ROUTE_NOT_APPROVED");

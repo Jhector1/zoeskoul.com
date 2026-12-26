@@ -1,3 +1,4 @@
+import {operations,validateVerification} from "./billingVerification";
 import { createHash } from "node:crypto";
 import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync } from "node:fs";
 import type { AiPricingVersion } from "@zoeskoul/ai-json";
@@ -20,7 +21,7 @@ export type ProductionAiBillingRegistry = Readonly<{
   priceReviews: readonly ZoeBuildPublishedPriceReview[];
   operationalReviews: readonly ZoeBuildOperationalBillingReview[];
 }>;
-export const textOperations = ["freePlan","paidPlan","freeEdit","paidEdit","conversation"] as const;
+export const textOperations = operations;
 export type TextOperation = typeof textOperations[number];
 const modelKey = /^(openai|deepseek)\/[a-zA-Z0-9][a-zA-Z0-9._-]{0,119}$/;
 class RegistryFailure extends Error {
@@ -107,7 +108,7 @@ function parseModel(data:Record<string,unknown>, key?:string):ProductionAiBillin
     const review = record(only(data.priceReviews));
     exactKeys(review,["provider","model","sourceUrl","observedAt","initialObservedAt","processingTier","region","longContextStartsAboveInputTokens","maximumModelOutputTokens","rates"]);
     const ops = record(only(data.operationalReviews));
-    exactKeys(ops,["provider","model","pricingVersionId","conversionVersionId","reviewedAt","reviewerId","processingTier","processingEndpoint","regionScope","evidenceRefs"]);
+    exactKeys(ops,["provider","model","pricingVersionId","conversionVersionId","reviewedAt","reviewerId","processingTier","processingEndpoint","regionScope","evidenceRefs",...(Object.hasOwn(ops,"verification")?["verification"]:[])]);
     const evidence = record(profile.evidence);
     exactKeys(evidence,["sourceUrl","verifiedAt","verifierId","provider","model","pricingVersionId","inputLimitCoversAllBilledInput","outputLimitCoversReasoningTokens","noOtherBillableFeatures",...(price.provider==="deepseek"?["providerEnforcedInputLimit"]:[])]);
     const conversion = record(profile.conversion);
@@ -130,6 +131,11 @@ function parseModel(data:Record<string,unknown>, key?:string):ProductionAiBillin
         !iso(evidence.verifiedAt) || !iso(review.initialObservedAt) || !iso(review.observedAt) || !iso(ops.reviewedAt) ||
         review.initialObservedAt !== price.effectiveFrom || review.initialObservedAt > review.observedAt ||
         ops.conversionVersionId !== conversion.versionId) return invalid();
+    if(Object.hasOwn(ops,"verification")){
+      try { validateVerification(profile as unknown as ZoeBuildVerifiedAttemptPolicy, review as unknown as ZoeBuildPublishedPriceReview,
+        ops as unknown as ZoeBuildOperationalBillingReview); }
+      catch(error){if(error instanceof Error&&error.message==="AI_BILLING_TERMS_CHANGED")throw new RegistryFailure(error.message);return invalid();}
+    }
     return {...data,schemaVersion:legacy?1:2} as unknown as ProductionAiBillingRegistry;
 }
 /** Only the operator can replace this regular file. The directory bind (not
@@ -142,7 +148,16 @@ export function readProductionAiBillingRegistry(): ProductionAiBillingRegistry {
     fd = openSync(`${PRODUCTION_AI_BILLING_DIRECTORY}/current.json`,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
     const st = fstatSync(fd);
     if (!st.isFile() || st.uid !== 0 || (st.mode & 0o022) !== 0 || st.size < 1 || st.size > MAX_BYTES) return invalid();
-    return parseProductionAiBillingRegistry(readFileSync(fd,"utf8"));
+    const snapshot=parseProductionAiBillingRegistry(readFileSync(fd,"utf8"));
+    // A deny-only incident latch survives failed publication or rollback of
+    // the same approval. It cannot authorize a route, price or verifier.
+    return {...snapshot,operationalReviews:snapshot.operationalReviews.map(ops=>{
+      const v=ops.verification;
+      if(!v||["changed","ambiguous","revoked","controls_changed"].includes(v.outcome))return ops;
+      try { lstatSync(PRODUCTION_AI_BILLING_DIRECTORY+"/blocked-"+v.approvalSha256); }
+      catch(error) { if((error as NodeJS.ErrnoException).code==="ENOENT")return ops; }
+      return {...ops,verification:{...v,outcome:"revoked" as const}};
+    })};
   } catch (error) {
     if (error instanceof RegistryFailure) throw error;
     if ((error as NodeJS.ErrnoException)?.code === "ENOENT")

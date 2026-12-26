@@ -265,14 +265,9 @@ model and operational approval registries. Do not fill these with fixture data,
 change NODE_ENV, bypass billing, or use direct Compose up to ship around a gate.
 Production activation remains blocked until these requirements are proven.
 
-## AI approval expiry and reviewed same-terms renewal
+## ZoeBuild AI continuity and operator verification
 
-Verified plan discovery is independent of AI execution readiness. A stale or
-missing AI review pauses new checkout and plan-change mutations; it does not
-hide independently verified published plan prices. The actual checkout and AI
-execution guards remain strict. Existing customer credit balances, webhooks,
-Stripe portal access and subscription verification are unchanged. No purchase
-or model call is authorized by a status observation.
+Follow [V16D3F-RELEASE.md](../../../V16D3F-RELEASE.md) for supported approvals, installation, alerting, first enrollment, evidence requirements, change review and rollback. This section supersedes legacy compiled-approval and weekly expiry instructions. The canonical root-owned directory remains mounted read-only. Verified subscriptions, checkout and plan changes are independent of AI readiness. Spending still requires provider-specific admission, funding, keys and reservations.
 
 The protected internal readiness endpoint accepts `?scope=billing` (same
 server-only monitor authentication as the original endpoint). It returns
@@ -282,16 +277,11 @@ A future admin proxy must validate the schema, freshness and allowed fields;
 never send the monitor secret to a browser or mount the approval registry into
 shared Web solely for display. Existing runtime-readiness payload is unchanged.
 
-The host-side `billing-approval/approval.py status` command reports the earliest
-of the three immutable seven-day deadlines and the current file SHA-256. Status
-0 = dates current, 2 = renewal due within 72 hours, 3 = expired, 4 = invalid or
-unavailable. Current dates are not proof that the provider account or operational
-evidence is valid. Install the reviewed script root-owned and non-writable by
-non-root at `/opt/zoebuild-billing-approval-tools/approval.py`, and install the
-two reviewed `zoebuild-approval-expiry` systemd units using the normal operator
-change procedure. Nonzero status is observable in the journal and systemd;
-**external alert delivery and receipt still require separately configured and
-verified monitoring.** Do not enable these units automatically in a release.
+Use `?scope=billing-detail` for per-model checks and remaining degraded exposure. The summary expiry is the earliest contractual end or null. The host-side `billing-approval/approval.py status` reports the file digest and calendar state. Exit codes are 0 for current, 2 for warning, 3 for expired contractual pricing and 4 for blocked or invalid. Check the protected runtime view for credentials and actual service readiness. Keep the read-only expiry timer and the optional separate verification timer under operator control. Test external journal alert delivery separately.
+
+Install the reviewed tool root-owned under `/opt/zoebuild-billing-approval-tools/`. The `verify` command checks due observations. Only `verify --publish` writes machine results for enrolled approvals. The timer never creates a human review. Use `enroll` with fresh provider proof for initial or targeted continuity authorization. Old files without a policy cannot authorize new metered attempts in this release.
+
+### Legacy manual path for pre-enrollment records
 
 For same-terms renewal, the operator must verify published source rates,
 account/region, model limits, actual billing operations and all six evidence
@@ -320,4 +310,4 @@ It fails closed if the new validator script is not installed in that image.
 Only after reviewing that output, repeat with `--confirm-reviewed` to publish
 atomically after retaining both old and new registry bytes. This is explicit
 operator authorization, not a replacement for independent pricing/operations
-review. No automatic renewal or expiration extension is included.
+review. This manual path cannot activate continuity or extend a contractual end.

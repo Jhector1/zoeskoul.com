@@ -56,11 +56,11 @@ describe("E16C4D2 authoritative attempt-cost reservation policy", () => {
     expect(() => derive({...policy, pricingCatalog: []})).toThrow("PRICE_VERSION_NOT_UNIQUE");
     expect(() => derive({...policy, pricingCatalog: [price, price]})).toThrow("PRICE_VERSION_NOT_UNIQUE");
   });
-  it("rejects stale, future and untrusted documentary evidence", () => {
+  it("accepts older evidence and rejects future and untrusted documentary evidence", () => {
     expect(() => derive({...policy, evidence: {...policy.evidence, verifiedAt: "2026-10-01T00:00:00Z"}}))
-      .toThrow("AI_BILLING_EVIDENCE_STALE");
+      .not.toThrow();
     expect(() => derive({...policy, evidence: {...policy.evidence, verifiedAt: "2026-10-20T00:00:00Z"}}))
-      .toThrow("AI_BILLING_EVIDENCE_STALE");
+      .toThrow("AI_BILLING_EVIDENCE_DATE_INVALID");
     expect(() => derive({...policy, evidence: {...policy.evidence, sourceUrl: "https://example.net/price"}}))
       .toThrow("AI_BILLING_EVIDENCE_SOURCE_INVALID");
     expect(() => derive({...policy, evidence: {...policy.evidence, sourceUrl: "http://platform.openai.com/price"}}))

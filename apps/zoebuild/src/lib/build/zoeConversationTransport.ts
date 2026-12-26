@@ -23,6 +23,7 @@ export function createZoeConversationTransport(){
         throw Error("AI_METERING_INPUT_COUNT_FAILED");
     }
     const occurredAt=new Date();
+    policy.checkTextAuthorization(occurredAt);
     const record=(output:Pick<AiJsonTextResult,"metadata"|"usage">)=>{
       const priced=priceReviewedTextReceipt({provider:candidate.provider,model:candidate.model,occurredAt,output,
         pricingCatalog:policy.pricingCatalog,pricingVersionId:policy.pricingVersionId,

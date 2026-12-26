@@ -102,11 +102,11 @@ describe("E16C4D6 published Standard price review (not activation)",()=>{
     expect(()=>assertPublishedZoeBuildStandardPrice({candidate:luna,policy:make(luna),occurredAt:at,
       reviews:[review,review]})).toThrow("AI_BILLING_REVIEW_AMBIGUOUS");
   });
-  it("expires after seven days and refuses a future review",()=>{
+  it("accepts an older review and refuses a future review",()=>{
     expect(()=>check(luna,make(luna),new Date(observation + 7 * 86400000 + 1)))
-      .toThrow("AI_BILLING_REVIEW_EXPIRED");
+      .not.toThrow();
     expect(()=>check(luna,make(luna),new Date(observation - 1)))
-      .toThrow("AI_BILLING_REVIEW_EXPIRED");
+      .toThrow("AI_BILLING_REVIEW_DATE_INVALID");
   });
   it("never applies short-context prices to a long-context or oversized output request",()=>{
     const policy=make(luna);

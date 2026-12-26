@@ -30,9 +30,10 @@ describe("reviewed media price ceilings",()=>{
       expect(()=>derive(shape,[v])).toThrow("MEDIA_BILLING_PRICE_NOT_REVIEWED");
     expect(()=>derive({...video,resolution:"1080p"} as unknown as MediaPricingShape,[v])).toThrow("MEDIA_BILLING_SHAPE_INVALID");
   });
-  it("refuses duplicate, stale and future reviews",()=>{
+  it("refuses duplicate, expired and future reviews",()=>{
     expect(()=>derive(image,[review,review])).toThrow("MEDIA_BILLING_PRICE_AMBIGUOUS");
-    expect(()=>derive(image,[review],new Date("2026-12-09T00:00:00Z"))).toThrow("MEDIA_BILLING_PRICE_STALE");
+    expect(()=>derive(image,[review],new Date("2026-12-09T00:00:00Z"))).not.toThrow();
+    expect(()=>derive(image,[{...review,effectiveUntil:"2026-12-09T00:00:00Z"}],new Date("2026-12-09T00:00:00Z"))).toThrow("MEDIA_BILLING_PRICE_STALE");
     expect(()=>derive(image,[review],new Date("2026-11-30T00:00:00Z"))).toThrow("MEDIA_BILLING_PRICE_STALE");
   });
   it("refuses invalid sources, unknown fee coverage and nonpositive ceilings",()=>{
@@ -75,7 +76,7 @@ describe("immutable image settlement quote",()=>{
 });
 
 describe("reviewed media readiness",()=>{
-  const priced={...review,usageRateVersionId:OPENAI_IMAGE_USAGE_RATE_VERSION};
+  const priced={...review,effectiveUntil:"2026-12-09T00:00:00Z",usageRateVersionId:OPENAI_IMAGE_USAGE_RATE_VERSION};
   it("does not advertise the empty runtime registry",()=>{
     expect(hasReviewedMediaPrice("image",image.model,now)).toBe(false);
     expect(hasReviewedMediaPrice("video",video.model,now)).toBe(false);

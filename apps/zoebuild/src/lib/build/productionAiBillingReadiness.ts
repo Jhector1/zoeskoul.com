@@ -1,3 +1,4 @@
+import {controlFields,type Verification} from "./billingVerification";
 import type { BuildModelCandidate } from "@zoeskoul/build-routing";
 import type { ZoeBuildVerifiedAttemptPolicy } from "./verifiedAiCreditReservationPolicy";
 
@@ -8,6 +9,7 @@ export type ZoeBuildOperationalBillingReview = Readonly<{
   pricingVersionId: string;
   conversionVersionId: string;
   reviewedAt: string;
+  verification?: Verification;
   reviewerId: string;
   processingTier: "default";
   processingEndpoint: "https://api.openai.com/v1" | "https://api.deepseek.com";
@@ -40,15 +42,7 @@ export const ZOEBUILD_APPROVED_BILLING_OPERATIONS: readonly ZoeBuildOperationalB
   Object.freeze([]);
 
 
-const EVIDENCE_FIELDS = [
-  "providerAccountRegion",
-  "creditConversionEconomics",
-  "verifiedFundingAndReversals",
-  "uncertainChargeReconciliation",
-  "generationAndEditRouteEnforcement",
-  "billingOperationsAndAudit",
-] as const;
-// These are identifiers of external reviewed documents/CI proofs, not secrets.
+const EVIDENCE_FIELDS = controlFields;
 const REF_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:/#-]{7,199}$/;
 
 /** Production supplies the reviews from the root-controlled publication. */

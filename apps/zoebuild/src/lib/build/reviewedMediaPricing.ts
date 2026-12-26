@@ -27,6 +27,7 @@ export type ReviewedMediaPrice = Readonly<{
   maximumCostUsdNano: string;
   sourceUrl: string;
   verifiedAt: string;
+  effectiveUntil?:string;
   verifierId: string;
   allBillableInputsAndOutputsBounded: true;
 }>;
@@ -34,7 +35,6 @@ export type ReviewedMediaPrice = Readonly<{
 // Strict ceiling registry for models with independently reviewed ceilings.
 // The canonical image lane has a separate versioned usage-reservation policy.
 const REVIEWED_MEDIA_PRICES: readonly ReviewedMediaPrice[] = Object.freeze([]);
-const MAX_AGE = 7 * 24 * 60 * 60 * 1000;
 export class ReviewedMediaPricingError extends Error {
   constructor(readonly code: string) { super(code); this.name = "ReviewedMediaPricingError"; }
 }
@@ -75,8 +75,11 @@ export function deriveReviewedMediaQuote(input: Readonly<{
   const matches = input.registry.filter(p => shapeKey(p.shape) === key);
   if (matches.length !== 1) return deny(matches.length ? "MEDIA_BILLING_PRICE_AMBIGUOUS" : "MEDIA_BILLING_PRICE_NOT_REVIEWED");
   const p = matches[0]!;
+  // Production media uses a separate reviewed contract and budget. Do not
+  // grant an open-ended ceiling to a future entry without explicit validity.
+  if (input.registry===REVIEWED_MEDIA_PRICES&&!p.effectiveUntil) return deny("MEDIA_BILLING_PRICE_INVALID");
   const age = input.occurredAt.getTime() - Date.parse(p.verifiedAt);
-  if (!Number.isFinite(age) || age < 0 || age > MAX_AGE) return deny("MEDIA_BILLING_PRICE_STALE");
+  if (!Number.isFinite(age) || age < 0 || (p.effectiveUntil!==undefined && !(input.occurredAt.getTime()<Date.parse(p.effectiveUntil)))) return deny("MEDIA_BILLING_PRICE_STALE");
   if (!p.verifierId?.trim() || p.verifierId.length > 160 || !p.pricingVersionId?.trim() ||
       p.pricingVersionId.length > 160 || p.allBillableInputsAndOutputsBounded !== true ||
       typeof p.maximumCostUsdNano !== "string" || !/^[1-9]\d{0,18}$/.test(p.maximumCostUsdNano))

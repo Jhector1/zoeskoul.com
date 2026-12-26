@@ -1,0 +1,8 @@
+[Unit]
+Description=Check for due ZoeBuild provider observations
+[Timer]
+OnCalendar=hourly
+Persistent=true
+Unit=zoebuild-approval-verification.service
+[Install]
+WantedBy=timers.target

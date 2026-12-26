@@ -57,6 +57,7 @@ export type MeteredAiJsonExecution = Readonly<{
   /** Server-reviewed ceiling on the SAME provider request input tokens. */
   maxCombinedInputTokens: number;
   providerEnforcedInputLimit?: number;
+  checkTextAuthorization?: import("@zoeskoul/platform-server/ai-credits/ledger").CheckTextAuthorization;
   /** Must equal the provider-enforced max_output_tokens, including reasoning. */
   maxBillableOutputTokens: number;
   occurredAt?: Date;
@@ -283,7 +284,14 @@ export async function executeMeteredAiJsonRequest(
   }
 
   await input.beforeReserve?.();
+  let budgetedSince:number|undefined;
+  const check=input.checkTextAuthorization;
   const reservation = await reserveAiCredits({
+    ...(check?{checkTextAuthorization:(at:Date)=>{
+      const window=check(at);
+      budgetedSince=window?.since.getTime();
+      return window;
+    }}:{}),
     client: input.client, userId, idempotencyKey,
     maximumUnits: input.maximumUnits,
     pricingVersionId,
@@ -332,6 +340,17 @@ export async function executeMeteredAiJsonRequest(
   let output: AiJsonTextResult;
   let incomplete: AiJsonIncompleteResponseError | undefined;
   let rejected: AiJsonResponseRejectedError | undefined;
+  try {
+    if(check){
+      const current=check(new Date());
+      if(current&&current.since.getTime()!==budgetedSince)
+        throw new MeteredAiJsonError("AI_BILLING_VERIFICATION_CHANGED");
+    }
+  } catch (error) {
+    // No dispatch occurred. Keep the linked hold for explicit reconciliation.
+    await journalHeld("AI_METERING_SETTLEMENT_PENDING");
+    throw new MeteredAiJsonError("AI_METERING_SETTLEMENT_PENDING",{cause:error});
+  }
   try {
     output = await input.transport.generateJsonText(boundRequest);
   } catch (error) {

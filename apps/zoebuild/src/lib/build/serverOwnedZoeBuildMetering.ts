@@ -166,6 +166,7 @@ export function createRequiredZoeBuildAssistantTransport(input: Readonly<{
         conversion: ceiling.conversion,
         maximumUnits: ceiling.maximumUnits,
         maxCombinedInputTokens: reviewed.maxCombinedInputTokens,
+        checkTextAuthorization: reviewed.checkTextAuthorization,
         providerEnforcedInputLimit: reviewed.evidence.providerEnforcedInputLimit,
         maxBillableOutputTokens: reviewed.maxBillableOutputTokens,
         occurredAt,

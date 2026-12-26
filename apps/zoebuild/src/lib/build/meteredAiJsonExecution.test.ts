@@ -211,6 +211,15 @@ describe("E16C4A metered JSON dispatch", () => {
       providerResponseId: "resp-test-001",
     }));
   });
+  it("holds without dispatch if authorization changes after the reservation",async()=>{
+    const checkTextAuthorization=vi.fn(()=>{throw Error("revoked");});
+    await expect(executeMeteredAiJsonRequest({...params,checkTextAuthorization})).rejects.toThrow("AI_METERING_SETTLEMENT_PENDING");
+    expect(mocks.reserve).toHaveBeenCalledWith(expect.objectContaining({checkTextAuthorization:expect.any(Function)}));
+    expect(mocks.bind).toHaveBeenCalledOnce();
+    expect(generate).not.toHaveBeenCalled();
+    expect(mocks.settle).not.toHaveBeenCalled();
+    expect(mocks.journal).toHaveBeenCalledOnce();
+  });
   it("does not dispatch or settle if pre-call identity cannot be stored", async () => {
     mocks.bind.mockRejectedValueOnce(new Error("database unavailable"));
     await expect(executeMeteredAiJsonRequest(params))

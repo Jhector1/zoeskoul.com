@@ -69,7 +69,7 @@ describe("E16C4D3 exact-match reviewed AI billing registry", () => {
   it("checks the underlying evidence and exact active price revision", () => {
     expect(() => resolve([{ ...policy, evidence: { ...policy.evidence,
       verifiedAt: "2026-09-01T00:00:00Z" } }]))
-      .toThrow("AI_BILLING_EVIDENCE_STALE");
+      .not.toThrow();
     expect(() => resolve([{ ...policy, pricingCatalog: [] }]))
       .toThrow("PRICE_VERSION_NOT_UNIQUE");
   });

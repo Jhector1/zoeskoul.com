@@ -19,7 +19,7 @@ describe("V12J.16A read-only bounded Luna editing economics", () => {
   it("computes worst-case input cache-write cost and hidden-output inclusive cap", () => {
     // Published prices were observed on October 24, so they cannot attest
     // a historical request on October 23. Preserve the fail-closed review.
-    expect(() => reviewBoundedLunaEditEconomics(at)).toThrow("AI_BILLING_REVIEW_EXPIRED");
+    expect(() => reviewBoundedLunaEditEconomics(at)).toThrow("AI_BILLING_REVIEW_DATE_INVALID");
     // Separately exercise the historical, NONSPENDING cost calculator.
     // This does not establish a current price review or spending approval.
     const p = deriveZoeBuildAttemptReservation({

@@ -276,6 +276,50 @@ export async function fundBuilderFreeMonth(input: ClientInput) {
   },{isolationLevel:"ReadCommitted"});
 }
 
+export type ExposureWindow = Readonly<{since:Date; limitUsdNano:string}>;
+export type CheckTextAuthorization = (at:Date)=>ExposureWindow|null;
+
+/** All wallets, including support and free. Count the entire original ceiling,
+ * including unresolved holds and settled/released attempts. Never replenish a
+ * degraded window on refund, reversal or settlement. */
+export async function textExposureUsed(tx:Pick<Tx,"$queryRaw">,price:string,since:Date) {
+  const rows=await tx.$queryRaw<Array<{used:string}>>`
+    SELECT COALESCE(SUM(CEIL("maximumUnits"::numeric * "creditValueUsdNano" * "markupDenominator" /
+        ("creditUnitsPerCredit"::numeric * "markupNumerator"))),0)::text AS used
+    FROM "AiCreditReservation" WHERE "pricingVersionId"=${price}
+      AND "createdAt">=(to_timestamp(${since.getTime()}::double precision / 1000) AT TIME ZONE 'UTC')`;
+  if(rows.length!==1 || !/^(0|[1-9]\d*)$/.test(rows[0]!.used))throw new AiCreditError("AI_BILLING_EXPOSURE_UNAVAILABLE");
+  return BigInt(rows[0]!.used);
+}
+
+export function textExposureCeiling(units:bigint,conversion:AiCreditConversion){
+  const c=validateCreditConversion(conversion);
+  const divisor=c.creditUnitsPerCredit*c.markupNumerator;
+  return (units*c.creditValueUsdNano*c.markupDenominator+divisor-1n)/divisor;
+}
+
+/** Called only for a NEW hold inside the wallet transaction. Lock and read
+ * use separate statements so a waiting reader observes the preceding commit. */
+export async function checkTextExposure(tx:Tx, price:string, units:bigint, conversion:AiCreditConversion, check:CheckTextAuthorization){
+  assertZoeCommercialConversion(conversion);
+  await tx.$queryRaw`SELECT 1 AS locked FROM pg_advisory_xact_lock(hashtextextended(${"zoebuild:exposure:"+price},0))`;
+  const [clock]=await tx.$queryRaw<Array<{ms:bigint;isolation:string}>>`
+    SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint AS ms,current_setting('transaction_isolation') AS isolation`;
+  const at=new Date(Number(clock?.ms));
+  if(!clock||clock.isolation!=="read committed"||!Number.isFinite(at.getTime())||units<=0n)
+    throw new AiCreditError("AI_BILLING_EXPOSURE_UNAVAILABLE");
+  const window=check(at);
+  if(window){
+    if(!/^[1-9]\d{0,17}$/.test(window.limitUsdNano)||!(window.since.getTime()<=at.getTime()))
+      throw new AiCreditError("AI_BILLING_EXPOSURE_UNAVAILABLE");
+    const used=await textExposureUsed(tx,price,window.since);
+    const ceiling=textExposureCeiling(units,conversion);
+    if(used+ceiling>BigInt(window.limitUsdNano))throw new AiCreditError("AI_BILLING_EXPOSURE_EXHAUSTED");
+  }
+  // Postgres now() is the transaction start and can precede a lock wait.
+  return {createdAt:at};
+}
+
 type CreditReservationInput = Omit<ClientInput, "client"> & Readonly<{
   idempotencyKey: string;
   maximumUnits: string;
@@ -287,6 +331,7 @@ type CreditReservationInput = Omit<ClientInput, "client"> & Readonly<{
   adminSupportByUserId?: string;
   /** Trusted logical edit ordinal; mutually exclusive across funding lanes. */
   agentStepOperationKey?: string;
+  checkTextAuthorization?:CheckTextAuthorization;
 }>;
 
 export async function reserveAiCredits(input: CreditReservationInput & {client: PrismaClient}) {
@@ -302,6 +347,12 @@ export async function reserveAiCreditsInTransaction(tx: Tx, input: CreditReserva
   const maximumUnits = positiveInteger(input.maximumUnits, "RESERVATION");
   const pricingVersionId = required(input.pricingVersionId, "PRICE_VERSION");
   const conversion = validateCreditConversion(input.conversion);
+  const authorize=()=>{
+    if(input.checkTextAuthorization)
+      return checkTextExposure(tx,pricingVersionId,maximumUnits,input.conversion,input.checkTextAuthorization);
+    if(pricingVersionId.startsWith("zb-v1-price-"))throw new AiCreditError("AI_BILLING_CONTINUITY_NOT_APPROVED");
+    return {};
+  };
   const now = atTime(input.now);
   // Explicit server-only scope. Preserve existing chat operation identities
   // until their route is retired; generic generation gets its own namespace.
@@ -330,7 +381,7 @@ export async function reserveAiCreditsInTransaction(tx: Tx, input: CreditReserva
       return { id: prior.id, status: prior.status, created: false };
     }
     const reservation=await tx.aiCreditReservation.create({ data: {
-      userId,idempotencyKey,maximumUnits,pricingVersionId,adminSupportByUserId:adminId,
+      ...await authorize(),userId,idempotencyKey,maximumUnits,pricingVersionId,adminSupportByUserId:adminId,
       conversionVersionId: input.conversion.versionId,...conversion,
     }});
     return { id: reservation.id, status: "reserved" as const, created: true };
@@ -388,7 +439,7 @@ export async function reserveAiCreditsInTransaction(tx: Tx, input: CreditReserva
   const allocations = allocateAiCreditUnits(scopedLots, maximumUnits, now);
   const reservation = await tx.aiCreditReservation.create({
     data: {
-      userId, idempotencyKey, maximumUnits, pricingVersionId,
+      ...await authorize(),userId, idempotencyKey, maximumUnits, pricingVersionId,
       conversionVersionId: input.conversion.versionId,
       ...conversion,
     },

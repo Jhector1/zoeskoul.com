@@ -8,7 +8,7 @@ import type { ZoeBuildVerifiedAttemptPolicy } from "./verifiedAiCreditReservatio
  * These are observed published Standard/global text-token list prices only.
  * No production model is registered or authorized by this file.
  *
- * Every snapshot expires after 7 days, must be independently reverified,
+ * Every snapshot must be independently verified against approved evidence
  * and must match an explicit server-owned price schedule byte-for-byte in value.
  * Production price changes require a reviewed operator publication, not an env var.
  */
@@ -55,7 +55,6 @@ export class ZoeBuildPublishedPriceError extends Error {
 }
 
 const CATEGORIES = ["input", "cached_input", "cache_write", "output"] as const;
-const MAX_REVIEW_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 const RATE_PATTERN = /^(?:0|[1-9]\d*)(?:\.\d{1,9})?$/;
 
 function normalizedRate(rate: string): bigint {
@@ -68,7 +67,7 @@ function normalizedRate(rate: string): bigint {
 
 /**
  * Validates that a candidate policy's ONE applicable price version matches
- * a freshly observed, provider-published model rate matrix. This does not
+ * a reviewed, provider-published model rate matrix. This does not
  * certify residency, cached-write mechanics, conversion, Stripe or route wiring.
  *
  * Production-only entry point calls this AFTER the independent D2/D3 checks.
@@ -97,8 +96,8 @@ export function assertPublishedZoeBuildStandardPrice(input: Readonly<{
   const review = matches[0]!;
   const observed = Date.parse(review.observedAt);
   const age = occurredAt.getTime() - observed;
-  if (!Number.isFinite(observed) || age < 0 || age >= MAX_REVIEW_AGE_MS) {
-    throw new ZoeBuildPublishedPriceError("AI_BILLING_REVIEW_EXPIRED");
+  if (!Number.isFinite(observed) || age < 0) {
+    throw new ZoeBuildPublishedPriceError("AI_BILLING_REVIEW_DATE_INVALID");
   }
   if (review.sourceUrl !== policy.evidence.sourceUrl ||
       review.processingTier !== "default" || review.region !== "global" ||

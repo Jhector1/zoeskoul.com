@@ -1,0 +1,15 @@
+[Unit]
+Description=Verify approved ZoeBuild provider terms and publish unchanged observations
+[Service]
+Type=oneshot
+User=root
+ExecStart=/usr/bin/python3 -I -B /opt/zoebuild-billing-approval-tools/approval.py verify --publish
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/opt/zoeskoul/secrets/zoebuild-billing-approval /opt/zoeskoul/secrets/zoebuild-v1-release/billing-evidence
+UMask=0077
+StandardOutput=journal
+StandardError=journal
+TimeoutStartSec=600

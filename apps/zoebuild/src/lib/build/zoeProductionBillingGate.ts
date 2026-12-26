@@ -1,3 +1,4 @@
+import {assertRuntimeScope,requireVerification} from "./billingVerification";
 import { aiCreditResultKeyring, AiCreditResultError } from "./aiCreditResultCrypto";
 import { validateProductionZoeBuildBillingRegistry } from "./reviewedAiBillingRegistry";
 import { readProductionAiBillingRegistry, type TextOperation, type ProductionAiBillingRegistry } from "./productionAiBillingRegistry";
@@ -64,6 +65,9 @@ export function assertZoeProductionBillingReady(candidate: BuildModelCandidate, 
       activeKeyId: process.env.ZOEBUILD_AI_RESULT_ACTIVE_KEY_ID,
     },
   });
+  const ops=registry.operationalReviews.find(o=>o.provider===candidate.provider&&o.model===candidate.model)!;
+  requireVerification(ops,occurredAt);
+  assertRuntimeScope(ops,providerCredential(candidate.provider)!);
   return policy;
 }
 
@@ -100,9 +104,37 @@ export function resolveProductionTextOperation(operation:TextOperation, options:
   const policy=operation==="conversation"
     ? validateProductionZoeBuildBillingRegistry(registry,candidate,options.at)
     : assertZoeProductionBillingReady(candidate,options.at,registry);
-  if (operation==="conversation") assertProviderReady(candidate);
+  const ops=registry.operationalReviews.find(o=>o.provider===candidate.provider&&o.model===candidate.model)!;
+  const {v,window}=requireVerification(ops,options.at??new Date());
+  if(!v.policy.authorizedOperations.includes(operation))
+    throw new ZoeProductionBillingGateError("AI_BILLING_ROUTE_NOT_APPROVED");
+  if (operation==="conversation") {
+    assertProviderReady(candidate);
+    assertRuntimeScope(ops,providerCredential(candidate.provider)!);
+    // This platform-funded route has no customer reservation to count.
+    if(window.mode!=="verified")throw new ZoeProductionBillingGateError("AI_BILLING_CONTINUITY_UNMETERED");
+  }
   const purpose=options.purpose ?? (operation.endsWith("Edit")?"agent_step":"short_text");
-  return {candidate,policy:boundReviewedProjectTextPolicy(policy,purpose)};
+  const bounded=boundReviewedProjectTextPolicy(policy,purpose);
+  const checkTextAuthorization=(at:Date)=>{
+    const current=readProductionAiBillingRegistry();
+    const selected=operationCandidate(current,operation);
+    if(selected.provider!==candidate.provider||selected.model!==candidate.model)
+      throw new ZoeProductionBillingGateError("AI_BILLING_ROUTE_CHANGED");
+    const live=current.operationalReviews.find(o=>o.provider===candidate.provider&&o.model===candidate.model);
+    if(!live||live.verification?.approvalSha256!==v.approvalSha256)
+      throw new ZoeProductionBillingGateError("AI_BILLING_TERMS_CHANGED");
+    if(operation==="conversation"){
+      validateProductionZoeBuildBillingRegistry(current,selected,at);
+      assertProviderReady(selected);
+      assertRuntimeScope(live,providerCredential(selected.provider)!);
+    }else assertZoeProductionBillingReady(selected,at,current);
+    const state=requireVerification(live,at).window;
+    if(state.mode==="verified")return null;
+    if(operation==="conversation")throw new ZoeProductionBillingGateError("AI_BILLING_CONTINUITY_UNMETERED");
+    return {since:new Date(state.start),limitUsdNano:v.policy.exposureUsdNano};
+  };
+  return {candidate,policy:{...bounded,checkTextAuthorization}};
 }
 
 /** The established platform-funded conversation model has no dependency on

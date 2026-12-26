@@ -30,6 +30,7 @@ export type VerifiedAiBillingEvidence = Readonly<{
 }>;
 
 export type ZoeBuildVerifiedAttemptPolicy = Readonly<{
+  checkTextAuthorization?: import("@zoeskoul/platform-server/ai-credits/ledger").CheckTextAuthorization;
   pricingCatalog: readonly AiPricingVersion[];
   pricingVersionId: string;
   conversion: AiCreditConversion;
@@ -58,7 +59,6 @@ export class ZoeBuildReservationPolicyError extends Error {
   }
 }
 
-const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
 const PROVIDER_DOMAINS: Readonly<Record<BuildModelCandidate["provider"], readonly string[]>> = {
   openai: ["openai.com"],
   claude: ["anthropic.com"],
@@ -86,15 +86,15 @@ function verifiedEvidence(
   } catch {
     throw new ZoeBuildReservationPolicyError("AI_BILLING_EVIDENCE_SOURCE_INVALID");
   }
-  if (source.protocol !== "https:" || !PROVIDER_DOMAINS[candidate.provider].some((domain) =>
+  if (source.protocol !== "https:" || source.username || source.password || source.port || !PROVIDER_DOMAINS[candidate.provider].some((domain) =>
     source.hostname === domain || source.hostname.endsWith(`.${domain}`))) {
     throw new ZoeBuildReservationPolicyError("AI_BILLING_EVIDENCE_SOURCE_INVALID");
   }
   const verified = Date.parse(proof.verifiedAt);
   const elapsed = occurredAt.getTime() - verified;
   if (!Number.isFinite(verified) || !Number.isFinite(elapsed) ||
-      elapsed < 0 || elapsed >= SEVEN_DAYS_MS) {
-    throw new ZoeBuildReservationPolicyError("AI_BILLING_EVIDENCE_STALE");
+      elapsed < 0) {
+    throw new ZoeBuildReservationPolicyError("AI_BILLING_EVIDENCE_DATE_INVALID");
   }
 }
 

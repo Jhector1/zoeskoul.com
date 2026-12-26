@@ -1,3 +1,4 @@
+import {requireVerification} from "./billingVerification";
 import { assertZoeCommercialConversion } from "@zoeskoul/platform-server/ai-credits/math";
 import type { BuildModelCandidate } from "@zoeskoul/build-routing";
 import { readProductionAiBillingRegistry, type ProductionAiBillingRegistry } from "./productionAiBillingRegistry";
@@ -65,7 +66,7 @@ export function resolveReviewedZoeBuildBillingProfile(input: Readonly<{
     throw new ZoeBuildBillingRegistryError("AI_BILLING_LONG_CONTEXT_TIER_UNSUPPORTED");
   }
 
-  // D2 validates evidence age, exact provider/model/price-version match,
+  // D2 validates evidence dates, exact provider/model/price-version match,
   // inclusive input/output billable limits, and the resulting credit ceiling.
   deriveZoeBuildAttemptReservation({ candidate, policy: selected, occurredAt });
   return selected;
@@ -76,7 +77,10 @@ export function resolveProductionZoeBuildBillingProfile(
   candidate: BuildModelCandidate,
   occurredAt: Date = new Date(),
 ): ZoeBuildVerifiedAttemptPolicy {
-  return validateProductionZoeBuildBillingRegistry(readProductionAiBillingRegistry(),candidate,occurredAt);
+  const registry=readProductionAiBillingRegistry();
+  const profile=validateProductionZoeBuildBillingRegistry(registry,candidate,occurredAt);
+  requireVerification(registry.operationalReviews.find(o=>o.provider===candidate.provider&&o.model===candidate.model)!,occurredAt);
+  return profile;
 }
 
 /** The operator's offline candidate validator shares the exact runtime checks.
@@ -102,7 +106,7 @@ export function validateProductionZoeBuildBillingRegistry(
   assertZoeCommercialConversion(policy.conversion);
   // A D2 attestation does not prove the actual published rate matrix.
   // Independent D6 reviewed-source matching is mandatory for production.
-  // Missing, invalid and stale reviews remain fail-closed.
+  // Publication dates establish chronology. The verification policy governs freshness.
   assertPublishedZoeBuildStandardPrice({candidate, policy, occurredAt, reviews:registry.priceReviews});
   // D9: model pricing is necessary, NOT sufficient. Funding, credit conversion,
   // provider-account region, edit-route metering and uncertain-charge recovery

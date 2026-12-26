@@ -36,7 +36,8 @@ export function deriveLocalProjectTextPolicy(candidate:BuildModelCandidate,at:Da
   const reviews=ZOEBUILD_PUBLISHED_STANDARD_PRICE_REVIEWS.filter(r=>r.provider===candidate.provider&&r.model===candidate.model);
   if(reviews.length!==1)return deny("AI_LOCAL_TEXT_PRICE_REQUIRED");
   const review=reviews[0]!;
-  const price:AiPricingVersion={id:`v1-local-project-text-${review.observedAt.slice(0,10).replace(/-/g,"")}`,provider:"openai",model:candidate.model,currency:"USD",effectiveFrom:review.observedAt,rates:Object.entries(review.rates).map(([category,usdPerMillionTokens])=>({category:category as AiPricingVersion["rates"][number]["category"],usdPerMillionTokens}))};
+  // Preserve the original end of the local pilot. No rolling approval.
+  const price:AiPricingVersion={id:`v1-local-project-text-${review.observedAt.slice(0,10).replace(/-/g,"")}`,provider:"openai",model:candidate.model,currency:"USD",effectiveFrom:review.observedAt,effectiveUntil:"2026-12-14T02:03:00.000Z",rates:Object.entries(review.rates).map(([category,usdPerMillionTokens])=>({category:category as AiPricingVersion["rates"][number]["category"],usdPerMillionTokens}))};
   // Keep short text at its original cap. Agent steps can emit whole files and
   // need the existing transport's larger bounded output allowance. This is
   // server-selected, local-only, and priced before any provider dispatch.
