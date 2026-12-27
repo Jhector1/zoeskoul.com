@@ -324,7 +324,7 @@ def relay_path(url, method, is_navigation, verification=False, document_paths=No
     expected = urlsplit(expected_origin)
     if (u.scheme, u.netloc) != (expected.scheme, expected.netloc) or method != "GET" or u.path.startswith("//"):
         return None
-    navigation_url = expected_origin + ("/" if verification else BASE)
+    navigation_url = expected_origin + "/"
     if is_navigation and url != navigation_url:
         if not verification or not document_paths or u.path not in document_paths or url != ORIGIN + u.path:
             return None
@@ -544,7 +544,11 @@ async def render():
         origin = STATEFUL_ORIGIN if stateful or commerce else ORIGIN if verification else THUMBNAIL_ORIGIN
         if verification:
             signal.alarm(DEBUG_ALARM_SECONDS if debug else verification_alarm_seconds(checks))
-        navigation_url = origin + ("/" if verification else BASE)
+        # Runner's development reader serves the application-local root, and
+        # native preview also opens /. Giving hydration the old capability
+        # marker as location.pathname makes SSR and the browser disagree.
+        # Preserve the legacy marker only as a subresource relay alias.
+        navigation_url = origin + "/"
         document_paths = {"/", *(step["path"] for step in checks or [] if step["op"] in ("navigate", "assert-route"))}
         mark("ready_acknowledged")
         lock = asyncio.Lock()

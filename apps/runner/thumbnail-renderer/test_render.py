@@ -76,13 +76,13 @@ class RenderTest(unittest.TestCase):
             self.assertEqual(missing_resource_blocks_capture(False, kind), kind in ("document", "script", "stylesheet"))
 
     def capture(self, broken=False, wrong_css=False, missing_image=False):
-        html=f'''<!doctype html><html><head><link rel="stylesheet" href="{BASE}style.css"></head>
+        html=f'''<!doctype html><html><head><link rel="stylesheet" href="/style.css"></head>
         <body><h1>Fixture homepage</h1><img src="{BASE}sample.png"><img src="https://external.invalid/never">
         <video preload="auto" poster="{BASE}sample.png" src="{BASE}oversized.mp4"></video>
         <audio preload="auto" src="{BASE}oversized.m4a"></audio>
-        <script type="module" src="{BASE}app.js"></script></body></html>'''.encode()
+        <script type="module" src="/app.js"></script></body></html>'''.encode()
         image=io.BytesIO(); Image.new("RGB",(100,80),(10,90,200)).save(image,format="PNG")
-        replies={"":("text/html",html),"style.css":("text/css",b"@import \"nested.css\"; img{width:100px}"),"nested.css":("text/css",b"body{background:#ef8060;font-size:48px}"),"module.css?import":("application/javascript",b"export default true;"),"sample.png":("image/png",image.getvalue()),"app.js":("application/javascript",b"import './module.css?import'; if(!isSecureContext || typeof crypto.randomUUID!=='function') throw Error('secure context required'); crypto.randomUUID(); document.querySelector('h1').textContent='Rendered homepage'" if not broken else b"throw Error('broken')")}
+        replies={"":("text/html",html),"style.css":("text/css",b"@import \"nested.css\"; img{width:100px}"),"nested.css":("text/css",b"body{background:#ef8060;font-size:48px}"),"module.css?import":("application/javascript",b"export default true;"),"sample.png":("image/png",image.getvalue()),"app.js":("application/javascript",b"import './module.css?import'; if(!isSecureContext || typeof crypto.randomUUID!=='function') throw Error('secure context required'); crypto.randomUUID(); if(location.pathname !== '/') throw Error('Hydration failed because the server rendered a different route'); document.querySelector('h1').textContent='Rendered homepage'" if not broken else b"throw Error('broken')")}
         if missing_image: replies.pop("sample.png")
         seen=[]; jpeg=None; failed=False
         with subprocess.Popen([sys.executable,"-u",str(ROOT/"render.py")],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True) as p:
@@ -282,7 +282,11 @@ class RenderTest(unittest.TestCase):
         self.assertIsNone(relay_path("https://external.invalid/", "GET", False, True))
         self.assertIsNone(relay_path(origin + BASE, "GET", True))
         secure = "https://preview.invalid"
-        self.assertEqual(relay_path(secure + BASE, "GET", True), "")
+        self.assertEqual(relay_path(secure + "/", "GET", True), "")
+        self.assertIsNone(relay_path(secure + BASE, "GET", True))
+        self.assertIsNone(relay_path(secure + "/?q=1", "GET", True))
+        self.assertIsNone(relay_path(secure + "//asset.js", "GET", False))
+        self.assertEqual(relay_path(secure + "/assets/app.js", "GET", False), "assets/app.js")
         self.assertEqual(relay_path(secure + BASE + "@vite/client", "GET", False), "@vite/client")
         self.assertIsNone(relay_path(secure + BASE, "POST", True))
         self.assertIsNone(relay_path(secure + BASE + "other", "GET", True))
