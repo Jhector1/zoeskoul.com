@@ -52,6 +52,13 @@ class FastImageOnlyTest(unittest.TestCase):
         (root/(self.rev+'.candidate-manifest.json')).write_text(json.dumps(release.candidate_manifest(self.rev,'main','123',images,hashlib.sha256(raw).hexdigest())))
         return images
 
+    def test_post_rollout_retention_uses_canonical_transport(self):
+        from unittest.mock import Mock
+        deploy=Mock();deploy.retention_host.side_effect=[([], 'PASS'), ([], 'PASS')]
+        rollout.post_rollout_retention(deploy, {}, {'infra':[], 'web':[]})
+        self.assertEqual([(c.args[1],c.args[2]) for c in deploy.retention_host.call_args_list], [('web','auto'),('infra','auto')])
+        self.assertTrue(all(c.args[3]['kind']=='strict-platform-v1' for c in deploy.retention_host.call_args_list))
+
     def test_legacy_receipt_contract_and_platform_scope(self):
         with tempfile.TemporaryDirectory() as d:
             root=Path(d);images=self.receipt(root,False)

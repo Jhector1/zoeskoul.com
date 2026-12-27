@@ -3,6 +3,7 @@
 Uses the containing repository by default (or pass --repo). Default --plan does not replace containers.
 Explicit --platform-images includes built Runner, Shared Web and signer images.
 No migrations, workload checks, backups, hosting transitions or automatic rollback.
+After replacement, run canonical rootful image retention (deferred if health or proof is missing).
 """
 import argparse
 import fcntl
@@ -225,6 +226,26 @@ def validate_baseline(root, rows, rev, ref, app):
     need(not git(root,'diff','--name-only',oldrev,rev,'--','packages/db/prisma'), 'PRISMA_SCHEMA_CHANGED')
 
 
+def post_rollout_retention(deploy, manifest, targets):
+    import time
+    # Health may still be starting at image replacement. Bound retries and
+    # report a deferred cleanup independently of the completed rollout.
+    for attempt in range(3):
+        try:
+            accepted=[];complete=True
+            for role in ('web','infra'):
+                if role not in targets and not (role=='web' and 'infra' in targets):continue
+                request={'kind':'strict-platform-v1','role':role,'plan_sha256':None,'pairs':{}}
+                accepted,status=deploy.retention_host(manifest,role,'auto' if role in targets else 'proof',request,accepted)
+                complete=complete and status=='PASS'
+            if complete:
+                print('DIRECT_IMAGE_RETENTION=PASS',flush=True);return
+        except (RuntimeError,OSError,ValueError,subprocess.SubprocessError) as exc:
+            print('DIRECT_IMAGE_RETENTION_RETRY='+type(exc).__name__,flush=True)
+        if attempt<2:time.sleep(10)
+    print('DIRECT_IMAGE_RETENTION=DEFERRED DO_NOT_REPLAY_ACTIVATION=YES',flush=True)
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     mode = p.add_mutually_exclusive_group()
@@ -276,6 +297,10 @@ def main():
         for role,rows in baselines.items():
             deploy.ssh(m,role,command(role,'deploy',rows),timeout=3600)
         print('DIRECT_IMAGE_ROLLOUT=PASS HOSTING_AND_RENEWAL_NOT_REPLACED=YES HEALTH_ACCEPTANCE=NOT_RUN',flush=True)
+        # Separate host-lock acquisition after replacement; never prune while the
+        # rollout itself owns deployment.lock. Do not replay successful activation.
+        post_rollout_retention(deploy,m,targets)
+
 
 
 if __name__ == '__main__':
