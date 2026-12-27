@@ -26,6 +26,7 @@ import {
 
 type Preview = RemoteWebPreviewDescriptor & {
   confirmedSourceVersion: number | null;
+  lastVisibleSourceVersion?: number | null;
   attemptedSourceVersion: number | null;
   thumbnailStatus?: ThumbnailStatus;
   nativeAdmissionUrl?:string;
@@ -96,6 +97,7 @@ export function useReactDevelopmentPreview(input: Readonly<{
     preview: (RemoteWebPreviewDescriptor&{nativeAdmissionUrl?:string;nativeAdmissionChallenge?:string;ownerControl?:PreviewOwnerControl}) | null;
     previewId: string | null;
     confirmed: number | null;
+    lastVisible?: number | null;
     attempted: number | null;
   } | null>(null);
 
@@ -226,6 +228,7 @@ export function useReactDevelopmentPreview(input: Readonly<{
               : (current?.projectId === buildProjectId ? current.preview?.revision ?? 0 : 0) + 1,
           },
           confirmed: sourceVersion,
+          lastVisible: sourceVersion,
           attempted: sourceVersion,
         }));
       },
@@ -242,6 +245,7 @@ export function useReactDevelopmentPreview(input: Readonly<{
               message: "Waiting for the saved preview revision…",
               revision: 0,
             },
+          lastVisible:current?.projectId===buildProjectId&&current.preview?.src?(current.lastVisible??current.confirmed):null,
           confirmed: null,
           attempted: null,
         }));
@@ -310,9 +314,10 @@ export function useReactDevelopmentPreview(input: Readonly<{
           handoff.close();
           setRecoveryPlan(null);
           const requestId=developmentFailureRequestId(error.requestId);
-          setResult({projectId:buildProjectId,previewId:null,confirmed:null,attempted:null,
+          const attempted=error.sourceVersion??lifecycle.snapshot().selectedVersion;
+          setResult({projectId:buildProjectId,previewId:null,confirmed:null,attempted,
             preview:{src:null,state:"error",revision:0,
-              message:`${error.code !== "DEPENDENCY_PREPARATION_REQUIRED" ? "The saved preview could not be reconciled. Save or reload your project before retrying." : "The saved dependencies could not be prepared safely. Retry preview after checking your saved source."}${requestId ? ` (request ${requestId})` : ""}`}});
+              message:`${isWorkingPreviewCursor(attempted) ? "This working preview batch could not be started. A newer batch or saved revision will retry automatically." : error.code !== "DEPENDENCY_PREPARATION_REQUIRED" ? "The saved preview could not be reconciled. Save or reload your project before retrying." : "The saved dependencies could not be prepared safely. Retry preview after checking your saved source."}${requestId ? ` (request ${requestId})` : ""}`}});
           return;
         }
         if (capacity) {
@@ -791,6 +796,7 @@ export function useReactDevelopmentPreview(input: Readonly<{
       nativeOpenPreviewAction: active && ready && preview.state==="ready" && resultForProject.previewId
         ? externalPreviewOpenAction(input.buildProjectId,resultForProject.previewId) : undefined,
       confirmedSourceVersion: ready ? resultForProject.confirmed : null,
+      lastVisibleSourceVersion:preview.src?(resultForProject.lastVisible??resultForProject.confirmed):null,
       attemptedSourceVersion: resultForProject.attempted,
       routes,
       onCancelWaiting: preview.waitingForCapacity ? () => {

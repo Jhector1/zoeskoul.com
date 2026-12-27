@@ -108,3 +108,16 @@ test("cross-item and nested-list evidence stays grouped instead of guessing attr
  const output=renderZoeSearchResponse(raw);
  assert.ok(output.includes(text+"\n\n[1](<https://example.org/news>)"));
 });
+
+test("search accepts multiple completed blocks with independently bounded citations",()=>{
+ const raw={status:"completed",output:[{type:"web_search_call",status:"completed"},{type:"message",role:"assistant",status:"completed",content:[
+ {type:"output_text",text:"First public report.",annotations:[{type:"url_citation",start_index:0,end_index:5,url:"https://example.org/one",title:"First"}]},
+ {type:"output_text",text:"Second public report.",annotations:[{type:"url_citation",start_index:0,end_index:6,url:"https://example.net/two",title:""}]}
+ ]}]};
+ const text=renderZoeSearchResponse(raw);
+ assert.ok(text.includes("First public report. [1](<https://example.org/one>)"),text);
+ assert.ok(text.includes("Second public report. [2](<https://example.net/two>)"),text);
+ assert.ok(text.includes("2. [example.net](<https://example.net/two>)"),text);
+ (raw.output[1]!.content![1]!.annotations[0]!).end_index=99;
+ assert.throws(()=>renderZoeSearchResponse(raw));
+});

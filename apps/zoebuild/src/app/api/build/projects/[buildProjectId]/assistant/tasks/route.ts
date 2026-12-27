@@ -51,7 +51,7 @@ export async function GET(req:Request,ctx:{params:Promise<{buildProjectId:string
     if(id!==null){
       const operationId=requireZoeAiBillingOperationId({supplied:id,purpose:"edit",projectId:buildProjectId});
       const committed=await readOwnedAgentCommitOutcome({client:prisma,ownerId:access.userId,buildProjectId,operationId});
-      if(committed)return reply({ok:true,commit:{sourceVersion:committed.outcome.sourceVersion,productionBuild:"passed",...(committed.outcome.verification?{verification:committed.outcome.verification}:{}),nativeMediaApplied:committed.outcome.nativeMediaApplied}});
+      if(committed)return reply({ok:true,commit:{sourceVersion:committed.outcome.sourceVersion,productionBuild:committed.outcome.sourceWarning?"not-run":"passed",...(committed.outcome.sourceWarning?{sourceWarning:committed.outcome.sourceWarning}:{}),...(committed.outcome.verification?{verification:committed.outcome.verification}:{}),nativeMediaApplied:committed.outcome.nativeMediaApplied}});
       const owned=await readOwnedZoeAgentCheckpoint({...scope,operationId});
       if(!owned)return reply({ok:false,code:"AGENT_CHECKPOINT_NOT_FOUND"},404);
       const state=owned.draft.state;

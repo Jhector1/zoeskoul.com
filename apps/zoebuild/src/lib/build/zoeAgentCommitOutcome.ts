@@ -1,3 +1,4 @@
+import {isSourceSaveWarning,type ZoeSourceSaveWarning} from "./zoeSourceSaveWarning";
 import type {SourceVerificationRecord} from "./zoeVerifiedCandidateEvidence";
 import type {InitialWorkerPromotionProof} from "./initialWorkerPromotion";
 import type {StandalonePromotionProof} from "./standaloneVerifiedSourcePromotion";
@@ -9,8 +10,8 @@ import {describeZoeActionReceipt} from "./zoeConversationV2";
 import {lockZoeAgentCommitExecution,completeZoeAgentCommitExecution} from "./zoeAgentExecution";
 
 const hex=/^[a-f0-9]{64}$/;
-export type ZoeAgentCommitScope=Readonly<{ownerId:string;buildProjectId:string;operationId:string;baseVersion:number;editsSha256:string;checkpointContentSha256:string;nativeMediaApplied:boolean;executionId?:string;standalonePromotion?:StandalonePromotionProof;initialWorkerPromotion?:InitialWorkerPromotionProof;verification?:SourceVerificationRecord;repairProvenance?:ZoeRepairProvenance}>;
-export type ZoeAgentCommitOutcome=Readonly<{format:1;sourceVersion:number;editsSha256:string;nativeMediaApplied:boolean;chatReceiptStored?:true;verification?:SourceVerificationRecord;repairProvenance?:ZoeRepairProvenance}>;
+export type ZoeAgentCommitScope=Readonly<{ownerId:string;buildProjectId:string;operationId:string;baseVersion:number;editsSha256:string;checkpointContentSha256:string;nativeMediaApplied:boolean;executionId?:string;standalonePromotion?:StandalonePromotionProof;initialWorkerPromotion?:InitialWorkerPromotionProof;verification?:SourceVerificationRecord;sourceWarning?:ZoeSourceSaveWarning;repairProvenance?:ZoeRepairProvenance}>;
+export type ZoeAgentCommitOutcome=Readonly<{format:1;sourceVersion:number;editsSha256:string;nativeMediaApplied:boolean;chatReceiptStored?:true;verification?:SourceVerificationRecord;sourceWarning?:ZoeSourceSaveWarning;repairProvenance?:ZoeRepairProvenance}>;
 
 /** Stable identity for the one server-owned final reply in the existing chat. */
 export function agentCommitChatTurnId(commit:Pick<ZoeAgentCommitScope,"ownerId"|"buildProjectId"|"operationId">):string {
@@ -40,6 +41,7 @@ export function assertAgentCommitScope(commit:ZoeAgentCommitScope,scope:{ownerId
  * server-owned automatic save supplies this execution ID; never accept it
  * from a reviewed PATCH body. */
 export async function lockAgentCommitExecution(tx:Prisma.TransactionClient,commit:ZoeAgentCommitScope) {
+  if(commit.sourceWarning&&(!isSourceSaveWarning(commit.sourceWarning)||commit.verification||commit.nativeMediaApplied||commit.standalonePromotion||!commit.executionId))throw new ZoeAgentCheckpointError("AGENT_CHECKPOINT_CONFLICT");
   if((commit.baseVersion===0&&Number(!!commit.standalonePromotion)+Number(!!commit.initialWorkerPromotion)!==1)||(commit.initialWorkerPromotion&&commit.baseVersion!==0))throw new ZoeAgentCheckpointError("AGENT_CHECKPOINT_CONFLICT");
   if((commit.standalonePromotion||commit.initialWorkerPromotion)&&commit.executionId===undefined)throw new ZoeAgentCheckpointError("AGENT_CHECKPOINT_CONFLICT");
   if(commit.executionId!==undefined)await lockZoeAgentCommitExecution(tx,{...commit,executionId:commit.executionId});
@@ -55,7 +57,7 @@ export async function recordAgentCommitOutcome(tx:Prisma.TransactionClient,commi
   const phase=commit.standalonePromotion?"working":"proposal-ready";
   const repairProvenance=commit.repairProvenance===undefined?null:readZoeRepairProvenance(commit.repairProvenance,sourceVersion);
   if(commit.repairProvenance!==undefined&&(!repairProvenance||commit.baseVersion===0))throw new ZoeAgentCheckpointError("AGENT_CHECKPOINT_CONFLICT");
-  const outcome:ZoeAgentCommitOutcome={format:1,sourceVersion,editsSha256:commit.editsSha256,nativeMediaApplied:commit.nativeMediaApplied,chatReceiptStored:true,...(commit.verification?{verification:commit.verification}:{}),...(repairProvenance?{repairProvenance}:{})};
+  const outcome:ZoeAgentCommitOutcome={format:1,sourceVersion,editsSha256:commit.editsSha256,nativeMediaApplied:commit.nativeMediaApplied,chatReceiptStored:true,...(commit.sourceWarning?{sourceWarning:commit.sourceWarning}:{}),...(commit.verification?{verification:commit.verification}:{}),...(repairProvenance?{repairProvenance}:{})};
   // The durable outcome is sufficient for exact idempotent replay. Remove the
   // now-promoted private draft and its historical failure observations in the
   // same transaction as the source write; unfinished checkpoints are never
@@ -75,7 +77,7 @@ export async function recordAgentCommitOutcome(tx:Prisma.TransactionClient,commi
   // Never skip an unexpected collision or rely on the browser to write a reply.
   await tx.zoeBuildChatMessage.create({data:{buildProjectId:commit.buildProjectId,
     savedVersion:sourceVersion,clientTurnId:agentCommitChatTurnId(commit),role:"assistant",createdAt:new Date(),
-    text:commit.verification?.outcome==="saved-with-warnings"&&commit.verification.runtimeSmoke?.state==="failed"
+    text:commit.sourceWarning?`Version ${sourceVersion} saved with warnings. Build and runtime verification not confirmed (${commit.sourceWarning.reason}). Review the preview before publishing. Your published site is unchanged.`:commit.verification?.outcome==="saved-with-warnings"&&commit.verification.runtimeSmoke?.state==="failed"
       ? `Version ${sourceVersion} saved with warnings. Build and required runtime checks passed. Browser verification is incomplete (${commit.verification.runtimeSmoke.browserDiagnostic}). ${commit.verification.runtimeSmoke.browserQuality?.missing.slice(0,3).map(m=>m.path).join(", ")??""} Review the preview before publishing. Your published site is unchanged.`
       :describeZoeActionReceipt({kind:"agent-commit-verified",sourceVersion})}});
   if(commit.executionId!==undefined)await completeZoeAgentCommitExecution(tx,{...commit,executionId:commit.executionId},sourceVersion);
@@ -92,6 +94,6 @@ export async function readOwnedAgentCommitOutcome(input:{client:PrismaClient;own
   if(!rows.length)return null;
   const row=rows[0]!;const v=row.outcome as Partial<ZoeAgentCommitOutcome>|null;
   if(rows.length!==1||!v||v.format!==1||typeof v.sourceVersion!=="number"||!Number.isSafeInteger(row.baseVersion)||row.baseVersion<0||v.sourceVersion!==row.baseVersion+1||!Number.isSafeInteger(row.currentSourceVersion)||row.currentSourceVersion<v.sourceVersion||
-    typeof v.editsSha256!=="string"||!hex.test(v.editsSha256)||typeof v.nativeMediaApplied!=="boolean"||(v.chatReceiptStored!==undefined&&v.chatReceiptStored!==true))throw new ZoeAgentCheckpointError("AGENT_CHECKPOINT_INVALID");
+    typeof v.editsSha256!=="string"||!hex.test(v.editsSha256)||typeof v.nativeMediaApplied!=="boolean"||(v.sourceWarning!==undefined&&(!isSourceSaveWarning(v.sourceWarning)||v.verification||v.nativeMediaApplied))||(v.chatReceiptStored!==undefined&&v.chatReceiptStored!==true))throw new ZoeAgentCheckpointError("AGENT_CHECKPOINT_INVALID");
   return {baseVersion:row.baseVersion,currentSourceVersion:row.currentSourceVersion,outcome:v as ZoeAgentCommitOutcome};
 }

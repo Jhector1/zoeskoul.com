@@ -33,7 +33,9 @@ describe("GEN12F configurable browser admission",()=>{
  it("preserves frozen old ordinary plans and never removes the full-stack evidence gate",()=>{
   expect(route).toContain("if(functionalVerification && !functionalVerificationEnabled())");
   expect(route).toContain("if(task?.draft.state.functionalVerification===true&&!functionalVerificationEnabled())");
-  expect(route).toContain("requireRuntimeReceipt:true,verifyBuild:");
+  expect(route).toContain("requireRuntimeReceipt:true,sourceOnlyWarning:async proposal=>");
+  expect(route).toContain("standaloneDraft||existingStandaloneApplication||placement||placementReceipt||savedRepair||functionalVerification");
+  expect(route).toContain("},verifyBuild:async (proposal,browserChecks)=>");
   expect(route).toContain("candidate.applyScopedInitialDevelopment(attemptId,browserChecks");
   expect(route).toContain("reconcileExpiredSyntheticBrowserDebug");
   expect(route).toContain("requireStandaloneVerificationPlan:automaticRepairAllowed");

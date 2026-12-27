@@ -212,6 +212,17 @@ export function createDevelopmentPreviewEditorLifecycle(input: Readonly<{
           pending=version;
           return;
         }
+        // A working cursor is a private, advancing checkpoint, not a saved
+        // revision. The exact source can change between admission and grant
+        // acknowledgement. Retry only through the canonical controller with
+        // bounded backoff; never bypass its owner/source authorization.
+        if(error.code==="START_CONFLICT"&&selectedReady&&attemptedVersion!==null&&
+          version===attemptedVersion&&isWorkingPreviewCursor(version)&&recoveryAttempts<maxRecoveryAttempts){
+          recoveryAttempts++; phase="reconciling"; recovering=!!input.controller.snapshot(); input.onWaiting();
+          try{await recoveryDelay(recoveryAttempts);}catch{fail(error);return;}
+          if(!disposed&&!failed&&selectedReady&&selectedVersion!==null)pending=selectedVersion;
+          return;
+        }
         if (!selectedReady || attemptedVersion === null || version !== attemptedVersion ||
             admissionRecovered.has(attemptedVersion) || !input.recoverAdmission) {
           fail(error); return;

@@ -1,3 +1,4 @@
+import type {ZoeSourceSaveWarning} from "./zoeSourceSaveWarning";
 import {candidateCommitPolicyDigest} from "./zoeVerifiedCandidateEvidence";
 import {prepareCompatibleProject} from "@zoeskoul/build-preparation";
 import {verificationFailure} from "./verificationFailure";
@@ -57,6 +58,7 @@ export async function generateTanstackAgentProposal(input: Readonly<{
   resumeCheckpoint?: boolean;
   verificationOnly?: true;
   /** Existing isolated Runner verifier, supplied only by the authorized server route. */
+  sourceOnlyWarning?:(proposal:ZoeSourceEditProposal)=>Promise<ZoeSourceSaveWarning|null>;
   verifyBuild?: (proposal:ZoeSourceEditProposal,browserChecks?:BrowserFunctionalChecks)=>Promise<TanstackCandidateBuildVerification>;
   requireRuntimeReceipt?: boolean;
   savedRepairPaths?:readonly string[];
@@ -113,6 +115,8 @@ export async function generateTanstackAgentProposal(input: Readonly<{
       const reviewed=prepareTanstackReviewedEdit({workspace:input.workspace,baseVersion:input.project.sourceVersion,
         requestedPage:candidate.verificationPurpose==="intermediate"?null:input.requestedPage,summary:candidate.summary,drafts:candidate.edits,
         fullyInspectedPaths:candidate.fullyReadPaths});
+      const warning=!candidate.browserChecks?await input.sourceOnlyWarning?.(reviewed):null;
+      if(warning)return {state:"source-ready" as const,warning};
       const result=await input.verifyBuild!(reviewed,candidate.browserChecks);
       const feedback=classifyZoeAgentBuildFeedback(result,input.project.sourceVersion,
         new Set([...editablePaths,...reviewed.edits.map(edit=>edit.path)]),input.requireRuntimeReceipt===true,input.mediaOptimization===true,candidate.browserChecks);

@@ -10,6 +10,7 @@ import {prepareDependencyLockWorkspace} from "./bootstrapBuildProjectLockfile";
 import {executeTrustedDependencyLockBootstrapAtRunner} from "./buildExecutorValidation";
 import {requireRunnerActorKey} from "../server/runnerActorKey";
 import {readOwnedZoeAgentCheckpoint} from "./zoeAgentCheckpointStore";
+import {verificationRetryDraftDigest} from "./zoeVerificationRetryPolicy";
 
 // Process-local acceleration only. Neither the generation worker nor an
 // attestation request can inherit another operation's source or authority.
@@ -17,7 +18,7 @@ import {readOwnedZoeAgentCheckpoint} from "./zoeAgentCheckpointStore";
 type SignedLock={lockfile:string;approval:string};
 const initialLocks=new Map<string,{expires:number;pending:Promise<SignedLock>}>();
 type Project=NonNullable<Awaited<ReturnType<BuildProjectReadPort["getOwnedBuildProject"]>>>;
-export async function prepareInitialWorkerWorkspace(input:{client:PrismaClient;ownerId:string;buildProjectId:string;operationId:string;executionId:string;project:Project;workspace:WorkspaceStateV2}):Promise<WorkspaceStateV2>{
+export async function prepareInitialWorkerWorkspace(input:{client:PrismaClient;ownerId:string;buildProjectId:string;operationId:string;executionId:string;project:Project;workspace:WorkspaceStateV2;workingDraftSha256?:string}):Promise<WorkspaceStateV2>{
  const fail=()=>new BuildPreparationError("BUILD_PREPARATION_INVALID","Initial candidate execution or checkpoint changed.");
  const {client,project,workspace,ownerId,buildProjectId,operationId}=input;
  if(project.sourceVersion!==0||project.buildProjectId!==buildProjectId||project.specification?.stackId!=="tanstack-start-v1")throw fail();
@@ -25,6 +26,12 @@ export async function prepareInitialWorkerWorkspace(input:{client:PrismaClient;o
   if(!await readActiveInitialWorkspaceExecution(client,input))throw fail();
   const draft=await readOwnedZoeAgentCheckpoint({client,userId:ownerId,buildProjectId,operationId});
   if(!draft||draft.sourceVersion!==0||!draft.draft.funding||!draft.draft.state.stagedEdits.length||draft.draft.state.sourceScope==="standalone-draft")throw fail();
+  if(input.workingDraftSha256!==undefined){
+    const state=draft.draft.state;
+    if(state.pendingImage||state.sourceScope||state.databaseSchemaBinding||state.shopifyDiscoveryBinding||
+      verificationRetryDraftDigest(state)!==input.workingDraftSha256)throw fail();
+    return input.workingDraftSha256;
+  }
   return draft.contentSha256;
  };
  const checkpoint=await check();

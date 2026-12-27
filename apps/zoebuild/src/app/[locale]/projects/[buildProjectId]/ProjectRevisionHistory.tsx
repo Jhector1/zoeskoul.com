@@ -7,7 +7,7 @@ import {canSwitchHistoryRevision, canDeleteHistoryRevision, historyFocusVersion,
 
 import { matchesZoeUndo, type ZoeUndoScope } from "@/lib/build/zoeRevisionRecovery";
 
-type Revision = Readonly<{version:number; createdAt:string; note:string|null; workspaceHash:string|null; verification?:{outcome:"verified"|"saved-with-warnings";diagnostic?:string;missing?:string[]}; restoreAvailable?:boolean}>;
+type Revision = Readonly<{version:number; createdAt:string; note:string|null; workspaceHash:string|null; verification?:{outcome:"verified"|"saved-with-warnings";diagnostic?:string;missing?:string[];sourceOnly?:boolean}; restoreAvailable?:boolean}>;
 type FilePreview = Readonly<{path:string; content:string; truncated:boolean}>;
 type Preview = Readonly<{files:FilePreview[]; omitted:number}>;
 
@@ -282,7 +282,7 @@ export default function ProjectRevisionHistory(props: Readonly<{
                 <div className={styles.versionHeading}>
                   <strong>Revision {revision.version}</strong>
                   {revision.verification?.outcome==="saved-with-warnings"?
-                    <span>Saved with warnings · Browser check incomplete ({revision.verification.diagnostic}) {revision.verification.missing?.join(", ")}</span>
+                    <span>Saved with warnings · {revision.verification.sourceOnly?"Build/runtime not verified":"Browser check incomplete"} ({revision.verification.diagnostic}) {revision.verification.missing?.join(", ")}</span>
                     :revision.verification?.outcome==="verified"?<span>Verified</span>:null}
                   {revision.version===activeVersion ? <span className={styles.currentBadge}>Current</span> : null}
                 </div>

@@ -1,3 +1,6 @@
+import {createRegisteredWorkerVerificationJob} from "@zoeskoul/build-preparation";
+import {isSourceSaveWarning,type ZoeSourceSaveWarning} from "./zoeSourceSaveWarning";
+import {sourceOnlyWorkspaceAllowed} from "./zoeSourceOnlySave";
 import {hasRetainableCandidateEvidence,candidateCommitPolicyDigest} from "./zoeVerifiedCandidateEvidence";
 import {prepareCompatibleProject} from "@zoeskoul/build-preparation";
 import {resolveVerificationPolicy} from "./operationVerificationPolicy";
@@ -52,6 +55,7 @@ export async function commitVerifiedTanstackReviewedEdit(
     baseVersion:number;
     verificationId:string;
     requireRuntimeReceipt?:boolean;
+    sourceOnlyWarning?:ZoeSourceSaveWarning;
     /** Trusted server rollout policy, never a browser request field. */
     allowDevelopmentStylesheetSave?:boolean;
     /** Independent server-owned local presentation rollout. */
@@ -99,7 +103,12 @@ export async function commitVerifiedTanstackReviewedEdit(
     }));
   }
   let verifiedReceipt: TanstackCandidateBuildVerification | null = null;
-  if (!developmentSave) {
+  if(input.sourceOnlyWarning){
+    if(!isSourceSaveWarning(input.sourceOnlyWarning)||native||!sourceOnlyWorkspaceAllowed(input.workspace,input.specification)||!sourceOnlyWorkspaceAllowed(candidate,input.specification))
+      throw new ZoeEditInputError("BUILD_EDIT_INVALID","Source-only saving is unavailable for this candidate.");
+    // Verify the registered source/dependency contract, not a runtime artifact.
+    createRegisteredWorkerVerificationJob({workspace:candidate,specification:input.specification,sourceVersion:input.sourceVersion,buildProjectId:input.buildProjectId});
+  } else if (!developmentSave) {
     const verification = await dependencies.verify({
       requireRuntimeReceipt:true,
       ...(native ? {nativeCandidateWorkspace:candidate} : {}),

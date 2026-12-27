@@ -1,3 +1,4 @@
+import type {ZoeSourceSaveWarning} from "./zoeSourceSaveWarning";
 import {inspectProjectCompatibility} from "@zoeskoul/build-preparation";
 import {DATABASE_SCHEMA_COMPLETION_QUERY,createDatabaseSchemaCompletion,hasDatabaseSchemaCompletion,readDatabaseSchemaCompletion} from "./zoeDatabaseSchemaCompletion";
 import {validDatabaseIdentifier} from "./projectDatabaseBrowserContract";
@@ -965,7 +966,7 @@ export async function runZoeProjectAgent(input: Readonly<{
   }
   async function preserveCheckpoint(nextStep:number, proposalSummary?:string,
       phase:ZoeAgentCheckpointState["phase"]=proposalSummary===undefined?"working":"proposal-ready",
-      previousVerification?:ZoeAgentCheckpointState, verificationPurpose?:"intermediate",pendingImage?:ZoeAgentImageIntent) {
+      previousVerification?:ZoeAgentCheckpointState, verificationPurpose?:"intermediate",pendingImage?:ZoeAgentImageIntent,sourceSaveWarning?:ZoeSourceSaveWarning) {
     if (!input.checkpoint) return;
     if(needsAgentImageIntegrationRecovery(observations,[...stagedEdits.values()])&&!observations.some(item=>item.action==="media-integration-recovery"))
       observations.unshift({action:"media-integration-recovery",arguments:{},response:{instruction:"Use existing paid assets until this operation finishes; do not dispatch replacement images."}});
@@ -984,7 +985,7 @@ export async function runZoeProjectAgent(input: Readonly<{
       const functional=[...old].reverse().find(item=>item.action==="candidate-functional-rejected" && item.arguments.draftSha256===draftDigest());
       if(functional && !observations.includes(functional) && !observations.some(item=>item.action==="candidate-functional-rejected" && item.arguments.draftSha256===draftDigest()))observations.unshift(functional);
     }
-    const state=checkpointState(nextStep,proposalSummary,phase,verificationPurpose,pendingImage);
+    const state={...checkpointState(nextStep,proposalSummary,phase,verificationPurpose,pendingImage),...(sourceSaveWarning?{sourceSaveWarning}:{})};
     await input.checkpoint(state,previousVerification);
     return state;
   }
@@ -1024,6 +1025,16 @@ export async function runZoeProjectAgent(input: Readonly<{
       return null;
     }
     let feedback=await input.verifyCandidate(candidate);
+    if(feedback.state==="source-ready"){
+      if(intermediate){
+        // No runtime receipt is claimed. The next ordinal may finish the draft.
+        observations.push({action:"candidate-intermediate-source-ready",arguments:{draftSha256:draftDigest()},response:{state:"unverified",instruction:"The working source passed the source-level proposal checks. No runtime verification was performed. Finish the requested edits and propose the final candidate."}});
+        await preserveCheckpoint(state.nextStep,undefined,"working",state);
+        return null;
+      }
+      await preserveCheckpoint(state.nextStep,state.proposalSummary,"proposal-ready",state,undefined,undefined,feedback.warning);
+      return {text:JSON.stringify({summary:state.proposalSummary,edits}),metadata:{reasoningSummary:summary},steps:state.nextStep,fullyReadPaths};
+    }
     if(feedback.state==="source-investigation"){
       const code=feedback.diagnostic.code,digest=draftDigest();
       const identical=observations.some(o=>o.action==="candidate-source-investigation" && o.arguments.draftSha256===digest && o.arguments.code===code);

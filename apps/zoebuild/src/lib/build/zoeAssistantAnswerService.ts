@@ -1,6 +1,6 @@
 import {checkV1DatabaseAuthoring} from "@/lib/billing/v1DatabaseAuthoringAccess";
 import {createZoeConversationTransport,searchZoeConversation,zoePublicWebSearchEnabled} from "./zoeConversationTransport";
-import {publicWebSearchDecision} from "./zoePublicWebSearch";
+import {publicWebSearchDecision,ZoeWebSearchFailure} from "./zoePublicWebSearch";
 import type {ZoeAnswerActivityTracker} from "./zoeAnswerActivity";
 import { authorizeV1FreeTextOperation } from "@/lib/billing/v1FreeWebsitePlanningAdmission";
 import "server-only";
@@ -98,7 +98,14 @@ export async function executeZoeAnswer(req:Request,ctx:{params:Promise<{buildPro
       await checkAuthority();
       let answer:string;
       try{answer=await measureZoeAssistantPhase("answer_transport",()=>trackActivity("web-search",async()=>{await checkAuthority();return searchZoeConversation(search.query,publicResearch);}),{requestId});}
-      catch{return result(requestId,{ok:false,code:"BUILD_WEB_SEARCH_UNAVAILABLE",message:"Zoé could not verify live web results. Please retry. No source or project data was changed."},503);}
+      catch(error){
+        // Bounded diagnostics: never include the question, raw provider body,
+        // account information, provider credentials or request headers.
+        const failure=error instanceof ZoeWebSearchFailure?error:null;
+        console.warn("[ZOE-WEB-SEARCH]",JSON.stringify({requestId,stage:failure?.stage??"unclassified",...(failure?.status===undefined?{}:{status:failure.status})}));
+        const reason=failure?.stage==="http"&&failure.status===429?"The search provider is rate limited.":failure?.stage==="timeout"?"The search provider timed out.":failure?.stage==="incomplete"?"The provider returned an incomplete search answer.":failure?.stage==="citations"||failure?.stage==="response-validation"?"The live response did not contain verifiable search evidence.":"Live web search is unavailable.";
+        return result(requestId,{ok:false,code:"BUILD_WEB_SEARCH_UNAVAILABLE",message:`${reason} No current information was verified and no source was changed. (request ${requestId})`},503);
+      }
       if(new TextEncoder().encode(answer).length>ZOE_CHAT_MESSAGE_MAX_UTF8_BYTES)return result(requestId,{ok:false,code:"BUILD_ANSWER_STORAGE_CAPACITY",message:"Zoé's search answer was too large to save. Try a narrower question."},422);
       await checkAuthority();
       return new Response(encodeZoeAnswerEvents(answer),{headers:{"Content-Type":"text/event-stream; charset=utf-8","Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff","X-Request-Id":requestId}});

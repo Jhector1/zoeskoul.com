@@ -113,7 +113,7 @@ async function assemble(scope:Execution,access:BuildAccessSnapshot,sourceVersion
   const native=await prepareOwnedNativeMediaPlacement({userId,buildProjectId,workspace:edited});
   let workspace=native?.workspace??edited;
   if(sourceVersion===WORKING_PREVIEW_MIN&&!await coherentWorkingBatch(workspace,state,baseVersion))return conflict();
-  if(baseVersion===0)workspace=await prepareInitialWorkerWorkspace({client:prisma,ownerId:userId,buildProjectId,operationId,executionId,project,workspace});
+  if(baseVersion===0)workspace=await prepareInitialWorkerWorkspace({client:prisma,ownerId:userId,buildProjectId,operationId,executionId,project,workspace,workingDraftSha256:verificationRetryDraftDigest(state)});
   const {request,binaryFiles}=createRegisteredDetachedProductionBuildManifest({buildProjectId,sourceVersion,specification:project.specification,workspace},[]);
   if(projectRequiresDatabase(false,request.files)||requiresCandidateCommerceVerification(request.files,false)||
     inspectProjectOwnedDependencyPreparation({projectId:buildProjectId,files:new Map(request.files.map(f=>[f.path,f.content])),secret:process.env.ZOEBUILD_DEPENDENCY_APPROVAL_SECRET})!=="already-approved")return conflict();
@@ -134,8 +134,16 @@ export async function offerWorkingPreview(scope:Execution,access:BuildAccessSnap
   if(!state.stagedEdits.length||state.sourceScope||state.pendingImage||scope.baseVersion>=WORKING_PREVIEW_MIN)return;
   const {executionId,buildProjectId,userId,operationId,baseVersion}=scope;
   await checkZoeAgentExecution({client:prisma,userId,buildProjectId,executionId,operationId,sourceVersion:baseVersion});
-  const {draft,manifest,sequence,paths,checkpoint,large}=await assemble(scope,access,WORKING_PREVIEW_MIN);
-  if(sequence!==state.nextStep||draft!==verificationRetryDraftDigest(state))return;
+  const {draft,manifest,sequence,paths,large}=await assemble(scope,access,WORKING_PREVIEW_MIN);
+  if(sequence<state.nextStep||draft!==verificationRetryDraftDigest(state))return;
+  // Dependency preparation is asynchronous. Read-only agent steps and the
+  // verification transition may advance the encrypted row without changing
+  // its source. Rebind to the latest exact row only when the draft still matches.
+  const latest=await readOwnedZoeAgentCheckpoint({client:prisma,userId,buildProjectId,operationId});
+  if(!latest||latest.sourceVersion!==baseVersion||!latest.draft.funding||latest.draft.state.pendingImage||
+    latest.draft.state.sourceScope||latest.draft.state.databaseSchemaBinding||latest.draft.state.shopifyDiscoveryBinding||
+    verificationRetryDraftDigest(latest.draft.state)!==draft)return;
+  const checkpoint=latest.contentSha256;
   await prisma.$transaction(async tx=>{
     const rows=await tx.$queryRaw<Array<{target:Pin|null}>>`SELECT r.meta->'workingTarget' AS target FROM "BuildRun" r
       JOIN "BuildProject" b ON b.id=r."buildProjectId" JOIN "CodeProject" c ON c.id=b."codeProjectId"

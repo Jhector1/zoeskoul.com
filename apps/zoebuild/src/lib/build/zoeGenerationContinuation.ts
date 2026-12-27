@@ -1,3 +1,4 @@
+import {isSourceSaveWarning,type ZoeSourceSaveWarning} from "./zoeSourceSaveWarning";
 import type { ZoeSourceEditProposal } from "./zoeTargetedSourceEdit";
 import type {ZoeStoredAssistantReply} from "./zoeChatHistoryContract";
 
@@ -5,13 +6,16 @@ export type ZoeGenerationPause = Readonly<{
   nextStep:number; stagedFiles:number; madeProgress:boolean; message:string;
 }>;
 /** A committed result is distinct from a proposal. It never authorizes another save. */
-export type ZoeGenerationCommit=Readonly<{baseVersion:number;sourceVersion:number;productionBuild:"passed";chatReceiptStored:true;outcome?:"verified"|"saved-with-warnings"}>;
+export type ZoeGenerationCommit=Readonly<{baseVersion:number;sourceVersion:number;productionBuild:"passed"|"not-run";sourceWarning?:ZoeSourceSaveWarning;chatReceiptStored:true;outcome?:"verified"|"saved-with-warnings"}>;
 export function readZoeGenerationCommit(value:unknown):ZoeGenerationCommit|null {
   if(!value||typeof value!=="object")return null;
   const v=value as Record<string,unknown>;
   if(typeof v.baseVersion!=="number"||!Number.isSafeInteger(v.baseVersion)||v.baseVersion<0||
     typeof v.sourceVersion!=="number"||!Number.isSafeInteger(v.sourceVersion)||v.sourceVersion!==v.baseVersion+1||
-    v.productionBuild!=="passed"||v.chatReceiptStored!==true)return null;
+    v.chatReceiptStored!==true)return null;
+  if(v.productionBuild==="not-run"&&isSourceSaveWarning(v.sourceWarning)&&v.verification===undefined)
+    return {baseVersion:v.baseVersion,sourceVersion:v.sourceVersion,productionBuild:"not-run",sourceWarning:v.sourceWarning,chatReceiptStored:true,outcome:"saved-with-warnings"};
+  if(v.productionBuild!=="passed"||v.sourceWarning!==undefined)return null;
   const outcome=(v.verification as {outcome?:unknown}|undefined)?.outcome??v.outcome;
   return {baseVersion:v.baseVersion,sourceVersion:v.sourceVersion,productionBuild:"passed",chatReceiptStored:true,
     ...(outcome==="verified"||outcome==="saved-with-warnings"?{outcome}:{})};

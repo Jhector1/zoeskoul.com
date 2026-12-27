@@ -1,3 +1,4 @@
+import {isSourceSaveWarning,sourceOnlyCheckpointAllowed} from "./zoeSourceSaveWarning";
 import {isDeepStrictEqual} from "node:util";
 import {requireRetainedStorageCapacity} from "@zoeskoul/platform-server/billing/platformResourceLedger";
 import {isSimpleFrontendRequest,hasFrontendOnlyBase,prepareFrontendVerificationRecovery} from "./zoeFrontendRecoveryPolicy";
@@ -77,6 +78,7 @@ function assertState(state:ZoeAgentCheckpointState) {
       !Number.isSafeInteger(state.responseCorrections) || state.responseCorrections<0 ||
       ((state.phase==="verification-pending" || state.phase==="proposal-ready") && (state.nextStep===0 || typeof state.proposalSummary!=="string")) ||
       (state.phase==="verification-pending" && state.stagedEdits.length===0) ||
+      (state.sourceSaveWarning!==undefined && (state.phase!=="proposal-ready"||!state.stagedEdits.length||!isSourceSaveWarning(state.sourceSaveWarning)||!sourceOnlyCheckpointAllowed(state))) ||
       (state.verifiedCandidate!==undefined && (state.phase!=="proposal-ready" || !state.stagedEdits.length || !hasRetainableCandidateEvidence(state.verifiedCandidate))) ||
       (state.verificationPurpose!==undefined && (state.verificationPurpose!=="intermediate" || state.phase!=="verification-pending")) ||
       (state.verificationInterruption!==undefined && (state.phase!=="verification-pending" || !isZoeAgentVerificationInterruption(state.verificationInterruption))) ||

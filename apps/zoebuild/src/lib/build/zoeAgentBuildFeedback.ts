@@ -1,3 +1,4 @@
+import type {ZoeSourceSaveWarning} from "./zoeSourceSaveWarning";
 import {hasMandatoryRuntime} from "./zoeVerifiedCandidateEvidence";
 import {verificationFailure} from "./verificationFailure";
 import type {ZoeAgentVerificationInterruption} from "./zoeAgentCheckpointState";
@@ -8,6 +9,7 @@ import type { TanstackCandidateBuildVerification } from "./zoeTanstackWorkerCand
 
 export type ZoeAgentBuildFeedback = Readonly<
   {state:"passed"} |
+  {state:"source-ready";warning:ZoeSourceSaveWarning} |
   {state:"functional-repair";failedStep:number} |
   {state:"repair"; diagnostics:readonly Readonly<{code:string;path:string;line:number;column:number}>[]} |
   {state:"build-investigation"; evidence:RunnerBuildFeedback; globalCompilerCodes:readonly string[]} |

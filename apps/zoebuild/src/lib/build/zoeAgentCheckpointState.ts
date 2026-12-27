@@ -1,3 +1,4 @@
+import type {ZoeSourceSaveWarning} from "./zoeSourceSaveWarning";
 import {failureKinds,type VerificationFailureKind} from "./verificationFailure";
 import type {TanstackCandidateBuildVerification} from "./zoeTanstackWorkerCandidate";
 import {isPreparationDiagnosticCode} from "./zoePreparationRecovery";
@@ -107,6 +108,7 @@ export type ZoeAgentCheckpointState = Readonly<{
   proposalSummary?: string;
   /** Authenticated evidence only for the exact final proposal. */
   verifiedCandidate?: TanstackCandidateBuildVerification;
+  sourceSaveWarning?: ZoeSourceSaveWarning;
   /** Intermediate verification never authorizes final proposal promotion. */
   verificationPurpose?: "intermediate";
   /** Exact browser failure observed on the current pending candidate. Not a repair authorization. */

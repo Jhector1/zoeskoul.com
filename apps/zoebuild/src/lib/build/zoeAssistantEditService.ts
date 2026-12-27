@@ -1,3 +1,5 @@
+import {sourceWarningForCheckpoint,sourceOnlyCheckpointAllowed,isSourceSaveWarning} from "@/lib/build/zoeSourceSaveWarning";
+import {hasSourceOnlyDatabaseResource,sourceOnlyWorkspaceAllowed} from "@/lib/build/zoeSourceOnlySave";
 import {billingDenial,billingFailureReason,generationDenial} from "./zoeBillingDiagnostic";
 import {prepareCompatibleProject} from "@zoeskoul/build-preparation";
 import {verificationFailure} from "./verificationFailure";
@@ -619,8 +621,7 @@ export async function executeZoeEdit(req: Request, ctx: { params: Promise<{build
           // mandatory verifier in reviewed apply, never a model or repair slice.
           const verifyMissing=resumeRequested&&restored?.state.phase==="proposal-ready"&&
             !restored.state.verifiedCandidate&&!proposal.buildVerification&&eligibleTanstackSaveScope({enabled:true,...scope});
-          if(!verifyMissing&&!mayAutoApplyVerifiedTanstackEdit({enabled:true,...scope}))
-            return storeGenerationReply({ok:false,code:"BUILD_EDIT_BUILD_NOT_VERIFIED",message:"The proposal could not be approved for automatic saving. The private draft is preserved. No source revision was saved."});
+
 
           // Narrow the existing grant atomically with the saving transition.
           // A crash can now only resume this draft, even if the original
@@ -637,6 +638,8 @@ export async function executeZoeEdit(req: Request, ctx: { params: Promise<{build
           if(!current||current.funding!==funding||current.state.phase!=="proposal-ready"||
              !sameCheckpointCandidateEdits(current.state.stagedEdits,proposal.edits))
             throw new ZoeAgentCheckpointError("AGENT_CHECKPOINT_CONFLICT");
+          if(!verifyMissing&&!(isSourceSaveWarning(current.state.sourceSaveWarning)&&eligibleTanstackSaveScope({enabled:true,...scope}))&&!mayAutoApplyVerifiedTanstackEdit({enabled:true,...scope}))
+            return storeGenerationReply({ok:false,code:"BUILD_EDIT_BUILD_NOT_VERIFIED",message:"The proposal could not be approved for automatic saving. The private draft is preserved. No source revision was saved."});
           const verificationDraftSha256=verificationRetryDraftDigest(current.state);
           if(!verificationRetryCheckpointCurrent(current.state,verificationDraftSha256))
             throw new ZoeAgentCheckpointError("AGENT_CHECKPOINT_CONFLICT");
@@ -862,7 +865,8 @@ export async function executeZoeEdit(req: Request, ctx: { params: Promise<{build
               const {offerWorkingPreview}=await import("./zoeWorkingPreview");
               await offerWorkingPreview({userId:access.userId!,buildProjectId,executionId,operationId:meteringOperationId,
                 baseVersion:project.sourceVersion},access,next);
-            }catch{console.info("[ZOE-WORKING-PREVIEW]",{stage:"batch-deferred",sequence:next.nextStep});}
+            }catch(error){const code=error instanceof Error&&/^[A-Z][A-Z0-9_]{1,79}$/.test(error.message)?error.message:"unclassified";
+              console.info("[ZOE-WORKING-PREVIEW]",{stage:"batch-deferred",requestId,sequence:next.nextStep,code});}
           }
           preparingPreview=false;
         };
@@ -907,11 +911,20 @@ export async function executeZoeEdit(req: Request, ctx: { params: Promise<{build
               previous=exact;
             }
             await measureZoeAssistantPhase("checkpoint_write",()=>checkpointStore.preserve(evidence?{...state,verifiedCandidate:evidence}:state,previous),{requestId,stepIndex:state.nextStep});
-            if(!standaloneDraft&&state.stagedEdits.length&&state.phase!=="proposal-ready")void schedulePreview(state);
+            if(!standaloneDraft&&state.stagedEdits.length)void schedulePreview(state);
             checkpointFiles=state.stagedEdits.length;
             durableNextStep=state.nextStep; durableWorking=state.phase==="working";
             if(previous?.phase==="verification-pending"&&(state.phase==="working"||state.phase==="proposal-ready"))await execution?.clearVerificationRecovery();
-          },requireRuntimeReceipt:true,verifyBuild:async (proposal,browserChecks)=>{
+          },requireRuntimeReceipt:true,sourceOnlyWarning:async proposal=>{
+            if(!execution||!requiredMetering||standaloneDraft||existingStandaloneApplication||placement||placementReceipt||savedRepair||functionalVerification||
+              !(backgroundAuthorized&&backgroundSaveRequested||project.sourceVersion===0&&resumeRequested&&body?.autoApplyVerified===true&&!req.signal.aborted&&!disconnected))return null;
+            await executionCheck();
+            const current=await checkpointStore.read();
+            if(!current||current.state.phase!=="verification-pending"||current.funding!==funding||!sameCheckpointCandidateEdits(current.state.stagedEdits,proposal.edits))throw new ZoeAgentCheckpointError("AGENT_CHECKPOINT_CONFLICT");
+            const warning=sourceWarningForCheckpoint(current.state);
+            if(!warning||await hasSourceOnlyDatabaseResource(prisma,standaloneScope)||!sourceOnlyWorkspaceAllowed(project.workspace,specification)||!sourceOnlyWorkspaceAllowed(applyZoeEditsToWorkspace(project.workspace,proposal.edits),specification))return null;
+            return warning;
+          },verifyBuild:async (proposal,browserChecks)=>{
             await executionCheck();
             generationStage="build_verification";
             sendActivity?.("status",{phase:"build_verification"});
@@ -1778,7 +1791,7 @@ async function applyReviewedEdit(req:Request,ctx:{params:Promise<{buildProjectId
     // snapshot as if it were the current head after an unrelated later edit.
     if(prior.currentSourceVersion!==prior.outcome.sourceVersion)
       return result(requestId,{ok:false,code:"BUILD_EDIT_ALREADY_COMMITTED",committedVersion:prior.outcome.sourceVersion,message:"This task was already saved. A newer revision exists; refresh the editor."},409);
-    return result(requestId,{ok:true,sourceVersion:prior.outcome.sourceVersion,productionBuild:"passed",replayed:true,...(prior.outcome.verification?{verification:prior.outcome.verification}:{}),
+    return result(requestId,{ok:true,sourceVersion:prior.outcome.sourceVersion,productionBuild:prior.outcome.sourceWarning?"not-run":"passed",...(prior.outcome.sourceWarning?{sourceWarning:prior.outcome.sourceWarning}:{}),replayed:true,...(prior.outcome.verification?{verification:prior.outcome.verification}:{}),
       ...(prior.outcome.chatReceiptStored===true?{chatReceiptStored:true}:{}),
       ...(prior.outcome.nativeMediaApplied?{nativeMediaApplied:true}:{})});
   }
@@ -1831,13 +1844,18 @@ async function applyReviewedEdit(req:Request,ctx:{params:Promise<{buildProjectId
       // a smoke-only receipt. If disabled, preserve it without redispatch.
       if(task?.draft.state.functionalVerification===true&&!functionalVerificationEnabled())
         return result(requestId,{ok:false,code:"BUILD_FUNCTIONAL_VERIFICATION_UNAVAILABLE",message:"Autonomous functional testing is disabled by deployment policy. The saved proposal retains its original verification requirements; no source was replaced."},409);
-      let verifiedCheckpointDigest:string|undefined;
+      const sourceWarning=task?.draft.state.sourceSaveWarning;
+      if(sourceWarning&&(!automatic||!task||placement||task.draft.savedRepair||!isSourceSaveWarning(sourceWarning)||!sourceOnlyCheckpointAllowed(task.draft.state)||
+        !sourceOnlyWorkspaceAllowed(project.workspace,project.specification)||
+        await hasSourceOnlyDatabaseResource(prisma,{ownerId:access.userId,projectId:buildProjectId,sourceVersion:project.sourceVersion})))throw new ZoeAgentCheckpointError("AGENT_CHECKPOINT_CONFLICT");
+      let verifiedCheckpointDigest:string|undefined=sourceWarning?task?.contentSha256:undefined;
       let reviewedVerification:Awaited<ReturnType<typeof verifyTanstackWorkerEditCandidate>>|undefined;
       const outcome = await commitVerifiedTanstackReviewedEdit({
         userId:access.userId, buildProjectId, workspace:placement?.workspace ?? project.workspace,
         edits:body.edits, specification:project.specification,
         baseVersion:body.baseVersion as number, sourceVersion:project.sourceVersion,
         verificationId:requestId,
+        ...(sourceWarning?{sourceOnlyWarning:sourceWarning}:{}),
         requireRuntimeReceipt:true,
         allowDevelopmentStylesheetSave:!task?.draft.savedRepair && !placement && process.env.NODE_ENV === "development" && body.requireWorkerVerification !== true,
         allowDevelopmentPresentationSave:!task?.draft.savedRepair && !placement && process.env.NODE_ENV === "development" && body.requireWorkerVerification !== true,
@@ -1889,7 +1907,7 @@ async function applyReviewedEdit(req:Request,ctx:{params:Promise<{buildProjectId
           if(taskOperation){
             if(!verifiedCheckpointDigest||!editsSha256)throw new ZoeAgentCheckpointError("AGENT_CHECKPOINT_CONFLICT");
             agentCommit={ownerId:fresh.userId!,buildProjectId,operationId:taskOperation,baseVersion,editsSha256,
-              checkpointContentSha256:verifiedCheckpointDigest,...(reviewedVerification?{verification:sourceVerificationRecord(reviewedVerification)}:{}),nativeMediaApplied:!!verifiedVariants,...(automatic?{executionId:automatic.executionId}:{})};
+              checkpointContentSha256:verifiedCheckpointDigest,...(sourceWarning?{sourceWarning}:{}),...(reviewedVerification?{verification:sourceVerificationRecord(reviewedVerification)}:{}),nativeMediaApplied:!!verifiedVariants,...(automatic?{executionId:automatic.executionId}:{})};
             if(baseVersion>0&&task&&!placement&&!verifiedVariants){
               const current=await prisma.codeProject.findFirst({where:{id:project.codeProjectId,ownerId:fresh.userId!,archivedAt:null,currentVersion:baseVersion},select:{meta:true}});
               if(!current)throw new ZoeAgentCheckpointError("AGENT_CHECKPOINT_CONFLICT");
@@ -1902,8 +1920,8 @@ async function applyReviewedEdit(req:Request,ctx:{params:Promise<{buildProjectId
           }
           if(baseVersion===0){
             const initialVerification=reviewedVerification;
-            if(!automatic||!agentCommit||!initialVerification||!project.specification)throw new ZoeAgentCheckpointError("AGENT_CHECKPOINT_CONFLICT");
-            agentCommit={...agentCommit,initialWorkerPromotion:issueInitialWorkerPromotionProof({scope:agentCommit,workspace,specification:project.specification,verification:initialVerification,...(task?.draft.state.browserChecks?{browserChecks:task.draft.state.browserChecks}:{})})};
+            if(!automatic||!agentCommit||(!initialVerification&&!sourceWarning)||!project.specification)throw new ZoeAgentCheckpointError("AGENT_CHECKPOINT_CONFLICT");
+            agentCommit={...agentCommit,initialWorkerPromotion:issueInitialWorkerPromotionProof({scope:agentCommit,workspace,specification:project.specification,...(initialVerification?{verification:initialVerification}:{}),...(sourceWarning?{sourceWarning}:{}),...(task?.draft.state.browserChecks?{browserChecks:task.draft.state.browserChecks}:{})})};
           }
           const writer=createPrismaBuildProjectSourceWriter(prisma,{...(fresh.supportActor?{supportActor:fresh.supportActor}:{}),...(verifiedVariants?{verifiedManagedVariants:verifiedVariants}:{}),...(agentCommit?{agentCommit}:{}),...(reviewedVerification?{sourceVerification:sourceVerificationRecord(reviewedVerification)}:{})});
           // Base zero is a private initial workspace, never an ordinary saved revision.
@@ -1934,7 +1952,7 @@ async function applyReviewedEdit(req:Request,ctx:{params:Promise<{buildProjectId
       if (outcome.kind === "not-found")
         return result(requestId,{ok:false,code:"BUILD_PROJECT_NOT_FOUND"},404);
       return result(requestId,{ok:true,sourceVersion:outcome.sourceVersion,
-        productionBuild:outcome.verification ? "passed" : "not-run",...(outcome.verification?{verification:sourceVerificationRecord(outcome.verification)}:{}),...(taskOperation?{chatReceiptStored:true}:{}),...(outcome.nativeMediaApplied?{nativeMediaApplied:true}:{}),...(placement?{placement:placement.receipt}:{})});
+        productionBuild:outcome.verification ? "passed" : "not-run",...(sourceWarning?{sourceWarning}:{}),...(outcome.verification?{verification:sourceVerificationRecord(outcome.verification)}:{}),...(taskOperation?{chatReceiptStored:true}:{}),...(outcome.nativeMediaApplied?{nativeMediaApplied:true}:{}),...(placement?{placement:placement.receipt}:{})});
     }
     if(automatic)return result(requestId,{ok:false,code:"BUILD_EDIT_STACK_UNSUPPORTED"},422);
     // Retired stacks cannot reach the legacy save implementation below.

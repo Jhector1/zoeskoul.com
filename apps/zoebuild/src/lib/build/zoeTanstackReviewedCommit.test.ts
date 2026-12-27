@@ -475,7 +475,7 @@ describe("GEN13B4 verified first-save command routing",()=>{
     const fs=await import("node:fs");
     const route=fs.readFileSync(new URL("./zoeAssistantEditService.ts",import.meta.url),"utf8");
     const persist=route.slice(route.indexOf("persist:async ({workspace,baseVersion,verifiedVariants})"));
-    expect(persist).toContain("if(!automatic||!agentCommit||!initialVerification||!project.specification)");
+    expect(persist).toContain("if(!automatic||!agentCommit||(!initialVerification&&!sourceWarning)||!project.specification)");
     const first=persist.indexOf("if(baseVersion===0)return promoteInitialBuildProjectSourceCommand({");
     expect(first).toBeGreaterThan(persist.indexOf("initialWorkerPromotion:issueInitialWorkerPromotionProof({"));
     expect(persist.indexOf("return saveBuildProjectSourceCommand({")).toBeGreaterThan(first);

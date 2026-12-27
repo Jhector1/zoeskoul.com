@@ -1,3 +1,4 @@
+import {isSourceSaveWarning} from "./zoeSourceSaveWarning";
 import {createHash} from "node:crypto";
 import {BROWSER_CHECK_MAX_STEPS,SOURCE_VERIFICATION_POLICY,isBrowserQualityEvidence} from "@zoeskoul/build-executor-contracts";
 import type {TanstackCandidateBuildVerification} from "./zoeTanstackWorkerCandidate";
@@ -78,6 +79,8 @@ export function sameCheckpointCandidateEdits(left:readonly {path:string;content:
 
 /** Informational revision metadata. Never a publication or replay authority. */
 export function revisionVerificationSummary(meta:unknown,version:number){
+  const unverified=(meta as {zoeSourceSaveWarning?:{baseVersion:number;warning:unknown}}|null)?.zoeSourceSaveWarning;
+  if(unverified?.baseVersion===version-1&&isSourceSaveWarning(unverified.warning))return {outcome:"saved-with-warnings" as const,diagnostic:unverified.warning.reason,sourceOnly:true};
   const v=(meta as {zoeSourceVerification?:SourceVerificationRecord}|null)?.zoeSourceVerification;
   if(!v||v.policy!==SOURCE_VERIFICATION_POLICY||v.baseVersion!==version-1||
      !v.artifactSha256||!hex.test(v.artifactSha256)||!hex.test(v.snapshotSha256)||

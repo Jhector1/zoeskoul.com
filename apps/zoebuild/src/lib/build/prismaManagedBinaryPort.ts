@@ -132,6 +132,9 @@ export async function commitManagedBinaryRevisionInTransaction(tx:Prisma.Transac
         if (project.codeProject.currentVersion !== prepared.expectedBaseVersion) {
           return {kind: "conflict" as const};
         }
+        if(options.agentCommit?.sourceWarning && await tx.buildResource.findFirst({where:{buildProjectId:scope.buildProjectId,type:"database",status:{not:"deleted"}},select:{id:true}})) {
+          return fail("MANAGED_DB_SOURCE_ONLY_RESOURCE_CONFLICT");
+        }
         if (initialPromotion) {
           // The same verified transaction locks execution/evidence above. Do not
           // invent or overwrite an existing saved revision for this first commit.
@@ -261,11 +264,12 @@ export async function commitManagedBinaryRevisionInTransaction(tx:Prisma.Transac
           workspaceHash,
           snapshot: json(workspace),
           settings: project.codeProject.settings ?? Prisma.JsonNull,
-          note: supportActor ? "Admin support: "+supportActor.reason : initialPromotion ? "ZoeBuild first verified application" : restoreVersion !== undefined ? MANAGED_HISTORY_RESTORE_NOTE : options.internalDependencyPreparation ? MANAGED_DEPENDENCY_PREPARATION_NOTE : "ZoeBuild managed R2 source save",
+          note: supportActor ? "Admin support: "+supportActor.reason : initialPromotion ? (options.agentCommit?.sourceWarning?"ZoeBuild first saved application (unverified)":"ZoeBuild first verified application") : restoreVersion !== undefined ? MANAGED_HISTORY_RESTORE_NOTE : options.internalDependencyPreparation ? MANAGED_DEPENDENCY_PREPARATION_NOTE : "ZoeBuild managed R2 source save",
           meta: json({
             ...record(project.codeProject.meta),
             baseVersion: prepared.expectedBaseVersion,
             ...managedBinaryRevisionDigestMetadata(revision),
+            ...(options.agentCommit?.sourceWarning?{zoeSourceSaveWarning:{baseVersion:prepared.expectedBaseVersion,warning:options.agentCommit.sourceWarning}}:{}),
             ...(options.sourceVerification?{zoeSourceVerification:options.sourceVerification}:{}),
             ...(options.imageReplacement?{managedImageReplacement:{operationId:options.imageReplacement.operationId,sourceAssetId:options.imageReplacement.source.id,replacementAssetId:options.imageReplacement.replacement.id,
               ...(options.imageReplacement.verificationScope?{verificationScope:options.imageReplacement.verificationScope}:{})}}:{}),

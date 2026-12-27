@@ -424,14 +424,17 @@ export default function ProjectBuilderShell(props: {
     onDependencyPrepared: (version) => reconcileStalePreview(version, true),
   });
 
-  // Never render a stale runner frame for a different selected source.
+  // A same-project, previously confirmed working frame may remain visible
+  // during a source transition, but cannot be reported as the selected head.
   const warmSavedUpdate = !historySwitch && restoredVersionPinned !== previewSourceVersion && !codeDirty &&
     reactPreview?.runtimeMode === "native" && reactPreview.hmrConnection !== "reconnecting" &&
     reactPreview.state === "ready" && Boolean(reactPreview.src) &&
     reactPreview.confirmedSourceVersion !== selectedPreview;
   const visibleReactPreview = reactPreview && (live ? reactPreview.confirmedSourceVersion !== live.cursor : reactPreview.confirmedSourceVersion !== previewSourceVersion)
-    ? {...reactPreview, src:null, state:reactPreview.state === "error" || reactPreview.state === "paused" ? reactPreview.state :
-        warmSavedUpdate ? "syncing" as const : "starting" as const}
+    ? {...reactPreview, src:warmSavedUpdate&&(!!live||isWorkingPreviewCursor(reactPreview.lastVisibleSourceVersion))?reactPreview.src:null,
+        state:reactPreview.state === "error" || reactPreview.state === "paused" ? reactPreview.state :
+        warmSavedUpdate ? "syncing" as const : "starting" as const,
+        ...(warmSavedUpdate&&(!!live||isWorkingPreviewCursor(reactPreview.lastVisibleSourceVersion))?{message:"Showing the last confirmed preview while the next source batch is prepared."}:{})}
     : reactPreview;
   useEffect(() => {
     // A late but correctly source-acknowledged preview must dismiss the overlay,

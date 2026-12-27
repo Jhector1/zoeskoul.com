@@ -57,7 +57,7 @@ describe("AI5D2D shared editing integration fences",()=>{
   });
   it("never promotes the previous frame to the selected revision",()=>{
     expect(shell).toContain('reactPreview.confirmedSourceVersion !== previewSourceVersion');
-    expect(shell).toContain('...reactPreview, src:null');
+    expect(shell).toContain('...reactPreview, src:warmSavedUpdate&&(!!live||isWorkingPreviewCursor(reactPreview.lastVisibleSourceVersion))?reactPreview.src:null');
     expect(shell).toContain('restoredVersionPinned !== previewSourceVersion');
     expect(host).toContain('inert={Boolean(previousPreview)}');
     expect(host).toContain('pointerEvents:previousPreview?"none":"auto"');
