@@ -8,7 +8,47 @@ export const accountsApplication = {
   id: "accounts", localPort: 3005, productionOrigin: "https://accounts.zoeskoul.com",
 } as const;
 
-export function resolveAccountsOrigin(environment: ZoeSkoulDeploymentEnvironment, configured?: string | null): string | null {
+export const accountsStagingOrigins = {
+  website: "https://zoeskoul.test",
+  accounts: "https://accounts.zoeskoul.test",
+  builder: "https://zoebuild.test",
+  issuer: "https://zoeskoul.test/idp/realms/zoe-staging",
+} as const;
+export type AccountsEnvironment = ZoeSkoulDeploymentEnvironment | "staging";
+type Env = Readonly<Record<string,string|undefined>>;
+/** Explicit request is fail-closed even when its configuration is malformed. */
+export function accountsStagingRequested(env:Env=process.env):boolean {
+  const flag=env.ZOESKOUL_ACCOUNTS_CENTRAL_STAGING;
+  return env.NODE_ENV==="production" && flag!==undefined && flag!=="" && flag!=="false";
+}
+export function accountsStagingConfigured(env:Env=process.env):boolean {
+  if(!accountsStagingRequested(env) || env.ZOESKOUL_ACCOUNTS_CENTRAL_STAGING!=="true" ||
+    env.VERCEL_ENV==="preview" || env.ZOESKOUL_ACCOUNTS_CENTRAL_PROD!=="false" ||
+    env.ZOESKOUL_ACCOUNTS_CENTRAL_DEV==="true" || env.ZOESKOUL_ACCOUNTS_ENTRY_ENABLED!=="true" ||
+    env.ZOESKOUL_ACCOUNTS_LEGACY_SESSION_POLICY!=="reauthenticate" ||
+    env.ZOESKOUL_ACCOUNTS_WEBSITE_ORIGIN!==accountsStagingOrigins.website ||
+    env.ZOESKOUL_ACCOUNTS_ORIGIN!==accountsStagingOrigins.accounts ||
+    env.KEYCLOAK_ISSUER!==accountsStagingOrigins.issuer ||
+    !/^[1-9][0-9]{8,19}$/.test(env.ZOESKOUL_ACCOUNTS_STAGING_DB_SYSTEM_ID??"") ||
+    env.ZOESKOUL_GOOGLE_CLIENT_ID || env.ZOESKOUL_GOOGLE_CLIENT_SECRET)return false;
+  try {
+    const db=new URL(env.DATABASE_URL??"");
+    const redis=new URL(env.ZOESKOUL_BUILD_HANDOFF_REDIS_URL??"");
+    return (db.protocol==="postgresql:"||db.protocol==="postgres:") && db.hostname==="zoeskoul-postgres17" &&
+      db.port==="5432" && db.pathname==="/zoeskoul" && db.username==="zoeskoul_app" && !!db.password &&
+      (db.searchParams.get("schema")??"public")==="public" &&
+      [...db.searchParams.keys()].every(k=>["schema","sslmode","connection_limit","pool_timeout","connect_timeout","pgbouncer","application_name","statement_cache_size"].includes(k)) &&
+      redis.protocol==="redis:" && redis.hostname==="zoebuild-handoff-redis" && redis.port==="6379" &&
+      redis.pathname==="/0" && !!redis.password && !redis.search && !redis.hash;
+  }catch{return false;}
+}
+export function accountsStagingCallbackAllowed(url:URL):boolean {
+  return !url.username && !url.password &&
+    (url.origin===accountsStagingOrigins.website || url.origin===accountsStagingOrigins.builder);
+}
+
+export function resolveAccountsOrigin(environment: AccountsEnvironment, configured?: string | null): string | null {
+  if(environment==="staging")return configured===accountsStagingOrigins.accounts?configured:null;
   const origin = normalizeConfiguredAppOrigin(configured);
   if (configured?.trim() && !origin) return null;
   if (origin) {
@@ -26,7 +66,8 @@ export function resolveAccountsOrigin(environment: ZoeSkoulDeploymentEnvironment
  * A malformed production request must fail closed, not fall back to Web OAuth. */
 export function accountsProductionRequested(env:Readonly<Record<string,string|undefined>> = process.env):boolean {
   const flag=env.ZOESKOUL_ACCOUNTS_CENTRAL_PROD;
-  return env.NODE_ENV==="production" && flag!==undefined && flag!=="" && flag!=="false";
+  // The same fail-closed HTTPS authority guards apply to staging.
+  return accountsStagingRequested(env) || (env.NODE_ENV==="production" && flag!==undefined && flag!=="" && flag!=="false");
 }
 export function accountsExchangeRequested(env:Readonly<Record<string,string|undefined>> = process.env):boolean {
   return accountsProductionRequested(env) || (env.NODE_ENV==="development" && env.ZOESKOUL_ACCOUNTS_CENTRAL_DEV==="true");

@@ -3,7 +3,7 @@ import {createHash, randomBytes, timingSafeEqual} from "node:crypto";
 import {resolveAccountsEntry} from "@zoeskoul/app-config/accounts-entry";
 import type {AccountsSessionProof} from "@zoeskoul/platform-auth";
 import {activeAccountsSessionProof} from "./accountsSessionProof";
-import {accountsApplication, accountsExchangeRequested, accountsProductionRequested, WEB_EXCHANGE_PATH} from "@zoeskoul/app-config/accounts";
+import {accountsApplication, accountsExchangeRequested, accountsProductionRequested, accountsStagingRequested, accountsStagingConfigured, accountsStagingOrigins, accountsStagingCallbackAllowed, WEB_EXCHANGE_PATH} from "@zoeskoul/app-config/accounts";
 import {getProductionAppOrigin} from "@zoeskoul/app-config";
 export {WEB_EXCHANGE_PATH,accountsExchangeRequested};
 
@@ -25,15 +25,16 @@ export type AccountsExchangeRedis = Readonly<{
 
 /** Exact transport policy for both the local pilot and future HTTPS deployment.
  * Validating production origins does NOT grant permission to activate OAuth. */
-export function accountsExchangeEnvironment(config:AccountsExchangeConfig):"development"|"production"|null {
+export function accountsExchangeEnvironment(config:AccountsExchangeConfig):"development"|"production"|"staging"|null {
   if(config.website==="http://localhost:3000" && config.accounts==="http://127.0.0.1:3005")return "development";
+  if(config.website===accountsStagingOrigins.website && config.accounts===accountsStagingOrigins.accounts)return "staging";
   if(config.website===getProductionAppOrigin("website") && config.accounts===accountsApplication.productionOrigin)return "production";
   return null;
 }
 export function accountsExchangeCookieOptions(config:AccountsExchangeConfig) {
   const environment=accountsExchangeEnvironment(config);
   if(!environment)throw Error("ACCOUNTS_TRANSPORT_INVALID");
-  return {httpOnly:true,sameSite:"lax" as const,secure:environment==="production",path:WEB_EXCHANGE_PATH};
+  return {httpOnly:true,sameSite:"lax" as const,secure:environment!=="development",path:WEB_EXCHANGE_PATH};
 }
 export function accountsTokenSecureCookie(config:AccountsExchangeConfig):boolean {
   return accountsExchangeCookieOptions(config).secure;
@@ -44,6 +45,7 @@ export function accountsTokenSecureCookie(config:AccountsExchangeConfig):boolean
 export function accountsExchangeConfig(env: Readonly<Record<string,string|undefined>> = process.env): AccountsExchangeConfig | null {
   if (!accountsExchangeRequested(env) || env.VERCEL_ENV === "preview") return null;
   const config={website:env.ZOESKOUL_ACCOUNTS_WEBSITE_ORIGIN??"",accounts:env.ZOESKOUL_ACCOUNTS_ORIGIN??""};
+  if(accountsStagingRequested(env))return accountsStagingConfigured(env) && accountsExchangeEnvironment(config)==="staging" ? config:null;
   if(accountsProductionRequested(env)){
     return env.ZOESKOUL_ACCOUNTS_CENTRAL_PROD==="true" &&
       env.ZOESKOUL_ACCOUNTS_CENTRAL_DEV!=="true" &&
@@ -84,6 +86,9 @@ function flowRecord(value:Record<string,unknown>|null, config:AccountsExchangeCo
   if(!environment)return null;
   // The configured browser-origin list can contain development HTTP origins.
   // They must never enter an HTTPS production exchange.
+  if(environment==="staging") {
+    try {if(value.provider!=="keycloak" || !accountsStagingCallbackAllowed(new URL(value.callbackUrl)))return null;} catch {return null;}
+  }
   if(environment==="production") {
     try {if(new URL(value.callbackUrl).protocol!=="https:")return null;} catch {return null;}
   }

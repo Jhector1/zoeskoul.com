@@ -171,6 +171,31 @@ jobs:
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
           cache-from: type=gha,scope=web
           cache-to: type=gha,mode=max,scope=web
+      - name: Build isolated Accounts staging candidate
+        if: ${{ github.ref == 'refs/heads/staging/v16d4h-stripe' && inputs.application_only && inputs.include_web }}
+        id: accounts_staging
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: apps/accounts/Dockerfile
+          platforms: linux/amd64
+          push: true
+          tags: ghcr.io/${{ steps.owner.outputs.name }}/zoeskoul-accounts:${{ github.sha }}-staging
+          labels: |
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+          cache-from: type=gha,scope=accounts
+          cache-to: type=gha,mode=max,scope=accounts
+
+      - name: Verify isolated Accounts staging candidate
+        if: ${{ steps.accounts_staging.outcome == 'success' }}
+        env:
+          ACCOUNTS_IMAGE: ghcr.io/${{ steps.owner.outputs.name }}/zoeskoul-accounts@${{ steps.accounts_staging.outputs.digest }}
+        run: |
+          set -Eeuo pipefail
+          bash scripts/ci/smoke-accounts-candidate.sh
+          printf 'Accounts: %s\n' "$ACCOUNTS_IMAGE" >> "$GITHUB_STEP_SUMMARY"
+
       - name: Verify and record image digests
         env:
           APP_DIGEST: ${{ steps.app.outputs.digest }}

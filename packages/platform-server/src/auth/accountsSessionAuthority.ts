@@ -3,15 +3,18 @@ import {ensureGenerationAuthorityEpoch} from "@zoeskoul/db/zoe-generation-author
 import type {AccountsSessionProof} from "@zoeskoul/platform-auth";
 import {prisma} from "../prisma";
 import {ACCOUNTS_SESSION_SECONDS,activeAccountsSessionProof,validateAccountsSessionProof} from "./accountsSessionProof";
+import {assertAccountsStagingDatabase} from "./accountsStagingDatabase";
 import {isAccountsProvider,type AccountsIdentity} from "./accountsExchangeProtocol";
 
 // Reuse the existing durable account revocation fence. This epoch is not a
 // credential; only a verified Auth.js JWT or a consumed exchange may carry it.
 async function readEpoch(userId:string):Promise<string|null> {
+  await assertAccountsStagingDatabase();
   const row=await prisma.zoeBuildGenerationAccountAuthority.findUnique({where:{userId},select:{epoch:true}});
   return row?.epoch??null;
 }
 export async function issueAccountsSessionAuthority(userId:string):Promise<AccountsSessionProof|null> {
+  await assertAccountsStagingDatabase();
   const epoch=await ensureGenerationAuthorityEpoch(prisma,userId);
   return epoch ? {epoch,expiresAt:Date.now()+ACCOUNTS_SESSION_SECONDS*1000}:null;
 }
