@@ -69,7 +69,13 @@ class RenderTest(unittest.TestCase):
             if resource != "media":
                 self.assertFalse(skip_thumbnail_playback(False, resource))
 
-    def capture(self, broken=False, wrong_css=False):
+    def test_thumbnail_missing_passive_resource_policy(self):
+        from render import missing_resource_blocks_capture
+        for kind in ("document", "script", "stylesheet", "image", "font", "fetch", "xhr"):
+            self.assertTrue(missing_resource_blocks_capture(True, kind))
+            self.assertEqual(missing_resource_blocks_capture(False, kind), kind in ("document", "script", "stylesheet"))
+
+    def capture(self, broken=False, wrong_css=False, missing_image=False):
         html=f'''<!doctype html><html><head><link rel="stylesheet" href="{BASE}style.css"></head>
         <body><h1>Fixture homepage</h1><img src="{BASE}sample.png"><img src="https://external.invalid/never">
         <video preload="auto" poster="{BASE}sample.png" src="{BASE}oversized.mp4"></video>
@@ -77,6 +83,7 @@ class RenderTest(unittest.TestCase):
         <script type="module" src="{BASE}app.js"></script></body></html>'''.encode()
         image=io.BytesIO(); Image.new("RGB",(100,80),(10,90,200)).save(image,format="PNG")
         replies={"":("text/html",html),"style.css":("text/css",b"@import \"nested.css\"; img{width:100px}"),"nested.css":("text/css",b"body{background:#ef8060;font-size:48px}"),"module.css?import":("application/javascript",b"export default true;"),"sample.png":("image/png",image.getvalue()),"app.js":("application/javascript",b"import './module.css?import'; document.querySelector('h1').textContent='Rendered homepage'" if not broken else b"throw Error('broken')")}
+        if missing_image: replies.pop("sample.png")
         seen=[]; jpeg=None; failed=False
         with subprocess.Popen([sys.executable,"-u",str(ROOT/"render.py")],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True) as p:
             try:
@@ -337,6 +344,8 @@ class RenderTest(unittest.TestCase):
         self.assertFalse(stylesheet_mime_ok("stylesheet","application/javascript"))
         self.assertFalse(stylesheet_mime_ok("stylesheet",None))
         self.assertTrue(stylesheet_mime_ok("script","application/javascript"))
+    def test_missing_passive_image_still_captures(self):
+        jpeg,failed=self.capture(missing_image=True);self.assertFalse(failed);self.assertIsNotNone(jpeg)
     def test_wrong_stylesheet_mime_not_cached(self):
         jpeg,failed=self.capture(wrong_css=True);self.assertTrue(failed);self.assertIsNone(jpeg)
     def test_script_failure_not_cached(self):

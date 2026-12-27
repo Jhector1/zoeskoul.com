@@ -66,6 +66,7 @@ export const ZOE_AGENT_ACTIVITY_ACTION_LABELS={
   media_select:"Selecting existing media",
   media_generate:"Preparing an image request",
   functional_plan:"Preparing functional checks",
+  page_plan:"Planning website pages",
 } as const;
 export type ZoeAgentActivityAction=keyof typeof ZOE_AGENT_ACTIVITY_ACTION_LABELS;
 /** Only a short, explicitly public model update, never a reasoning trace or

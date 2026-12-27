@@ -6,13 +6,13 @@ import { PreviewProjectDrainingError } from "../services/build/previewProjectDra
 import { assertZoebuildPreviewAdmissionOpen, ZoebuildPreviewMaintenanceError } from "../services/build/zoebuildPreviewAdmission.js";
 import { TanstackPreviewHmrSourceCompatibilityError } from "../services/build/tanstackPreviewRuntimePolicy.js";
 import {
-  parseTrustedBuildJobRequest, parseDetachedTanstackBuildRequest,
+  parseTrustedBuildJobRequest, parseDetachedTanstackBuildRequest, isWorkingPreviewCursor,
   type ProductionBuildJobRequestV1, type DetachedTanstackBuildRequest,
 } from "@zoeskoul/build-executor-contracts";
 import { getRequiredActorKey } from "../middleware/serviceAuth.js";
 import { authorizeTanstackPreviewSource } from
   "../services/build/tanstackPreviewSourceAuthorization.js";
-import { assertCurrentTanstackSavedSourceAtZoeBuild, resolveCurrentDetachedTanstackSavedSourceAtZoeBuild } from
+import { assertCurrentTanstackSavedSourceAtZoeBuild, resolveCurrentDetachedTanstackSavedSourceAtZoeBuild, SavedSourceAuthorityConflict } from
   "../services/build/tanstackSavedSourceAuthorityClient.js";
 import { resolveTanstackPreviewIdentity } from
   "../services/build/tanstackPreviewIdentity.js";
@@ -30,6 +30,11 @@ type FailureStage = "dependency_authorization" | "saved_source_authority" |
   "runtime_identity" | "lease_admission" | "capacity" | "driver_validation" |
   "recovery_journal" | "workspace" | "dependencies" | "container" |
   "readiness" | "saved_source_recheck";
+
+function isSavedSourceAuthorityStage(stage: FailureStage): boolean {
+  return stage === "saved_source_authority" ||
+    stage === "saved_source_recheck";
+}
 
 function failureCategory(stage: FailureStage, error: unknown) {
   if (stage==="runtime_identity" && error instanceof Error && error.message==="ZOEBUILD_OJ_RUNTIME_UNAVAILABLE") return "oj_runtime_unavailable";
@@ -183,6 +188,14 @@ export function makeTanstackDevelopmentStartRoute(
       outcome = "ok";
       return res.status(200).json({ok:true,preview});
     } catch (error) {
+      // A private working checkpoint can be superseded during startup. Keep
+      // the final authority fence; tell the editor to reconcile its head,
+      // rather than reporting an unrelated infrastructure outage.
+      if (isWorkingPreviewCursor(submitted.sourceVersion) && error instanceof SavedSourceAuthorityConflict &&
+          isSavedSourceAuthorityStage(stage)){
+        console.info("RUNNER development preview working source changed", {requestCorrelation:requestId??"unavailable",stage,status:409});
+        return res.status(409).json({ok:false,code:"BUILD_PREVIEW_SOURCE_CONFLICT"});
+      }
       if (stage === "lease_admission" && error instanceof PreviewProjectDrainingError)
         return res.status(503).json({ok:false,code:"PREVIEW_PROJECT_DRAINING"});
       if (error instanceof ZoebuildPreviewMaintenanceError)

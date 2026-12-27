@@ -329,6 +329,13 @@ def relay_path(url, method, is_navigation, verification=False, document_paths=No
     return relative if len(relative) <= 4096 else None
 
 
+def missing_resource_blocks_capture(verification, resource_type):
+    # Thumbnails are visual snapshots, not functional verification. Missing
+    # passive images/fonts can degrade appearance but do not prove the
+    # document is unusable. Preserve strict document/script/CSS and relay checks.
+    return verification or resource_type in ("document", "script", "stylesheet")
+
+
 def skip_thumbnail_playback(verification, resource_type):
     # A still capture needs the poster/image, not the audio/video stream.
     # Never omit resources from functional or publication verification.
@@ -533,8 +540,7 @@ async def render():
                 def fail_browser(code):
                     nonlocal failed
                     failed = True
-                    if verification:
-                        browser_failures.add(code)
+                    browser_failures.add(code)
 
                 page = None
                 rpc_progress = StatefulRpcProgress()
@@ -653,8 +659,10 @@ async def render():
                         async with lock:
                             response = await relay_lifecycle.exchange(reader, {"kind": "get", "path": relative, "accept": relay_accept(req.resource_type)})
                             if response.get("status") != 200:
-                                if verification or req.resource_type in ("document", "script", "stylesheet", "image", "font"):
+                                if missing_resource_blocks_capture(verification, req.resource_type):
                                     fail_browser("BROWSER_RESOURCE_UNAVAILABLE")
+                                elif not verification and req.resource_type in ("image", "font"):
+                                    mark("thumbnail_passive_resource_missing")
                                 await route.abort(); return
                             if not stylesheet_mime_ok(req.resource_type, response.get("contentType")):
                                 fail_browser("BROWSER_RESOURCE_CONTENT_TYPE")
@@ -782,12 +790,16 @@ async def render():
                     else:
                         return {"kind": "verified", **({"functionalSteps": len(checks)} if checks else {})}
                 if failed or not visible or not content:
+                    if not visible or not content:
+                        fail_browser("BROWSER_DOCUMENT_INCOMPLETE")
                     await relay_lifecycle.seal()
+                    mark("thumbnail_failure_" + (browser_failure_code(browser_failures) or "BROWSER_DOCUMENT_INCOMPLETE"))
                     return {"kind": "failed"}
                 mark("screenshot_start")
                 data = await page.screenshot(type="jpeg", quality=78, animations="disabled", timeout=5000)
                 await relay_lifecycle.seal()
                 if failed or not 0 < len(data) <= MAX_JPEG:
+                    mark("thumbnail_failure_" + (browser_failure_code(browser_failures) or "JPEG_SIZE"))
                     return {"kind": "failed"}
                 return {"kind": "jpeg", "bodyBase64": base64.b64encode(data).decode("ascii")}
             finally:

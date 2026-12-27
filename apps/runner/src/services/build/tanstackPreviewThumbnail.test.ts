@@ -359,7 +359,7 @@ describe("thumbnail-only host failure diagnostics",()=>{
       }),destroy:vi.fn()});
       const container={id:"synthetic-thumbnail",attach:vi.fn(async()=>channel),start:vi.fn(async()=>{
         setImmediate(()=>{
-          stderr.write(Buffer.from("ZOE_FIXTURE_STAGE=navigation_start\nZOE_FIXTURE_STAGE=private fixture payload\nZOE_FIXTURE_STAGE=renderer_failed\n"));
+          stderr.write(Buffer.from("ZOE_FIXTURE_STAGE=navigation_start\nZOE_FIXTURE_STAGE=thumbnail_failure_BROWSER_RESOURCE_UNAVAILABLE\nZOE_FIXTURE_STAGE=thumbnail_failure_private fixture payload\nZOE_FIXTURE_STAGE=renderer_failed\n"));
           stdout.write(Buffer.from(protocolFailure==="preview-read"?'{"kind":"ready"}\n':'{"kind":"failed"}\n'));
         });
       }),inspect:vi.fn(async()=>{throw {statusCode:404};}),remove:vi.fn()};
@@ -368,7 +368,7 @@ describe("thumbnail-only host failure diagnostics",()=>{
       rendererDocker.createContainer.mockResolvedValue(container);
       rendererDocker.modem.demuxStream.mockImplementation((_channel:unknown,out:NodeJS.WritableStream,err:NodeJS.WritableStream)=>{stdout=out;stderr=err;});
       await expect(captureTanstackPreviewThumbnail(identity)).rejects.toThrow();
-      expect(log).toHaveBeenCalledWith("[ZOE-RENDERER-HOST]",expect.objectContaining({mode:"thumbnail",stage:"renderer-protocol",code:"BROWSER_RENDERER_UNAVAILABLE",dockerStatus:null,lastPhase:"navigation_start",protocolFailure,completedReads:0}));
+      expect(log).toHaveBeenCalledWith("[ZOE-RENDERER-HOST]",expect.objectContaining({mode:"thumbnail",stage:"renderer-protocol",code:"BROWSER_RENDERER_UNAVAILABLE",dockerStatus:null,lastPhase:"navigation_start",protocolFailure,completedReads:0,thumbnailFailure:"BROWSER_RESOURCE_UNAVAILABLE"}));
       expect(JSON.stringify(log.mock.calls)).not.toContain("private fixture payload");
       expect(JSON.stringify(log.mock.calls)).not.toContain("private fixture read denied");
       expect(container.inspect).toHaveBeenCalledOnce();

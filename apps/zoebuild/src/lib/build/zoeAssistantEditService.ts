@@ -752,7 +752,7 @@ export async function executeZoeEdit(req: Request, ctx: { params: Promise<{build
           completed=true;
           // The exact settled response selects the display label. Never expose
           // its raw tool arguments, hidden reasoning, or source as commentary.
-          action=readZoeProjectAgentActivityAction(output.text,!!mediaTool,!!mediaGenerate,functionalVerification,publicProgress,!!shopifyDiscovery,!!databaseSchema);
+          action=readZoeProjectAgentActivityAction(output.text,!!mediaTool,!!mediaGenerate,functionalVerification,publicProgress,!!shopifyDiscovery,!!databaseSchema,JSON.stringify(request.responseJsonSchema ?? {}).includes('"page_plan"'));
           return output;
         }catch(error){
           if(recoverableMeteredInputCount(error))failedInputCountOrdinal=stepIndex;

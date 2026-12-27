@@ -10,6 +10,10 @@ import { resolveDetachedTanstackBuildSource, resolvedDetachedManifest } from "./
 // deadline applies only to source read/attest, not DB or commerce authority.
 export const SAVED_SOURCE_AUTHORITY_HTTP_MS = 60_000;
 
+export class SavedSourceAuthorityConflict extends Error {
+  constructor(){super("Saved-source authority rejected the request.");this.name="SavedSourceAuthorityConflict";}
+}
+
 type AuthorityOptions = Readonly<{endpoint?: string; secret?: string; fetchImpl?: typeof fetch;publicationRuntime?:true}>;
 
 function authorityConnection(actorKey: string, options: AuthorityOptions) {
@@ -76,6 +80,7 @@ export async function assertCurrentTanstackSavedSourceAtZoeBuild(
     console.warn("[ZOE-SAVED-SOURCE-AUTHORITY]", {mode:"attest", status,
       reason:signal.aborted?"deadline":status===null?"transport":"response-rejected",
       elapsedMs:Math.round(performance.now()-started)});
+    if(status===409)throw new SavedSourceAuthorityConflict();
     throw new Error("Saved-source authority rejected the request.");
   }
 }
@@ -105,6 +110,7 @@ export async function resolveCurrentDetachedTanstackSavedSourceAtZoeBuild(
     await res.body?.cancel().catch(()=>undefined);
     console.warn("[ZOE-SAVED-SOURCE-AUTHORITY]", {mode:"read",status:res.status,
       reason:"response-rejected",elapsedMs:Math.round(performance.now()-started)});
+    if(res.status===409)throw new SavedSourceAuthorityConflict();
     throw new Error("Detached saved-source authority rejected the request.");
   }
   // Consume in manifest order. Do not retain a second, aggregate raw-media

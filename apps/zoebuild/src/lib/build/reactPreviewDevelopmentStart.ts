@@ -53,7 +53,11 @@ export async function startOwnedReactDevelopmentPreviewFromSavedSource(input: Re
     if(isWorkingPreviewCursor(request.sourceVersion)){
       if(result.buildProjectId!==input.buildProjectId||result.sourceVersion!==request.sourceVersion)throw Error("WORKING_PREVIEW_STALE");
       const {acknowledgeWorkingPreview}=await import("./zoeWorkingPreview");
-      await acknowledgeWorkingPreview({userId,buildProjectId:input.buildProjectId},parseReactPreviewId(result.previewId),request.sourceVersion);
+      try{await acknowledgeWorkingPreview({userId,buildProjectId:input.buildProjectId},parseReactPreviewId(result.previewId),request.sourceVersion);}
+      catch(error){
+        if(error instanceof Error&&error.message==="WORKING_PREVIEW_STALE")throw new ReactPreviewRequestError("BUILD_PREVIEW_SOURCE_CONFLICT","Working checkpoint changed.",409);
+        throw error;
+      }
     }
     success=true;
     return result;

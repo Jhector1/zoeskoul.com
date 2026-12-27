@@ -86,9 +86,11 @@ export function parseZoeSemanticIntent(input: unknown, mediaEnabled = false, ref
     throw new ZoeIntentContractError("conversation_mode");
   if (value.action !== "edit" && value.pagePath !== "none") throw new ZoeIntentContractError("action_page_scope");
   if (value.createPage !== undefined && (typeof value.createPage !== "boolean" || !tanstackPages ||
-      (value.createPage && (value.action !== "edit" || value.pagePath === "none"))))
+      (value.createPage && value.action !== "edit")))
     throw new ZoeIntentContractError("action_page_scope");
-  const creation = value.createPage === true ? {createPage:true as const} : {};
+  // The literal page flag is only a routing hint. A project-wide edit has no
+  // single page to create; preserve the full instruction for the existing agent.
+  const creation = value.createPage === true && value.pagePath !== "none" ? {createPage:true as const} : {};
   if (value.action !== "provider_settings" && value.provider !== "") throw new ZoeIntentContractError("action_provider_scope");
   // Query fields must never survive a mixed or unsupported action, even if
   // the ordinary semantic action would otherwise be coerced to an answer.

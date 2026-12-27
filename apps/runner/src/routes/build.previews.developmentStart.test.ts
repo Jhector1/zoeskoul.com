@@ -4,7 +4,8 @@ import type { Request, Response, NextFunction } from "express";
 import * as admission from "../services/build/zoebuildPreviewAdmission.js";
 import { PreviewUserPausedError } from "../services/build/sharedPreviewRegistry.js";
 import { PreviewProjectDrainingError } from "../services/build/previewProjectDrainPolicy.js";
-import { splitDetachedTanstackBuildRequest } from "@zoeskoul/build-executor-contracts";
+import { SavedSourceAuthorityConflict } from "../services/build/tanstackSavedSourceAuthorityClient.js";
+import { splitDetachedTanstackBuildRequest, WORKING_PREVIEW_MIN } from "@zoeskoul/build-executor-contracts";
 import { makeTanstackDevelopmentStartRoute, parseTanstackDevelopmentStartSource } from "./build.previews.developmentStart.js";
 import type { startAdmittedTanstackDevelopmentPreview } from
   "../services/build/tanstackPreviewSharedLifecycle.js";
@@ -158,6 +159,17 @@ describe("Canonical V1 private development lease startup gate",()=>{
     const h=setup({parse:()=>manifest,resolveDetached:async()=>request,assertSavedSource});
     expect(await h.call()).toEqual({status:503,payload:{ok:false,code:"DEVELOPMENT_START_UNAVAILABLE"}});
     expect(assertSavedSource).toHaveBeenCalledTimes(failAt);
+  });
+  it("reconciles a typed working-head conflict after readiness without admitting it",async()=>{
+    const working={...request,sourceVersion:WORKING_PREVIEW_MIN+3};
+    let checks=0;
+    const h=setup({parse:()=>working,assertSavedSource:async()=>{if(++checks===3)throw new SavedSourceAuthorityConflict();}});
+    expect(await h.call()).toEqual({status:409,payload:{ok:false,code:"BUILD_PREVIEW_SOURCE_CONFLICT"}});
+    expect(checks).toBe(3);
+    const saved=setup({assertSavedSource:async()=>{throw new SavedSourceAuthorityConflict();}});
+    expect((await saved.call()).status).toBe(503);
+    const generic=setup({parse:()=>working,assertSavedSource:async()=>{throw Error("Saved-source authority rejected the request.");}});
+    expect((await generic.call()).status).toBe(503);
   });
   it("checks saved DB source before Docker and after readiness",async()=>{
     const h=setup();

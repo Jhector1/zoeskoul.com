@@ -2,7 +2,7 @@ import {PublicationRuntimeAuthorityTimeout} from "./publicationRuntimeAuthorityB
 import { createHash } from "node:crypto";
 import { splitDetachedTanstackBuildRequest } from "@zoeskoul/build-executor-contracts";
 import { describe, expect, it, vi } from "vitest";
-import { verifyPreviewStorageAuthority, reportPreviewStorage, SAVED_SOURCE_AUTHORITY_HTTP_MS, assertCurrentTanstackSavedSourceAtZoeBuild, resolveCurrentDetachedTanstackSavedSourceAtZoeBuild, requestStandaloneDevelopmentMigrationAuthority, requestStandaloneDatabaseVerificationAuthority, requestStandaloneDatabaseRuntimeAuthority, DatabaseRuntimeAuthorizationDenied, requestCandidateCommerceAuthority } from "./tanstackSavedSourceAuthorityClient.js";
+import { SavedSourceAuthorityConflict, verifyPreviewStorageAuthority, reportPreviewStorage, SAVED_SOURCE_AUTHORITY_HTTP_MS, assertCurrentTanstackSavedSourceAtZoeBuild, resolveCurrentDetachedTanstackSavedSourceAtZoeBuild, requestStandaloneDevelopmentMigrationAuthority, requestStandaloneDatabaseVerificationAuthority, requestStandaloneDatabaseRuntimeAuthority, DatabaseRuntimeAuthorizationDenied, requestCandidateCommerceAuthority } from "./tanstackSavedSourceAuthorityClient.js";
 
 const endpoint = "https://zoebuild.example.test/api/internal/build/preview-source-authority";
 const secret = "s".repeat(40);
@@ -34,6 +34,11 @@ describe("Phase 4B Runner-to-ZoeBuild source authority client", () => {
       await expect(invoke(vi.fn(async () => new Response('{"ok":false}',{status})) as typeof fetch)).rejects.toThrow("rejected");
     await expect(invoke(vi.fn(async () => {throw new Error("network error")}) as typeof fetch)).rejects.toThrow("rejected");
     await expect(invoke(vi.fn(async () => new Response('{"ok":false}',{status:200})) as typeof fetch)).rejects.toThrow("rejected");
+  });
+  it("preserves only a trusted HTTP 409 as a typed source conflict",async()=>{
+    const reject=(status:number)=>invoke(vi.fn(async()=>new Response('{"ok":false}',{status})) as typeof fetch);
+    await expect(reject(409)).rejects.toBeInstanceOf(SavedSourceAuthorityConflict);
+    for(const status of [403,503])await expect(reject(status)).rejects.not.toBeInstanceOf(SavedSourceAuthorityConflict);
   });
   it("rejects unconfigured, untrusted or malformed authority URL before sending", async () => {
     const network = vi.fn();

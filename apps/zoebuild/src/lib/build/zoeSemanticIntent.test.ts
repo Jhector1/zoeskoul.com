@@ -166,7 +166,9 @@ describe("registered TanStack semantic page selection",()=>{
   const parseIntent=(value:unknown)=>parseZoeSemanticIntent(value,false,[],false,false,[],false,false,false,false,false,false,false,true);
   expect(parseIntent(input).createPage).toBe(true);
   expect(parseIntent({...input,createPage:false}).createPage).toBeUndefined();
-  expect(()=>parseIntent({...input,pagePath:"none"})).toThrow("BUILD_INTENT_INVALID");
+  expect(parseIntent({...input,pagePath:"none"})).toEqual({action:"edit",pagePath:"none",provider:"",reply:""});
+  expect(parseIntent({...input,pagePath:"none",conversationMode:"discuss"}).action).toBe("answer");
+  expect(parseIntent({...input,pagePath:"none",runtimeSupport:"unsupported"}).action).toBe("answer");
   expect(()=>parseIntent({...input,action:"answer",pagePath:"none"})).toThrow("BUILD_INTENT_INVALID");
   expect(()=>parseIntent({...input,createPage:"true"})).toThrow("BUILD_INTENT_INVALID");
   expect(zoeSemanticIntentSchema(false,false,false,false,false,false,false,false,false,false,true).required).toContain("createPage");
