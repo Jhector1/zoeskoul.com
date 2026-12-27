@@ -10,6 +10,9 @@ from playwright.async_api import async_playwright, expect
 
 ORIGIN = "http://preview.invalid"
 STATEFUL_ORIGIN = "https://preview.invalid"
+# The live editor runs on a secure origin. Thumbnail requests remain entirely
+# relayed inside the network-disabled browser, but must expose secure-context APIs.
+THUMBNAIL_ORIGIN = STATEFUL_ORIGIN
 BASE = "/__zoebuild_dev_preview_public_base__/"
 MAX_REPLY = 9 * 1024 * 1024
 MAX_COMPILED_ASSET = 67108864
@@ -317,9 +320,11 @@ def mark_browser_step(index, state):
 
 def relay_path(url, method, is_navigation, verification=False, document_paths=None):
     u = urlsplit(url)
-    if (u.scheme, u.netloc) != ("http", "preview.invalid") or method != "GET" or u.path.startswith("//"):
+    expected_origin = ORIGIN if verification else THUMBNAIL_ORIGIN
+    expected = urlsplit(expected_origin)
+    if (u.scheme, u.netloc) != (expected.scheme, expected.netloc) or method != "GET" or u.path.startswith("//"):
         return None
-    navigation_url = ORIGIN + ("/" if verification else BASE)
+    navigation_url = expected_origin + ("/" if verification else BASE)
     if is_navigation and url != navigation_url:
         if not verification or not document_paths or u.path not in document_paths or url != ORIGIN + u.path:
             return None
@@ -375,6 +380,25 @@ def is_hydration_diagnostic(text):
     # Production React reports minified error 418; development reports text.
     return isinstance(text, str) and bool(re.search(
         r"(?:A tree hydrated but some attributes of the server rendered HTML|Hydration failed because the server rendered|Text content does not match server-rendered HTML|Minified React error #418(?:[;\s]|$))", text, re.I))
+
+
+def thumbnail_exception_category(error):
+    # Fixed classifications only; never emit arbitrary exception text, stack,
+    # URLs or application data. Classification is diagnostic, not permission.
+    text = str(error)[:2048]
+    if is_hydration_diagnostic(text):
+        return "hydration"
+    if re.search(r"(?:crypto\.randomUUID|crypto\.subtle|secure context|insecure context)", text, re.I):
+        return "secure-context-api"
+    if re.search(r"(?:Failed to fetch dynamically imported module|Importing a module script failed|Failed to resolve module specifier|does not provide an export)", text, re.I):
+        return "module-load"
+    if re.search(r"(?:WebSocket|vite.*connection)", text, re.I):
+        return "websocket"
+    if re.search(r"(?:is not defined|Cannot access .* before initialization)", text, re.I):
+        return "reference"
+    if re.search(r"(?:is not a function|Cannot read properties of|Cannot set properties of)", text, re.I):
+        return "type"
+    return "other"
 
 
 def blocked_request_code(url, method="GET", navigation=False):
@@ -517,7 +541,7 @@ async def render():
                 verification = True
         if not stateful and not commerce:
             verification, checks = parse_handshake(ack)
-        origin = STATEFUL_ORIGIN if stateful or commerce else ORIGIN
+        origin = STATEFUL_ORIGIN if stateful or commerce else ORIGIN if verification else THUMBNAIL_ORIGIN
         if verification:
             signal.alarm(DEBUG_ALARM_SECONDS if debug else verification_alarm_seconds(checks))
         navigation_url = origin + ("/" if verification else BASE)
@@ -710,7 +734,12 @@ async def render():
                 await context.route_web_socket("**/*", block_websocket)
                 mark("page_create")
                 page = await asyncio.wait_for(context.new_page(), 12)
+                thumbnail_exception_reported = False
                 def page_error(error):
+                    nonlocal thumbnail_exception_reported
+                    if not verification and not thumbnail_exception_reported:
+                        thumbnail_exception_reported = True
+                        mark("thumbnail_exception_" + thumbnail_exception_category(error))
                     fail_browser("BROWSER_HYDRATION_MISMATCH" if verification and is_hydration_diagnostic(str(error)) else "BROWSER_PAGE_EXCEPTION")
                 def console_message(message):
                     if verification and message.type in ("error", "warning") and is_hydration_diagnostic(message.text):

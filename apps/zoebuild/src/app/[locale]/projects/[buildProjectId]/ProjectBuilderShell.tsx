@@ -2565,12 +2565,12 @@ export default function ProjectBuilderShell(props: {
                 </div>
               </div>
             ) : null}
-            {candidate?<details style={{position:"absolute",top:8,left:10,zIndex:35,padding:"6px 10px",borderRadius:8,
-              background:"var(--zb-surface,var(--background,#fff))",boxShadow:"0 1px 8px #0002",maxHeight:"50%",overflow:"auto",fontSize:13}}>
-              <summary style={{cursor:"pointer"}}>Preview checkpoint {candidate.sequence} · {candidate.paths.length} files · {!live?"Showing saved source":reactPreview?.confirmedSourceVersion!==candidate.cursor?"Preparing preview":
-                reactPreview.applicationRuntime==="hydrated"||reactPreview.applicationRuntime==="interactive"?"Application ready":"Synchronized · waiting for application"}</summary>
+            {candidate?<details className="zb-project-preview-checkpoint">
+              <summary>{!live?"Showing saved preview":reactPreview?.confirmedSourceVersion!==candidate.cursor?"Updating preview…":
+                reactPreview.applicationRuntime==="hydrated"||reactPreview.applicationRuntime==="interactive"?"Live draft preview":"Preparing application…"}</summary>
+              <p>Checkpoint {candidate.sequence} · {candidate.paths.length} files</p>
               {candidate.latest>candidate.sequence?<p role="status">Newer work saved at step {candidate.latest}. Preparing the next complete preview.</p>:null}
-              <p>{previewSourceVersion?`Based on saved revision ${previewSourceVersion}`:"Private initial draft"} · Final verification pending · Unpublished</p>
+              <p>{previewSourceVersion?`Based on saved revision ${previewSourceVersion}`:"Private initial draft"} · Unpublished</p>
               <ul>{candidate.paths.map(path=><li key={path}><code>{path}</code></li>)}</ul>
               <button type="button" disabled={codeDirty||!!historySwitch} onClick={()=>setRestoredExecution(live?candidate.executionId:null)}>
                 {live?previewSourceVersion?"Restore committed preview":"Hide draft preview":"Watch live changes"}</button>

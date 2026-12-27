@@ -22,3 +22,11 @@ export function sourceWarningForCheckpoint(s:ZoeAgentCheckpointState):ZoeSourceS
  const candidate={code:"SOURCE_SAVED_UNVERIFIED",reason:prior?.reason??"verification-not-run"};
  return isSourceSaveWarning(candidate)?candidate:null;
 }
+
+/** Presentation only. Do not turn a skipped optional check into a failed check,
+ * and never claim a preview or build succeeded based on a source receipt. */
+export function describeSourceSaveWarning(sourceVersion:number,warning:ZoeSourceSaveWarning):string {
+ return warning.reason==="verification-not-run"
+  ? `Version ${sourceVersion} saved successfully. Preview updates separately. Review it before publishing.`
+  : `Version ${sourceVersion} saved with warnings. Build and runtime verification not confirmed (${warning.reason}). Review the preview before publishing. Your published site is unchanged.`;
+}

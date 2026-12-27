@@ -104,7 +104,7 @@ class FastImageOnlyTest(unittest.TestCase):
             source=rollout.REMOTE.replace("Path('/var/lib/zoebuild-deploy')",'Path('+repr(str(root/'base'))+')').replace('st_uid==0','st_uid=='+str(os.getuid()))
             def remote(mode,baseline):
                 ns={};stdout=io.StringIO()
-                with patch.object(sys,'argv',['remote',socket.gethostname(),mode,self.rev,json.dumps(targets),json.dumps(baseline),'1']),patch.object(os,'geteuid',return_value=0),patch.object(os,'umask'),patch.dict(os.environ),patch.object(subprocess,'check_output',side_effect=output),patch.object(subprocess,'run',side_effect=run),contextlib.redirect_stdout(stdout):
+                with patch.object(sys,'argv',['remote',socket.gethostname(),mode,self.rev,json.dumps(targets),json.dumps(baseline),'1','{}']),patch.object(os,'geteuid',return_value=0),patch.object(os,'umask'),patch.dict(os.environ),patch.object(subprocess,'check_output',side_effect=output),patch.object(subprocess,'run',side_effect=run),contextlib.redirect_stdout(stdout):
                     try:exec(compile(source,'remote','exec'),ns)
                     except SystemExit as e:self.assertEqual(e.code,0)
                     finally:
@@ -118,6 +118,81 @@ class FastImageOnlyTest(unittest.TestCase):
             self.assertNotIn('not-logged',result)
             self.assertEqual(sum('up' in cmd for cmd in commands),1)
             self.assertFalse(any(any(x in cmd for x in ('exec','stop','prune','rm','pull')) and 'up' not in cmd for cmd in commands))
+
+
+    def test_renderer_transition_requires_receipt_and_preserves_image_overlay(self):
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d).resolve();base=root/'base';base.mkdir(mode=0o700);(root/'compose.json').write_text('{}')
+            receipts=base/'renderer-acceptance';receipts.mkdir(mode=0o700)
+            repo=release.RUNNER_IMAGE;old=repo+'@sha256:'+'1'*64;new=repo+'@sha256:'+'2'*64;oldid='sha256:'+'3'*64;newid='sha256:'+'4'*64
+            previous='sha256:'+'7'*64;candidate='sha256:'+'8'*64;renderer_repo='ghcr.io/jhector1/zoeskoul-zoebuild-thumbnail-renderer';ref=renderer_repo+'@'+candidate
+            request={'image_id':candidate,'source_sha256':'a'*64,'seccomp_sha256':'b'*64}
+            name='zoebuild-runner-runner-1';targets=[[name,'zoebuild-runner','runner',new,repo]]
+            key='ZOEBUILD_THUMBNAIL_RENDERER_IMAGE_ID';env={key:previous,'RUNNER_EXECUTION_POOL':'zoebuild','ZOEBUILD_PROJECT_THUMBNAILS_ENABLED':'true','SECRET':'not-logged'}
+            row={'Name':'/'+name,'Id':'5'*64,'Image':oldid,'Config':{'Image':old,'Env':[k+'='+v for k,v in env.items()],'Labels':{'com.docker.compose.project':'zoebuild-runner','com.docker.compose.service':'runner','com.docker.compose.project.working_dir':str(root),'com.docker.compose.project.config_files':str(root/'compose.json')}},'State':{'Running':True,'Health':{'Status':'healthy'}}}
+            receipt={'schema':1,'revision':self.rev,'reference':ref,'previous_image_id':previous,'runner_container_id':row['Id'],'engine_version':'29.5.3','uid':1001,'fixtures':['normal','missing-image','wrong-css','script-error'],'accepted_at_unix':1,**request}
+            path=receipts/(candidate[7:]+'.json');path.write_text(json.dumps(receipt));path.chmod(0o600)
+            commands=[];bad_delta=False
+            def output(cmd,**kwargs):
+                commands.append(cmd)
+                if cmd[0]=='/usr/sbin/runuser':
+                    if 'info' in cmd:return json.dumps(['name=rootless'])
+                    if 'version' in cmd:return json.dumps({'Version':'29.5.3','Arch':'amd64'})
+                    self.assertIn(cmd[-1],(previous,candidate,ref));identity=previous if cmd[-1]==previous else candidate
+                    return json.dumps([{'Id':identity,'RepoDigests':[ref] if identity==candidate else [],'Os':'linux','Architecture':'amd64','Config':{'User':'1000:1000','Entrypoint':['python','-I','-u','/opt/zoe-thumbnail/render.py'],'Labels':{'org.opencontainers.image.revision':self.rev,'com.zoeskoul.thumbnail-renderer.version':'18'}}}])
+                if cmd[3:5]==['container','inspect']:return json.dumps([row])
+                if cmd[3:5]==['image','inspect']:
+                    isold=cmd[5] in (old,oldid);self.assertIn(cmd[5],(old,oldid,new,newid))
+                    return json.dumps([{'Id':oldid if isold else newid,'RepoDigests':[old if isold else new],'Os':'linux','Architecture':'amd64','Config':{'Labels':{'org.opencontainers.image.revision':'b'*40 if isold else self.rev}}}])
+                if 'config' in cmd:
+                    v={'image':old,'environment':dict(env)}
+                    for i,c in enumerate(cmd):
+                        if c=='-f' and cmd[i+1]!=str(root/'compose.json'):
+                            delta=json.loads(Path(cmd[i+1]).read_text())['services']['runner']
+                            if 'environment' in delta:v['environment'].update(delta['environment'])
+                            else:v.update(delta)
+                    if bad_delta and cmd.count('-f')>1:v['environment']['SECRET']='unexpected'
+                    return json.dumps({'services':{'runner':v}})
+                raise AssertionError(cmd)
+            def run(cmd,**kwargs):
+                commands.append(cmd);self.assertEqual(cmd[-8:],['up','-d','--no-deps','--no-build','--pull','never','--force-recreate','runner'])
+                self.assertEqual(cmd.count('-f'),3)
+                image_overlay=json.loads(Path(cmd[cmd.index('up')-1]).read_text());self.assertEqual(image_overlay,{'services':{'runner':{'image':new,'pull_policy':'never'}}})
+                row.update(Image=newid,Id='6'*64,State={'Running':True,'Health':{'Status':'starting'}})
+                row['Config']['Env']=[k+'='+v for k,v in {**env,key:candidate}.items()]
+            source=rollout.REMOTE.replace("Path('/var/lib/zoebuild-deploy')",'Path('+repr(str(base))+')').replace('st_uid==0','st_uid=='+str(os.getuid()))
+            def remote(mode,baseline):
+                ns={};stdout=io.StringIO()
+                with patch.object(sys,'argv',['remote',socket.gethostname(),mode,self.rev,json.dumps(targets),json.dumps(baseline),'1',json.dumps(request)]),patch.object(os,'geteuid',return_value=0),patch.object(os,'umask'),patch.dict(os.environ),patch('pwd.getpwnam',return_value=SimpleNamespace(pw_name='zoebuild-exec',pw_uid=1001)),patch.object(subprocess,'check_output',side_effect=output),patch.object(subprocess,'run',side_effect=run),contextlib.redirect_stdout(stdout):
+                    try:exec(compile(source,'remote','exec'),ns)
+                    except SystemExit as e:self.assertEqual(e.code,0)
+                    finally:
+                        if 'lock' in ns:ns['lock'].close()
+                return stdout.getvalue()
+            baseline=rollout.parse_baseline(remote('inspect',{}).encode(),targets)
+            self.assertFalse(any('up' in cmd for cmd in commands))
+            path.write_text(json.dumps({**receipt,'runner_container_id':'0'*64}))
+            with self.assertRaisesRegex(RuntimeError,'RENDERER_RECEIPT_BINDING'):remote('deploy',baseline)
+            path.write_text(json.dumps(receipt));bad_delta=True
+            with self.assertRaisesRegex(RuntimeError,'UNEXPECTED_COMPOSE_DELTA'):remote('deploy',baseline)
+            self.assertFalse(any('up' in cmd for cmd in commands));bad_delta=False
+            result=remote('deploy',baseline)
+            self.assertIn('DIRECT_RENDERER_PIN=PASS IMAGE_ID='+candidate,result)
+            self.assertNotIn('not-logged',result)
+            self.assertEqual(sum('up' in cmd for cmd in commands),1)
+            journals=list((base/'direct-rollouts').glob('*/journal.json'));self.assertEqual(len(journals),1)
+            self.assertEqual(set(json.loads(journals[0].read_text())),{'revision','baseline','targets','events'})
+            self.assertEqual(json.loads((journals[0].parent/'renderer-transition.json').read_text())['previous'],previous)
+
+    def test_renderer_request_binds_committed_source_and_profile(self):
+        profile='{"defaultAction":"SCMP_ACT_ERRNO"}'
+        raw=('export const THUMBNAIL_SECCOMP_PROFILE = '+json.dumps(profile)+';\n').encode()
+        with patch.object(subprocess,'check_output',side_effect=[b'render source',raw]) as call:
+            req=rollout.renderer_request(Path('/repo'),self.rev,'sha256:'+'9'*64)
+        self.assertEqual(req['source_sha256'],hashlib.sha256(b'render source').hexdigest())
+        self.assertEqual(req['seccomp_sha256'],hashlib.sha256(profile.encode()).hexdigest())
+        self.assertTrue(all(c.args[0][:2]==['git','show'] and c.args[0][2].startswith(self.rev+':') for c in call.call_args_list))
 
 
 if __name__ == '__main__':

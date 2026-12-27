@@ -82,3 +82,14 @@ describe(
     );
   },
 );
+
+it("keeps collapsed draft details separate from full-size preview surfaces",()=>{
+  const css=readFileSync(new URL("../../app/globals.css",import.meta.url),"utf8");
+  expect(projectShell).toContain('<details className="zb-project-preview-checkpoint">');
+  expect(css).not.toContain(".zb-project-preview-stage > * {");
+  expect(css).toContain(".zb-project-preview-stage > :not(.zb-project-preview-checkpoint)");
+  const overlay=css.split(".zb-project-preview-stage > .zb-project-preview-checkpoint {")[1]?.split("}")[0];
+  expect(overlay).toContain("height: auto;");
+  expect(overlay).toContain("width: max-content;");
+  expect(overlay).toContain("max-width: min(360px, calc(100% - 20px));");
+});

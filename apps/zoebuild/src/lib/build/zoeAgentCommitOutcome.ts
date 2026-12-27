@@ -1,4 +1,4 @@
-import {isSourceSaveWarning,type ZoeSourceSaveWarning} from "./zoeSourceSaveWarning";
+import {describeSourceSaveWarning,isSourceSaveWarning,type ZoeSourceSaveWarning} from "./zoeSourceSaveWarning";
 import type {SourceVerificationRecord} from "./zoeVerifiedCandidateEvidence";
 import type {InitialWorkerPromotionProof} from "./initialWorkerPromotion";
 import type {StandalonePromotionProof} from "./standaloneVerifiedSourcePromotion";
@@ -77,7 +77,7 @@ export async function recordAgentCommitOutcome(tx:Prisma.TransactionClient,commi
   // Never skip an unexpected collision or rely on the browser to write a reply.
   await tx.zoeBuildChatMessage.create({data:{buildProjectId:commit.buildProjectId,
     savedVersion:sourceVersion,clientTurnId:agentCommitChatTurnId(commit),role:"assistant",createdAt:new Date(),
-    text:commit.sourceWarning?`Version ${sourceVersion} saved with warnings. Build and runtime verification not confirmed (${commit.sourceWarning.reason}). Review the preview before publishing. Your published site is unchanged.`:commit.verification?.outcome==="saved-with-warnings"&&commit.verification.runtimeSmoke?.state==="failed"
+    text:commit.sourceWarning?describeSourceSaveWarning(sourceVersion,commit.sourceWarning):commit.verification?.outcome==="saved-with-warnings"&&commit.verification.runtimeSmoke?.state==="failed"
       ? `Version ${sourceVersion} saved with warnings. Build and required runtime checks passed. Browser verification is incomplete (${commit.verification.runtimeSmoke.browserDiagnostic}). ${commit.verification.runtimeSmoke.browserQuality?.missing.slice(0,3).map(m=>m.path).join(", ")??""} Review the preview before publishing. Your published site is unchanged.`
       :describeZoeActionReceipt({kind:"agent-commit-verified",sourceVersion})}});
   if(commit.executionId!==undefined)await completeZoeAgentCommitExecution(tx,{...commit,executionId:commit.executionId},sourceVersion);

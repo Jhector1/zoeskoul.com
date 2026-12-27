@@ -82,7 +82,7 @@ class RenderTest(unittest.TestCase):
         <audio preload="auto" src="{BASE}oversized.m4a"></audio>
         <script type="module" src="{BASE}app.js"></script></body></html>'''.encode()
         image=io.BytesIO(); Image.new("RGB",(100,80),(10,90,200)).save(image,format="PNG")
-        replies={"":("text/html",html),"style.css":("text/css",b"@import \"nested.css\"; img{width:100px}"),"nested.css":("text/css",b"body{background:#ef8060;font-size:48px}"),"module.css?import":("application/javascript",b"export default true;"),"sample.png":("image/png",image.getvalue()),"app.js":("application/javascript",b"import './module.css?import'; document.querySelector('h1').textContent='Rendered homepage'" if not broken else b"throw Error('broken')")}
+        replies={"":("text/html",html),"style.css":("text/css",b"@import \"nested.css\"; img{width:100px}"),"nested.css":("text/css",b"body{background:#ef8060;font-size:48px}"),"module.css?import":("application/javascript",b"export default true;"),"sample.png":("image/png",image.getvalue()),"app.js":("application/javascript",b"import './module.css?import'; if(!isSecureContext || typeof crypto.randomUUID!=='function') throw Error('secure context required'); crypto.randomUUID(); document.querySelector('h1').textContent='Rendered homepage'" if not broken else b"throw Error('broken')")}
         if missing_image: replies.pop("sample.png")
         seen=[]; jpeg=None; failed=False
         with subprocess.Popen([sys.executable,"-u",str(ROOT/"render.py")],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True) as p:
@@ -280,7 +280,14 @@ class RenderTest(unittest.TestCase):
         self.assertIsNone(relay_path(origin + BASE, "GET", True, True))
         self.assertIsNone(relay_path(origin + "/", "POST", True, True))
         self.assertIsNone(relay_path("https://external.invalid/", "GET", False, True))
-        self.assertEqual(relay_path(origin + BASE, "GET", True), "")
+        self.assertIsNone(relay_path(origin + BASE, "GET", True))
+        secure = "https://preview.invalid"
+        self.assertEqual(relay_path(secure + BASE, "GET", True), "")
+        self.assertEqual(relay_path(secure + BASE + "@vite/client", "GET", False), "@vite/client")
+        self.assertIsNone(relay_path(secure + BASE, "POST", True))
+        self.assertIsNone(relay_path(secure + BASE + "other", "GET", True))
+        self.assertIsNone(relay_path("https://external.invalid" + BASE, "GET", True))
+        self.assertIsNone(relay_path(secure + "/", "GET", True, True))
 
     def test_closed_policy_categories(self):
         from render import blocked_request_code, browser_failure_code
@@ -295,6 +302,19 @@ class RenderTest(unittest.TestCase):
         self.assertEqual(browser_failure_code({"BROWSER_POLICY_NAVIGATION","BROWSER_NAVIGATION_UNVERIFIED"}), "BROWSER_POLICY_NAVIGATION")
         self.assertEqual(browser_failure_code({"BROWSER_POLICY_NAVIGATION","BROWSER_RELAY_FAILURE"}), "BROWSER_RELAY_FAILURE")
         self.assertIsNone(browser_failure_code({"untrusted private value"}))
+
+    def test_thumbnail_exception_categories(self):
+        from render import thumbnail_exception_category
+        for message, expected in (
+            ("crypto.randomUUID is not a function PRIVATE", "secure-context-api"),
+            ("Failed to fetch dynamically imported module PRIVATE", "module-load"),
+            ("Hydration failed because the server rendered PRIVATE", "hydration"),
+            ("WebSocket PRIVATE", "websocket"),
+            ("PRIVATE is not defined", "reference"),
+            ("Cannot read properties of undefined PRIVATE", "type"),
+            ("PRIVATE arbitrary error", "other"),
+        ):
+            self.assertEqual(thumbnail_exception_category(message), expected)
 
     def test_candidate_verified(self):
         self.assertEqual(self.verify("<html><body><h1>Ready</h1></body></html>"), {"kind": "verified"})

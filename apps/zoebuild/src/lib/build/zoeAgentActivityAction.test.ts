@@ -18,6 +18,10 @@ describe("model action progress",()=>{
     expect(readZoeProjectAgentActivityAction(JSON.stringify({...action("patch"),publicUpdate:'{"kind":"stage","edits":[]}'}),true,true,true,true)).toEqual({action:"patch"});
   });
   it("offers Shopify discovery only when the checkpointed port is admitted",()=>{expect(zoeProjectAgentResponseSchema(true,true,true,true).properties.kind.enum).not.toContain("shopify_discover");expect(zoeProjectAgentResponseSchema(true,true,true,true,true).properties.kind.enum).toContain("shopify_discover");expect(readZoeProjectAgentActivityAction(JSON.stringify(action("shopify_discover")),true,true,true)).toBeUndefined();expect(readZoeProjectAgentActivityAction(JSON.stringify(action("shopify_discover")),true,true,true,false,true)).toEqual({action:"shopify_discover"});});
+  it("does not publish unaccepted page plan commentary",()=>{
+    const response=JSON.stringify({...action("page_plan"),query:'["/","/menu","/visit"]',publicUpdate:"I am building three pages."});
+    expect(readZoeProjectAgentActivityAction(response,false,false,false,true,false,false,true)).toEqual({action:"page_plan"});
+  });
   it("does not label malformed or unavailable tool requests",()=>{
     for(const value of ["not json",JSON.stringify({...action("inspect"),extra:"ignored"}),JSON.stringify({...action("read"),path:7}),JSON.stringify(action("media_generate")),JSON.stringify(action("functional_plan"))])expect(readZoeProjectAgentActivityAction(value,false,false,false)).toBeUndefined();
   });

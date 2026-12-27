@@ -281,7 +281,9 @@ export default function ProjectRevisionHistory(props: Readonly<{
               <div className={styles.versionInfo}>
                 <div className={styles.versionHeading}>
                   <strong>Revision {revision.version}</strong>
-                  {revision.verification?.outcome==="saved-with-warnings"?
+                  {revision.verification?.sourceOnly && revision.verification.diagnostic==="verification-not-run"?
+                    <span>Saved · Build/runtime checks not run</span>
+                    :revision.verification?.outcome==="saved-with-warnings"?
                     <span>Saved with warnings · {revision.verification.sourceOnly?"Build/runtime not verified":"Browser check incomplete"} ({revision.verification.diagnostic}) {revision.verification.missing?.join(", ")}</span>
                     :revision.verification?.outcome==="verified"?<span>Verified</span>:null}
                   {revision.version===activeVersion ? <span className={styles.currentBadge}>Current</span> : null}

@@ -1,6 +1,6 @@
 import {test} from "vitest";
 import assert from "node:assert/strict";
-import {sourceWarningForCheckpoint,isSourceSaveWarning} from "./zoeSourceSaveWarning";
+import {sourceWarningForCheckpoint,isSourceSaveWarning,describeSourceSaveWarning} from "./zoeSourceSaveWarning";
 import {readZoeGenerationCommit} from "./zoeGenerationContinuation";
 import type {ZoeAgentCheckpointState} from "./zoeAgentCheckpointState";
 const draft:ZoeAgentCheckpointState={nextStep:1,phase:"verification-pending",stagedEdits:[{path:"src/routes/index.tsx",content:"export const title='hello';",create:false}],fullyReadPaths:[],inspected:[],observations:[],responseCorrections:0};
@@ -20,4 +20,14 @@ test("source-only warning does not relax special task or integrity requirements"
  assert.equal(sourceWarningForCheckpoint({...draft,verificationInterruption:{verificationId:"v",reason:"runner-timeout",verifierState:"not-run"}})?.reason,"runner-timeout");
  assert.equal(isSourceSaveWarning({code:"SOURCE_SAVED_UNVERIFIED",reason:"runner-passed"}),false);
  assert.equal(isSourceSaveWarning({code:"SOURCE_SAVED_UNVERIFIED",reason:"capacity",artifactSha256:"fake"}),false);
+});
+
+test("skipped checks use neutral copy; real verification interruptions retain warnings",()=>{
+ const skipped=sourceWarningForCheckpoint(draft)!;
+ assert.equal(describeSourceSaveWarning(1,skipped),"Version 1 saved successfully. Preview updates separately. Review it before publishing.");
+ for(const reason of ["runner-build-rejected","runner-runtime-rejected","runner-timeout","runner-service-error"] as const){
+  const message=describeSourceSaveWarning(2,{code:"SOURCE_SAVED_UNVERIFIED",reason});
+  assert.match(message,/saved with warnings/);
+  assert.ok(message.includes(reason));
+ }
 });

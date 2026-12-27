@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Reusable manual ZoeBuild image-only rollout, from a verified build receipt.
+"""Reusable manual ZoeBuild image rollout, from a verified build receipt.
 Uses the containing repository by default (or pass --repo). Default --plan does not replace containers.
 Explicit --platform-images includes built Runner, Shared Web and signer images.
+Optional accepted renderer pin transition on the ZoeBuild Runner only.
 No migrations, workload checks, backups, hosting transitions or automatic rollback.
 After replacement, run canonical rootful image retention (deferred if health or proof is missing).
 """
@@ -40,10 +41,11 @@ SHA = re.compile(r'[0-9a-f]{40}')
 
 REMOTE = r'''
 
-import fcntl,hashlib,json,os,re,socket,stat,subprocess,sys,tempfile
+import copy,fcntl,hashlib,json,os,pwd,re,socket,stat,subprocess,sys,tempfile
 from pathlib import Path
-host,mode,rev,targets_raw,expected_raw,platform=sys.argv[1:]
+host,mode,rev,targets_raw,expected_raw,platform,renderer_raw=sys.argv[1:]
 targets=json.loads(targets_raw)
+renderer=json.loads(renderer_raw)
 def need(ok,msg):
     if not ok:raise RuntimeError(msg)
 need(mode in ('inspect','deploy') and os.geteuid()==0 and socket.gethostname()==host,'HOST_IDENTITY')
@@ -69,7 +71,36 @@ def config(cmd,svc,wd):
     need(svc in services,'COMPOSE_SERVICE_MISSING:'+svc)
     return services[svc]
 def digest(value):return hashlib.sha256(json.dumps(value,sort_keys=True,separators=(',',':')).encode()).hexdigest()
-rows={};baseline={}
+RENDERER_KEY='ZOEBUILD_THUMBNAIL_RENDERER_IMAGE_ID'
+RUNNER_NAME='zoebuild-runner-runner-1'
+RENDERER_REPO='ghcr.io/jhector1/zoeskoul-zoebuild-thumbnail-renderer'
+def check_pin(row,key,value):
+    need([v for v in row['Config']['Env'] if v.startswith(key+'=')]==[key+'='+value],'RENDERER_LIVE_ENV:'+key)
+def verify_renderer(row,before):
+    need(platform=='1' and len(targets)==1 and targets[0][:3]==[RUNNER_NAME,'zoebuild-runner','runner'],'RENDERER_SCOPE')
+    need(set(renderer)=={'image_id','source_sha256','seccomp_sha256'} and re.fullmatch(r'sha256:[0-9a-f]{64}',renderer['image_id']) and all(re.fullmatch(r'[0-9a-f]{64}',renderer[k]) for k in ('source_sha256','seccomp_sha256')),'RENDERER_REQUEST')
+    new=renderer['image_id'];directory=base/'renderer-acceptance';path=directory/(new[7:]+'.json')
+    st=directory.lstat();need(stat.S_ISDIR(st.st_mode) and st.st_uid==0 and not st.st_mode&0o077,'RENDERER_RECEIPT_DIRECTORY')
+    with os.fdopen(os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK),'rb') as f:
+        st=os.fstat(f.fileno());need(stat.S_ISREG(st.st_mode) and st.st_uid==0 and st.st_nlink==1 and not st.st_mode&0o077 and 0<st.st_size<=8192,'RENDERER_RECEIPT_FILE')
+        raw=f.read(8193);end=os.fstat(f.fileno());need(len(raw)==st.st_size and (st.st_size,st.st_mtime_ns,st.st_ctime_ns)==(end.st_size,end.st_mtime_ns,end.st_ctime_ns),'RENDERER_RECEIPT_CHANGED')
+    receipt=json.loads(raw);old=receipt['previous_image_id'];ref=RENDERER_REPO+'@'+new
+    need(set(receipt)=={'schema','revision','reference','image_id','previous_image_id','runner_container_id','source_sha256','seccomp_sha256','engine_version','uid','fixtures','accepted_at_unix'} and receipt['schema']==1 and receipt['revision']==rev and receipt['reference']==ref and receipt['runner_container_id']==row['Id'] and receipt['uid']==1001 and receipt['engine_version']=='29.5.3' and receipt['fixtures']==['normal','missing-image','wrong-css','script-error'] and type(receipt['accepted_at_unix']) is int and all(receipt[k]==renderer[k] for k in renderer) and re.fullmatch(r'sha256:[0-9a-f]{64}',old) and old!=new,'RENDERER_RECEIPT_BINDING')
+    need(row['State']['Running'] and row['State'].get('Health',{}).get('Status')=='healthy','RENDERER_RUNNER_HEALTH')
+    for k,v in ((RENDERER_KEY,old),('RUNNER_EXECUTION_POOL','zoebuild'),('ZOEBUILD_PROJECT_THUMBNAILS_ENABLED','true')):
+        check_pin(row,k,v);need(before.get('environment',{}).get(k)==v,'RENDERER_COMPOSE_ENV:'+k)
+    user=pwd.getpwnam('zoebuild-exec');need(user.pw_uid==1001,'RENDERER_EXECUTOR_UID')
+    rd=['/usr/sbin/runuser','-u',user.pw_name,'--','env','-u','DOCKER_HOST','-u','DOCKER_CONTEXT','XDG_RUNTIME_DIR=/run/user/1001','/usr/bin/docker','--host','unix:///run/user/1001/docker.sock']
+    sec=json.loads(out(rd+['info','--format','{{json .SecurityOptions}}']));need(any(x.split(',')[0]=='name=rootless' for x in sec),'RENDERER_EXECUTOR_NOT_ROOTLESS')
+    engine=json.loads(out(rd+['version','--format','{{json .Server}}']));need(engine['Version']==receipt['engine_version'] and engine['Arch']=='amd64','RENDERER_ENGINE_DRIFT')
+    for key,identity in ((old,old),(ref,new),(new,new)):
+        im=json.loads(out(rd+['image','inspect',key]))[0];need(im['Id']==identity and im['Os']=='linux' and im['Architecture']=='amd64','RENDERER_IMAGE_IDENTITY')
+        if identity==new:
+            cfg=im['Config'];labels=cfg.get('Labels') or {}
+            need(ref in (im.get('RepoDigests') or []) and labels.get('org.opencontainers.image.revision')==rev and labels.get('com.zoeskoul.thumbnail-renderer.version')=='18' and cfg.get('User')=='1000:1000' and cfg.get('Entrypoint')==['python','-I','-u','/opt/zoe-thumbnail/render.py'] and not cfg.get('Volumes') and not cfg.get('ExposedPorts'),'RENDERER_IMAGE_CONTRACT')
+    print('DIRECT_RENDERER_ACCEPTANCE=PASS PREVIOUS='+old+' CANDIDATE='+new,flush=True)
+    return {'previous':old,'candidate':new,'receipt_sha256':hashlib.sha256(raw).hexdigest()}
+rows={};baseline={};renderer_evidence=None
 for name,project,s,ref,repo in targets:
     need(name not in rows and re.fullmatch(re.escape(repo)+r'@sha256:[0-9a-f]{64}',ref),'TARGET_SCOPE')
     r=inspect('container',name);l=r['Config']['Labels']
@@ -87,6 +118,9 @@ for name,project,s,ref,repo in targets:
     live_rev=(im['Config'].get('Labels') or {}).get('org.opencontainers.image.revision','')
     before=config(cmd,s,wd)
     need(inspect('image',before['image'])['Id']==r['Image'],'COMPOSE_BASELINE_IMAGE:'+name)
+    if renderer:
+        need(name==RUNNER_NAME and live_rev!=rev,'RENDERER_REQUIRES_FORWARD_RUNNER_REPLACEMENT')
+        renderer_evidence=verify_renderer(r,before)
     baseline[name]={'container_id':r['Id'],'image':oldref,'revision':live_rev,'image_id':r['Image'],'compose_sha256':digest(before)}
     rows[name]=(s,ref,wd,cmd,before)
 if mode=='inspect':
@@ -107,10 +141,20 @@ plans={}
 for name,(s,ref,wd,cmd,before) in rows.items():
     if baseline[name]['image_id']==ids[ref]:continue
     overlay=work/(name+'.json');overlay.write_text(json.dumps({'services':{s:{'image':ref,'pull_policy':'never'}}}))
-    after=config(cmd+['-f',str(overlay)],s,wd)
-    need(after['image']==ref and after.get('pull_policy')=='never','CANDIDATE_IMAGE:'+name)
-    need({k:v for k,v in before.items() if k not in ('image','pull_policy')}=={k:v for k,v in after.items() if k not in ('image','pull_policy')},'UNEXPECTED_COMPOSE_DELTA:'+name)
-    plans[name]=cmd+['-f',str(overlay)]
+    wanted=copy.deepcopy(before);wanted.update(image=ref,pull_policy='never')
+    plan_cmd=cmd
+    if renderer:
+        need(name==RUNNER_NAME and renderer_evidence is not None,'RENDERER_SCOPE')
+        pin=work/(name+'-renderer.json');pin.write_text(json.dumps({'services':{s:{'environment':{RENDERER_KEY:renderer['image_id']}}}}))
+        wanted['environment'][RENDERER_KEY]=renderer['image_id']
+        plan_cmd=cmd+['-f',str(pin)]
+        # Keep the canonical image-only overlay and journal contract intact.
+        evidence=work/'renderer-transition.json'
+        with evidence.open('w') as f:json.dump(renderer_evidence,f,sort_keys=True);f.flush();os.fsync(f.fileno())
+    plan_cmd=plan_cmd+['-f',str(overlay)]
+    after=config(plan_cmd,s,wd)
+    need(after==wanted,'UNEXPECTED_COMPOSE_DELTA:'+name)
+    plans[name]=plan_cmd
 # Durable image replacement evidence, not a coordinated release activation receipt.
 state={'revision':rev,'baseline':baseline,'targets':targets,'events':[]}
 def record(event,name=None):
@@ -129,10 +173,14 @@ for name,(s,ref,wd,cmd,before) in rows.items():
     else:print('DIRECT_ALREADY_CURRENT='+name,flush=True)
     x=inspect('container',name)
     need(x['Image']==ids[ref],'DIRECT_IMAGE_MISMATCH:'+name)
+    if renderer:
+        check_pin(x,RENDERER_KEY,renderer['image_id']);check_pin(x,'RUNNER_EXECUTION_POOL','zoebuild');check_pin(x,'ZOEBUILD_PROJECT_THUMBNAILS_ENABLED','true')
+        print('DIRECT_RENDERER_PIN=PASS IMAGE_ID='+renderer['image_id'],flush=True)
     record('image-replaced',name)
 # Observe health without blocking subsequent service replacements on application workloads.
 for name,(_,ref,_,_,_) in rows.items():
     x=inspect('container',name);need(x['Image']==ids[ref],'FINAL_IMAGE_MISMATCH:'+name)
+    if renderer:check_pin(x,RENDERER_KEY,renderer['image_id'])
     state_row=x['State'];print('DIRECT_SERVICE_STATUS='+name+' RUNNING='+str(state_row['Running'])+' HEALTH='+state_row.get('Health',{}).get('Status','none')+' IMAGE='+x['Image'],flush=True)
 record('images-replaced')
 print('DIRECT_HOST_IMAGE_REPLACEMENT=PASS HEALTH_ACCEPTANCE=NOT_RUN',flush=True)
@@ -246,12 +294,24 @@ def post_rollout_retention(deploy, manifest, targets):
     print('DIRECT_IMAGE_RETENTION=DEFERRED DO_NOT_REPLAY_ACTIVATION=YES',flush=True)
 
 
+def renderer_request(root, rev, image_id):
+    need(re.fullmatch(r'sha256:[0-9a-f]{64}',image_id) is not None,'RENDERER_IMAGE_ID_INVALID')
+    def source(path):return subprocess.check_output(['git','show',rev+':'+path],cwd=root)
+    script=source('apps/runner/thumbnail-renderer/render.py')
+    profile=source('apps/runner/src/services/build/thumbnailSeccompProfile.ts').decode('utf-8')
+    match=re.search(r'^export const THUMBNAIL_SECCOMP_PROFILE = (".*");$',profile,re.M)
+    need(match is not None,'RENDERER_SECCOMP_SOURCE_INVALID')
+    return {'image_id':image_id,'source_sha256':hashlib.sha256(script).hexdigest(),
+            'seccomp_sha256':hashlib.sha256(json.loads(match.group(1)).encode()).hexdigest()}
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     mode = p.add_mutually_exclusive_group()
     mode.add_argument('--plan', action='store_true', help='Inspect and validate only (default)')
     mode.add_argument('--deploy', action='store_true', help='Pull if missing and replace selected services')
     p.add_argument('--platform-images', action='store_true', help='Replace all built platform images, excluding hosted runtime; no workload gates or backup')
+    p.add_argument('--renderer-image-id', help='Accepted rootless renderer local image ID; requires a new Runner image in the platform receipt')
     p.add_argument('--repo', type=Path, default=default_repo(), help='Repository directory (default: containing repository or current directory)')
     p.add_argument('--revision', default='HEAD', help='Built main commit (default: HEAD)')
     args = p.parse_args()
@@ -276,11 +336,16 @@ def main():
         receipt = build_receipt(state,rev,release,args.platform_images)
         images = receipt if args.platform_images else {'app_image':receipt}
         targets = rollout_targets(images,release)
+        renderer={}
+        if args.renderer_image_id:
+            need(args.platform_images and 'runner_image' in images,'RENDERER_REQUIRES_RUNNER_BUILD')
+            renderer=renderer_request(root,rev,args.renderer_image_id)
         m = deploy.manifest(d/'release-v1.json')
         def command(role, operation, baseline):
             return 'sudo /usr/bin/python3 -I -B -c '+shlex.quote(REMOTE)+' '+ ' '.join(map(shlex.quote,
                 [m['HOSTS'][role][1],operation,rev,json.dumps(targets[role],separators=(',',':')),
-                 json.dumps(baseline,separators=(',',':')), '1' if args.platform_images else '0']))
+                 json.dumps(baseline,separators=(',',':')), '1' if args.platform_images else '0',
+                 json.dumps(renderer if role=='infra' else {},separators=(',',':'))]))
         print('IMAGE_BUILD_RECEIPT=PASS RELEASE_SHA='+rev,flush=True)
         if 'hosted_runtime_image' in images:print('HOSTED_RUNTIME_CANDIDATE=NOT_ACTIVATED',flush=True)
         baselines={}
@@ -289,6 +354,7 @@ def main():
         if not args.platform_images:
             validate_baseline(root,baselines['web'],rev,images['app_image'],app)
             print('SOURCE_SCOPE=APP_ONLY MIGRATION_DELTA=NONE',flush=True)
+        if renderer:print('DIRECT_RENDERER_SCOPE='+renderer['image_id'],flush=True)
         print('DIRECT_IMAGE_SCOPE='+json.dumps({role:[t[0] for t in scope] for role,scope in targets.items()}),flush=True)
         print('WORKLOAD_CHECKS=SKIPPED DATABASE_BACKUP=NOT_RUN DATABASE_MIGRATION=NOT_RUN',flush=True)
         if not args.deploy:

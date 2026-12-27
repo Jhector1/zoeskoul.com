@@ -265,6 +265,7 @@ async function runIsolatedRenderer(input:RendererInput):Promise<RendererResult> 
   let hostStage="engine-inspect";
   let lastPhase:string|null=null;
   let thumbnailFailure:string|null=null;
+  let thumbnailException:string|null=null;
   // Bounded, host-selected classification; never log frame data, URLs or errors.
   let protocolFailure:string|null=null;
   let completedReads=0,relayBytes=0,responseBytes=0,replyFrameBytes=0;
@@ -288,6 +289,7 @@ async function runIsolatedRenderer(input:RendererInput):Promise<RendererResult> 
     let stderrLine="",discardLine=false,assetChunksSupported=false,rendererReady=false;
     const phases=new Set(["python_started","ready_acknowledged","chromium_launch","context_create","route_registration","page_create","navigation_start","navigation_return","stylesheet_mime_rejected","websocket_callback_entered","websocket_closed","functional_checks_start","functional_checks_complete","relay_drain_start","relay_drain_complete","screenshot_start","terminal_ready","renderer_failed"]);
     const thumbnailFailureCodes=new Set(["BROWSER_RELAY_FAILURE","BROWSER_RESOURCE_UNAVAILABLE","BROWSER_RESOURCE_CONTENT_TYPE","BROWSER_PAGE_EXCEPTION","BROWSER_DOCUMENT_INCOMPLETE","JPEG_SIZE"]);
+    const thumbnailExceptionCodes=new Set(["hydration","secure-context-api","module-load","websocket","reference","type","other"]);
     const seenPhases=new Set<string>();
     stderr.on("data",(chunk:Buffer)=>{
       for(const character of chunk.toString("utf8")){
@@ -303,6 +305,10 @@ async function runIsolatedRenderer(input:RendererInput):Promise<RendererResult> 
           if(input.mode==="thumbnail"&&!discardLine&&phase.startsWith("thumbnail_failure_")){
             const code=phase.slice("thumbnail_failure_".length);
             if(thumbnailFailureCodes.has(code))thumbnailFailure=code;
+          }
+          if(input.mode==="thumbnail"&&!discardLine&&thumbnailException===null&&phase.startsWith("thumbnail_exception_")){
+            const code=phase.slice("thumbnail_exception_".length);
+            if(thumbnailExceptionCodes.has(code))thumbnailException=code;
           }
           if(!discardLine&&phases.has(phase)&&!seenPhases.has(phase)){
             seenPhases.add(phase);
@@ -446,7 +452,7 @@ async function runIsolatedRenderer(input:RendererInput):Promise<RendererResult> 
     hostStage="container-start";await container.start();
     hostStage="renderer-protocol";return await result;
   } catch(error){
-    console.info("[ZOE-RENDERER-HOST]",{mode:input.mode,stage:hostStage,code:rendererFailureCode(error),dockerStatus:dockerStatus(error)??null,lastPhase,protocolFailure,completedReads,relayBytes,responseBytes,replyFrameBytes,maxRelayBytes,...(thumbnailFailure?{thumbnailFailure}:{})});
+    console.info("[ZOE-RENDERER-HOST]",{mode:input.mode,stage:hostStage,code:rendererFailureCode(error),dockerStatus:dockerStatus(error)??null,lastPhase,protocolFailure,completedReads,relayBytes,responseBytes,replyFrameBytes,maxRelayBytes,...(thumbnailFailure?{thumbnailFailure}:{}),...(thumbnailException?{thumbnailException}:{})});
     // Before container creation there is no ambiguous application execution,
     // relay, network denial or cleanup to classify as a service interruption.
     if((hostStage==="engine-inspect"||hostStage==="image-inspect")&&dockerStatus(error)===503)

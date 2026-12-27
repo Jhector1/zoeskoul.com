@@ -3,7 +3,8 @@
 Use the existing fast operator path to replace only selected, already-built
 platform images. It does not run a coordinated activation. It does not consult
 Fly, preview, generation, media or publication workloads, close admission,
-run a database backup or migration, or change feature switches. Active jobs and
+run a database backup or migration, or change feature switches. The explicit
+accepted renderer pin transition below is the only non-image override. Active jobs and
 sessions may be interrupted. Use the coordinated release when draining, backups,
 application acceptance or a hosting-controller/runtime transition is required.
 
@@ -23,8 +24,20 @@ scope restrictions remain. `--plan` (default) only inspects target identity and
 Compose configuration. `--revision` selects an existing built commit reachable
 from local main; the operator may install this tooling without rebuilding images.
 
+For a built release with a new Runner and a separately host-accepted renderer,
+append `--renderer-image-id sha256:<accepted-local-id>` to both plan and deploy.
+The root-owned renderer acceptance receipt must bind to the current healthy
+Runner container, candidate revision, committed renderer source and sandbox
+profile, and the exact rootless engine. Both previous and candidate renderer
+images must already be present. The pin override is isolated to the Runner;
+its image-only overlay and retention journal remain unchanged. The receipt is
+revalidated under the host deployment lock before replacement. No automatic
+replay after partial activation. Renderer image pruning is not performed by
+this transition.
+
 The same implementation handles both scopes. It preserves the exact Compose
-inputs, adds only scoped image/pull-policy overrides, reuses images already on
+inputs, adds only scoped image/pull-policy overrides (and the explicit accepted
+renderer pin when requested), reuses images already on
 host, and invokes `up -d --no-deps --no-build --pull never --force-recreate` only
 for selected services. No image deletion or orphan removal. Basic host, digest,
 Compose identity and deployment lock checks prevent replacing the wrong service.
