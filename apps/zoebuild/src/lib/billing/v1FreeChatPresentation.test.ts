@@ -1,11 +1,11 @@
 import {beforeEach,describe,expect,it,vi} from "vitest";
-const m=vi.hoisted(()=>({access:vi.fn(),loginAccess:vi.fn(),read:vi.fn(),fund:vi.fn()}));
+const m=vi.hoisted(()=>({access:vi.fn(),loginAccess:vi.fn(),read:vi.fn(),fund:vi.fn(),retire:vi.fn()}));
 vi.mock("server-only",()=>({}));
 vi.mock("@/lib/build/currentBuildAccess",()=>({loadCurrentBuildAccessSnapshot:m.access}));
 vi.mock("@/lib/build/buildAccessSnapshot",()=>({loadBuildAccessSnapshot:m.loginAccess}));
 vi.mock("@zoeskoul/platform-server/prisma",()=>({prisma:{}}));
 vi.mock("./legacyBuilderAccountReconciliation",()=>({reconcileLegacyBuilderAccount:vi.fn(async()=>{})}));
-vi.mock("@zoeskoul/platform-server/ai-credits/ledger",()=>({readBuilderFreeMonth:m.read,fundBuilderFreeMonth:m.fund}));
+vi.mock("@zoeskoul/platform-server/ai-credits/ledger",()=>({readBuilderFreeMonth:m.read,fundBuilderFreeMonth:m.fund,reconcileEndedBuilderFunding:m.retire}));
 import {loadOrActivateV1FreeAccount,activateV1FreeAccountForVerifiedLogin} from "./v1FreeChatPresentation";
 beforeEach(()=>{vi.resetAllMocks();m.access.mockResolvedValue({userId:"free",entitlements:[]});m.read.mockResolvedValue({kind:"active",availableUnits:"49995",monthlyUnits:"50000",storageBytes:"1073741824",expiresAt:"2027-01-01T00:00:00.000Z"});});
 const eligible={kind:"eligible",availableUnits:null,monthlyUnits:"50000",storageBytes:"1073741824",expiresAt:"2027-01-01T00:00:00.000Z"};
@@ -36,6 +36,12 @@ describe("Free dashboard presentation and automatic activation",()=>{
   m.fund.mockRejectedValue(Object.assign(Error("blocked"),{code:"V1_FREE_ELIGIBILITY_REQUIRED"}));
   expect(await loadOrActivateV1FreeAccount("free")).toBeNull();
   expect(m.read).toHaveBeenCalledTimes(1);
+ });
+ it("retries canonical terminal retirement before presenting Free",async()=>{
+  m.read.mockRejectedValueOnce(Object.assign(Error("blocked"),{code:"V1_FREE_FUNDING_CONFLICT"})).mockResolvedValueOnce(eligible).mockResolvedValueOnce(active);
+  expect(await loadOrActivateV1FreeAccount("free")).toEqual(active);
+  expect(m.retire).toHaveBeenCalledExactlyOnceWith(m.read.mock.calls[0][0]);
+  expect(m.fund).toHaveBeenCalledTimes(1);
  });
  it("does not present a grant without an active canonical readback",async()=>{
   m.read.mockResolvedValue(eligible);

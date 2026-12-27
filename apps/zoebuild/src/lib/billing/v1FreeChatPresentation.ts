@@ -1,7 +1,7 @@
 import "server-only";
 import {reconcileLegacyBuilderAccount} from "./legacyBuilderAccountReconciliation";
 import {prisma} from "@zoeskoul/platform-server/prisma";
-import {fundBuilderFreeMonth,readBuilderFreeMonth} from "@zoeskoul/platform-server/ai-credits/ledger";
+import {fundBuilderFreeMonth,readBuilderFreeMonth,reconcileEndedBuilderFunding} from "@zoeskoul/platform-server/ai-credits/ledger";
 import {loadCurrentBuildAccessSnapshot} from "@/lib/build/currentBuildAccess";
 import {loadBuildAccessSnapshot} from "@/lib/build/buildAccessSnapshot";
 import type {BuildAccessSnapshot} from "@zoeskoul/build-application";
@@ -27,7 +27,12 @@ async function activateFromAccess(userId:string,access:BuildAccessSnapshot):Prom
  try{
   const input={client:prisma,userId,now:new Date()};
   await reconcileLegacyBuilderAccount(userId).catch(()=>{});
-  const current=await readBuilderFreeMonth(input);
+  const current=await readBuilderFreeMonth(input).catch(async error=>{
+    const code=error instanceof Error&&"code" in error?error.code:null;
+    if(code!=="V1_FREE_FUNDING_CONFLICT"&&code!=="V1_FREE_STORAGE_CONFLICT")throw error;
+    await reconcileEndedBuilderFunding(input);
+    return readBuilderFreeMonth(input);
+  });
   if(current.kind==="active")return current;
   // Both concurrent page entries and a first chat can request this grant.
   // The canonical funding transaction locks the owner and is idempotent.

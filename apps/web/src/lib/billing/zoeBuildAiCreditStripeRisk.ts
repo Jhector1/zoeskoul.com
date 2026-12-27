@@ -1,4 +1,8 @@
-import type Stripe from "stripe";
+/** Signed webhook or an already-processed, immutable risk receipt. Only lookup
+ * identity is used; current provider records must prove the financial state. */
+export type StripeRiskLookupEvent = Readonly<{
+  id:string;type:string;livemode:boolean;data:Readonly<{object:unknown}>;
+}>;
 
 /** Provider lookups must be current, independently retrieved Stripe API records. */
 export type ZoeBuildStripeRiskDeps = Readonly<{
@@ -15,6 +19,10 @@ export type ZoeBuildStripeRiskDeps = Readonly<{
     paid: boolean; captured: boolean; currency: string;
     amount: number; amountRefunded: number; disputed: boolean;
   }>>;
+  // Full refund recovery requires a complete independently retrieved list.
+  retrieveChargeRefunds(chargeId:string):Promise<Readonly<{
+    hasMore:boolean; refunds:readonly Readonly<{id:string;chargeId:string|null;currency:string;status:string|null;amount:number}>[];
+  }>>;
   // Production adapter must durably record risk before any funded-lot lookup.
   recordPaymentRisk(input: Readonly<{
     paymentIntentId: string; chargeId: string; stripeEventId: string;
@@ -25,7 +33,8 @@ export type ZoeBuildStripeRiskDeps = Readonly<{
     sourceKey: string; stripeEventId: string; kind: "refund" | "dispute";
     providerObjectId: string; paymentIntentId: string; chargeId: string;
     refundedAmountUsdMinor: number; chargedAmountUsdMinor: number;
-  }>): Promise<{kind: "frozen"; created: boolean} | {kind: "not_funded"}>;
+    confirmedFullRefund?: true;
+  }>): Promise<{kind: "frozen" | "reconciled"; created: boolean} | {kind: "not_funded"}>;
 }>;
 
 export class ZoeBuildStripeRiskError extends Error {
@@ -36,7 +45,7 @@ const OBJECT = /^(?:re_|dp_|ch_)[A-Za-z0-9_]+$/;
 const CHARGE = /^ch_[A-Za-z0-9_]+$/;
 const PAYMENT = /^pi_[A-Za-z0-9_]+$/;
 
-export function isZoeBuildStripeRiskEvent(event: Stripe.Event): boolean {
+export function isZoeBuildStripeRiskEvent(event: StripeRiskLookupEvent): boolean {
   return event.type.startsWith("refund.") || event.type === "charge.refunded" ||
     event.type.startsWith("charge.dispute.");
 }
@@ -48,9 +57,9 @@ export function isZoeBuildStripeRiskEvent(event: Stripe.Event): boolean {
  * This stage freezes new spend; it does NOT deduct/erase any credit units.
  */
 export async function reconcileZoeBuildStripeRiskEvent(input: Readonly<{
-  event: Stripe.Event;
+  event: StripeRiskLookupEvent;
   deps: ZoeBuildStripeRiskDeps;
-}>): Promise<{kind: "frozen"; created: boolean} | {kind: "not_zoebuild"} | {kind: "no_current_risk"}> {
+}>): Promise<{kind: "frozen" | "reconciled"; created: boolean} | {kind: "not_zoebuild"} | {kind: "no_current_risk"}> {
   const {event, deps} = input;
   if (!isZoeBuildStripeRiskEvent(event)) refuse("AI_CREDIT_NOT_A_STRIPE_RISK_EVENT");
   const obj = event.data.object as {id?: unknown};
@@ -96,7 +105,7 @@ export async function reconcileZoeBuildStripeRiskEvent(input: Readonly<{
 }
 
 async function applyCurrentRisk(args: {
-  event: Stripe.Event;
+  event: StripeRiskLookupEvent;
   deps: ZoeBuildStripeRiskDeps;
   objId: string;
   kind: "refund" | "dispute";
@@ -126,11 +135,33 @@ async function applyCurrentRisk(args: {
   // (and Dispute where present); only an original funded lot can be frozen.
   if (kind === "refund" && !args.refundActive && charge.amountRefunded === 0)
     return {kind: "no_current_risk" as const};
+  let confirmedFullRefund = false;
+  let refundLookupFailed = false;
+  if (kind === "refund" && !charge.disputed && charge.amountRefunded === charge.amount) {
+    try {
+    const page = await deps.retrieveChargeRefunds(chargeId);
+    const seen = new Set<string>();
+    let total = 0n;
+    let valid = page.hasMore === false && page.refunds.length > 0;
+    for (const refund of page.refunds) {
+      if (!/^re_[A-Za-z0-9_]+$/.test(refund.id) || seen.has(refund.id) || refund.chargeId !== chargeId ||
+          refund.currency !== charge.currency || !Number.isSafeInteger(refund.amount) || refund.amount <= 0 ||
+          !["succeeded","failed","canceled"].includes(refund.status ?? "")) {valid=false;break;}
+      seen.add(refund.id);
+      if (refund.status === "succeeded") total+=BigInt(refund.amount);
+    }
+    confirmedFullRefund = valid && total === BigInt(charge.amount);
+    } catch { refundLookupFailed = true; }
+  }
   const outcome = await deps.freezeRisk({
     sourceKey, stripeEventId: event.id, kind, providerObjectId: objId,
     paymentIntentId: charge.paymentIntentId!, chargeId,
     refundedAmountUsdMinor: charge.amountRefunded,
     chargedAmountUsdMinor: charge.amount,
+    ...(confirmedFullRefund ? {confirmedFullRefund:true as const} : {}),
   });
+  // A provider outage must not skip the existing quarantine; retry the event
+  // after committing the protective ledger operation.
+  if (refundLookupFailed) refuse("AI_CREDIT_REFUND_LIST_UNAVAILABLE");
   return outcome.kind === "not_funded" ? {kind: "not_zoebuild" as const} : outcome;
 }

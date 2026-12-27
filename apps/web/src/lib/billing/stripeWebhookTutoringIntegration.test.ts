@@ -212,6 +212,14 @@ describe("Stripe billing reconciliation tutoring dispatch", () => {
     expect(mocks.reconcileTutoringCreditRefundEvent).not.toHaveBeenCalled();
   });
 
+  it("does not route a reconciled full ZoeBuild refund to tutoring", async () => {
+    const evt = event("refund.updated", {id:"re_zoebuild_full",object:"refund",status:"succeeded"});
+    mocks.isTutoringCreditRefundEvent.mockReturnValue(true);
+    mocks.reconcileZoeBuildStripeRiskWebhook.mockResolvedValue({kind:"reconciled",created:true});
+    await expect(reconcileStripeBillingEvent(evt)).resolves.toEqual({kind:"processed",action:"zoebuild_ai_credit_refund_reconciled"});
+    expect(mocks.reconcileTutoringCreditRefundEvent).not.toHaveBeenCalled();
+  });
+
   it("continues tutoring refund dispatch when ZoeBuild has no current risk", async () => {
     const evt = event("refund.failed", {
       id: "re_tutor_failed_1",

@@ -1,3 +1,4 @@
+import {isBuilderStagingBilling} from "@zoeskoul/platform-server/billing/platformBuilderFreePolicy";
 import { NextResponse } from "next/server";
 import { loadCurrentBuildAccessSnapshot } from "@/lib/build/currentBuildAccess";
 import { listBuilderPlatformPlans,readBuilderV1FreeCheckoutOffers,readBuilderLiveBillingPlans } from "@/lib/billing/platformStripeProvider";
@@ -17,17 +18,18 @@ export async function GET(request:Request){
  try {
   const commercial=await readBuilderCommercialRevision(prisma).catch(()=>null);
   const freeOffer=commercial?{monthlyUnits:builderMonthlyCreditUnits(commercial.configuration.freeMonthlyCredits).toString(),storageBytes:builderFreeStorageBytes(commercial.configuration).toString()}:null;
-  if(process.env.NODE_ENV==="production"&&process.env.ZOEBUILD_V1_LIVE_REVISION_ID){
+  const staging=isBuilderStagingBilling(process.env);
+  if(!staging&&process.env.NODE_ENV==="production"&&process.env.ZOEBUILD_V1_LIVE_REVISION_ID){
    return json({...await readBuilderLiveBillingPlans(access.userId,access.entitlements?.length===0),freeOffer});
   }
   const catalog=await listBuilderPlatformPlans();
   // Drafts are not public sale offers. Only development may preview a reviewed
   // revision, and its amounts must still match the current provider catalog.
-  if(process.env.NODE_ENV!=="development")return json({...catalog,freeOffer,packagePreview:null});
+  if(!staging&&process.env.NODE_ENV!=="development")return json({...catalog,freeOffer,packagePreview:null});
   const capabilityPolicy=await readBuilderCapabilityRevision(prisma).catch(()=>null);
   const unavailable = (status:string) => json({...catalog,freeOffer,capabilityPolicy,packagePreview:null,packagePreviewStatus:status});
   try {
-   const revision=await prisma.platformBuilderCatalogRevision.findFirst({orderBy:[{createdAt:"desc"},{id:"desc"}]});
+   const revision=staging?await prisma.platformBuilderCatalogRevision.findUnique({where:{id:process.env.ZOEBUILD_V1_TEST_REVISION_ID!}}):await prisma.platformBuilderCatalogRevision.findFirst({orderBy:[{createdAt:"desc"},{id:"desc"}]});
    if(!revision)return unavailable("NO_REVIEWED_REVISION");
    let reviewed:ReturnType<typeof readReviewedBuilderCatalog>;
    try { reviewed=readReviewedBuilderCatalog(revision); }

@@ -5,7 +5,7 @@ import {acquireZoeGenerationOwnership} from "@zoeskoul/db/zoe-generation-ownersh
 import {readGenerationAuthority} from "@zoeskoul/db/zoe-generation-authority";
 import {isZoeOperationUuid,requireZoeAiBillingOperationId} from "./aiBillingOperationIdentity";
 import {claimZoeAgentExecution,ZoeAgentExecutionError} from "./zoeAgentExecution";
-import {readOwnedZoeAgentCheckpoint,readProviderRecoveryConsent,ZoeAgentCheckpointError} from "./zoeAgentCheckpointStore";
+import {readOwnedZoeAgentCheckpoint,readProviderRecoveryConsent,ZoeAgentCheckpointError,mayRebindUnsubmittedInitialMediaFunding,rebindUnsubmittedInitialMediaFunding} from "./zoeAgentCheckpointStore";
 import {canUpgradeZoeAgentExistingMedia,type ZoeAgentCheckpointState} from "./zoeAgentCheckpointState";
 import {ZOE_AGENT_MAX_NEXT_STEP} from "./zoeAgentStepBudget";
 import {GENERATION_GRANT_TTL,sealGenerationGrant,type GenerationGrant,type GenerationScope} from "./zoeDurableGenerationGrant";
@@ -54,7 +54,9 @@ export async function resumeSavedGenerationCommand(client:PrismaClient,input:Ret
  try{
   await ownership.check();const priorReceipt=await replay();if(priorReceipt)return priorReceipt;
   const checkpoint=await readOwnedZoeAgentCheckpoint({client,userId:scope.userId,buildProjectId:scope.projectId,operationId:scope.operationId});
-  if(!checkpoint||checkpoint.sourceVersion!==scope.sourceVersion||checkpoint.contentSha256!==input.checkpointSha256||checkpoint.draft.funding!==input.funding||(input.upgradeExistingMedia&&(checkpoint.draft.placementReceipt||checkpoint.draft.savedRepair))||!mayAdmitSavedResume(checkpoint.draft.state,input.upgradeExistingMedia))throw conflict();
+  if(!checkpoint||checkpoint.sourceVersion!==scope.sourceVersion||checkpoint.contentSha256!==input.checkpointSha256||(input.upgradeExistingMedia&&(checkpoint.draft.placementReceipt||checkpoint.draft.savedRepair))||!mayAdmitSavedResume(checkpoint.draft.state,input.upgradeExistingMedia))throw conflict();
+  const fundingChanged=checkpoint.draft.funding!==input.funding;
+  if(fundingChanged&&(input.approvalOnly||input.upgradeExistingMedia||!mayRebindUnsubmittedInitialMediaFunding(checkpoint,input.funding)))throw conflict();
   if(checkpoint.draft.savedRepair&&input.autoApplyVerified&&!input.approvalOnly)throw conflict();
   const approvalState=checkpoint.draft.state;
   if(input.approvalOnly&&(approvalState.phase!=="proposal-ready"||approvalState.sourceScope!==undefined||approvalState.pendingImage||approvalState.observations.at(-1)?.action==="shopify_content_approval"||(approvalState.verifiedCandidate!==undefined&&(!hasRetainableCandidateEvidence(approvalState.verifiedCandidate)||approvalState.verifiedCandidate.sourceVersion!==scope.sourceVersion||approvalState.verifiedCandidate.commitBinding.ownerId!==scope.userId||approvalState.verifiedCandidate.commitBinding.projectId!==scope.projectId))||!verificationRetryCheckpointCurrent(approvalState,verificationRetryDraftDigest(approvalState))))throw conflict();
@@ -67,6 +69,14 @@ export async function resumeSavedGenerationCommand(client:PrismaClient,input:Ret
       if(await readGenerationAuthority(tx,{userId:scope.userId,sessionHash:input.sessionHash})!=="active")throw conflict();
       const exact=await tx.$queryRaw<Array<{contentSha256:string}>>`SELECT d."contentSha256" FROM "ZoeBuildAgentCheckpoint" d JOIN "BuildProject" b ON b.id=d."buildProjectId" WHERE d."buildProjectId"=${scope.projectId} AND d."userId"=${scope.userId} AND d."operationId"=${scope.operationId} AND d."sourceVersion"=${scope.sourceVersion} AND d."commitOutcome" IS NULL AND b."stackId"='tanstack-start-v1' FOR UPDATE OF d`;
       if(exact.length!==1||exact[0]!.contentSha256!==input.checkpointSha256)throw conflict();
+      if(fundingChanged){
+        const contentSha256=await rebindUnsubmittedInitialMediaFunding(tx,{userId:scope.userId,buildProjectId:scope.projectId,
+          operationId:scope.operationId,checkpoint,funding:input.funding});
+        const audited=await tx.$executeRaw`UPDATE "BuildRun" SET meta=jsonb_set(meta,'{retainedFundingTransition}',jsonb_build_object(
+          'from','free_generation'::text,'to','paid'::text,'previousCheckpointSha256',${checkpoint.contentSha256}::text,'checkpointSha256',${contentSha256}::text))
+          WHERE id=${scope.rowId} AND "buildProjectId"=${scope.projectId} AND status='running' AND "errorCode" IS NULL`;
+        if(audited!==1)throw conflict();
+      }
       const changed=await tx.$executeRaw`UPDATE "BuildRun" SET meta=jsonb_set(meta,'{retainedResumeCommandHash}',to_jsonb(${commandHash}::text)) WHERE id=${scope.rowId} AND "buildProjectId"=${scope.projectId} AND status='running' AND "errorCode" IS NULL`;
       if(changed!==1)throw conflict();
     }});

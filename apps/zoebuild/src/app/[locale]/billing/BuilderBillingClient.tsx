@@ -44,6 +44,9 @@ export default function BuilderBillingClient({locale,freeStatus:initialFreeStatu
   const checkoutAttempt=useRef<{priceId:string;id:string}|null>(null);
   const [attemptPrice,setAttemptPrice]=useState<string|null>(null);
   const [checkoutMessage,setCheckoutMessage]=useState("");
+  const [cancelMessage,setCancelMessage]=useState("");
+  const cancellationLock=useRef(false);
+  const [cancellationSubmitted,setCancellationSubmitted]=useState(false);
 
   const refresh=useCallback(async(sessionId:string|null,reloadPlans=true)=>{
     if(refreshLock.current||checkoutLock.current)return;
@@ -120,6 +123,27 @@ export default function BuilderBillingClient({locale,freeStatus:initialFreeStatu
     }catch(cause){setError(cause instanceof Error?cause.message:"Billing management unavailable.");setBusy(false);}
   };
 
+  const cancelImmediately=async()=>{
+    const binding=verification?.immediateCancellationBinding;
+    if(!binding||verificationUnavailable||busy||refreshing||cancellationLock.current||checkoutLock.current||refreshLock.current)return;
+    if(!window.confirm("End your ZoeBuild subscription now? Paid benefits and unused subscription credits will end. No automatic refund will be issued. Existing projects and files are retained. Eligible Free access becomes available after reconciliation."))return;
+    cancellationLock.current=true;checkoutLock.current=true;setBusy(true);setCancelMessage("");
+    try{
+      const response=await fetch("/api/billing/subscription/cancel",{method:"POST",credentials:"same-origin",cache:"no-store",
+        headers:{"Content-Type":"application/json"},body:JSON.stringify({binding,confirm:true})});
+      const data=await response.json();
+      if(response.status===409&&(data.code==="BUILDER_CANCEL_REVIEW_STALE"||data.code==="BUILDER_CANCEL_BILLING_PENDING")){
+        setCancelMessage(data.code==="BUILDER_CANCEL_BILLING_PENDING"?"Outstanding billing or a plan change needs reconciliation. Manage billing before cancelling immediately.":"Subscription changed. Refresh billing before reviewing cancellation again.");return;
+      }
+      if(response.status!==202||data.kind!=="awaiting_webhook")throw Error("UNKNOWN_OUTCOME");
+      setCancellationSubmitted(true);
+      setCancelMessage("Stripe confirmed cancellation. We are reconciling your Free access.");
+      // Clear any historical checkout-success return and re-enter canonical Free activation.
+      window.location.replace(window.location.pathname);
+    }catch{setCancellationSubmitted(true);setCancelMessage("Cancellation outcome not confirmed. Refresh billing and check Stripe before submitting another request.");}
+    finally{cancellationLock.current=false;checkoutLock.current=false;setBusy(false);}
+  };
+
   const passed=!verificationUnavailable&&verification?builderFlowPassed(verification,verification.mode==="live"?"live":"test")&&Boolean(verification.currentPackageKey):false;
   const subscribed=!verificationUnavailable&&verification?.subscriptionActive===true;
   // Free is confirmed by the independently authenticated platform ledger,
@@ -129,7 +153,7 @@ export default function BuilderBillingClient({locale,freeStatus:initialFreeStatu
   const isLoading=!verification&&!verificationUnavailable;
   const offerFor=(key:BuilderFreeCheckoutOffer["key"])=>freeCheckoutOfferFor({offers:plans?.freeCheckoutOffers,key,
     verifiedMode:verification?.mode,offerMode:plans?.checkoutMode,subscriptionActive:subscribed,returnPending:returnState==="success",
-    loading:isLoading||refreshing||!plans,unavailable:verificationUnavailable||plansError||plans?.checkoutAvailability==="temporarily_unavailable"});
+    loading:isLoading||refreshing||!plans||cancellationSubmitted,unavailable:verificationUnavailable||plansError||plans?.checkoutAvailability==="temporarily_unavailable"});
   const freeCheckoutOffers=(["basic","intermediate","advanced"] as const).map(offerFor).filter((offer):offer is BuilderFreeCheckoutOffer=>offer!==null);
   const choosePackage=async(offer:BuilderFreeCheckoutOffer)=>{
     const authorized=offerFor(offer.key);
@@ -195,7 +219,12 @@ export default function BuilderBillingClient({locale,freeStatus:initialFreeStatu
     </div>}
     {checkoutMessage&&<div role="alert" className="rounded-md border border-amber-500/30 px-2 py-1.5 text-xs">{checkoutMessage} <button type="button" className="underline" onClick={()=>window.location.reload()}>Refresh billing</button></div>}
     {plans?.checkoutAvailability==="temporarily_unavailable"&&!plansError&&!verificationUnavailable&&<div role="status" className="rounded-md border border-amber-500/30 px-2 py-1.5 text-xs">New subscriptions and plan changes are temporarily paused while AI service readiness is reviewed. Your existing subscription and credits are unchanged. <button type="button" disabled={refreshing} className="underline disabled:opacity-50" onClick={()=>void refresh(returnedSession)}>Refresh billing</button></div>}
-    <BuilderPackageCards checkoutMode={plans?.checkoutMode} capabilityPolicy={plansError||verificationUnavailable?null:plans?.capabilityPolicy??null} freeCheckoutOffers={freeCheckoutOffers} checkoutBusy={busy} checkoutAttemptPrice={attemptPrice} onChoosePackage={choosePackage} onManageSubscription={manageSubscription} cancellationScheduled={Boolean(verification?.cancelAtPeriodEnd||verification?.cancellationDate)} locale={locale} freeOffer={plansError||verificationUnavailable?null:plans?.freeOffer??null} freeStatus={freeStatus} currentPackageKey={subscribed?verification?.currentPackageKey??null:null} reviewEnabled={subscribed&&Boolean(verification?.currentPackageKey)&&Boolean(plans?.checkoutMode)&&verification?.mode===plans?.checkoutMode&&plans?.checkoutAvailability!=="temporarily_unavailable"} preview={plans?.packagePreview??null} loading={!plans&&!plansError&&!verificationUnavailable} unavailable={plansError||verificationUnavailable}/>
+    {subscribed&&!verification?.currentPackageKey&&<div role="status" className="rounded-md border border-amber-500/30 p-2 text-xs">
+      Your Stripe subscription is active, but funded plan access could not be confirmed. Check payment and refund status in the billing portal. Do not pay twice.
+      <button type="button" disabled={busy} onClick={manageSubscription} className={`${actionButton} ml-2 border border-current/20`}>Manage billing</button>
+    </div>}
+    {cancelMessage&&<div role="status" className="rounded-md border border-current/15 p-2 text-xs">{cancelMessage} <button type="button" disabled={busy||refreshing} onClick={()=>window.location.replace(window.location.pathname)} className="underline">Refresh billing</button></div>}
+    <BuilderPackageCards subscriptionRecovery={subscribed&&!verification?.currentPackageKey} checkoutMode={plans?.checkoutMode} capabilityPolicy={plansError||verificationUnavailable?null:plans?.capabilityPolicy??null} freeCheckoutOffers={freeCheckoutOffers} checkoutBusy={busy} checkoutAttemptPrice={attemptPrice} onChoosePackage={choosePackage} onManageSubscription={manageSubscription} cancellationScheduled={Boolean(verification?.cancelAtPeriodEnd||verification?.cancellationDate)} locale={locale} freeOffer={plansError||verificationUnavailable?null:plans?.freeOffer??null} freeStatus={freeStatus} currentPackageKey={subscribed?verification?.currentPackageKey??verification?.subscriptionPackageKey??null:null} reviewEnabled={subscribed&&Boolean(verification?.currentPackageKey)&&Boolean(plans?.checkoutMode)&&verification?.mode===plans?.checkoutMode&&plans?.checkoutAvailability!=="temporarily_unavailable"&&!busy&&!cancellationSubmitted} preview={plans?.packagePreview??null} loading={!plans&&!plansError&&!verificationUnavailable} unavailable={plansError||verificationUnavailable}/>
 
     <AiCreditsPanel locale={locale} onAddCredits={returnState!=="success"||subscribed?()=>setCreditPurchaseOpen(true):undefined} onFreeAccount={setLedgerFreeStatus}/>
     {!freeStatus&&<section aria-labelledby="builder-plan-heading" className={summaryCard}>
@@ -219,9 +248,16 @@ export default function BuilderBillingClient({locale,freeStatus:initialFreeStatu
               {verification.nextBillingDate&&verification.nextBillingAmountMinor!==null&&verification.nextBillingAmountMinor!==undefined&&verification.nextBillingCurrency&&<p className="mt-1 text-sm opacity-75">Estimated next payment: {formatBuilderBillingAmount(locale,verification.nextBillingCurrency,verification.nextBillingAmountMinor)} on {new Date(verification.nextBillingDate).toLocaleDateString(locale)}</p>}
               {!verification.cancelAtPeriodEnd&&!verification.nextBillingDate&&<p className="mt-1 text-xs opacity-65">Next invoice unavailable. Check the billing portal.</p>}
             </div>
-            <button type="button" disabled={busy} onClick={manageSubscription} className={`${actionButton} border border-current/20`}>
-              Manage billing <span aria-hidden="true" className="ml-2">↗</span>
-            </button>
+            <div className="flex flex-wrap gap-2">
+              <button type="button" disabled={busy} onClick={manageSubscription} className={`${actionButton} border border-current/20`}>
+                Manage billing <span aria-hidden="true" className="ml-2">↗</span>
+              </button>
+              <button type="button" disabled={busy} onClick={manageSubscription} className={`${actionButton} border border-current/20`}>
+                {verification.cancelAtPeriodEnd||verification.cancellationDate?"Manage scheduled cancellation":"Cancel at period end"}
+              </button>
+              {verification.immediateCancellationBinding&&<button type="button" disabled={busy||refreshing||cancellationSubmitted} onClick={()=>void cancelImmediately()} className={`${actionButton} border border-current/20`}>Cancel immediately</button>}
+            </div>
+            <p className="text-xs opacity-75">Cancelling at period end keeps verified paid benefits until expiration. Immediate cancellation ends paid benefits without an automatic refund. Existing files are retained.</p>
           </div>:null}
         <details className="text-xs leading-relaxed opacity-75" aria-label="Builder plan benefits and limitations">
           <summary className="cursor-pointer text-xs font-normal opacity-100">Subscription details</summary>

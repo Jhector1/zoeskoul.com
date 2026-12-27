@@ -23,11 +23,13 @@ function memoryClient() {
     reservations: Map<string, Row>; allocations: Map<string, Row>; entries: Map<string, Row>;
     providerRequests: Map<string, Row>; cases: Map<string, Row>; caseEvents: Map<string, Row>;
     riskEvents: Map<string, Row>; reversalSnapshots: Map<string, Row>;
+    periodPayments: Map<string, Row>; riskBarriers: Map<string, Row>;
   };
   let state: State = {
     seq: 0, wallets: new Map(), lots: new Map(), reservations: new Map(),
     allocations: new Map(), entries: new Map(),
     providerRequests: new Map(), cases: new Map(), caseEvents: new Map(), riskEvents: new Map(), reversalSnapshots: new Map(),
+    periodPayments:new Map(),riskBarriers:new Map(),
   };
   let queue: Promise<void> = Promise.resolve();
   const matches = (row: Row, where: Row) => {
@@ -52,7 +54,7 @@ function memoryClient() {
     const allocationsFor = (reservationId: string) => [...s.allocations.values()]
       .filter(a => a.reservationId === reservationId).map(a => ({ ...a, lot: s.lots.get(a.lotId) }));
     return {
-      $queryRaw: async () => [],
+      $queryRaw: async (strings:TemplateStringsArray) => strings.join("").includes('SELECT EXISTS')&&strings.join("").includes('PlatformBuilderPaymentRiskBarrier')?[{blocked:false}]:[],
       aiCreditWallet: {
         findUnique: async ({where}:Row) => s.wallets.get(where.userId) ?? null,
         updateMany: async ({where,data}:Row) => {
@@ -124,9 +126,12 @@ function memoryClient() {
           return s.reversalSnapshots.get(`${key.lotId}:${key.refundedAmountUsdMinor}`)??null;
         },
       },
-      platformBuilderPeriodPayment: {findUnique: async () => null},
+      platformBuilderPeriodPayment: {findUnique: async ({where}:Row) => s.periodPayments.get(where.paymentIntentId)??null},
+      platformBuilderPaymentRiskBarrier: {findUnique:async({where}:Row)=>s.riskBarriers.get(where.paymentIntentId)??null},
+      platformResourceGrant:{findUnique:async()=>null},
       platformBuilderUpgradePayment: {findUnique: async () => null},
       aiCreditPaymentRiskEvent: {
+        findMany:async({where}:Row)=>[...s.riskEvents.values()].filter(e=>e.userId===where.userId),
         createMany: async ({data}:Row) => {
           const row=data[0];if(s.riskEvents.has(row.eventKey))return {count:0};
           s.riskEvents.set(row.eventKey,{...row,id:nextId()});return {count:1};
@@ -164,7 +169,7 @@ function memoryClient() {
       try { const result = await callback(createTx(copy)); state = copy; return result; }
       finally { unlock(); }
     },
-    platformBuilderPeriodPayment: {findUnique: async () => null},
+    platformBuilderPeriodPayment: {findUnique: async ({where}:Row) => state.periodPayments.get(where.paymentIntentId)??null},
       platformBuilderUpgradePayment: {findUnique: async () => null},
     aiCreditLot: {
       findUnique: async ({ where }: Row) => [...state.lots.values()].find(l => l.sourceKey === where.sourceKey) ?? null,
@@ -278,6 +283,50 @@ describe("atomic AI credit ledger service", () => {
     kind:"refund" as const, providerObjectId:"re_test123",
     paymentIntentId:"pi_test123",chargeId:"ch_test123",
     refundedAmountUsdMinor:1200,chargedAmountUsdMinor:1200,now,
+  });
+  it("reconciles a verified isolated full subscription refund with consumption and outstanding holds",async()=>{
+    const {client,inspect}=memoryClient();
+    const grantResult=await grant(client,"subscription","builder-period:refund-fixture","2000000",new Date("2026-11-01"));
+    const input={...risk(client),chargedAmountUsdMinor:3500,refundedAmountUsdMinor:3500};
+    inspect().periodPayments.set(input.paymentIntentId,{lotId:grantResult.id,chargeId:input.chargeId,amountMinor:3500n,lot:{id:grantResult.id,userId:"user-1",kind:"subscription"},upgrade:null,upgradeCommand:null});
+    inspect().riskBarriers.set(input.paymentIntentId,{chargeId:input.chargeId,kind:"refund"});
+    await reserve(client,"pre-consumption","10000");
+    await settleAiCredits({client,userId:"user-1",idempotencyKey:"pre-consumption",pricedUsage:{pricingVersionId:"verified-price-1",costUsdNano:"87770"},now});
+    await reserve(client,"held-before-refund","10000");
+    expect(await freezeAiCreditWalletForVerifiedStripeRisk(input)).toMatchObject({kind:"frozen"});
+    expect(inspect().lots.get(grantResult.id)?.reversedUnits).toBe(0n);
+    const verified={...input,confirmedFullRefund:true as const,stripeEventId:"evt_full_proven"};
+    expect(await freezeAiCreditWalletForVerifiedStripeRisk(verified)).toMatchObject({kind:"frozen"});
+    expect(inspect().lots.get(grantResult.id)).toMatchObject({availableUnits:0n,reservedUnits:10000n,consumedUnits:8777n,reversedUnits:1981223n});
+    await releaseUnusedAiReservation({client,userId:"user-1",idempotencyKey:"held-before-refund",pricingVersionId:"verified-price-1",providerNotBilledConfirmed:true,now});
+    expect(await freezeAiCreditWalletForVerifiedStripeRisk(verified)).toEqual({kind:"reconciled",created:false});
+    expect(inspect().lots.get(grantResult.id)).toMatchObject({availableUnits:0n,reservedUnits:0n,consumedUnits:8777n,reversedUnits:1991223n,reversalTargetUnits:2000000n,reversalShortfallUnits:8777n});
+    expect(inspect().wallets.get("user-1")?.riskFrozenAt).toBeNull();
+    expect(inspect().reversalSnapshots.size).toBe(1);
+    await expect(grant(client,"purchased","new-verified-payment","100",null)).resolves.toMatchObject({created:true});
+    expect(await freezeAiCreditWalletForVerifiedStripeRisk({...input,kind:"dispute",providerObjectId:"dp_later",stripeEventId:"evt_later_dispute"})).toMatchObject({kind:"frozen"});
+    expect(await freezeAiCreditWalletForVerifiedStripeRisk(verified)).toMatchObject({kind:"frozen"});
+    expect(inspect().wallets.get("user-1")?.riskFrozenAt).toEqual(now);
+  });
+  it("replays the exact old refund receipt under the wallet lock without duplicating a grant or re-freezing an unrestricted wallet",async()=>{
+    const {client,inspect}=memoryClient();
+    const g=await grant(client,"subscription","builder-period:historical-refund","2000000",new Date("2026-11-01"));
+    const input={...risk(client),chargedAmountUsdMinor:3500,refundedAmountUsdMinor:3500};
+    inspect().periodPayments.set(input.paymentIntentId,{lotId:g.id,chargeId:input.chargeId,amountMinor:3500n,lot:{id:g.id,userId:"user-1",kind:"subscription"},upgrade:null,upgradeCommand:null});
+    inspect().riskBarriers.set(input.paymentIntentId,{chargeId:input.chargeId,kind:"refund"});
+    await reserve(client,"historical-spend","10000");
+    await settleAiCredits({client,userId:"user-1",idempotencyKey:"historical-spend",pricedUsage:{pricingVersionId:"verified-price-1",costUsdNano:"87770"},now});
+    await freezeAiCreditWalletForVerifiedStripeRisk(input);
+    const replay={...input,confirmedFullRefund:true as const,historicalRefundReplay:{userId:"user-1",lotId:g.id,frozenAt:now}};
+    for(const invalid of [{...replay,stripeEventId:"evt_unknown"},{...replay,historicalRefundReplay:{...replay.historicalRefundReplay,userId:"other"}},{...replay,historicalRefundReplay:{...replay.historicalRefundReplay,frozenAt:new Date(now.getTime()+1)}}])
+      await expect(freezeAiCreditWalletForVerifiedStripeRisk(invalid)).rejects.toThrow("STRIPE_HISTORICAL_REFUND_REPLAY_CONFLICT");
+    expect(inspect().reversalSnapshots.size).toBe(0);
+    expect(await freezeAiCreditWalletForVerifiedStripeRisk(replay)).toEqual({kind:"reconciled",created:false});
+    expect(inspect().lots.get(g.id)).toMatchObject({consumedUnits:8777n,reversedUnits:1991223n,availableUnits:0n,reversalShortfallUnits:8777n});
+    expect(inspect().wallets.get("user-1")?.riskFrozenAt).toBeNull();
+    await expect(freezeAiCreditWalletForVerifiedStripeRisk(replay)).rejects.toThrow("STRIPE_HISTORICAL_REFUND_REPLAY_CONFLICT");
+    expect(inspect().riskEvents.size).toBe(1);expect(inspect().reversalSnapshots.size).toBe(1);
+    expect(inspect().wallets.get("user-1")?.riskFrozenAt).toBeNull();
   });
   it("freezes NEW spend and grant after independently verified Stripe risk, retaining in-flight holds",async()=>{
     const {client,inspect}=memoryClient();

@@ -9,7 +9,7 @@ import {createHash} from "node:crypto";
 import type {PrismaClient} from "@zoeskoul/db";
 import {generationReservationKey} from "./generationFundingIdentity";
 import { aiCreditResultKeyring } from "./aiCreditResultCrypto";
-import { discardOwnedCheckpoint,openZoeAgentCheckpoint,sealZoeAgentCheckpoint,createPrismaZoeAgentCheckpointStore } from "./zoeAgentCheckpointStore";
+import { discardOwnedCheckpoint,openZoeAgentCheckpoint,sealZoeAgentCheckpoint,createPrismaZoeAgentCheckpointStore,mayRebindUnsubmittedInitialMediaFunding,rebindUnsubmittedInitialMediaFunding } from "./zoeAgentCheckpointStore";
 import {reconcileVerificationCheckpoint,canUpgradeZoeAgentExistingMedia,upgradeZoeAgentExistingMediaState,type ZoeAgentCheckpointDraft,type ZoeAgentCheckpointState} from "./zoeAgentCheckpointState";
 const scope={userId:"owner-a",buildProjectId:"project-a",operationId:"zb:edit:project-a:synthetic",sourceVersion:2,requestSha256:"a".repeat(64)};
 const keyring=aiCreditResultKeyring({v1:randomBytes(32).toString("base64")});
@@ -349,4 +349,44 @@ describe("explicit private draft discard",()=>{
     }
     expect(await discardOwnedCheckpoint(fixture(false,false,0).input)).toBe(false);
   });
+});
+
+
+describe("initial retained media funding upgrade",()=>{
+ const pending:ZoeAgentCheckpointDraft={...draft,funding:"free_generation",state:{...draft.state,phase:"media-pending",mediaReuse:true,mediaGeneration:true,pendingImage:{requestId:"12345678-1234-4234-8234-123456789abc",prompt:"A private visual prompt",usage:"image-card",aspectRatio:"1:1"}}};
+ const ownerScope={userId:"owner-a",buildProjectId:"project-a",operationId:"zb:edit:project-a:12345678-1234-4234-8234-123456789abd",sourceVersion:0,requestSha256:createHash("sha256").update(JSON.stringify([pending.userRequest,pending.conversation,pending.requestedPage])).digest("hex")};
+ const checkpoint={sourceVersion:0,contentSha256:sealZoeAgentCheckpoint(ownerScope,pending,keyring).contentSha256,draft:pending};
+ function fixture(){
+  const raw=vi.fn(async()=>[{riskFrozenAt:null}]);
+  const job=vi.fn(async()=>null),reservation=vi.fn(async()=>null),held=vi.fn(async()=>0);
+  const write=vi.fn(async(_parts:TemplateStringsArray,..._args:unknown[])=>1);
+  const tx={$queryRaw:raw,buildMediaGenerationJob:{findUnique:job},aiCreditReservation:{findFirst:reservation,count:held},$executeRaw:write} as unknown as Parameters<typeof rebindUnsubmittedInitialMediaFunding>[0];
+  const run=()=>rebindUnsubmittedInitialMediaFunding(tx,{...ownerScope,checkpoint,funding:"paid",keyring});
+  return {raw,job,reservation,held,write,run};
+ }
+ it("changes only funding, retaining the original instruction, pending image and ordinal",async()=>{
+  const f=fixture(),digest=await f.run();
+  const [,keyId,nonce,tag,ciphertext,contentSha256]=f.write.mock.calls[0]!;
+  expect(digest).not.toBe(checkpoint.contentSha256);
+  expect(openZoeAgentCheckpoint(ownerScope,{...ownerScope,keyId,nonce,tag,ciphertext,contentSha256,nextStep:pending.state.nextStep,phase:pending.state.phase,stagedFileCount:pending.state.stagedEdits.length} as Parameters<typeof openZoeAgentCheckpoint>[1],keyring)).toEqual({...pending,funding:"paid"});
+  expect(f.reservation).toHaveBeenCalledWith({where:{idempotencyKey:{in:expect.arrayContaining([`zb:media:${pending.state.pendingImage!.requestId}`,generationReservationKey(ownerScope.userId,`zb:media:${pending.state.pendingImage!.requestId}`,"free_generation")])}},select:{id:true}});
+ });
+ it("refuses existing jobs, either-lane reservations, unresolved holds and frozen wallets",async()=>{
+  for(const blocked of ["job","reservation","held","raw"] as const){
+   const f=fixture();
+   if(blocked==="job")f.job.mockResolvedValueOnce({id:"existing"} as never);
+   if(blocked==="reservation")f.reservation.mockResolvedValueOnce({id:"existing"} as never);
+   if(blocked==="held")f.held.mockResolvedValueOnce(1);
+   if(blocked==="raw")f.raw.mockResolvedValueOnce([{riskFrozenAt:new Date()}] as never);
+   await expect(f.run()).rejects.toThrow("AGENT_CHECKPOINT_CONFLICT");expect(f.write).not.toHaveBeenCalled();
+  }
+ });
+ it("rejects a stale compare-and-swap",async()=>{const f=fixture();f.write.mockResolvedValueOnce(0);await expect(f.run()).rejects.toThrow("AGENT_CHECKPOINT_CONFLICT");});
+ it("does not widen verification, paid-to-free, saved-revision or database recovery",()=>{
+  expect(mayRebindUnsubmittedInitialMediaFunding(checkpoint,"paid")).toBe(true);
+  expect(mayRebindUnsubmittedInitialMediaFunding(checkpoint,"free_generation")).toBe(false);
+  expect(mayRebindUnsubmittedInitialMediaFunding({...checkpoint,sourceVersion:1},"paid")).toBe(false);
+  for(const state of [{...pending.state,phase:"verification-pending" as const},{...pending.state,databaseSchemaBinding:"b".repeat(64)},{...pending.state,nextStep:4097}])
+   expect(mayRebindUnsubmittedInitialMediaFunding({...checkpoint,draft:{...pending,state}},"paid")).toBe(false);
+ });
 });

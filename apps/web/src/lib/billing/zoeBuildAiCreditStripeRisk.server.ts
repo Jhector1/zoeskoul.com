@@ -27,6 +27,11 @@ const deps: ZoeBuildStripeRiskDeps = {
       paid: charge.paid, captured: charge.captured, currency: charge.currency,
       amount: charge.amount, amountRefunded: charge.amount_refunded, disputed: charge.disputed};
   },
+  async retrieveChargeRefunds(chargeId) {
+    const page=await getStripe().refunds.list({charge:chargeId,limit:100});
+    return {hasMore:page.has_more,refunds:page.data.map(refund=>({id:refund.id,
+      chargeId:expandableId(refund.charge),currency:refund.currency,status:refund.status??null,amount:refund.amount}))};
+  },
   async recordPaymentRisk(data) {
     return recordVerifiedBuilderPaymentRisk({client: prisma, ...data});
   },
@@ -48,4 +53,67 @@ const deps: ZoeBuildStripeRiskDeps = {
 /** Only entered after the signed Stripe webhook verifies event authenticity. */
 export function reconcileZoeBuildStripeRiskWebhook(event: Stripe.Event) {
   return reconcileZoeBuildStripeRiskEvent({event, deps});
+}
+
+/** Operator recovery of exactly one previously processed, funded refund. No
+ * StripeEvent reset, synthetic provider event, new payment or cancellation.
+ * Fresh provider verification is performed by the same webhook adapter. */
+export async function reconcileHistoricalBuilderRefund(input:Readonly<{userId:string;eventId:string}>) {
+  const {userId,eventId}=input;
+  if (!userId || userId.length>160 || !/^evt_[A-Za-z0-9_]{1,150}$/.test(eventId))
+    throw Error("BUILDER_REFUND_REPLAY_INVALID");
+  const [receipt,risk,wallet]=await Promise.all([
+    prisma.stripeEvent.findUnique({where:{id:eventId}}),
+    prisma.aiCreditPaymentRiskEvent.findUnique({where:{eventKey:`stripe:zoebuild:risk:${eventId}`}}),
+    prisma.aiCreditWallet.findUnique({where:{userId},select:{riskFrozenAt:true}}),
+  ]);
+  if (!receipt || receipt.status!=="processed" || !receipt.processedAt || !risk || risk.userId!==userId ||
+      risk.kind!=="refund" || receipt.objectId!==risk.providerObjectId ||
+      !(receipt.type==="charge.refunded" || receipt.type.startsWith("refund.")))
+    throw Error("BUILDER_REFUND_REPLAY_CONFLICT");
+  const [payment,barrier]=await Promise.all([
+    prisma.platformBuilderPeriodPayment.findUnique({where:{paymentIntentId:risk.paymentIntentId},
+      include:{lot:{select:{userId:true,kind:true}},upgrade:{select:{lotId:true}},upgradeCommand:{select:{originalInvoiceId:true}}}}),
+    prisma.platformBuilderPaymentRiskBarrier.findUnique({where:{paymentIntentId:risk.paymentIntentId}}),
+  ]);
+  if (!payment || payment.lotId!==risk.lotId || payment.lot.userId!==userId || payment.lot.kind!=="subscription" ||
+      payment.chargeId!==risk.chargeId || payment.upgrade || payment.upgradeCommand ||
+      !barrier || barrier.kind!=="refund" || barrier.chargeId!==risk.chargeId)
+    throw Error("BUILDER_REFUND_REPLAY_CONFLICT");
+  if (!wallet?.riskFrozenAt) return {kind:"not_restricted" as const};
+  const frozenAt=wallet.riskFrozenAt;
+  // Exact receipt scope is checked before any writes, including when the
+  // Stripe refund's current charge linkage differs from historical evidence.
+  const scoped:ZoeBuildStripeRiskDeps={...deps,
+    async retrieveCharge(id) {
+      if(id!==risk.chargeId)throw Error("BUILDER_REFUND_REPLAY_CONFLICT");
+      const charge=await deps.retrieveCharge(id);
+      if(charge.id!==risk.chargeId || charge.paymentIntentId!==risk.paymentIntentId ||
+         charge.livemode!==receipt.livemode || !Number.isSafeInteger(charge.amount) ||
+         BigInt(charge.amount)!==payment.amountMinor)throw Error("BUILDER_REFUND_REPLAY_CONFLICT");
+      return charge;
+    },
+    async recordPaymentRisk(proof) {
+      if(proof.stripeEventId!==eventId || proof.kind!=="refund" || proof.paymentIntentId!==risk.paymentIntentId ||
+         proof.chargeId!==risk.chargeId)throw Error("BUILDER_REFUND_REPLAY_CONFLICT");
+      // The exact immutable risk barrier was already verified above.
+    },
+    async findFundingLot(key) {
+      if(key!==`stripe:zoebuild:pi:${risk.paymentIntentId}`)throw Error("BUILDER_REFUND_REPLAY_CONFLICT");
+      const owner=await deps.findFundingLot(key);
+      if(owner?.userId!==userId)throw Error("BUILDER_REFUND_REPLAY_CONFLICT");
+      return owner;
+    },
+    async freezeRisk(proof) {
+      // Unlike a newly arriving webhook, replay must not re-freeze a wallet
+      // based on partial, unavailable or ambiguous current provider evidence.
+      if(proof.confirmedFullRefund!==true)throw Error("BUILDER_REFUND_REPLAY_NOT_FULL");
+      return freezeAiCreditWalletForVerifiedStripeRisk({client:prisma,...proof,
+        historicalRefundReplay:{userId,lotId:risk.lotId,frozenAt}});
+    },
+  };
+  const result=await reconcileZoeBuildStripeRiskEvent({event:{id:receipt.id,type:receipt.type,
+    livemode:receipt.livemode,data:{object:{id:receipt.objectId}}},deps:scoped});
+  if(result.kind!=="reconciled" && result.kind!=="frozen")throw Error("BUILDER_REFUND_REPLAY_NOT_FULL");
+  return {kind:result.kind};
 }

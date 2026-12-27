@@ -93,10 +93,17 @@ export async function GET(request:Request){
     const paidAccess=activeMatchesLive
       ? await readBuilderPaidAccess({client:prisma,userId:access.userId,now}).catch(()=>null)
       : null;
+    // Even if a refund invalidates funded access, the owner still has a
+    // subscription to manage. Never use this identity to grant capabilities.
+    const matchedPrice=activeMatchesLive&&active?.priceId&&active.priceId===live?.priceId?active.priceId:null;
+    const binding=matchedPrice?await prisma.platformBuilderCatalogPriceBinding.findUnique({where:{priceId:matchedPrice},select:{packageKey:true}}).catch(()=>null):null;
+    const subscriptionPackageKey=binding?.packageKey==="basic"||binding?.packageKey==="intermediate"||binding?.packageKey==="advanced"?binding.packageKey:null;
     const payload:BuilderBillingEvidence={
       mode,planConfigured:builderPrices.length>0 && registeredBuilderStripeProducts(process.env).size>0,customerLinked:Boolean(customerId),
       subscriptionRecorded:owned.length>0,subscriptionActive:activeMatchesLive,
       currentPackageKey:paidAccess?.packageKey??null,
+      subscriptionPackageKey,
+      immediateCancellationBinding:!access.supportActor&&activeMatchesLive&&matchedPrice?live?.immediateCancellationBinding??null:null,
       subscriptionStatus:live?.status ?? null,
       currentPeriodEnd:live?.periodEnd ?? null,
       cancelAtPeriodEnd:live?.cancelAtPeriodEnd ?? false,

@@ -17,6 +17,7 @@ function scenario(opts:{type?:string;ref?:Record<string,unknown>;disp?:Record<st
   const deps={retrieveRefund:vi.fn(async()=>({...refund,...opts.ref})),
     retrieveDispute:vi.fn(async()=>({...dispute,...opts.disp})),
     retrieveCharge:vi.fn(async()=>({...charge,...opts.charge})),
+    retrieveChargeRefunds:vi.fn(async()=>({hasMore:false,refunds:[{...refund,currency:"usd"}]})),
     recordPaymentRisk:vi.fn(async()=>({created:true})),
     findFundingLot:vi.fn(async()=>opts.funded===false?null:{userId:"server-owner"}),
     freezeRisk} as ZoeBuildStripeRiskDeps;
@@ -165,3 +166,33 @@ describe("E16C5B1 verified Stripe risk quarantine",()=>{
     expect(x.deps.retrieveRefund).not.toHaveBeenCalled();
   });
 });
+
+ describe("V16d4b verified full refund evidence",()=>{
+  it("requires exact complete successful refund evidence, regardless of delivery order",async()=>{
+    for(const type of ["refund.updated","charge.refunded"]){
+      const x=scenario({type,charge:{amountRefunded:1200}});
+      vi.mocked(x.deps.retrieveChargeRefunds).mockResolvedValue({hasMore:false,refunds:[{...refund,currency:"usd",amount:1200}]});
+      await reconcileZoeBuildStripeRiskEvent({event:x.event,deps:x.deps});
+      expect(x.freezeRisk).toHaveBeenCalledWith(expect.objectContaining({confirmedFullRefund:true}));
+    }
+  });
+  it("retains protective quarantine and retries after refund-list lookup failure",async()=>{
+    const x=scenario({charge:{amountRefunded:1200}});
+    vi.mocked(x.deps.retrieveChargeRefunds).mockRejectedValueOnce(Error("provider unavailable"));
+    await expect(reconcileZoeBuildStripeRiskEvent({event:x.event,deps:x.deps})).rejects.toThrow("AI_CREDIT_REFUND_LIST_UNAVAILABLE");
+    expect(x.freezeRisk).toHaveBeenCalledWith(expect.not.objectContaining({confirmedFullRefund:true}));
+  });
+  it("never authorizes recovery from pending, truncated, wrong-currency, duplicate or disputed evidence",async()=>{
+    const row={...refund,currency:"usd",amount:1200};
+    for(const page of [{hasMore:true,refunds:[row]},{hasMore:false,refunds:[{...row,status:"pending"}]},{hasMore:false,refunds:[{...row,currency:"eur"}]},{hasMore:false,refunds:[{...row,amount:600},{...row,amount:600}]},{hasMore:false,refunds:[{...row,chargeId:"ch_other"}]}]){
+      const x=scenario({charge:{amountRefunded:1200}});
+      vi.mocked(x.deps.retrieveChargeRefunds).mockResolvedValue(page);
+      await reconcileZoeBuildStripeRiskEvent({event:x.event,deps:x.deps});
+      expect(x.freezeRisk).not.toHaveBeenCalledWith(expect.objectContaining({confirmedFullRefund:true}));
+    }
+    const x=scenario({charge:{amountRefunded:1200,disputed:true}});
+    await reconcileZoeBuildStripeRiskEvent({event:x.event,deps:x.deps});
+    expect(x.deps.retrieveChargeRefunds).not.toHaveBeenCalled();
+    expect(x.freezeRisk).not.toHaveBeenCalledWith(expect.objectContaining({confirmedFullRefund:true}));
+  });
+ });

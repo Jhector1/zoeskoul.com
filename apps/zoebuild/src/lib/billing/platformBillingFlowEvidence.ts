@@ -13,6 +13,10 @@ export type BuilderBillingEvidence = Readonly<{
   subscriptionRecorded: boolean;
   subscriptionActive: boolean;
   currentPackageKey?: BuilderCurrentPackageKey | null;
+  /** Presentation of matching Stripe/local reviewed price, NOT paid access. */
+  subscriptionPackageKey?: BuilderCurrentPackageKey | null;
+  /** Opaque binding for a reviewed immediate termination; not entitlement. */
+  immediateCancellationBinding?:string|null;
   subscriptionStatus: string | null;
   currentPeriodEnd: string | null;
   cancelAtPeriodEnd: boolean;

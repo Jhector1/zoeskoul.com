@@ -1,7 +1,7 @@
 import "server-only";
 import type Stripe from "stripe";
 import {checkPlatformStripeEventEnvironment} from "@zoeskoul/platform-server/billing/platformStripeEventEnvironment";
-import {isBuilderV1LocalTestDatabase} from "@zoeskoul/platform-server/billing/platformBuilderFreePolicy";
+import {isBuilderV1LocalTestDatabase,isBuilderStagingBilling,isBuilderStagingBillingConfigured,verifyBuilderStagingBillingDatabase} from "@zoeskoul/platform-server/billing/platformBuilderFreePolicy";
 import { prisma } from "@/lib/prisma";
 import {verifyBuilderLivePlatformDatabase} from "./builderPlatformDatabaseIdentity";
 import { getStripe } from "@/lib/stripe";
@@ -16,6 +16,7 @@ import {fulfillVerifiedBuilderUpgrade} from "@zoeskoul/platform-server/billing/p
 type Input = Readonly<{ invoiceId: string; subscription: Stripe.Subscription; ownerSaved: boolean; livemode: boolean; upgradeOnly?:true }>;
 type Env = Readonly<Record<string, string | undefined>>;
 type Deps = Readonly<{
+  verifyStagingDatabase?():Promise<boolean>;
   isBound(priceId: string, revisionId: string | null, subscriptionId: string, userId: string): Promise<boolean|string>;
   reconcileUpgrade?(input: Input, userId: string, revisionId: string): Promise<boolean>;
   verify(invoiceId: string): Promise<BuilderInvoiceProof>;
@@ -31,6 +32,8 @@ export async function reconcileV1PaidInvoice(input: Input, env: Env, deps: Deps)
   const items = sub.items?.data ?? [];
   const marked = items.some(({price}) => price?.lookup_key?.startsWith("zoebuild_v1_test_draft_") || price?.metadata?.zoebuild_release === "v1-test-draft");
   const live = input.livemode === true || sub.livemode === true;
+  const staging=isBuilderStagingBilling(env);
+  if(staging&&(live||!isBuilderStagingBillingConfigured(env)))throw Error("BUILDER_V1_TEST_ENVIRONMENT_REQUIRED");
   if (!live && (env.ZOEBUILD_V1_TEST_FULFILLMENT !== "1" || !marked)) return false;
   const catalog=resolvePlatformBillingCatalog(env);
   const builderProducts=registeredBuilderStripeProducts(env);
@@ -45,8 +48,8 @@ export async function reconcileV1PaidInvoice(input: Input, env: Env, deps: Deps)
     if (marked || env.NODE_ENV!=="production" || input.livemode!==true || sub.livemode!==true ||
       checkPlatformStripeEventEnvironment({secretKey:env.LEARNOIR_STRIPE_SECRET_KEY,event:{livemode:true}})!=="accepted")
       throw Error("BUILDER_V1_LIVE_ENVIRONMENT_REQUIRED");
-  } else if (env.NODE_ENV !== "development" || !env.LEARNOIR_STRIPE_SECRET_KEY?.startsWith("sk_test_") ||
-      input.livemode !== false || sub.livemode !== false || !isBuilderV1LocalTestDatabase(env)) throw Error("BUILDER_V1_TEST_ENVIRONMENT_REQUIRED");
+  } else if (!(staging?isBuilderStagingBillingConfigured(env):env.NODE_ENV==="development"&&isBuilderV1LocalTestDatabase(env)) || !env.LEARNOIR_STRIPE_SECRET_KEY?.startsWith("sk_test_") ||
+      input.livemode !== false || sub.livemode !== false) throw Error("BUILDER_V1_TEST_ENVIRONMENT_REQUIRED");
   const ownerId=sub.metadata?.userId;
   const revisionId=live ? null : env.ZOEBUILD_V1_TEST_REVISION_ID;
   if (!ownerId?.trim() || (!live && (!revisionId || !/^[a-f0-9]{64}$/.test(revisionId))))
@@ -56,6 +59,7 @@ export async function reconcileV1PaidInvoice(input: Input, env: Env, deps: Deps)
       verifiedStripePlatformProduct({priceId:price.id, stripeProductId:stripePriceProductId(price.product),
         subscriptionProductHint:sub.metadata?.billingProduct, catalog, builderProductIds:builderProducts}) !== "builder_ai")
     throw Error(live ? "BUILDER_V1_LIVE_SUBSCRIPTION_INVALID" : "BUILDER_V1_TEST_SUBSCRIPTION_INVALID");
+  if(staging&&!await deps.verifyStagingDatabase?.())throw Error("BUILDER_STAGING_DATABASE_IDENTITY_REQUIRED");
   const bound=await deps.isBound(price.id,revisionId??null,sub.id,ownerId);
   if (!bound || (live&&(typeof bound!=="string"||!/^[a-f0-9]{64}$/.test(bound)))) throw Error("BUILDER_PRICE_NOT_BOUND");
   const boundRevision=live?bound as string:revisionId;
@@ -73,6 +77,7 @@ export async function reconcileV1PaidInvoice(input: Input, env: Env, deps: Deps)
 
 export function reconcileV1PaidInvoiceFromStripe(input: Input) {
   return reconcileV1PaidInvoice(input, process.env, {
+    verifyStagingDatabase:()=>verifyBuilderStagingBillingDatabase(prisma,process.env),
     isBound: async (priceId,revisionId,subscriptionId,userId) => {
       if(revisionId===null){
         // Live invoice fulfillment must target the same verified platform DB17

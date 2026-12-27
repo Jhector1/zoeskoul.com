@@ -94,7 +94,10 @@ describe("V1 subscription package presentation",()=>{
   expect(cards).toContain('AI chat · Fast model only');
   expect(cards).toContain('Free activates automatically on sign-in.');
   expect(cards).not.toContain('Free chat is not available yet.');
-  expect(cards).toContain('isFree?(currentPackageKey?"Available after paid period":freeStatus?.kind==="eligible"?"Activating automatically":"Account check required"):"Choose plan"');
+  expect(cards).toContain('isFree?(currentPackageKey?"Available after paid period":freeStatus?.kind==="eligible"?"Activating automatically":"Account check required"):subscriptionRecovery?"Resolve current subscription first":"Choose plan"');
+  expect(cards).toContain('subscriptionRecovery&&isCurrent&&onManageSubscription?');
+  expect(cards).toContain('onClick={()=>void onManageSubscription()}');
+  expect(cards).toContain('const checkoutOffer=!isFree&&plan&&!currentPackageKey');
   expect(cards).toContain('<button type="button" disabled');
   expect(cards).not.toContain('/api/billing/checkout');
  });
@@ -107,16 +110,19 @@ describe("V1 subscription package presentation",()=>{
  });
  it("highlights only a verified current Free or paid package in green",()=>{
   const page=read("BuilderBillingClient.tsx");const cards=read("BuilderPackageCards.tsx");
-  expect(page).toContain("currentPackageKey={subscribed?verification?.currentPackageKey??null:null}");
+  expect(page).toContain("currentPackageKey={subscribed?verification?.currentPackageKey??verification?.subscriptionPackageKey??null:null}");
   expect(cards).toContain('const isCurrent=isFree?freeStatus?.kind==="active"&&!currentPackageKey:currentPackageKey===key');
   expect(cards).toContain("data-current-plan={isCurrent}");
   expect(cards).toContain("border-emerald-500/50 bg-emerald-500/10");
   expect(cards).toContain("bg-emerald-700 text-white");
-  expect(cards).toContain('isCurrent?"Current plan":isScheduled?"Scheduled plan":isFree?(currentPackageKey?"Available after paid period":freeStatus?.kind==="eligible"?"Activating automatically":"Account check required"):"Choose plan"');
+  expect(cards).toContain('isCurrent?"Current plan":isScheduled?"Scheduled plan":isFree?(currentPackageKey?"Available after paid period":freeStatus?.kind==="eligible"?"Activating automatically":"Account check required"):subscriptionRecovery?"Resolve current subscription first":"Choose plan"');
+  expect(cards).toContain("const fundedCurrent=isCurrent&&!subscriptionRecovery");
+  expect(cards).toContain("fundedCurrent&&<span");
+  expect(cards).toContain("Payment review");
  });
  it("allows a mode-matched verified upgrade confirmation, never a new checkout",()=>{
   const page=read("BuilderBillingClient.tsx");const cards=read("BuilderPackageCards.tsx");
-  expect(page).toContain('reviewEnabled={subscribed&&Boolean(verification?.currentPackageKey)&&Boolean(plans?.checkoutMode)&&verification?.mode===plans?.checkoutMode&&plans?.checkoutAvailability!=="temporarily_unavailable"}');
+  expect(page).toContain('reviewEnabled={subscribed&&Boolean(verification?.currentPackageKey)&&Boolean(plans?.checkoutMode)&&verification?.mode===plans?.checkoutMode&&plans?.checkoutAvailability!=="temporarily_unavailable"&&!busy&&!cancellationSubmitted}');
   expect(cards).toContain('/api/billing/plan-change/review?target=');
   expect(cards).toContain('typeof data.confirmationEnabled!=="boolean"');
   expect(cards).toContain('data.blocker==="UPGRADE_CONFIRMATION_READY"');
@@ -166,6 +172,14 @@ describe("V1 subscription package presentation",()=>{
   expect(dialog).toContain('review.currentPeriodEnd');
   expect(dialog).toContain('review.targetMonthlyCredits!==null&&review.targetStorageBytes!==null');
   expect(dialog).not.toMatch(/text-base|text-lg|shadow-(sm|md|lg|xl)/);
+ });
+ it("offers explicit immediate cancellation independently of paid spending and awaits reconciliation",()=>{
+  const page=read("BuilderBillingClient.tsx");
+  expect(page).toContain('fetch("/api/billing/subscription/cancel"');
+  expect(page).toContain('window.confirm("End your ZoeBuild subscription now?');
+  expect(page).toContain('verification.immediateCancellationBinding&&<button');
+  expect(page).toContain('loading:isLoading||refreshing||!plans||cancellationSubmitted');
+  expect(page).toContain('No automatic refund will be issued.');
  });
  it("keeps non-authorized drafts non-purchasable and preserves subscription management",()=>{
   const page=read("BuilderBillingClient.tsx");const cards=read("BuilderPackageCards.tsx");

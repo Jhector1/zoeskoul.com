@@ -84,7 +84,8 @@ export type StripeWebhookReconciliationResult =
         | "tutoring_credit_refund_reconciled"
         | "zoebuild_builder_period_funded"
         | "zoebuild_ai_credit_funded"
-        | "zoebuild_ai_credit_risk_frozen";
+        | "zoebuild_ai_credit_risk_frozen"
+        | "zoebuild_ai_credit_refund_reconciled";
     }
   | { kind: "ignored"; reason: string };
 
@@ -344,6 +345,8 @@ export async function reconcileStripeBillingEvent(
   // Other products continue to their existing refund flow unchanged.
   if (isZoeBuildStripeRiskEvent(event)) {
     const outcome = await reconcileZoeBuildStripeRiskWebhook(event);
+    if (outcome.kind === "reconciled")
+      return {kind: "processed", action: "zoebuild_ai_credit_refund_reconciled"};
     if (outcome.kind === "frozen")
       return {kind: "processed", action: "zoebuild_ai_credit_risk_frozen"};
     if (outcome.kind === "no_current_risk" && !event.type.startsWith("refund."))

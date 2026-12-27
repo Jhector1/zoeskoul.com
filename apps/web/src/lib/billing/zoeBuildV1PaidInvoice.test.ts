@@ -153,3 +153,24 @@ it("fences live fulfillment to the configured production DB17 cluster before pro
     expect(db.binding).not.toHaveBeenCalled();expect(db.owner).not.toHaveBeenCalled();
   }finally{vi.unstubAllEnvs();}
 });
+
+const stageInvoiceEnv={...env,NODE_ENV:"production",ZOEBUILD_BILLING_ENVIRONMENT:"staging",ZOEBUILD_V1_TEST_CHECKOUT:"1",
+  DATABASE_URL:"postgresql://zoeskoul_app:fixture@zoeskoul-postgres17:5432/zoeskoul?schema=public",
+  ZOEBUILD_STAGING_DB_SYSTEM_ID:"123456789",ZOEBUILD_APP_DB_PLATFORM_SYSTEM_ID:"123456789"};
+it("requires staging database proof before any binding or payment fulfillment",async()=>{
+  const f=fixture();
+  await expect(reconcileV1PaidInvoice(f.input,stageInvoiceEnv,f.deps)).rejects.toThrow("BUILDER_STAGING_DATABASE_IDENTITY_REQUIRED");
+  const verifyStagingDatabase=vi.fn(async()=>false);
+  const deps={...f.deps,verifyStagingDatabase};
+  await expect(reconcileV1PaidInvoice(f.input,stageInvoiceEnv,deps)).rejects.toThrow("BUILDER_STAGING_DATABASE_IDENTITY_REQUIRED");
+  expect(f.deps.isBound).not.toHaveBeenCalled();expect(f.deps.fulfill).not.toHaveBeenCalled();
+  verifyStagingDatabase.mockResolvedValue(true);
+  expect(await reconcileV1PaidInvoice(f.input,stageInvoiceEnv,deps)).toBe(true);
+  expect(f.deps.fulfill).toHaveBeenCalledOnce();
+});
+it("rejects live invoice evidence even with a valid staging database",async()=>{
+  const f=liveFixture();
+  const verifyStagingDatabase=vi.fn(async()=>true);
+  await expect(reconcileV1PaidInvoice(f.input,stageInvoiceEnv,{...f.deps,verifyStagingDatabase})).rejects.toThrow("BUILDER_V1_TEST_ENVIRONMENT_REQUIRED");
+  expect(f.deps.isBound).not.toHaveBeenCalled();expect(f.deps.fulfill).not.toHaveBeenCalled();
+});

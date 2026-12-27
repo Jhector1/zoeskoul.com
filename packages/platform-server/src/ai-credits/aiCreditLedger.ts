@@ -133,7 +133,8 @@ async function writeAiCreditLotInTransaction(tx: Tx, input: CreditGrantInput | F
 
 /** The Stripe subscription projection is written only by verified Web billing.
  * Terminal status alone is not sufficient: prove the canonical customer and
- * immutable reviewed price, and wait for the entire reported paid period.
+ * immutable reviewed price. A confirmed terminal cancellation ends access
+ * even if Stripe retains the original invoice period end.
  * Unknown subscriptions, missing end evidence and pending checkout fail closed,
  * except for explicitly reviewed orphan history with unchanged evidence. */
 async function assertEligibleFreeUser(tx:Tx,userId:string,now:Date,pendingAttemptId?:string) {
@@ -157,47 +158,88 @@ async function assertEligibleFreeUser(tx:Tx,userId:string,now:Date,pendingAttemp
       AND NOT public.zoebuild_reviewed_legacy_subscription(s.id)
       AND NOT COALESCE(s."billingProduct"='builder_ai' AND s."stripeCustomerId"=${user.stripeCustomerId}
         AND s.status IN ('canceled','incomplete_expired') AND NOT s."cancelAtPeriodEnd"
-        AND (s."currentPeriodEnd"<=${now} OR (s.status='incomplete_expired' AND s."currentPeriodEnd" IS NULL))
+        AND ((s.status='canceled' AND s."currentPeriodEnd" IS NOT NULL)
+          OR (s.status='incomplete_expired' AND (s."currentPeriodEnd" IS NULL OR s."currentPeriodEnd"<=${now})))
         AND EXISTS(SELECT 1 FROM "PlatformBuilderCatalogPriceBinding" b WHERE b."priceId"=s."priceId"),false)
     ) AS blocked`;
     if(rows.length!==1||rows[0]?.blocked!==false)throw new AiCreditError("V1_FREE_ELIGIBILITY_REQUIRED");
 }
+/** Shared proof for an ended original or differential-upgrade lot. A local
+ * missing-subscription tombstone has NULL period end and is not proof. The
+ * original invoice period and lot expiry are immutable financial evidence. */
+function terminalBuilderPayment() {
+    return Prisma.sql`EXISTS (
+      SELECT 1 FROM "PlatformBuilderPeriodPayment" p
+      JOIN "Subscription" s ON s."stripeSubscriptionId"=p."subscriptionId" AND s."userId"=l."userId" AND s."stripeCustomerId"=p."customerId"
+      JOIN "User" verified_owner ON verified_owner.id=s."userId" AND verified_owner."stripeCustomerId"=s."stripeCustomerId"
+      WHERE s."billingProduct"='builder_ai' AND s.status='canceled' AND NOT s."cancelAtPeriodEnd"
+        AND s."currentPeriodEnd" IS NOT NULL AND p."periodEnd"=l."expiresAt"
+        AND EXISTS(SELECT 1 FROM "PlatformBuilderCatalogPriceBinding" b WHERE b."priceId"=s."priceId")
+        AND (p."lotId"=l.id OR EXISTS(SELECT 1 FROM "PlatformBuilderUpgradePayment" u WHERE u."originalInvoiceId"=p."invoiceId" AND u."lotId"=l.id))
+    )`;
+}
+async function endedBuilderLots(tx:Pick<Tx,"$queryRaw">,userId:string,now:Date) {
+    return tx.$queryRaw<Array<{id:string;availableUnits:bigint;reservedUnits:bigint}>>`
+      SELECT l.id,l."availableUnits",l."reservedUnits" FROM "AiCreditLot" l
+      WHERE l."userId"=${userId} AND l.kind='subscription' AND l."expiresAt">${now}
+        AND ${terminalBuilderPayment()} ORDER BY l.id`;
+}
+/** Must hold the owner and wallet locks. No refund classification, unfreeze,
+ * invoice edits, or deletion. Unresolved holds remain on the original lot. */
+async function retireEndedBuilderLots(tx:Tx,userId:string,now:Date) {
+    const wallet=await tx.aiCreditWallet.findUnique({where:{userId},select:{riskFrozenAt:true}});
+    if(wallet?.riskFrozenAt)return;
+    for(const lot of await endedBuilderLots(tx,userId,now)) {
+      await revokeBuilderStoragePeriodInTransaction(tx,{userId,lotId:lot.id,now});
+      if(lot.reservedUnits!==0n||lot.availableUnits===0n)continue;
+      await tx.aiCreditLot.update({where:{id:lot.id},data:{availableUnits:{decrement:lot.availableUnits},expiredUnits:{increment:lot.availableUnits}}});
+      await ledger(tx,{userId,lotId:lot.id,eventKey:eventKey("terminate",lot.id),kind:"expire",availableDelta:-lot.availableUnits,expiredDelta:lot.availableUnits});
+    }
+}
+/** Verified Web projection or authenticated activation may retry this safely.
+ * A separate transaction commits retirement even when Free funding is blocked
+ * by a pending Checkout or unresolved hold. */
+export async function reconcileEndedBuilderFunding(input:ClientInput) {
+    const userId=required(input.userId,"USER"),now=atTime(input.now);
+    return input.client.$transaction(async tx=>{
+      const owners=await tx.$queryRaw<Array<{id:string}>>`SELECT id FROM "User" WHERE id=${userId} FOR UPDATE`;
+      if(owners.length!==1)throw new AiCreditError("V1_FREE_ELIGIBILITY_REQUIRED");
+      await lockWallet(tx,userId);
+      await retireEndedBuilderLots(tx,userId,now);
+    });
+}
 async function assertFreeFunding(tx:Tx,userId:string,now:Date) {
     const wallet=await tx.aiCreditWallet.findUnique({where:{userId},select:{riskFrozenAt:true}});
     if(wallet?.riskFrozenAt)throw new AiCreditError("V1_FREE_FUNDING_CONFLICT");
-    // Preserve all paid lots, including consumed and expired units. A former
-    // paid owner may return only after each subscription lot has expired,
-    // has no unsettled hold, and belongs to a verified terminal subscription.
+    // Natural expiry or an explicitly retired terminal lot is acceptable.
+    // Unclassified funding, live subscriptions and unsettled holds still fail closed.
     const rows=await tx.$queryRaw<Array<{blocked:boolean}>>`SELECT EXISTS (
       SELECT 1 FROM "AiCreditLot" l WHERE l."userId"=${userId} AND l.kind='subscription'
-      AND (l."expiresAt" IS NULL OR l."expiresAt">${now} OR l."reservedUnits"<>0 OR NOT EXISTS (
-        SELECT 1 FROM "PlatformBuilderPeriodPayment" p
-        JOIN "Subscription" s ON s."stripeSubscriptionId"=p."subscriptionId" AND s."userId"=l."userId" AND s."stripeCustomerId"=p."customerId"
-        WHERE s."billingProduct"='builder_ai' AND s.status='canceled' AND p."periodEnd"=l."expiresAt"
-        AND (p."lotId"=l.id OR EXISTS(SELECT 1 FROM "PlatformBuilderUpgradePayment" u WHERE u."originalInvoiceId"=p."invoiceId" AND u."lotId"=l.id))
-      ))
+      AND (l."expiresAt" IS NULL OR (l."expiresAt">${now} AND l."availableUnits"<>0)
+        OR l."reservedUnits"<>0 OR NOT ${terminalBuilderPayment()})
     ) AS blocked`;
     if(rows.length!==1||rows[0]?.blocked!==false)throw new AiCreditError("V1_FREE_FUNDING_CONFLICT");
 }
 async function assertFreeStorage(tx:Tx,userId:string,now:Date,account:{meteredAt:Date|null}|null) {
     if(account&&!account.meteredAt)throw new AiCreditError("V1_FREE_STORAGE_CONFLICT");
     // Historical subscription grants are not deleted or counted as a new
-    // allowance. Every such grant must have an expired, same-owner paid lot.
+    // allowance. Every such grant must be expired or revoked, and have a same-owner paid lot.
     // Unknown grant types retain the previous fail-closed behavior.
     const rows=await tx.$queryRaw<Array<{blocked:boolean}>>`SELECT EXISTS (
       SELECT 1 FROM "PlatformResourceGrant" g WHERE g."userId"=${userId} AND g.resource='build_managed_binary_bytes'
-      AND NOT COALESCE(g."endsAt"<=${now} AND EXISTS (
+      AND NOT COALESCE((g."endsAt"<=${now} OR g."revokedAt"<=${now}) AND EXISTS (
         SELECT 1 FROM "AiCreditLot" l WHERE l."userId"=g."userId" AND l.kind='subscription'
         AND g."sourceKey"=('builder-storage-period:'||l.id) AND g."endsAt"=l."expiresAt"
       ),false)
     ) AS blocked`;
     if(rows.length!==1||rows[0]?.blocked!==false)throw new AiCreditError("V1_FREE_STORAGE_CONFLICT");
 }
-async function lockEligibleFreeOwner(tx:Tx,userId:string,now:Date) {
+async function lockEligibleFreeOwner(tx:Tx,userId:string,now:Date,retireEnded=false) {
     const owners=await tx.$queryRaw<Array<{id:string}>>`SELECT id FROM "User" WHERE id=${userId} FOR UPDATE`;
     if(owners.length!==1)throw new AiCreditError("V1_FREE_ELIGIBILITY_REQUIRED");
     await assertEligibleFreeUser(tx,userId,now);
     await lockWallet(tx,userId);
+    if(retireEnded)await retireEndedBuilderLots(tx,userId,now);
     await assertFreeFunding(tx,userId,now);
 }
 /** Pending Checkout presentation only. Never funds or reserves Free credits.
@@ -239,7 +281,7 @@ export async function readBuilderFreeMonth(input:ClientInput) {
 
 /** Trusted internal funding only. V1 does not require an email address or email verification. Eligible accounts may have a shared Stripe
  * customer and Learning subscriptions, plus verified terminal Builder history.
- * Pending checkout, unexpired paid funding and unclassified history remain blocked.
+ * Pending checkout, unretired paid funding and unclassified history remain blocked.
  * Verified purchased credits may supplement the monthly allowance.
  * No provider dispatch or browser route is enabled by this function. */
 export async function fundBuilderFreeMonth(input: ClientInput) {
@@ -250,7 +292,7 @@ export async function fundBuilderFreeMonth(input: ClientInput) {
   return input.client.$transaction(async tx=>{
     // Same owner-before-wallet lock ordering as paid fulfillment. Never use
     // a failed paid-access projection as evidence of Free eligibility.
-    await lockEligibleFreeOwner(tx,userId,now);
+    await lockEligibleFreeOwner(tx,userId,now,true);
     const key={userId,resource:MANAGED_BINARY_RESOURCE};
     const existing=await tx.aiCreditLot.findUnique({where:{sourceKey}});
     // Never synthesize a missing account for an already issued Free lot.
@@ -436,7 +478,10 @@ export async function reserveAiCreditsInTransaction(tx: Tx, input: CreditReserva
   const lots = await tx.aiCreditLot.findMany({
     where: { userId, kind: { in: free ? ["free_monthly", "purchased"] : ["subscription", "purchased"] }, availableUnits: { gt: 0n }, OR: [ { expiresAt: null }, { expiresAt: { gt: now } } ] },
   });
-  const scopedLots=lots.filter(lot=>free?(lot.kind==="free_monthly"||lot.kind==="purchased"):lot.kind==="subscription"||lot.kind==="purchased");
+  // A canceled period cannot fund a new reservation, even if retirement
+  // is waiting on an old provider hold or a newly purchased plan is active.
+  const ended=new Set(!free&&lots.some(l=>l.kind==="subscription")?(await endedBuilderLots(tx,userId,now)).map(l=>l.id):[]);
+  const scopedLots=lots.filter(lot=>free?(lot.kind==="free_monthly"||lot.kind==="purchased"):lot.kind==="purchased"||(lot.kind==="subscription"&&!ended.has(lot.id)));
   const allocations = allocateAiCreditUnits(scopedLots, maximumUnits, now);
   const reservation = await tx.aiCreditReservation.create({
     data: {
@@ -563,8 +608,7 @@ async function finalizeInTransaction(tx: Tx, input: FinalizeInput) {
     // A payment frozen by a verified refund may have a pending clawback.
     // Newly released held units are reversed in THIS transaction, before
     // becoming spendable. Already consumed units are never altered.
-    const shortfall = allocation.lot.kind === "purchased"
-      ? allocation.lot.reversalShortfallUnits : 0n;
+    const shortfall = allocation.lot.reversalShortfallUnits;
     const reverseOnRelease = !expired && released > 0n && shortfall > 0n
       ? (released < shortfall ? released : shortfall) : 0n;
     await tx.aiCreditLot.update({ where: { id: allocation.lotId }, data: {
@@ -641,8 +685,13 @@ export async function freezeAiCreditWalletForVerifiedStripeRisk(input: Readonly<
   refundedAmountUsdMinor: number;
   // Independently retrieved Stripe Charge amount, never webhook metadata.
   chargedAmountUsdMinor: number;
+  // Only the provider adapter may set this after verifying the complete set
+  // of successful refunds for this exact charge and excluding active disputes.
+  confirmedFullRefund?: true;
+  // Explicit operator replay of a persisted refund, never a new risk event.
+  historicalRefundReplay?: Readonly<{userId:string;lotId:string;frozenAt:Date}>;
   now?: Date;
-}>): Promise<{kind: "frozen"; created: boolean} | {kind: "not_funded"}> {
+}>): Promise<{kind: "frozen" | "reconciled"; created: boolean} | {kind: "not_funded"}> {
   const sourceKey = required(input.sourceKey, "SOURCE");
   const eventId = required(input.stripeEventId, "STRIPE_EVENT");
   const objectId = required(input.providerObjectId, "PROVIDER_OBJECT");
@@ -656,7 +705,8 @@ export async function freezeAiCreditWalletForVerifiedStripeRisk(input: Readonly<
       !(input.kind === "refund" ? /^(?:re_|ch_)[A-Za-z0-9_]+$/ : /^dp_[A-Za-z0-9_]+$/).test(objectId) ||
       !Number.isSafeInteger(input.refundedAmountUsdMinor) || input.refundedAmountUsdMinor < 0 ||
       !Number.isSafeInteger(input.chargedAmountUsdMinor) || input.chargedAmountUsdMinor <= 0 ||
-      input.refundedAmountUsdMinor > input.chargedAmountUsdMinor) {
+      input.refundedAmountUsdMinor > input.chargedAmountUsdMinor ||
+      (input.confirmedFullRefund === true && (input.kind !== "refund" || input.refundedAmountUsdMinor !== input.chargedAmountUsdMinor))) {
     throw new AiCreditError("STRIPE_RISK_IDENTITY_INVALID");
   }
   const now = atTime(input.now);
@@ -682,6 +732,18 @@ export async function freezeAiCreditWalletForVerifiedStripeRisk(input: Readonly<
     if (!lot || lot.id !== knownLot.id || lot.userId !== knownLot.userId || lot.kind !== knownLot.kind)
       throw new AiCreditError("STRIPE_RISK_FUNDING_CONFLICT");
     const eventKey = `stripe:zoebuild:risk:${eventId}`;
+    if (input.historicalRefundReplay) {
+      const expected = input.historicalRefundReplay;
+      const wallet = await tx.aiCreditWallet.findUnique({where:{userId:lot.userId},select:{riskFrozenAt:true}});
+      const prior = await tx.aiCreditPaymentRiskEvent.findUnique({where:{eventKey}});
+      if (input.kind!=="refund" || input.confirmedFullRefund!==true || lot.kind!=="subscription" ||
+          lot.userId!==expected.userId || lot.id!==expected.lotId ||
+          !wallet?.riskFrozenAt || wallet.riskFrozenAt.getTime()!==expected.frozenAt.getTime() ||
+          !prior || prior.userId!==expected.userId || prior.lotId!==expected.lotId ||
+          prior.kind!=="refund" || prior.providerObjectId!==objectId ||
+          prior.paymentIntentId!==paymentIntentId || prior.chargeId!==chargeId)
+        throw new AiCreditError("STRIPE_HISTORICAL_REFUND_REPLAY_CONFLICT");
+    }
     const inserted = await tx.aiCreditPaymentRiskEvent.createMany({
       data: [{eventKey, lotId: lot.id, userId: lot.userId, kind: input.kind,
         providerObjectId: objectId, paymentIntentId, chargeId,
@@ -694,14 +756,21 @@ export async function freezeAiCreditWalletForVerifiedStripeRisk(input: Readonly<
         saved.paymentIntentId !== paymentIntentId || saved.chargeId !== chargeId) {
       throw new AiCreditError("STRIPE_RISK_AUDIT_CONFLICT");
     }
-    // A Stripe Charge's cumulative amount_refunded is the billing evidence.
-    // Disputes remain frozen, but an open dispute is NOT a completed refund.
-    // Subscription credits expire and have a different reversal policy. For V1
-    // quarantine the wallet and retain the immutable risk event for review.
-    // Do not apply the purchased-credit proportional reversal to subscriptions.
-    if (lot.kind === "purchased" && input.kind === "refund" && input.refundedAmountUsdMinor > 0) {
+    // Limit automatic subscription reconciliation to an independently verified
+    // FULL refund of an original monthly payment with no dependent upgrade.
+    // Partial, ambiguous, and upgraded periods retain the existing quarantine.
+    const original = lot.kind === "subscription" ? await tx.platformBuilderPeriodPayment.findUnique({
+      where:{paymentIntentId},select:{lotId:true,upgrade:{select:{lotId:true}},upgradeCommand:{select:{originalInvoiceId:true}}},
+    }) : null;
+    const reconcileSubscription = input.kind === "refund" && input.confirmedFullRefund === true &&
+      lot.kind === "subscription" && original?.lotId === lot.id && !original.upgrade && !original.upgradeCommand;
+    if (input.historicalRefundReplay && (!reconcileSubscription || inserted.count!==0))
+      throw new AiCreditError("STRIPE_HISTORICAL_REFUND_REPLAY_CONFLICT");
+    // Reuse the one immutable cumulative reversal ledger, never a second
+    // balance or a synthetic refund. Keep consumed units and all holds intact.
+    if ((lot.kind === "purchased" || reconcileSubscription) && input.kind === "refund" && input.refundedAmountUsdMinor > 0) {
       const current = await tx.aiCreditLot.findUnique({where: {id: lot.id}});
-      if (!current || current.kind !== "purchased" || current.userId !== lot.userId)
+      if (!current || current.kind !== lot.kind || current.userId !== lot.userId)
         throw new AiCreditError("STRIPE_REVERSAL_LOT_CONFLICT");
       if (current.reversalTargetUnits > current.grantedUnits ||
           current.reversedUnits + current.reversalShortfallUnits !== current.reversalTargetUnits)
@@ -746,10 +815,46 @@ export async function freezeAiCreditWalletForVerifiedStripeRisk(input: Readonly<
       await revokeBuilderStoragePeriodInTransaction(tx,{userId:lot.userId,lotId:lot.id,now});
       // A differential upgrade depends on its original paid period. A refund
       // or dispute of that period also revokes the dependent storage ceiling.
-      const original = await tx.platformBuilderPeriodPayment.findUnique({where:{paymentIntentId},select:{upgrade:{select:{lotId:true}}}});
       if(original?.upgrade)await revokeBuilderStoragePeriodInTransaction(tx,{userId:lot.userId,lotId:original.upgrade.lotId,now});
     }
-    // Never clear this freeze due to a later won dispute or failed refund.
+    if (reconcileSubscription) {
+      const current = await tx.aiCreditLot.findUnique({where:{id:lot.id}});
+      const wallet = await tx.aiCreditWallet.findUnique({where:{userId:lot.userId},select:{riskFrozenAt:true}});
+      const events = await tx.aiCreditPaymentRiskEvent.findMany({where:{userId:lot.userId},
+        select:{lotId:true,kind:true,paymentIntentId:true,chargeId:true,observedAt:true}});
+      // Do not lift another payment's risk barrier, even if its wallet event
+      // has not yet been recorded. The original immutable marker remains.
+      const barrier = await tx.platformBuilderPaymentRiskBarrier.findUnique({where:{paymentIntentId}});
+      const other = await tx.$queryRaw<Array<{blocked:boolean}>>`SELECT EXISTS (
+        SELECT 1 FROM "PlatformBuilderPaymentRiskBarrier" r
+        JOIN "PlatformBuilderPeriodPayment" p ON p."paymentIntentId"=r."paymentIntentId"
+        JOIN "AiCreditLot" l ON l.id=p."lotId"
+        WHERE l."userId"=${lot.userId} AND (l.id<>${lot.id} OR r.kind<>'refund' OR r."chargeId"<>${chargeId})
+        UNION ALL
+        SELECT 1 FROM "PlatformBuilderPaymentRiskBarrier" r
+        JOIN "PlatformBuilderUpgradePayment" p ON p."paymentIntentId"=r."paymentIntentId"
+        JOIN "AiCreditLot" l ON l.id=p."lotId" WHERE l."userId"=${lot.userId}
+        UNION ALL
+        SELECT 1 FROM "PlatformBuilderPaymentRiskBarrier" r
+        JOIN "AiCreditLot" l ON l."sourceKey"=('stripe:zoebuild:pi:'||r."paymentIntentId")
+        WHERE l."userId"=${lot.userId}
+      ) AS blocked`;
+      const isolated = events.length > 0 && events.every(e=>e.kind==="refund" && e.lotId===lot.id &&
+        e.paymentIntentId===paymentIntentId && e.chargeId===chargeId);
+      const freeze = wallet?.riskFrozenAt;
+      const attributed = !freeze || events.some(e=>e.observedAt.getTime()===freeze.getTime());
+      if (current && current.availableUnits===0n && current.reservedUnits===0n &&
+          current.reversalTargetUnits===current.grantedUnits &&
+          current.reversedUnits+current.reversalShortfallUnits===current.grantedUnits &&
+          wallet && barrier?.kind==="refund" && barrier.chargeId===chargeId &&
+          isolated && attributed && other.length===1 && other[0]?.blocked===false) {
+        if (freeze) await tx.aiCreditWallet.updateMany({where:{userId:lot.userId,riskFrozenAt:freeze},data:{riskFrozenAt:null}});
+        // Historical consumption remains an audited shortfall, not a new
+        // grant or an automatic collection from unrelated funds.
+        return {kind:"reconciled" as const,created:inserted.count===1};
+      }
+    }
+    // Ambiguous risk, unresolved holds and disputes retain the freeze.
     await tx.aiCreditWallet.updateMany({where: {userId: lot.userId, riskFrozenAt: null},
       data: {riskFrozenAt: now}});
     return {kind: "frozen" as const, created: inserted.count === 1};
@@ -808,7 +913,11 @@ export function releaseUnusedAiReservation(input: ClientInput & Readonly<{
 export async function getAiCreditBalance(input: ClientInput) {
   const userId = required(input.userId, "USER");
   const now = atTime(input.now);
-  const lots = await input.client.aiCreditLot.findMany({ where: { userId } });
-  // Paid balance is deliberately separate from the Free-only allowance.
-  return projectBuilderCreditLotBalance(lots.filter((lot): lot is typeof lot & {kind:"subscription"|"purchased"} => lot.kind === "subscription" || lot.kind === "purchased"), now);
+  return input.client.$transaction(async tx=>{
+    const lots=await tx.aiCreditLot.findMany({where:{userId}});
+    const ended=new Set(lots.some(l=>l.kind==="subscription")?(await endedBuilderLots(tx,userId,now)).map(l=>l.id):[]);
+    // Paid balance is separate from Free. Keep unresolved holds visible.
+    return projectBuilderCreditLotBalance(lots.filter((lot):lot is typeof lot & {kind:"subscription"|"purchased"}=>lot.kind==="subscription"||lot.kind==="purchased")
+      .map(lot=>ended.has(lot.id)?{...lot,availableUnits:0n}:lot),now);
+  },{isolationLevel:"RepeatableRead"});
 }

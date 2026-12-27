@@ -42,3 +42,14 @@ it("does not permit unbound production or live prices to bypass the release stop
   expect(()=>authorizeBuilderV1TestCheckout({...unbound,env:{...pilot.env,NODE_ENV:"production"}})).toThrow("BUILDER_V1_DRAFT_CHECKOUT_DISABLED");
   expect(()=>authorizeBuilderV1TestCheckout({...unbound,price:{...unbound.price,livemode:true}})).toThrow("BUILDER_V1_DRAFT_CHECKOUT_DISABLED");
 });
+
+const stageCheckoutEnv={...pilot.env,NODE_ENV:"production",ZOEBUILD_BILLING_ENVIRONMENT:"staging",
+  DATABASE_URL:"postgresql://zoeskoul_app:fixture@zoeskoul-postgres17:5432/zoeskoul?schema=public",
+  ZOEBUILD_STAGING_DB_SYSTEM_ID:"123456789",ZOEBUILD_APP_DB_PLATFORM_SYSTEM_ID:"123456789"};
+it("admits only a bound staging price after actual database verification",()=>{
+  expect(()=>authorizeBuilderV1TestCheckout({...pilot,env:stageCheckoutEnv})).toThrow("BUILDER_V1_DRAFT_CHECKOUT_DISABLED");
+  expect(()=>authorizeBuilderV1TestCheckout({...pilot,env:stageCheckoutEnv,stagingDatabaseVerified:true})).not.toThrow();
+  for(const env of [{...stageCheckoutEnv,LEARNOIR_STRIPE_SECRET_KEY:"sk_live_fixture"},{...stageCheckoutEnv,ZOEBUILD_V1_LIVE_REVISION_ID:revisionId},{...stageCheckoutEnv,ZOEBUILD_STAGING_DB_SYSTEM_ID:"987654321"}])
+    expect(()=>authorizeBuilderV1TestCheckout({...pilot,env,stagingDatabaseVerified:true})).toThrow("BUILDER_V1_DRAFT_CHECKOUT_DISABLED");
+  expect(()=>authorizeBuilderV1TestCheckout({...pilot,env:stageCheckoutEnv,stagingDatabaseVerified:true,binding:null})).toThrow("BUILDER_V1_DRAFT_CHECKOUT_DISABLED");
+});

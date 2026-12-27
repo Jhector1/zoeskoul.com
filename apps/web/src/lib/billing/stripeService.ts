@@ -27,6 +27,7 @@ import {
   isCheckoutAttemptId,
 } from "@/lib/billing/checkoutAttempt";
 import { releaseVerifiedProductCheckout, confirmLearningBillingIdentity,confirmBuilderBillingIdentity } from "@/lib/billing/billingCheckoutReservation";
+import {fundBuilderFreeMonth,reconcileEndedBuilderFunding} from "@zoeskoul/platform-server/ai-credits/ledger";
 import { reconcileBuilderAiBillingForUser } from "@/lib/billing/reconcileBuilderAiBillingForUser";
 import {registeredBuilderStripeProducts,stripePriceProductId,verifiedStripePlatformProduct} from "@zoeskoul/platform-server/billing/platformStripeProductIdentity";
 
@@ -527,6 +528,9 @@ export async function upsertFromStripeSubscription(sub: Stripe.Subscription, hin
     if(billingProduct==="builder_ai")await confirmBuilderBillingIdentity(user.id,customerId);
     const currentPeriodEnd = toDate(subscriptionPeriodEndSec(sub));
     const trialEnd = toDate(sub.trial_end);
+    // Once Builder cancellation is terminal, the former schedule is no
+    // longer pending, even when Stripe retains the previous schedule flag.
+    const cancelAtPeriodEnd=billingProduct==="builder_ai"&&sub.status==="canceled"?false:Boolean(sub.cancel_at_period_end);
 
     await prisma.subscription.upsert({
         where: {stripeSubscriptionId: sub.id},
@@ -538,7 +542,7 @@ export async function upsertFromStripeSubscription(sub: Stripe.Subscription, hin
             priceId,
             billingProduct,
             currentPeriodEnd,
-            cancelAtPeriodEnd: Boolean(sub.cancel_at_period_end),
+            cancelAtPeriodEnd,
             trialEnd,
         },
         update: {
@@ -548,7 +552,7 @@ export async function upsertFromStripeSubscription(sub: Stripe.Subscription, hin
             priceId,
             billingProduct,
             currentPeriodEnd,
-            cancelAtPeriodEnd: Boolean(sub.cancel_at_period_end),
+            cancelAtPeriodEnd,
             trialEnd,
         },
     });
@@ -558,6 +562,17 @@ export async function upsertFromStripeSubscription(sub: Stripe.Subscription, hin
     const checkoutAttemptId = sub.metadata?.checkoutAttemptId;
     if (isCheckoutAttemptId(checkoutAttemptId)) {
         await releaseVerifiedProductCheckout(user.id,checkoutAttemptId,billingProduct);
+    }
+
+    // Scheduled cancellation stays active; only the verified terminal
+    // Builder projection can retire paid funding and activate Free.
+    if(billingProduct==="builder_ai"&&sub.status==="canceled"&&currentPeriodEnd&&!cancelAtPeriodEnd){
+        const input={client:prisma,userId:user.id};
+        await reconcileEndedBuilderFunding(input);
+        try{await fundBuilderFreeMonth(input);}catch(error){
+            const code=error instanceof Error&&"code" in error?error.code:null;
+            if(code!=="V1_FREE_ELIGIBILITY_REQUIRED"&&code!=="V1_FREE_FUNDING_CONFLICT"&&code!=="V1_FREE_STORAGE_CONFLICT")throw error;
+        }
     }
 
     if (billingProduct === "learning" && !user.trialUsedAt && sub.status === "trialing") {

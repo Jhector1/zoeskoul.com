@@ -1,4 +1,5 @@
 import "server-only";
+import {assertBuilderStripeEnvironment,assertBuilderStagingBillingDatabase,isBuilderStagingBilling,isBuilderStagingBillingConfigured} from "@zoeskoul/platform-server/billing/platformBuilderFreePolicy";
 import {readBuilderPaidAccess} from "@zoeskoul/platform-server/billing/platformBuilderPaidAccess";
 import {assertSimpleDowngradeSubscription,buildDowngradeScheduleUpdate,assertScheduledDowngrade} from "./v1DowngradeSchedule";
 import {projectV1UpgradeProration} from "./v1UpgradeProration";
@@ -35,12 +36,14 @@ import { classifyBuilderCheckoutSession } from "./platformBillingFlowEvidence";
 import {selectedLiveBuilderRevision,assertLiveBuilderCatalog} from "./productionBuilderCheckoutPolicy";
 import {resolveBuilderLiveCatalogRevision} from "@zoeskoul/platform-server/billing/platformBuilderLiveCatalog";
 import {createHash} from "node:crypto";
+import {builderImmediateCancellationBinding,dispatchBuilderImmediateCancellation} from "./builderImmediateCancellation";
 import {readLiveCheckoutPresentation} from "./liveCheckoutPresentation";
 import {readBuilderCapabilityRevision} from "@zoeskoul/platform-server/billing/platformCapabilityPolicy";
 
 let client: Stripe | null = null;
 /** Same platform Stripe account/key as Zoéskoul. NEVER a merchant's Stripe key. */
 function platformStripe(): Stripe {
+  assertBuilderStripeEnvironment(process.env);
   const secret = process.env.LEARNOIR_STRIPE_SECRET_KEY?.trim();
   if (!secret || !secret.startsWith("sk_")) throw new Error("Platform Stripe key unavailable.");
   client ??= new Stripe(secret);
@@ -57,6 +60,7 @@ const builderCheckout=createProductCheckoutAdapter({client:prisma,product:"build
 export const readBuilderProductCheckout=builderCheckout.read;
 
 export async function listBuilderPlatformPlans() {
+  await assertBuilderStagingBillingDatabase(prisma,process.env);
   const catalog = resolvePlatformBillingCatalog(process.env);
   const prices = catalog.filter(item => item.product === "builder_ai");
   if (!prices.length) return {configured:false, plans: []};
@@ -71,13 +75,14 @@ export async function listBuilderPlatformPlans() {
   return {configured:true, plans};
 }
 
-/** Live, read-only Stripe lifecycle for this verified customer. ZoeBuild never changes
- * subscription status, next invoices or grants. The canonical Web webhook owns writes. */
+/** Live, read-only Stripe lifecycle for this verified customer. The canonical
+ * Web webhook owns local subscription projection and grants. */
 export async function readBuilderStripeLifecycle(customerId:string):Promise<Readonly<{
-  subscriptionId:string;status:string;periodEnd:string|null;
+  subscriptionId:string;status:string;periodEnd:string|null;priceId?:string;immediateCancellationBinding?:string|null;
   cancelAt:string|null;cancelAtPeriodEnd:boolean;
   nextBillingDate:string|null;nextBillingAmountMinor:number|null;nextBillingCurrency:string|null;
 }>|null>{
+  await assertBuilderStagingBillingDatabase(prisma,process.env);
   if(!/^cus_[A-Za-z0-9_]+$/.test(customerId))throw Error("UNVERIFIED_STRIPE_CUSTOMER");
   const catalog=resolvePlatformBillingCatalog(process.env);
   const products=registeredBuilderStripeProducts(process.env);
@@ -129,7 +134,8 @@ export async function readBuilderStripeLifecycle(customerId:string):Promise<Read
     }catch{ // No upcoming invoice / Stripe temporarily unavailable: never invent a date or amount.
     }
   }
-  return {subscriptionId:current.id,status:current.status,
+  return {subscriptionId:current.id,status:current.status,priceId:current.items.data[0]!.price.id,
+    immediateCancellationBinding:builderImmediateCancellationBinding(current,current.metadata?.userId??"",customerId,current.livemode),
     periodEnd:periodEnd?new Date(periodEnd*1000).toISOString():null,
     cancelAt:cancelAt?new Date(cancelAt*1000).toISOString():null,
     cancelAtPeriodEnd:current.cancel_at_period_end,
@@ -353,6 +359,40 @@ const customerDeps: PlatformStripeCustomerDeps = {
   },{idempotencyKey}),
 };
 
+/** Explicit customer-authorized termination of the exact reviewed Builder subscription.
+ * This path does not alter the shared Stripe portal or any local credit balance. */
+export async function cancelBuilderSubscriptionImmediately(userId:string,expectedBinding:string){
+  const user=await prisma.user.findUnique({where:{id:userId},select:{stripeCustomerId:true}});
+  const customerId=user?.stripeCustomerId;
+  const key=process.env.LEARNOIR_STRIPE_SECRET_KEY?.trim()??"";
+  if(!customerId||!/^sk_(live|test)_[A-Za-z0-9_]+$/.test(key))throw Error("BUILDER_CANCEL_REVIEW_STALE");
+  const live=key.startsWith("sk_live_");
+  const current=await readBuilderStripeLifecycle(customerId);
+  if(!current||current.immediateCancellationBinding!==expectedBinding)throw Error("BUILDER_CANCEL_REVIEW_STALE");
+  const local=await prisma.subscription.findFirst({where:{userId,stripeSubscriptionId:current.subscriptionId,
+    stripeCustomerId:customerId,billingProduct:"builder_ai",priceId:current.priceId??""},select:{status:true,currentPeriodEnd:true,trialEnd:true}});
+  if(!local||!hasCurrentSubscriptionAccess(local))throw Error("BUILDER_CANCEL_REVIEW_STALE");
+  const stripe=platformStripe();
+  const sub=await stripe.subscriptions.retrieve(current.subscriptionId,{expand:["items.data.price"]});
+  if(sub.id!==current.subscriptionId||sub.items.data[0]?.price.id!==current.priceId)throw Error("BUILDER_CANCEL_REVIEW_STALE");
+  return dispatchBuilderImmediateCancellation({userId,customerId,live,expectedBinding,subscription:sub,
+    assertVerifiedPrice:price=>requireVerifiedBuilderStripePrice({catalog:resolvePlatformBillingCatalog(process.env),
+      priceId:price.id,stripeProductId:stripePriceProductId(price.product),builderProductIds:registeredBuilderStripeProducts(process.env)}),
+    hasOutstandingBilling:async()=>{
+      const [open,draft,pending,period]=await Promise.all([
+        stripe.invoices.list({customer:customerId,status:"open",limit:1}),
+        stripe.invoices.list({customer:customerId,status:"draft",limit:1}),
+        stripe.invoiceItems.list({customer:customerId,pending:true,limit:1}),
+        prisma.platformBuilderPeriodPayment.findUnique({where:{subscriptionId_periodStart:{subscriptionId:sub.id,
+          periodStart:new Date(sub.items.data[0]!.current_period_start*1000)}},select:{upgradeCommand:{select:{originalInvoiceId:true}},upgrade:{select:{originalInvoiceId:true}},downgradeCommand:{select:{originalInvoiceId:true}}}}),
+      ]);
+      return [open,draft,pending].some(page=>page.has_more||page.data.length>0)||Boolean(period?.downgradeCommand||(period?.upgradeCommand&&!period.upgrade));
+    },
+    retrieveCurrent:id=>stripe.subscriptions.retrieve(id,{expand:["items.data.price"]}),
+    cancel:(id,params)=>stripe.subscriptions.cancel(id,params),
+  });
+}
+
 /** Refuse portal access without a verified Builder subscription and customer binding. */
 export async function createBuilderPlatformBillingPortal(userId:string,locale:string) {
   const catalog = resolvePlatformBillingCatalog(process.env);
@@ -424,7 +464,9 @@ async function readLiveBuilderCheckoutCatalog() {
 
 /** The same price, product, and bound authorization used for real checkout. */
 async function verifyBuilderCheckoutPrice(userId:string,priceId:string) {
-  if(process.env.NODE_ENV==="production"){
+  await assertBuilderStagingBillingDatabase(prisma,process.env);
+  const staging=isBuilderStagingBilling(process.env);
+  if(process.env.NODE_ENV==="production"&&!staging){
     if(!userId.trim())throw Error("BUILDER_V1_DRAFT_CHECKOUT_DISABLED");
     const live=await readLiveBuilderCheckoutCatalog();
     const binding=live.bindings.find(b=>b.priceId===priceId);
@@ -445,7 +487,7 @@ async function verifyBuilderCheckoutPrice(userId:string,priceId:string) {
   // checkout reservation/customer writes can happen until this gate passes.
   const binding=await prisma.platformBuilderCatalogPriceBinding.findUnique({where:{priceId},include:{revision:true}});
   const reviewed=binding ? readReviewedBuilderCatalog(binding.revision).find(p=>p.priceId===priceId&&p.key===binding.packageKey)??null : null;
-  authorizeBuilderV1TestCheckout({userId,price:providerPrice,binding,plan:reviewed,env:process.env});
+  authorizeBuilderV1TestCheckout({userId,price:providerPrice,binding,plan:reviewed,env:process.env,stagingDatabaseVerified:staging});
   return {catalog,stripe,binding,reviewed};
 }
 
@@ -483,12 +525,16 @@ async function readBuilderCheckoutOfferState(userId:string,livemode:boolean){
  * only its independently verified, unpaid Builder session can be resumed/replaced.
  * Actual checkout always rechecks authorization and the atomic reservation gate. */
 export async function readBuilderV1FreeCheckoutOffers(userId:string,revisionId:string,plans:ReturnType<typeof readReviewedBuilderCatalog>):Promise<BuilderFreeCheckoutOffer[]> {
-  if(!builderV1FreeCheckoutAcceptanceAllowed(userId) ||
+  const staging=isBuilderStagingBilling(process.env);
+  await assertBuilderStagingBillingDatabase(prisma,process.env);
+  if(!(staging?Boolean(userId.trim())&&isBuilderStagingBillingConfigured(process.env):builderV1FreeCheckoutAcceptanceAllowed(userId)) ||
     process.env.ZOEBUILD_V1_TEST_CHECKOUT!=="1" ||
     process.env.ZOEBUILD_V1_TEST_FULFILLMENT!=="1" || !process.env.LEARNOIR_STRIPE_SECRET_KEY?.startsWith("sk_test_") ||
     revisionId!==process.env.ZOEBUILD_V1_TEST_REVISION_ID || !/^[a-f0-9]{64}$/.test(revisionId))return [];
-  const [identity]=await prisma.$queryRaw<Array<{db:string;schema:string;port:number;replica:boolean}>>`SELECT current_database() AS db,current_schema() AS schema,inet_server_port() AS port,pg_is_in_recovery() AS replica`;
-  if(identity?.db!=="learnoir_db"||identity.schema!=="public"||identity.port!==55432||identity.replica)return [];
+  if(!staging){
+    const [identity]=await prisma.$queryRaw<Array<{db:string;schema:string;port:number;replica:boolean}>>`SELECT current_database() AS db,current_schema() AS schema,inet_server_port() AS port,pg_is_in_recovery() AS replica`;
+    if(identity?.db!=="learnoir_db"||identity.schema!=="public"||identity.port!==55432||identity.replica)return [];
+  }
   const state=await readBuilderCheckoutOfferState(userId,false);
   if(!state)return [];
   const {action,selectedPrice}=state;
@@ -543,19 +589,21 @@ export async function startBuilderPlatformCheckout(input: Readonly<{
 }>): Promise<BuilderCheckoutResult> {
   const {userId,priceId,checkoutAttemptId,locale}=input;
   const {catalog,stripe}=await verifyBuilderCheckoutPrice(userId,priceId);
-  const live=process.env.NODE_ENV==="production";
+  const staging=isBuilderStagingBilling(process.env);
+  const live=process.env.NODE_ENV==="production"&&!staging;
+  const strict=live||staging;
   if(input.replacePendingAttemptId){
     if(!live||input.replacePendingAttemptId===checkoutAttemptId)return {kind:"conflict"};
     // The replacement price was verified above. Expire and retire only the
     // exact old session before entering the existing atomic checkout gate.
     if(!await cancelBuilderPendingCheckout({userId,checkoutAttemptId:input.replacePendingAttemptId}))return {kind:"conflict"};
   }
-  if(live){
+  if(strict){
     const owner=await builderCheckout.read(userId);
     if(!owner?.email?.trim()||Boolean(owner.billingCheckoutAttemptId)!==Boolean(owner.billingCheckoutReservedAt))throw Error("BUILDER_V1_DRAFT_CHECKOUT_DISABLED");
     if(!owner.billingCheckoutAttemptId)await readBuilderFreeMonth({client:prisma,userId});
     else if(owner.billingCheckoutAttemptId!==checkoutAttemptId){
-      const state=await readBuilderCheckoutOfferState(userId,true);
+      const state=await readBuilderCheckoutOfferState(userId,live);
       if(!state||state.selectedPrice!==priceId)throw Error("BUILDER_V1_DRAFT_CHECKOUT_DISABLED");
     }
   }
@@ -571,13 +619,13 @@ export async function startBuilderPlatformCheckout(input: Readonly<{
         return page;
       },
     });
-    if(live){
+    if(strict){
       const matching=pages.filter(session=>session.metadata?.checkoutAttemptId===a);
       if(matching.length>1)throw Error("BUILDER_CHECKOUT_ATTEMPT_AMBIGUOUS");
       const session=matching[0];
       if(!session)return null;
       if(session.status==="complete")return session; // never retry a completed attempt
-      if(!matchesFreeCheckoutReservation(session,{userId:u,customerId:bound.stripeCustomerId,attemptId:a},true))return null;
+      if(!matchesFreeCheckoutReservation(session,{userId:u,customerId:bound.stripeCustomerId,attemptId:a},live))return null;
       return session;
     }
     return findPlatformCheckoutAttemptSession({sessions:pages,checkoutAttemptId:a,
@@ -613,7 +661,7 @@ export async function startBuilderPlatformCheckout(input: Readonly<{
         // regardless of missing/edited subscription metadata.
         const matchingItem=sub.items.data.some(item=>builderPrices.has(item.price.id)&&
           Boolean(stripePriceProductId(item.price.product)&&builderProducts.has(stripePriceProductId(item.price.product)!)));
-        if(live){
+        if(strict){
           // An old or malformed Builder subscription cannot become a duplicate
           // charge merely because its retired price is absent from today's catalog.
           if(sub.items.has_more!==false)throw Error("BUILDER_SUBSCRIPTION_EVIDENCE_INCOMPLETE");
@@ -626,21 +674,21 @@ export async function startBuilderPlatformCheckout(input: Readonly<{
         return blocksNewPlatformCheckout(sub.status);
       });
       if(existing)return {kind:"already_subscribed" as const};
-      const sessions=live?await collectPlatformSubscriptionPages({listPage:cursor=>stripe.checkout.sessions.list({customer:customerId,limit:100,expand:["data.line_items"],...(cursor?{starting_after:cursor}:{})})}):
+      const sessions=strict?await collectPlatformSubscriptionPages({listPage:cursor=>stripe.checkout.sessions.list({customer:customerId,limit:100,expand:["data.line_items"],...(cursor?{starting_after:cursor}:{})})}):
         (await stripe.checkout.sessions.list({customer:customerId,limit:100,expand:["data.line_items"]})).data;
-      if(live){
+      if(strict){
         const matching=sessions.filter(session=>session.metadata?.checkoutAttemptId===checkoutAttemptId);
         if(matching.length>1)throw Error("BUILDER_CHECKOUT_ATTEMPT_AMBIGUOUS");
         const session=matching[0];
         if(session?.status==="complete")return {kind:"completed" as const};
-        if(session&&(!matchesFreeCheckoutReservation(session,{userId,customerId,attemptId:checkoutAttemptId},true)||session.status!=="open"||session.metadata?.priceId!==priceId))throw Error("BUILDER_CHECKOUT_ATTEMPT_INVALID");
+        if(session&&(!matchesFreeCheckoutReservation(session,{userId,customerId,attemptId:checkoutAttemptId},live)||session.status!=="open"||session.metadata?.priceId!==priceId))throw Error("BUILDER_CHECKOUT_ATTEMPT_INVALID");
       }
       if(findPlatformCheckoutAttemptSession({sessions,checkoutAttemptId,statuses:["complete"]}))return {kind:"completed" as const};
       const checkout=await createOrRecoverPlatformSubscriptionCheckout({
         checkoutAttemptId,priceId,useTrial:false,successUrl:successHref,
         listSessions:async()=>sessions,
         createSession:async()=>{try{
-          if(live)await verifyBuilderCheckoutPrice(userId,priceId);
+          if(strict)await verifyBuilderCheckoutPrice(userId,priceId);
           return await stripe.checkout.sessions.create({
           mode:"subscription",customer:customerId,
           line_items:[{price:priceId,quantity:1}],
@@ -682,6 +730,7 @@ export async function verifyBuilderPlatformCheckoutReturn(input: Readonly<{
   customerId:string;
   subscriptionIds:readonly string[];
 }>): Promise<Readonly<{state:"verified" | "paid_unreconciled" | "pending" | "invalid";subscriptionId:string|null}>> {
+  await assertBuilderStagingBillingDatabase(prisma,process.env);
   if (!/^cs_(?:test|live)_[A-Za-z0-9_]{4,190}$/.test(input.sessionId)) return {state:"invalid",subscriptionId:null};
   const checkout = await platformStripe().checkout.sessions.retrieve(input.sessionId);
   const customerId = typeof checkout.customer === "string" ? checkout.customer : checkout.customer?.id ?? null;
@@ -707,6 +756,7 @@ export async function verifyBuilderPlatformCheckoutReturn(input: Readonly<{
 export async function recoverVerifiedBuilderCheckoutForSubscription(input:Readonly<{
   userId:string;customerId:string;subscriptionId:string;subscriptionIds:readonly string[];
 }>):Promise<boolean>{
+  await assertBuilderStagingBillingDatabase(prisma,process.env);
   if(!/^sub_[A-Za-z0-9_]+$/.test(input.subscriptionId) ||
     !/^cus_[A-Za-z0-9_]+$/.test(input.customerId) ||
     !input.subscriptionIds.includes(input.subscriptionId))return false;

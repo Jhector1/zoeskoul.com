@@ -1,3 +1,4 @@
+import {assertBuilderStripeEnvironment,isBuilderStagingBilling,verifyBuilderStagingBillingDatabase} from "@zoeskoul/platform-server/billing/platformBuilderFreePolicy";
 import { NextResponse } from "next/server";
 import type Stripe from "stripe";
 import { processPlatformBillingWebhook } from "@zoeskoul/platform-server/billing/platformWebhookDelivery";
@@ -63,6 +64,16 @@ export async function POST(req: Request) {
         : "Stripe event is not valid for this platform billing environment" },
       { status: mode === "unconfigured" ? 503 : 400 },
     );
+  }
+
+  try {
+    assertBuilderStripeEnvironment(process.env);
+    if(isBuilderStagingBilling(process.env)){
+      const {prisma}=await import("@/lib/prisma");
+      if(event.livemode!==false||!await verifyBuilderStagingBillingDatabase(prisma,process.env))throw Error("BUILDER_STAGING_DATABASE_IDENTITY_REQUIRED");
+    }
+  }catch{
+    return NextResponse.json({message:"Staging billing environment unavailable"},{status:503});
   }
 
   const result = await processPlatformBillingWebhook({
