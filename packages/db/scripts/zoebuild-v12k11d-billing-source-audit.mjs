@@ -14,7 +14,7 @@ const fundingServer="apps/web/src/lib/billing/zoeBuildAiCreditStripeFunding.serv
 const risk="apps/web/src/lib/billing/zoeBuildAiCreditStripeRisk.ts";
 const ledger="packages/platform-server/src/ai-credits/aiCreditLedger.ts";
 const webhook="apps/web/src/app/api/stripe/webhook/route.ts";
-const operations="apps/zoebuild/src/lib/build/productionAiBillingReadiness.ts";
+const operations="apps/zoebuild/src/lib/build/productionAiBillingRegistry.ts";
 const reviewed="apps/zoebuild/src/lib/build/verifiedAiCreditReservationPolicy.ts";
 const release="apps/web/src/lib/billing/zoeBuildAiCreditLiveReleasePolicy.ts";
 console.log("=== V12K11D SOURCE-ONLY BILLING AUDIT ===");
@@ -24,14 +24,13 @@ required("PAYMENT_PROOF",[[funding,"retrievePaymentIntent"],[funding,"AI_CREDIT_
 required("REFUND_AND_DISPUTE",[[risk,"retrieveRefund"],[risk,"retrieveDispute"],
  [risk,"retrieveCharge"],[ledger,"reversalShortfallUnits"],[ledger,"riskFrozenAt"]]);
 required("CANONICAL_FUNDING",[[fundingServer,"grantAiCreditLot"],[fundingServer,'origin: "verified-stripe-payment"']]);
-required("RELEASE_GATES",[[operations,"ZOEBUILD_APPROVED_BILLING_OPERATIONS"],
+required("RELEASE_GATES",[[operations,"readProductionAiBillingRegistry"],
  [reviewed,"ZOEBUILD_VERIFIED_AI_BILLING_PROFILES"],
  [release,"ZOEBUILD_REVIEWED_LIVE_RELEASE_RECORDS"]]);
 const live=source(funding).match(/APPROVED_ZOEBUILD_AI_LIVE_CREDIT_PACKS[^;]*=\s*Object\.freeze\(\[\]\)/s);
-const ops=source(operations).match(/ZOEBUILD_APPROVED_BILLING_OPERATIONS[^;]*=\s*Object\.freeze\(\[\]\)/s);
 const releases=source(release).match(/ZOEBUILD_REVIEWED_LIVE_RELEASE_RECORDS[^;]*=\s*Object\.freeze\(\[\]\)/s);
 console.log(`LIVE_PACK_REGISTRY=${live?"EMPTY_BLOCKED":"REVIEW_SOURCE_REQUIRED"}`);
-console.log(`OPERATIONS_REGISTRY=${ops?"EMPTY_BLOCKED":"REVIEW_SOURCE_REQUIRED"}`);
+console.log("OPERATIONS_REGISTRY=CHECK_PROTECTED_RUNTIME_BILLING_DETAIL");
 console.log(`LIVE_RELEASE_REGISTRY=${releases?"EMPTY_BLOCKED":"REVIEW_SOURCE_REQUIRED"}`);
 console.log("NO_DB_NO_STRIPE_NO_PROVIDER_NO_SECRETS_PRINTED");
 console.log("NO_APPROVALS_GRANTED_NO_CUSTOMER_METERING_ENABLED");

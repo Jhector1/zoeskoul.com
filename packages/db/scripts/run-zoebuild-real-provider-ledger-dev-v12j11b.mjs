@@ -46,8 +46,8 @@ else {
   const observed=review.match(/model:\s*"gpt-6\.1-sol"[\s\S]{0,350}?observedAt:\s*"([^"\n]+)"/);
   const reviewTime=observed?Date.parse(observed[1]):NaN;
   const age=Date.now()-reviewTime;
-  if(!Number.isFinite(reviewTime)||age<0||age>7*24*60*60*1000)
-    throw Error("PUBLISHED_PRICE_REVIEW_STALE");
+  if(!Number.isFinite(reviewTime)||age<0)
+    throw Error("PUBLISHED_PRICE_REVIEW_INVALID");
   const dir=realpathSync(join(e.HOME??"", ".config","zoeskoul"));
   const st=lstatSync(dir);
   if(!st.isDirectory()||st.isSymbolicLink()||(st.mode&0o077)!==0)

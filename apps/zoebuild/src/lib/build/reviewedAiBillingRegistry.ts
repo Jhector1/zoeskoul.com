@@ -1,4 +1,3 @@
-import {requireVerification} from "./billingVerification";
 import { assertZoeCommercialConversion } from "@zoeskoul/platform-server/ai-credits/math";
 import type { BuildModelCandidate } from "@zoeskoul/build-routing";
 import { readProductionAiBillingRegistry, type ProductionAiBillingRegistry } from "./productionAiBillingRegistry";
@@ -77,10 +76,7 @@ export function resolveProductionZoeBuildBillingProfile(
   candidate: BuildModelCandidate,
   occurredAt: Date = new Date(),
 ): ZoeBuildVerifiedAttemptPolicy {
-  const registry=readProductionAiBillingRegistry();
-  const profile=validateProductionZoeBuildBillingRegistry(registry,candidate,occurredAt);
-  requireVerification(registry.operationalReviews.find(o=>o.provider===candidate.provider&&o.model===candidate.model)!,occurredAt);
-  return profile;
+  return validateProductionZoeBuildBillingRegistry(readProductionAiBillingRegistry(),candidate,occurredAt);
 }
 
 /** The operator's offline candidate validator shares the exact runtime checks.
@@ -91,6 +87,7 @@ export function validateProductionZoeBuildBillingRegistry(
   occurredAt: Date = new Date(),
 ): ZoeBuildVerifiedAttemptPolicy {
   const key = candidate.provider + "/" + candidate.model;
+  if (registry.disabledModels?.includes(key)) throw new ZoeBuildBillingRegistryError("AI_BILLING_MODEL_DISABLED");
   if (registry.changedModels?.includes(key)) throw new ZoeBuildBillingRegistryError("AI_BILLING_TERMS_CHANGED");
   if (registry.invalidModels?.includes(key)) throw new ZoeBuildBillingRegistryError("AI_BILLING_REGISTRY_INVALID");
   const price = registry.profiles.find(p=>p.evidence.provider===candidate.provider && p.evidence.model===candidate.model)?.pricingCatalog[0];
@@ -104,13 +101,7 @@ export function validateProductionZoeBuildBillingRegistry(
   // Commercial target is owner-approved, but no model/ops sign-off is implied.
   // Production requests must use the exact versioned cross-app conversion.
   assertZoeCommercialConversion(policy.conversion);
-  // A D2 attestation does not prove the actual published rate matrix.
-  // Independent D6 reviewed-source matching is mandatory for production.
-  // Publication dates establish chronology. The verification policy governs freshness.
   assertPublishedZoeBuildStandardPrice({candidate, policy, occurredAt, reviews:registry.priceReviews});
-  // D9: model pricing is necessary, NOT sufficient. Funding, credit conversion,
-  // provider-account region, edit-route metering and uncertain-charge recovery
-  // require their own independent operational approval.
   assertZoeBuildOperationalBillingReadiness({candidate, policy, occurredAt, reviews:registry.operationalReviews});
   return policy;
 }

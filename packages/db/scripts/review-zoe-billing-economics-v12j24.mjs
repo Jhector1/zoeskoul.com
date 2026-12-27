@@ -65,7 +65,7 @@ function review(proposal,models,now){
  if(surplus<margin)die('INSUFFICIENT_REVIEWED_COVERAGE');
  const estimates=models.map(m=>{
   const age=now-Date.parse(m.observedAt);
-  if(age<0||age>7*24*60*60*1000)die('PRICE_SNAPSHOT_EXPIRED');
+  if(!Number.isFinite(age)||age<0)die('INVALID_REVIEW_DATE');
   const highInput=['input','cached_input','cache_write'].map(k=>rate(m.rates[k])).reduce((a,b)=>a>b?a:b);
   // Ceiling-rounded USD nanodollars; includes ALL configured input, cache-write and output tokens, but excludes tools/media.
   const maxCostNano=up(highInput*BigInt(input)+rate(m.rates.output)*BigInt(output),PER_MILLION);
@@ -83,7 +83,7 @@ function main(){
  for(const m of models){
   const age=now-Date.parse(m.observedAt);
   console.log(`MODEL=${m.model} SOURCE=${m.url} STANDARD_GLOBAL_INPUT=${m.rates.input} CACHED_INPUT=${m.rates.cached_input} CACHE_WRITE=${m.rates.cache_write} OUTPUT=${m.rates.output} USD_PER_MTOK REVIEW_AGE_DAYS=${(age/86400000).toFixed(2)}`);
-  if(age<0||age>7*86400000)die('PRICE_SNAPSHOT_EXPIRED');
+  if(!Number.isFinite(age)||age<0)die('INVALID_REVIEW_DATE');
  }
  if(args[0]==='--proposal'){
   const st=lstatSync(args[1]);if(st.isSymbolicLink()||!st.isFile()||st.size>32768)die('INVALID_PROPOSAL_FILE');

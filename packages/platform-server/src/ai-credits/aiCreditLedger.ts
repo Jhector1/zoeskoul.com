@@ -276,23 +276,25 @@ export async function fundBuilderFreeMonth(input: ClientInput) {
   },{isolationLevel:"ReadCommitted"});
 }
 
-export type ExposureWindow = Readonly<{since:Date; limitUsdNano:string}>;
-export type CheckTextAuthorization = (at:Date)=>ExposureWindow|null;
+/** Recheck the selected revision and emergency stop at reservation and
+ * dispatch. The optional cap is shared across all metered text revisions. */
+export type CheckTextAuthorization = (at:Date)=>string|undefined;
 
-/** All wallets, including support and free. Count the entire original ceiling,
- * including unresolved holds and settled/released attempts. Never replenish a
- * degraded window on refund, reversal or settlement. */
-export async function textExposureUsed(tx:Pick<Tx,"$queryRaw">,price:string,since:Date) {
+export async function dailyTextSpend(tx:Pick<Tx,"$queryRaw">,at:Date) {
+  const start=Date.UTC(at.getUTCFullYear(),at.getUTCMonth(),at.getUTCDate());
+  // Charge the original maximum to this risk budget even after release,
+  // reversal or settlement. No unconfirmed request can replenish it.
   const rows=await tx.$queryRaw<Array<{used:string}>>`
     SELECT COALESCE(SUM(CEIL("maximumUnits"::numeric * "creditValueUsdNano" * "markupDenominator" /
         ("creditUnitsPerCredit"::numeric * "markupNumerator"))),0)::text AS used
-    FROM "AiCreditReservation" WHERE "pricingVersionId"=${price}
-      AND "createdAt">=(to_timestamp(${since.getTime()}::double precision / 1000) AT TIME ZONE 'UTC')`;
-  if(rows.length!==1 || !/^(0|[1-9]\d*)$/.test(rows[0]!.used))throw new AiCreditError("AI_BILLING_EXPOSURE_UNAVAILABLE");
+    FROM "AiCreditReservation" WHERE "pricingVersionId" LIKE 'zb-v1-price-%'
+      AND "createdAt">=(to_timestamp(${start}::double precision / 1000) AT TIME ZONE 'UTC')
+      AND "createdAt"<(to_timestamp(${start+86400000}::double precision / 1000) AT TIME ZONE 'UTC')`;
+  if(rows.length!==1 || !/^(0|[1-9]\d*)$/.test(rows[0]!.used))throw new AiCreditError("AI_BILLING_BUDGET_UNAVAILABLE");
   return BigInt(rows[0]!.used);
 }
 
-export function textExposureCeiling(units:bigint,conversion:AiCreditConversion){
+export function textReservationCeiling(units:bigint,conversion:AiCreditConversion){
   const c=validateCreditConversion(conversion);
   const divisor=c.creditUnitsPerCredit*c.markupNumerator;
   return (units*c.creditValueUsdNano*c.markupDenominator+divisor-1n)/divisor;
@@ -300,22 +302,21 @@ export function textExposureCeiling(units:bigint,conversion:AiCreditConversion){
 
 /** Called only for a NEW hold inside the wallet transaction. Lock and read
  * use separate statements so a waiting reader observes the preceding commit. */
-export async function checkTextExposure(tx:Tx, price:string, units:bigint, conversion:AiCreditConversion, check:CheckTextAuthorization){
+export async function checkTextBudget(tx:Tx, units:bigint, conversion:AiCreditConversion, check:CheckTextAuthorization){
   assertZoeCommercialConversion(conversion);
-  await tx.$queryRaw`SELECT 1 AS locked FROM pg_advisory_xact_lock(hashtextextended(${"zoebuild:exposure:"+price},0))`;
+  const limit=check(new Date());
+  if(limit===undefined)return {};
+  if(!/^[1-9]\d{0,17}$/.test(limit)||units<=0n)throw new AiCreditError("AI_BILLING_BUDGET_UNAVAILABLE");
+  await tx.$queryRaw`SELECT 1 AS locked FROM pg_advisory_xact_lock(hashtextextended('zoebuild:daily-text-budget',0))`;
   const [clock]=await tx.$queryRaw<Array<{ms:bigint;isolation:string}>>`
     SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint AS ms,current_setting('transaction_isolation') AS isolation`;
   const at=new Date(Number(clock?.ms));
-  if(!clock||clock.isolation!=="read committed"||!Number.isFinite(at.getTime())||units<=0n)
-    throw new AiCreditError("AI_BILLING_EXPOSURE_UNAVAILABLE");
-  const window=check(at);
-  if(window){
-    if(!/^[1-9]\d{0,17}$/.test(window.limitUsdNano)||!(window.since.getTime()<=at.getTime()))
-      throw new AiCreditError("AI_BILLING_EXPOSURE_UNAVAILABLE");
-    const used=await textExposureUsed(tx,price,window.since);
-    const ceiling=textExposureCeiling(units,conversion);
-    if(used+ceiling>BigInt(window.limitUsdNano))throw new AiCreditError("AI_BILLING_EXPOSURE_EXHAUSTED");
-  }
+  if(!clock||clock.isolation!=="read committed"||!Number.isFinite(at.getTime()))
+    throw new AiCreditError("AI_BILLING_BUDGET_UNAVAILABLE");
+  if(check(at)!==limit)throw new AiCreditError("AI_BILLING_BUDGET_CHANGED");
+  const used=await dailyTextSpend(tx,at);
+  if(used+textReservationCeiling(units,conversion)>BigInt(limit))
+    throw new AiCreditError("AI_BILLING_BUDGET_EXHAUSTED");
   // Postgres now() is the transaction start and can precede a lock wait.
   return {createdAt:at};
 }
@@ -349,8 +350,8 @@ export async function reserveAiCreditsInTransaction(tx: Tx, input: CreditReserva
   const conversion = validateCreditConversion(input.conversion);
   const authorize=()=>{
     if(input.checkTextAuthorization)
-      return checkTextExposure(tx,pricingVersionId,maximumUnits,input.conversion,input.checkTextAuthorization);
-    if(pricingVersionId.startsWith("zb-v1-price-"))throw new AiCreditError("AI_BILLING_CONTINUITY_NOT_APPROVED");
+      return checkTextBudget(tx,maximumUnits,input.conversion,input.checkTextAuthorization);
+    if(pricingVersionId.startsWith("zb-v1-price-"))throw new AiCreditError("AI_BILLING_AUTHORIZATION_REQUIRED");
     return {};
   };
   const now = atTime(input.now);

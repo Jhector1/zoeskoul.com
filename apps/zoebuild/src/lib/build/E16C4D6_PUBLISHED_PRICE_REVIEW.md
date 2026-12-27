@@ -1,5 +1,7 @@
 # E16C4D6 — Provider-published model pricing reviews (NOT billing activation)
 
+> Historical audit record. The current production policy and operator steps are in [V16d.3g](../../../../../V16D3G-RELEASE.md).
+
 Review date: 2026-10-19. Currency: USD per million tokens. Production approval: **NONE**.
 Source-backed rates are recorded in `publishedModelPriceReviews.ts`, and an extra
 **production-only** comparison in `reviewedAiBillingRegistry.ts` refuses a policy

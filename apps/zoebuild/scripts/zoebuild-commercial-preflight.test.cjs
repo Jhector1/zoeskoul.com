@@ -23,7 +23,7 @@ function fixture({failure,env={NODE_ENV:'production'},units='10'}={}){
 test('production check uses canonical policy, both narrowed envelopes, keys and live selection',()=>{
   const f=fixture();f.run();assert.deepEqual(f.calls,['freePlan','reserve','paidPlan','reserve','freeEdit','reserve','paidEdit','reserve','conversation','catalog']);assert.deepEqual(f.markers,['WORKER_PRODUCTION_TEXT_POLICY','WORKER_PRODUCTION_TEXT_SECRET_CONFIGURATION','WORKER_LIVE_CATALOG_SELECTION']);
 });
-test('missing or expired model approval blocks before secrets or catalog',()=>{
+test('missing or invalid model pricing blocks before secrets or catalog',()=>{
   const f=fixture({failure:'registry'});assert.throws(f.run,{code:'AI_BILLING_MODEL_NOT_REVIEWED'});assert.deepEqual(f.calls,['freePlan']);assert.deepEqual(f.markers,[]);
 });
 test('invalid reservation and unsupported agent envelope fail closed',()=>{

@@ -1,3 +1,4 @@
+vi.mock("@zoeskoul/db",()=>({getPrismaClient:()=>{throw Error("unavailable")}}));
 import {beforeEach,describe,it,expect,vi} from "vitest";
 const m=vi.hoisted(()=>({text:vi.fn(),chat:vi.fn(),access:vi.fn(),balance:vi.fn(),activity:vi.fn(),wallet:vi.fn(),localText:vi.fn(),free:vi.fn(),admit:vi.fn()}));
 vi.mock("@/lib/build/zoeProductionBillingGate",()=>({resolveProductionTextOperation:m.text,conversationRoute:m.chat}));
@@ -122,7 +123,7 @@ it("reports the bounded Free account conflict without claiming an exhausted allo
 
 it("separates paid entitlements and balances from operation readiness",async()=>{
   m.access.mockResolvedValue({userId:"self",entitlements:["build_ai_generate","build_ai_edit"]});
-  m.text.mockImplementation((route:string)=>{if(route!=="paidEdit")throw Error("private diagnostic")});
+  m.text.mockImplementation((route:string)=>{if(route!=="paidEdit")throw Error("private diagnostic");return {}});
   m.chat.mockImplementation(()=>{throw Error("private diagnostic")});
   const body=await (await GET(request())).json();
   expect(body.textReadiness).toEqual({chat:false,website:false,edit:true});
@@ -130,4 +131,13 @@ it("separates paid entitlements and balances from operation readiness",async()=>
   expect(body.subscriptionAvailableUnits).toBe("1500");
   expect(JSON.stringify(body)).not.toContain("private diagnostic");
   expect(m.free).not.toHaveBeenCalled();
+});
+
+it("keeps balances available if a configured budget cannot be read",async()=>{
+  m.access.mockResolvedValue({userId:"self",entitlements:["build_ai_generate"]});
+  m.text.mockReturnValue({dailyTextBudgetUsdNano:"1000"});
+  const body=await (await GET(request())).json();
+  expect(body.textReadiness).toEqual({chat:true,website:false,edit:false});
+  expect(body.subscriptionAvailableUnits).toBe("1500");
+  expect(JSON.stringify(body)).not.toContain("dailyTextBudget");
 });

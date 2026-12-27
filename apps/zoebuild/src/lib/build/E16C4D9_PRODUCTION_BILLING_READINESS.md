@@ -1,6 +1,8 @@
 # E16C4D9 — Production AI billing approval readiness (NO activation)
 
-## Current status: BLOCKED
+> Historical audit record. The current production policy and operator steps are in [V16d.3g](../../../../../V16D3G-RELEASE.md).
+
+## Status at the original review
 
 Both ZoeBuild's reviewed model approval list (`ZOEBUILD_VERIFIED_AI_BILLING_PROFILES`)
 and new operational approval list (`ZOEBUILD_APPROVED_BILLING_OPERATIONS`) are

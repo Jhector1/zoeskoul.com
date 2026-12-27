@@ -3,7 +3,8 @@ import {readLocalTextStatus} from "@/lib/billing/v1LocalTextStatus";
 import {mediaCreditReservationGuide} from "@/lib/build/mediaCreditReservationGuide";
 import {NextResponse} from "next/server";
 import {resolveBuildAccess} from "@zoeskoul/build-application";
-import {conversationRoute,resolveProductionTextOperation} from "@/lib/build/zoeProductionBillingGate";
+import {textReadinessCheck} from "@/lib/build/billingReadinessDetail";
+import {conversationRoute} from "@/lib/build/zoeProductionBillingGate";
 import {prisma} from "@zoeskoul/platform-server/prisma";
 import {getAiCreditBalance,readBuilderFreeMonth} from "@zoeskoul/platform-server/ai-credits/ledger";
 import {CREDIT_DOMAINS} from "@zoeskoul/platform-server/credits/core";
@@ -25,8 +26,11 @@ export async function GET(request:Request){
     const ready=(check:()=>unknown)=>{try{check();return true;}catch{return false;}};
     const chat=ready(()=>conversationRoute());
     const free=access.entitlements.length===0;
-    const textReadiness={chat,website:ready(()=>resolveProductionTextOperation(free?"freePlan":"paidPlan")),
-      edit:ready(()=>resolveProductionTextOperation(free?"freeEdit":"paidEdit"))};
+    const check=textReadinessCheck();
+    const [planReason,editReason]=await Promise.all([
+      check.reason(free?"freePlan":"paidPlan"),check.reason(free?"freeEdit":"paidEdit"),
+    ]);
+    const textReadiness={chat,website:!planReason,edit:!editReason};
     const [balance,activity,wallet,localTextAcceptance]=await Promise.all([
       getAiCreditBalance({client:prisma,userId:access.userId}),
       // Recent customer usage is settled consumption, not reservation churn.

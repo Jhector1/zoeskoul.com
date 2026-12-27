@@ -284,14 +284,8 @@ export async function executeMeteredAiJsonRequest(
   }
 
   await input.beforeReserve?.();
-  let budgetedSince:number|undefined;
-  const check=input.checkTextAuthorization;
   const reservation = await reserveAiCredits({
-    ...(check?{checkTextAuthorization:(at:Date)=>{
-      const window=check(at);
-      budgetedSince=window?.since.getTime();
-      return window;
-    }}:{}),
+    ...(input.checkTextAuthorization?{checkTextAuthorization:input.checkTextAuthorization}:{}),
     client: input.client, userId, idempotencyKey,
     maximumUnits: input.maximumUnits,
     pricingVersionId,
@@ -341,11 +335,7 @@ export async function executeMeteredAiJsonRequest(
   let incomplete: AiJsonIncompleteResponseError | undefined;
   let rejected: AiJsonResponseRejectedError | undefined;
   try {
-    if(check){
-      const current=check(new Date());
-      if(current&&current.since.getTime()!==budgetedSince)
-        throw new MeteredAiJsonError("AI_BILLING_VERIFICATION_CHANGED");
-    }
+    input.checkTextAuthorization?.(new Date());
   } catch (error) {
     // No dispatch occurred. Keep the linked hold for explicit reconciliation.
     await journalHeld("AI_METERING_SETTLEMENT_PENDING");

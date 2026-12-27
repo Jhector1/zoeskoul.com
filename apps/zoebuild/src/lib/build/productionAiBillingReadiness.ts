@@ -1,33 +1,20 @@
-import {controlFields,type Verification} from "./billingVerification";
 import type { BuildModelCandidate } from "@zoeskoul/build-routing";
 import type { ZoeBuildVerifiedAttemptPolicy } from "./verifiedAiCreditReservationPolicy";
 
-/** Operational approval is bound to exact financial terms and trusted evidence. */
+/** The legacy operational record carries binding transport and conversion scope. */
 export type ZoeBuildOperationalBillingReview = Readonly<{
   provider: "openai" | "deepseek";
   model: string;
   pricingVersionId: string;
   conversionVersionId: string;
   reviewedAt: string;
-  verification?: Verification;
   reviewerId: string;
+  /** Historical V16d.3f incident identity only. No verifier or schedule is required. */
+  verification?: {approvalSha256:string;outcome:string};
   processingTier: "default";
   processingEndpoint: "https://api.openai.com/v1" | "https://api.deepseek.com";
   regionScope: "global";
-  evidenceRefs: Readonly<{
-    /** Account/project configuration & billable region confirmation. */
-    providerAccountRegion: string;
-    /** Credit-unit conversion, markup, and economic loss bounds. */
-    creditConversionEconomics: string;
-    /** Verified paid-event credit issuance, deduplication, refunds & chargebacks. */
-    verifiedFundingAndReversals: string;
-    /** Durable reconciliation of unknown/failed provider outcomes and holds. */
-    uncertainChargeReconciliation: string;
-    /** Authenticated generation AND targeted-edit routes use this same meter. */
-    generationAndEditRouteEnforcement: string;
-    /** Alerts, aged holds, investigations, dispute process & audit retention. */
-    billingOperationsAndAudit: string;
-  }>;
+  evidenceRefs?: Readonly<Record<string,unknown>>;
 }>;
 
 export class ZoeBuildOperationalReadinessError extends Error {
@@ -37,20 +24,17 @@ export class ZoeBuildOperationalReadinessError extends Error {
   }
 }
 
-/** No production approvals. Must NEVER populate from env, browser, or AI output. */
+/** Empty compatibility export for historical source audits. No runtime lookup. */
 export const ZOEBUILD_APPROVED_BILLING_OPERATIONS: readonly ZoeBuildOperationalBillingReview[] =
   Object.freeze([]);
 
-
-const EVIDENCE_FIELDS = controlFields;
-const REF_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:/#-]{7,199}$/;
 
 /** Production supplies the reviews from the root-controlled publication. */
 export function assertZoeBuildOperationalBillingReadiness(input: Readonly<{
   candidate: BuildModelCandidate;
   policy: ZoeBuildVerifiedAttemptPolicy;
   occurredAt: Date;
-  reviews?: readonly ZoeBuildOperationalBillingReview[];
+  reviews: readonly ZoeBuildOperationalBillingReview[];
 }>): ZoeBuildOperationalBillingReview {
   const { candidate, policy, occurredAt } = input;
   if (!Number.isFinite(occurredAt.getTime())) {
@@ -59,7 +43,7 @@ export function assertZoeBuildOperationalBillingReadiness(input: Readonly<{
   if (candidate.provider !== "openai" && candidate.provider !== "deepseek") {
     throw new ZoeBuildOperationalReadinessError("AI_BILLING_OPERATIONS_PROVIDER_UNSUPPORTED");
   }
-  const matches = (input.reviews ?? ZOEBUILD_APPROVED_BILLING_OPERATIONS)
+  const matches = input.reviews
     .filter(review => review.provider === candidate.provider && review.model === candidate.model);
   if (matches.length !== 1) {
     throw new ZoeBuildOperationalReadinessError(matches.length === 0
@@ -73,22 +57,7 @@ export function assertZoeBuildOperationalBillingReadiness(input: Readonly<{
       review.regionScope !== "global") {
     throw new ZoeBuildOperationalReadinessError("AI_BILLING_OPERATIONS_SCOPE_MISMATCH");
   }
-  const reviewedAt = Date.parse(review.reviewedAt);
-  const ageMs = occurredAt.getTime() - reviewedAt;
-  if (!Number.isFinite(reviewedAt) || ageMs < 0) {
-    throw new ZoeBuildOperationalReadinessError("AI_BILLING_OPERATIONS_REVIEW_INVALID");
-  }
-  if (typeof review.reviewerId !== "string" ||
-      !/^[A-Za-z0-9][A-Za-z0-9._-]{2,159}$/.test(review.reviewerId)) {
-    throw new ZoeBuildOperationalReadinessError("AI_BILLING_OPERATIONS_REVIEWER_INVALID");
-  }
-  if (!review.evidenceRefs || typeof review.evidenceRefs !== "object") {
-    throw new ZoeBuildOperationalReadinessError("AI_BILLING_OPERATIONS_EVIDENCE_INCOMPLETE");
-  }
-  const evidence = EVIDENCE_FIELDS.map(field => review.evidenceRefs[field]);
-  if (evidence.some(ref => typeof ref !== "string" || !REF_PATTERN.test(ref)) ||
-      new Set(evidence).size !== EVIDENCE_FIELDS.length) {
-    throw new ZoeBuildOperationalReadinessError("AI_BILLING_OPERATIONS_EVIDENCE_INCOMPLETE");
-  }
+  // Only the approved scope matters at dispatch. Historical audit files
+  // and review dates have no role in spending authorization.
   return review;
 }

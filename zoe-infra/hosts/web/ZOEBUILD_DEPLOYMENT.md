@@ -160,9 +160,8 @@ existing public deployment guard remains closed. Do not activate this profile
 manually; final deployment must bind `ZOEBUILD_SERVICE_IMAGE` to the same
 reviewed GHCR digest checked by the existing worker image preflight. Both
 services use supervised restart and a bounded 20-minute graceful drain. The
-worker refuses an image with empty compiled pricing or operational approval
-registries. Price validity and funding remain enforced per dispatch, not on
-supervisor restart. Registry presence is not commercial approval.
+worker can recover existing work without authorizing a new provider call. Every new
+metered dispatch checks the mounted pricing registry and funding independently.
 
 Before live acceptance, provision these paths on the verified Web host, with
 owner matching the image's non-root `node` UID and mode 0700 for the storage
@@ -211,7 +210,7 @@ catalog digest for new live monthly subscriptions. Leave it absent until
 production service, hosting, provider-account, live payment fulfillment and
 operational acceptance are complete. It is not a price list, entitlement,
 review, or switch that bypasses the deployment gate. The app requires the
-existing compiled AI billing approvals, canonical DB17 identity, an active
+canonical DB17 identity, an active
 capability policy, all three immutable price bindings, and matching live,
 active, licensed monthly prices on registered Stripe products. Never select
 the most recent draft automatically. Web and Builder must use the same live
@@ -248,66 +247,38 @@ sudo bash deploy-zoebuild.sh --check --native-hmr <reviewed-commit-sha> --worker
 ```
 
 This extends the existing disposable read-only image check with the production
-text model's real compiled approval resolver, both bounded reservation envelopes,
+text routes' production pricing resolver, both bounded reservation envelopes,
 provider-key and result-writer configuration, and explicit live subscription
 catalog selection. The web app env must also contain the same nonsecret platform
 system identifier as the transport-owned env file; never copy appdb admin
 credentials into the web app. It never creates an approval, calls a model or starts a
 worker. The ordinary `--check` remains available for infrastructure acceptance
-before commercial approval. A stale commercial review blocks new spending but
-must not prevent an already admitted worker from recovering existing work.
+before commercial acceptance. No administrative calendar check affects dispatch.
 
-`WORKER_RELEASE_CONFIGURATION_CHECK=PASS` does **not** prove account region,
-external operational evidence, actual Stripe catalog/portal validation, paid
-webhook funding/reversals, complete migration history, correct active Compose
-project ownership, or live lifecycle acceptance. The current source has empty
-model and operational approval registries. Do not fill these with fixture data,
-change NODE_ENV, bypass billing, or use direct Compose up to ship around a gate.
-Production activation remains blocked until these requirements are proven.
+`WORKER_RELEASE_CONFIGURATION_CHECK=PASS` is a local configuration result.
+Verify provider account, Stripe catalog and portal, payment fulfillment, reversal
+handling, database identity and live acceptance separately. Never use direct
+Compose activation to bypass the deployment gate.
 
-## ZoeBuild AI continuity and operator verification
+## ZoeBuild metered text pricing
 
-Follow [V16D3F-RELEASE.md](../../../V16D3F-RELEASE.md) for supported approvals, installation, alerting, first enrollment, evidence requirements, change review and rollback. This section supersedes legacy compiled-approval and weekly expiry instructions. The canonical root-owned directory remains mounted read-only. Verified subscriptions, checkout and plan changes are independent of AI readiness. Spending still requires provider-specific admission, funding, keys and reservations.
+Use [the V16d.3g runbook](../../../V16D3G-RELEASE.md) for the direct V16d.3e
+upgrade, rollback, validated registry changes, emergency stops and acceptance.
+No V16d.3f enrollment, control digests, evidence refresh or renewal timer is
+required. Preserve the root-owned read-only directory mount on every consumer.
+Compatible schema 1 remains valid without rewriting its historic records.
+Never copy example rates to the production file. Schema 2 routes are explicit.
+Keep DeepSeek inactive until independently approved and configured.
 
-The protected internal readiness endpoint accepts `?scope=billing` (same
-server-only monitor authentication as the original endpoint). It returns
-`zoebuild.billing-readiness.v1`, observed time, earliest expiry and state only.
-No provider secrets, raw registry, price evidence or customer data is returned.
-A future admin proxy must validate the schema, freshness and allowed fields;
-never send the monitor secret to a browser or mount the approval registry into
-shared Web solely for display. Existing runtime-readiness payload is unchanged.
+Use the existing protected monitor header with
+`/api/internal/admin/readiness?scope=billing-detail` for route availability,
+immutable price IDs and remaining optional daily text budget.
+`?scope=billing` reports aggregate state and the earliest actual contractual
+end or null. These probes have no authority over checkout or new spending.
+Retain the original registry and every used revision for audits and recovery.
 
-Use `?scope=billing-detail` for per-model checks and remaining degraded exposure. The summary expiry is the earliest contractual end or null. The host-side `billing-approval/approval.py status` reports the file digest and calendar state. Exit codes are 0 for current, 2 for warning, 3 for expired contractual pricing and 4 for blocked or invalid. Check the protected runtime view for credentials and actual service readiness. Keep the read-only expiry timer and the optional separate verification timer under operator control. Test external journal alert delivery separately.
-
-Install the reviewed tool root-owned under `/opt/zoebuild-billing-approval-tools/`. The `verify` command checks due observations. Only `verify --publish` writes machine results for enrolled approvals. The timer never creates a human review. Use `enroll` with fresh provider proof for initial or targeted continuity authorization. Old files without a policy cannot authorize new metered attempts in this release.
-
-### Legacy manual path for pre-enrollment records
-
-For same-terms renewal, the operator must verify published source rates,
-account/region, model limits, actual billing operations and all six evidence
-categories, and prepare a root-owned candidate registry (same schema). Use
-three independently reviewed, fresh timestamps, distinct new evidence files
-under the existing protected billing-evidence directory and the correct
-reviewer/verifier IDs. Each new `<field>.json` must contain `reviewedAt` matching
-the operational review, matching `reviewerId`, `operatorApproval` equal to
-`APPROVE REVIEWED METERED V1 RENEWAL`, and an `evidence` object with the actual
-reviewed evidence and retained limitations. Do not generate attestations from
-a timer or simply change dates. New prices or conversion terms require a new
-reviewed economic revision, not this renewal tool.
-
-Use the exact reviewed current and candidate SHA-256 values:
-
-```
-sudo python3 -B /opt/zoebuild-billing-approval-tools/approval.py renew \
-  --candidate /absolute/protected/candidate.json \
-  --current-sha256 "$CURRENT_SHA" --candidate-sha256 "$CANDIDATE_SHA"
-```
-
-The preflight validates unchanged terms, independent fresh dates and protected
-new evidence, then uses the running candidate-era ZoeBuild application image's
-read-only runtime registry validator. It never invokes Stripe, DB or model APIs.
-It fails closed if the new validator script is not installed in that image.
-Only after reviewing that output, repeat with `--confirm-reviewed` to publish
-atomically after retaining both old and new registry bytes. This is explicit
-operator authorization, not a replacement for independent pricing/operations
-review. This manual path cannot activate continuity or extend a contractual end.
+The optional host job `billing-approval/pricing_monitor.py` reads the existing
+publication and fetches only allowlisted public provider sources. Schedule it
+through existing monitored jobs. Route stderr and nonzero exits to administrators.
+It cannot write the registry or suspend a model. Review material alerts, confirm
+them against the provider, and stop just the affected model as documented.

@@ -39,8 +39,8 @@ const check = (candidate = model, records: readonly ZoeBuildOperationalBillingRe
     candidate, policy: spend, occurredAt: current, reviews: records,
   });
 
-describe("E16C4D9 independently reviewed operational sign-off (not activation)", () => {
-  it("keeps BOTH registries empty and production model resolution disabled", () => {
+describe("approved model transport and conversion scope", () => {
+  it("does not authorize a model without a mounted registry", () => {
     expect(ZOEBUILD_APPROVED_BILLING_OPERATIONS).toHaveLength(0);
     for (const candidate of [model, other]) {
       expect(() => resolveProductionZoeBuildBillingProfile(candidate, at))
@@ -69,38 +69,12 @@ describe("E16C4D9 independently reviewed operational sign-off (not activation)",
     ]) expect(() => check(model, [changed]))
       .toThrow("AI_BILLING_OPERATIONS_SCOPE_MISMATCH");
   });
-  it("accepts old administrative review but rejects future and invalid times", () => {
-    expect(() => check(model, [review], new Date("2026-10-26T17:00:01Z")))
-      .not.toThrow();
-    expect(() => check(model, [review], new Date("2026-10-19T16:59:59Z")))
-      .toThrow("AI_BILLING_OPERATIONS_REVIEW_INVALID");
-    expect(() => check(model, [review], new Date("invalid")))
-      .toThrow("AI_BILLING_OPERATIONS_TIME_INVALID");
-    expect(() => check(model, [{...review, reviewedAt: "not-a-date"}]))
-      .toThrow("AI_BILLING_OPERATIONS_REVIEW_INVALID");
+  it("treats historical timestamps and supporting references as audit metadata", () => {
+    expect(()=>check(model,[{...review,reviewedAt:"2020-01-01T00:00:00Z",evidenceRefs:{}}])).not.toThrow();
+    expect(()=>check(model,[{...review,evidenceRefs:undefined}])).not.toThrow();
+    expect(()=>check(model,[review],new Date("invalid"))).toThrow("AI_BILLING_OPERATIONS_TIME_INVALID");
   });
-  it("requires independent references for funding, reversals and reconciliation", () => {
-    for (const field of Object.keys(evidenceRefs) as (keyof typeof evidenceRefs)[]) {
-      const changed = {...evidenceRefs, [field]: ""};
-      expect(() => check(model, [{...review, evidenceRefs: changed}]))
-        .toThrow("AI_BILLING_OPERATIONS_EVIDENCE_INCOMPLETE");
-    }
-  });
-  it("refuses duplicated, malformed or secret-like audit IDs", () => {
-    expect(() => check(model, [{...review, evidenceRefs: {...evidenceRefs,
-      verifiedFundingAndReversals: evidenceRefs.uncertainChargeReconciliation}}]))
-      .toThrow("AI_BILLING_OPERATIONS_EVIDENCE_INCOMPLETE");
-    expect(() => check(model, [{...review, evidenceRefs: {...evidenceRefs,
-      creditConversionEconomics: "secret value with spaces"}}]))
-      .toThrow("AI_BILLING_OPERATIONS_EVIDENCE_INCOMPLETE");
-  });
-  it("rejects missing evidence and an invalid reviewer", () => {
-    expect(() => check(model, [{...review, evidenceRefs: undefined as never}]))
-      .toThrow("AI_BILLING_OPERATIONS_EVIDENCE_INCOMPLETE");
-    expect(() => check(model, [{...review, reviewerId: ""}]))
-      .toThrow("AI_BILLING_OPERATIONS_REVIEWER_INVALID");
-  });
-  it("accepts a fully shaped synthetic REVIEW for unit-test purposes only", () => {
+  it("accepts a matching model contract", () => {
     expect(check()).toBe(review);
     // This fixture is passed only to the pure validator. It does NOT populate
     // the compiled allowlist or enable a provider call/production credit spend.

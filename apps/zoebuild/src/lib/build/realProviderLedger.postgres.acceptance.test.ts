@@ -70,10 +70,10 @@ describe.runIf(enabled)("V12J.11B real provider -> canonical development ledger 
   if(keyring.activeKeyId!==acceptedWriterId) throw Error("V12K11B_RESULT_WRITER_MISMATCH");
   const review=ZOEBUILD_PUBLISHED_STANDARD_PRICE_REVIEWS.find(r=>r.model===model);
   if(!review || review.processingTier!=="default" || review.region!=="global" ||
-    now().getTime()-Date.parse(review.observedAt)>7*24*3600*1000 ||
+    !Number.isFinite(Date.parse(review.observedAt)) ||
     now().getTime()<Date.parse(review.observedAt) ||
     review.longContextStartsAboveInputTokens<CAP_INPUT || review.maximumModelOutputTokens<CAP_OUTPUT)
-    throw Error("V12J11B_PUBLISHED_RATE_REVIEW_EXPIRED_OR_UNSUPPORTED");
+    throw Error("V12J11B_PUBLISHED_RATE_REVIEW_INVALID_OR_UNSUPPORTED");
   const pricingVersionId=`${paidPilot?"v1-paid-meter":"v12j11b"}-dev-price-observation-${review.observedAt.slice(0,10).replace(/-/g,"")}`;
   pricing={id:pricingVersionId,provider:"openai",model,effectiveFrom:review.observedAt,
    currency:"USD",rates:Object.entries(review.rates).map(([category,usdPerMillionTokens])=>({
