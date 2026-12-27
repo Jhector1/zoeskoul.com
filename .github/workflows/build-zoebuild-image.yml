@@ -65,7 +65,17 @@ jobs:
         shell: bash
         run: |
           set -Eeuo pipefail
-          if [[ "$GITHUB_REF" != refs/heads/main ]]; then
+          if [[ "$GITHUB_REF" == refs/heads/staging/v16d4h-stripe ]]; then
+            if [[ "$APPLICATION_ONLY" != true ||
+                  "$INCLUDE_WEB" != true ||
+                  "$INCLUDE_SIGNER" == true ||
+                  "$INCLUDE_RUNNER" == true ||
+                  "$INCLUDE_HOSTED_RUNTIME" == true ||
+                  "$RUNNER_ONLY" == true ]]; then
+              echo "::error::Staging permits Web and ZoeBuild only"
+              exit 1
+            fi
+          elif [[ "$GITHUB_REF" != refs/heads/main ]]; then
             echo "::error::ZoeBuild image builds require main"
             exit 1
           fi
@@ -103,7 +113,7 @@ jobs:
 
   images:
     needs: selection
-    if: ${{ !inputs.runner_only && github.ref == 'refs/heads/main' }}
+    if: ${{ !inputs.runner_only && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/staging/v16d4h-stripe') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -131,7 +141,7 @@ jobs:
             ZOEBUILD_BUILD_NATIVE_HMR=${{ inputs.native_hmr }}
           platforms: linux/amd64
           push: true
-          tags: ghcr.io/${{ steps.owner.outputs.name }}/zoeskoul-zoebuild:${{ github.sha }}${{ inputs.native_hmr && '-native-hmr' || '' }}
+          tags: ghcr.io/${{ steps.owner.outputs.name }}/zoeskoul-zoebuild:${{ github.sha }}${{ inputs.native_hmr && '-native-hmr' || '' }}${{ github.ref == 'refs/heads/staging/v16d4h-stripe' && '-staging' || '' }}
           labels: |
             org.opencontainers.image.revision=${{ github.sha }}
       - name: Build signer (immutable SHA tag only)
@@ -155,7 +165,7 @@ jobs:
           file: apps/web/Dockerfile
           platforms: linux/amd64
           push: true
-          tags: ghcr.io/${{ steps.owner.outputs.name }}/zoeskoul-web:${{ github.sha }}-zoebuild
+          tags: ghcr.io/${{ steps.owner.outputs.name }}/zoeskoul-web:${{ github.sha }}-zoebuild${{ github.ref == 'refs/heads/staging/v16d4h-stripe' && '-staging' || '' }}
           labels: |
             org.opencontainers.image.revision=${{ github.sha }}
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
