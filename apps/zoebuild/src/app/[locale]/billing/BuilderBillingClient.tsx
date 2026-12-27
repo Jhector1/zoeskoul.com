@@ -252,12 +252,8 @@ export default function BuilderBillingClient({locale,freeStatus:initialFreeStatu
               <button type="button" disabled={busy} onClick={manageSubscription} className={`${actionButton} border border-current/20`}>
                 Manage billing <span aria-hidden="true" className="ml-2">↗</span>
               </button>
-              <button type="button" disabled={busy} onClick={manageSubscription} className={`${actionButton} border border-current/20`}>
-                {verification.cancelAtPeriodEnd||verification.cancellationDate?"Manage scheduled cancellation":"Cancel at period end"}
-              </button>
-              {verification.immediateCancellationBinding&&<button type="button" disabled={busy||refreshing||cancellationSubmitted} onClick={()=>void cancelImmediately()} className={`${actionButton} border border-current/20`}>Cancel immediately</button>}
             </div>
-            <p className="text-xs opacity-75">Cancelling at period end keeps verified paid benefits until expiration. Immediate cancellation ends paid benefits without an automatic refund. Existing files are retained.</p>
+            <p className="text-xs opacity-75">Manage your payment method, invoices and scheduled cancellation in the billing portal. Cancelling at period end keeps verified paid benefits until expiration.</p>
           </div>:null}
         <details className="text-xs leading-relaxed opacity-75" aria-label="Builder plan benefits and limitations">
           <summary className="cursor-pointer text-xs font-normal opacity-100">Subscription details</summary>
@@ -265,6 +261,10 @@ export default function BuilderBillingClient({locale,freeStatus:initialFreeStatu
             <p>Your subscription determines which features and monthly allowances are included.</p>
             <p>AI usage consumes credits. Additional credits can be purchased when available.</p>
             <p>Payments accepted by your published websites are separate from your ZoeBuild subscription.</p>
+            {subscribed&&verification?.immediateCancellationBinding&&<div className="space-y-2 border-t border-current/10 pt-2">
+              <p>Immediate cancellation ends paid benefits and unused subscription credits without an automatic refund. Existing files are retained.</p>
+              <button type="button" disabled={busy||refreshing||cancellationSubmitted} onClick={()=>void cancelImmediately()} className={`${actionButton} border border-current/20`}>Cancel immediately</button>
+            </div>}
           </div>
         </details>
     </section>}

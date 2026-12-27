@@ -23,3 +23,14 @@ it("admits the authenticated route with an explicit production catalog, not a te
  expect((await POST(req({...payload,reviewBinding:"c".repeat(64)}))).status).toBe(202);expect(m.confirm).toHaveBeenCalledOnce();
  vi.stubEnv("ZOEBUILD_V1_LIVE_REVISION_ID",undefined);{const denied=await POST(req());expect(denied.status).toBe(503);expect(await denied.json()).toEqual({code:"BUILDER_UPGRADE_CONFIRM_UNAVAILABLE"});}expect(m.confirm).toHaveBeenCalledOnce();
 });
+
+
+it("admits explicit staging only with the existing production-built review boundary",async()=>{
+ for(const [k,v] of Object.entries({NODE_ENV:"production",ZOEBUILD_BILLING_ENVIRONMENT:"staging",DATABASE_URL:"postgresql://zoeskoul_app:fixture@zoeskoul-postgres17:5432/zoeskoul?schema=public",ZOEBUILD_APP_DB_PLATFORM_SYSTEM_ID:"123",ZOEBUILD_STAGING_DB_SYSTEM_ID:"123",LEARNOIR_STRIPE_SECRET_KEY:"sk_test_fixture",ZOEBUILD_V1_TEST_REVISION_ID:"a".repeat(64),ZOEBUILD_V1_TEST_CHECKOUT:"1",ZOEBUILD_V1_TEST_FULFILLMENT:"1"}))vi.stubEnv(k,v);
+ expect((await POST(req())).status).toBe(400);
+ expect((await POST(req({...payload,reviewBinding:"c".repeat(64)}))).status).toBe(202);
+ expect(m.confirm).toHaveBeenCalledOnce();
+ vi.stubEnv("ZOEBUILD_STAGING_DB_SYSTEM_ID","456");
+ expect((await POST(req({...payload,reviewBinding:"c".repeat(64)}))).status).toBe(503);
+ expect(m.confirm).toHaveBeenCalledOnce();
+});

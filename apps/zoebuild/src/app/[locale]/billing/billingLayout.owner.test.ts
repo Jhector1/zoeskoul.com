@@ -177,7 +177,11 @@ describe("V1 subscription package presentation",()=>{
   const page=read("BuilderBillingClient.tsx");
   expect(page).toContain('fetch("/api/billing/subscription/cancel"');
   expect(page).toContain('window.confirm("End your ZoeBuild subscription now?');
-  expect(page).toContain('verification.immediateCancellationBinding&&<button');
+  const details=page.slice(page.indexOf('aria-label="Builder plan benefits and limitations"'));
+  expect(details).toContain('subscribed&&verification?.immediateCancellationBinding&&<div');
+  expect(details).toContain('onClick={()=>void cancelImmediately()}');
+  expect(page.slice(0,page.indexOf('aria-label="Builder plan benefits and limitations"'))).not.toContain('>Cancel immediately</button>');
+  expect(page).not.toContain('"Cancel at period end"');
   expect(page).toContain('loading:isLoading||refreshing||!plans||cancellationSubmitted');
   expect(page).toContain('No automatic refund will be issued.');
  });
@@ -193,6 +197,9 @@ describe("V1 subscription package presentation",()=>{
   expect(page).toContain('fetch("/api/billing/portal"');
   expect(page).toContain('onManageSubscription={manageSubscription}');
   expect(cards).toContain('Switch to Free at renewal');
+  expect(cards).toContain('isFree&&(checkoutMode==="live"||checkoutMode==="test")&&reviewEnabled');
+  expect(cards).toContain('pending===key?"Checking…":"Switch plan"');
+  expect(cards).toContain('checkoutMode==="test"&&(freeCheckoutOffers.length||currentPackageKey)?"Test checkout · no real charge":"Draft · not for sale"');
   expect(cards).toContain('schedule?.kind==="none"&&!cancellationScheduled');
   expect(cards).toContain('Free eligibility is checked after the paid period and unsettled funding end.');
  });

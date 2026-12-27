@@ -1,5 +1,5 @@
 import {selectedLiveBuilderRevision} from "./productionBuilderCheckoutPolicy";
-import {isBuilderV1LocalTestDatabase} from "@zoeskoul/platform-server/billing/platformBuilderFreePolicy";
+import {isBuilderV1LocalTestDatabase,isBuilderStagingBilling,isBuilderStagingBillingConfigured} from "@zoeskoul/platform-server/billing/platformBuilderFreePolicy";
 import type { ReviewedBuilderPackage } from "@zoeskoul/platform-server/billing/platformBuilderPlans";
 
 import type {V1UpgradeProration} from "./v1UpgradeProration";
@@ -21,6 +21,7 @@ export function localPlanChangeAcceptanceAllowed(userId:string, env:Readonly<Rec
  * Live authorization still requires the full catalog and operational checks. */
 export function builderPlanChangeRevision(userId:string,env:Readonly<Record<string,string|undefined>>):string|null {
  if(!userId.trim())return null;
+ if(isBuilderStagingBilling(env))return isBuilderStagingBillingConfigured(env)?env.ZOEBUILD_V1_TEST_REVISION_ID!:null;
  return env.NODE_ENV==="production"?selectedLiveBuilderRevision(env):localPlanChangeAcceptanceAllowed(userId,env)?env.ZOEBUILD_V1_TEST_REVISION_ID!:null;
 }
 export function builderUpgradeConfirmationAllowed(userId:string,env:Readonly<Record<string,string|undefined>>):boolean {

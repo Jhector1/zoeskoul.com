@@ -154,9 +154,12 @@ export async function readBuilderV1PlanChangeReview(userId:string,target:PlanCha
 
 type DowngradeContext={sub:Stripe.Subscription;currentPriceId:string;targetPriceId:string;customerId:string;revisionId:string;targetAmountMinor:number};
 async function inspectBuilderV1PlanChange(userId:string,target:PlanChangeTarget,quotedAt?:number,readSchedule=false):Promise<{review:PlanChangeReview;expectation:BuilderUpgradeExpectation|null;downgrade?:DowngradeContext;scheduled?:ScheduledPlanChange;targetRevisionId?:string}> {
+  await assertBuilderStagingBillingDatabase(prisma,process.env);
+  const staging=isBuilderStagingBilling(process.env);
   const bootstrap=builderPlanChangeRevision(userId,process.env);
   if(!bootstrap) throw Error("BUILDER_PLAN_CHANGE_UNAVAILABLE");
-  const live=process.env.NODE_ENV==="production";
+  const live=process.env.NODE_ENV==="production"&&!staging;
+  const strictReview=live||staging;
   const liveCatalog=live?await readLiveBuilderCheckoutCatalog():null;
   const selectedRevision=liveCatalog?.revisionId??bootstrap;
   const now=new Date();
@@ -208,13 +211,14 @@ async function inspectBuilderV1PlanChange(userId:string,target:PlanChangeTarget,
       if(price.id!==plan.priceId||(requireActive&&!price.active)||!price.livemode||price.currency!==plan.currency||price.unit_amount!==plan.unitAmountMinor||price.type!=="recurring"||price.billing_scheme!=="per_unit"||price.recurring?.interval!=="month"||price.recurring.interval_count!==1||price.recurring.usage_type!=="licensed"||price.lookup_key?.startsWith("zoebuild_v1_test_draft_")||price.metadata?.zoebuild_release==="v1-test-draft")throw Error("BUILDER_PLAN_CHANGE_BINDING_REQUIRED");
     }else{
       projectBuilderBillingPlan(catalog,price);
-      authorizeBuilderV1TestCheckout({userId,price,binding,plan,env:process.env});
+      if(staging&&requireActive&&!price.active)throw Error("BUILDER_PLAN_CHANGE_BINDING_REQUIRED");
+      authorizeBuilderV1TestCheckout({userId,price,binding,plan,env:process.env,stagingDatabaseVerified:staging});
     }
   };
   await verifyPlan(current,revision.id);
   if(next&&next.key!==current.key)await verifyPlan(next,selectedRevision,true);
   const projected=projectV1PlanChangeReview({current,target,plans,periodEnd:access.periodEnd,now:new Date()});
-  const review={...projected,...(live&&next?{reviewBinding:createHash("sha256").update(JSON.stringify([userId,sub.id,item.id,revision.id,selectedRevision,current.priceId,next.priceId,access.periodEnd.toISOString()])).digest("hex")}: {})};
+  const review={...projected,...(strictReview&&next?{reviewBinding:createHash("sha256").update(JSON.stringify([userId,sub.id,item.id,revision.id,selectedRevision,current.priceId,next.priceId,access.periodEnd.toISOString()])).digest("hex")}: {})};
   if(sub.schedule){
     // Only the status reader may inspect an existing schedule. All mutation
     // and quote paths continue to refuse any attached schedule.
@@ -282,11 +286,12 @@ export async function readBuilderV1TestUpgradeQuote(userId:string,target:PlanCha
  * no local payment/entitlement writes here: the Web webhook owns settlement. */
 export async function confirmBuilderV1Upgrade(input:{userId:string;target:PlanChangeTarget;amountMinor:number;asOf:string;expectedCurrent?:PlanChangeTarget;reviewBinding?:string}){
   if(!builderUpgradeConfirmationAllowed(input.userId,process.env))throw Error("BUILDER_UPGRADE_CONFIRM_UNAVAILABLE");
-  const live=process.env.NODE_ENV==="production";
+  const live=process.env.NODE_ENV==="production"&&!isBuilderStagingBilling(process.env);
+  const strictReview=process.env.NODE_ENV==="production";
   const quotedAt=Date.parse(input.asOf)/1000;
   if(!Number.isSafeInteger(quotedAt)||!Number.isSafeInteger(input.amountMinor)||input.amountMinor<=0)throw Error("BUILDER_UPGRADE_QUOTE_INVALID");
   const {expectation:e,review,targetRevisionId:revisionId}=await inspectBuilderV1PlanChange(input.userId,input.target,quotedAt);
-  if(!e||!revisionId||(live&&(!input.reviewBinding||input.reviewBinding!==review.reviewBinding))||e.expectedAmountMinor!==input.amountMinor||(input.expectedCurrent!==undefined&&e.current.key!==input.expectedCurrent))throw Error("BUILDER_UPGRADE_QUOTE_CHANGED");
+  if(!e||!revisionId||(strictReview&&(!input.reviewBinding||input.reviewBinding!==review.reviewBinding))||e.expectedAmountMinor!==input.amountMinor||(input.expectedCurrent!==undefined&&e.current.key!==input.expectedCurrent))throw Error("BUILDER_UPGRADE_QUOTE_CHANGED");
   const {idempotencyKey}=await reserveBuilderUpgradeCommand({client:prisma,expected:e,revisionId});
   // Never use a payment behavior that would apply unpaid changes.
   const updated=await platformStripe().subscriptions.update(e.subscriptionId,{items:[{id:e.itemId,price:e.target.priceId,quantity:1}],proration_behavior:"always_invoice",proration_date:e.prorationDate,payment_behavior:"pending_if_incomplete"},{idempotencyKey});
@@ -319,9 +324,10 @@ async function verifyDowngradeEligibility(userId:string,d:DowngradeContext){
  * transaction fence excludes a concurrent upgrade, even across replicas. */
 export async function scheduleBuilderV1Downgrade(input:{userId:string;target:PlanChangeTarget;expectedCurrent:PlanChangeTarget;expectedPeriodEnd:string;expectedMonthlyMinor:number;reviewBinding?:string}){
  if(!builderDowngradeConfirmationAllowed(input.userId,process.env))throw Error("BUILDER_DOWNGRADE_UNAVAILABLE");
- const live=process.env.NODE_ENV==="production";
+ const live=process.env.NODE_ENV==="production"&&!isBuilderStagingBilling(process.env);
+ const strictReview=process.env.NODE_ENV==="production";
  const {review,downgrade:d}=await inspectBuilderV1PlanChange(input.userId,input.target);
- if(!d||(live&&(!input.reviewBinding||input.reviewBinding!==review.reviewBinding))||review.direction!=="downgrade"||review.target==="free"||review.current!==input.expectedCurrent||review.currentPeriodEnd!==input.expectedPeriodEnd||review.targetMonthlyAmountMinor!==input.expectedMonthlyMinor)throw Error("BUILDER_DOWNGRADE_REVIEW_CHANGED");
+ if(!d||(strictReview&&(!input.reviewBinding||input.reviewBinding!==review.reviewBinding))||review.direction!=="downgrade"||review.target==="free"||review.current!==input.expectedCurrent||review.currentPeriodEnd!==input.expectedPeriodEnd||review.targetMonthlyAmountMinor!==input.expectedMonthlyMinor)throw Error("BUILDER_DOWNGRADE_REVIEW_CHANGED");
  const expected=await verifyDowngradeEligibility(input.userId,d),e={...expected,livemode:live};
  const stripe=platformStripe();
  const before=await stripe.subscriptions.retrieve(e.subscriptionId);
