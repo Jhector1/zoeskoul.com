@@ -7,6 +7,7 @@ import {needsCanonicalRuntimeCutover,needsSharedPreviewDependencyPreparation,pre
 type Input = Readonly<{
   enabled: boolean; buildProjectId: string; sourceVersion: number;
   workspace: WorkspaceStateV2; allowDependencyBootstrap: boolean;
+  sourceAdoptionPending?: boolean;
   restoredDependencyPinned?: boolean;
   onSourceConflict?: (attemptedSourceVersion:number) => Promise<boolean>;
   onDependencyPrepared?: (attemptedSourceVersion:number) => Promise<boolean>;
@@ -20,7 +21,7 @@ export function useSharedPreviewDependencyPreparation(input: Input) {
     restoredDependencyPinned:input.restoredDependencyPinned === true,canonicalRuntimeCutover:cutover};
   const key = savedDependencySelectionKey(selection);
   const [approvedCutover,setApprovedCutover] = useState<string|null>(null);
-  const blocked = input.enabled && !isWorkingPreviewCursor(input.sourceVersion) && (cutover || needsSharedPreviewDependencyPreparation(input.workspace.nodes));
+  const blocked = input.enabled && !input.sourceAdoptionPending && !isWorkingPreviewCursor(input.sourceVersion) && (cutover || needsSharedPreviewDependencyPreparation(input.workspace.nodes));
   const canPrepare = blocked && input.allowDependencyBootstrap && (!cutover || approvedCutover === key);
   const current = useRef({input,key,canPrepare});
   const mounted = useRef(false);

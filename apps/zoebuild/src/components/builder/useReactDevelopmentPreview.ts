@@ -153,7 +153,8 @@ export function useReactDevelopmentPreview(input: Readonly<{
     // controller generation. Do not start two competing recovery lanes.
     const handoff = createDevelopmentRecoveryHandoff(() =>
       recoveryCircuitRef.current!.fail(buildProjectId));
-    let deferredRecovery:{reason:string;previewId:string|null;documentUrl:string|null}|null=null;
+    let deferredRecovery:{reason:string;previewId:string|null;documentUrl:string|null;sourceVersion:number|null}|null=null;
+    let publishedVersion:number|null=null;
     const recover = (reason = "lifecycle_failure") => {
       if (!alive || activeRef.current?.lifecycle !== lifecycle ||
           selectedRef.current.projectId !== buildProjectId || !selectedRef.current.active) return;
@@ -161,7 +162,7 @@ export function useReactDevelopmentPreview(input: Readonly<{
       if (!decision) return;
       if(decision.kind==="deferred"){
         const lease=controller.snapshot();
-        deferredRecovery??={reason,previewId:lease?.previewId??null,documentUrl:lease?.documentUrl??null};
+        deferredRecovery??={reason,previewId:lease?.previewId??null,documentUrl:lease?.documentUrl??null,sourceVersion:lease?.sourceVersion??null};
         if(process.env.NODE_ENV==="development")console.info("[ZOE-HMR]",JSON.stringify({event:"recovery_deferred_for_generation"}));
         return;
       }
@@ -202,11 +203,14 @@ export function useReactDevelopmentPreview(input: Readonly<{
         if (!alive || activeRef.current?.lifecycle !== lifecycle) return;
         // A genuinely replaced document owns its own bridge. Do not let a
         // deferred callback from the old bridge restart that new document.
-        if(deferredRecovery&&(deferredRecovery.previewId!==previewId||deferredRecovery.documentUrl!==documentUrl))deferredRecovery=null;
+        const domainChanged=publishedVersion!==null&&isWorkingPreviewCursor(publishedVersion)!==isWorkingPreviewCursor(sourceVersion);
+        publishedVersion=sourceVersion;
+        if(deferredRecovery&&(deferredRecovery.previewId!==previewId||deferredRecovery.documentUrl!==documentUrl||
+          isWorkingPreviewCursor(deferredRecovery.sourceVersion)!==isWorkingPreviewCursor(sourceVersion)))deferredRecovery=null;
         admissionCallbacksRef.current.onPreviewDocumentReady?.(sourceVersion);
         // The controller has now confirmed the grant for this saved revision.
         // Wake the existing bridge (if still bound to that exact document).
-        bridgeWakeRef.current?.();
+        if(!domainChanged)bridgeWakeRef.current?.();
         // Without native HMR, a confirmed authoritative document is the
         // strongest available recovery signal. Native mode waits for bridge +
         // Vite confirmation below before resetting the persistent circuit.
@@ -403,6 +407,10 @@ export function useReactDevelopmentPreview(input: Readonly<{
   // a sandboxed iframe receives only Vite protocol messages on MessagePort.
   const currentDocumentUrl=resultForProject?.preview?.src ?? null;
   const currentPreviewId=resultForProject?.previewId ?? null;
+  // A byte-identical working-to-saved promotion can retain the Runner ID and
+  // native origin. Its old working ticket still must retire; fresh admission
+  // submits a new challenge and binds a new socket for the saved epoch.
+  const currentDocumentIsWorking=isWorkingPreviewCursor(resultForProject?.lastVisible??resultForProject?.confirmed);
   useEffect(() => {
     if (!active || !currentDocumentUrl || !currentPreviewId ||
         !nativeHmrEnabled) return;
@@ -653,11 +661,12 @@ export function useReactDevelopmentPreview(input: Readonly<{
       connecting?.close();
       bridge.close();
     };
-  }, [active,input.buildProjectId,currentDocumentUrl,currentPreviewId,nativeHmrEnabled]);
+  }, [active,input.buildProjectId,currentDocumentUrl,currentPreviewId,nativeHmrEnabled,currentDocumentIsWorking]);
 
   // Thumbnail work never participates in preview admission, save or HMR renewal.
   // Debounce edits, retry only transient errors, and stop on a changed revision.
-  const thumbnailEligible = active && input.savedSourceReady && resultForProject?.confirmed === input.sourceVersion;
+  const thumbnailEligible = active && input.savedSourceReady && input.sourceVersion>=1 &&
+    !isWorkingPreviewCursor(input.sourceVersion) && resultForProject?.confirmed === input.sourceVersion;
   const thumbnailReady = thumbnailEligible &&
     hmrStatus?.projectId === input.buildProjectId && hmrStatus.url === currentDocumentUrl && hmrStatus.state === "live" &&
     applicationStatus?.projectId===input.buildProjectId && applicationStatus.url===currentDocumentUrl &&

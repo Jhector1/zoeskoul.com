@@ -12,7 +12,7 @@ describe("ZoeBuild isolated full-stack live preview ownership", () => {
     expect(shell).toContain("useProjectDevelopmentPreview");
     expect(shell).toContain("<PersistentReactPreviewSlot");
     expect(shell).toContain("remoteWebPreview={fullStackPreview}");
-    expect(shell).toContain("confirmedSourceVersion !== previewSourceVersion");
+    expect(shell).toContain("confirmedSourceVersion !== selectedPreview");
     expect(shell).not.toContain("<WebPreview");
     expect(shell).toContain("preview={fullStackPreview}");
     expect(shell).toContain("remoteWebPreview={fullStackPreview}");

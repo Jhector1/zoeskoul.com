@@ -14,6 +14,7 @@ export function useProjectDevelopmentPreview(input: Readonly<{
   sourceVersion: number;
   workspace: WorkspaceStateV2;
   allowDependencyBootstrap: boolean;
+  sourceAdoptionPending?: boolean;
   thumbnailPaused?: boolean;
   thumbnailsEnabled?: boolean;
   renewalPaused?: () => boolean;
@@ -31,7 +32,7 @@ export function useProjectDevelopmentPreview(input: Readonly<{
     enabled: input.enabled && !preparation.blocked,
     buildProjectId: input.buildProjectId,
     sourceVersion: input.sourceVersion,
-    savedSourceReady: working||input.allowDependencyBootstrap,
+    savedSourceReady: !input.sourceAdoptionPending&&(working||input.allowDependencyBootstrap),
     thumbnailsEnabled: input.thumbnailsEnabled,
     thumbnailPaused: input.thumbnailPaused,
     renewalPaused: input.renewalPaused,

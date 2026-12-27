@@ -36,7 +36,15 @@ describe("saved version selection is idempotent and hides stale previews",()=>{
   expect(shell).toContain("<HistoryPreviewTransition");
   expect(read("../../app/[locale]/projects/[buildProjectId]/HistoryPreviewTransition.tsx"))
     .toContain('data-testid="zoebuild-history-switch-overlay"');
-  expect(shell).toContain("confirmedSourceVersion !== previewSourceVersion");
+  expect(shell).toContain("confirmedSourceVersion !== selectedPreview");
+  // History switches must never display a working frame as the restored head.
+  expect(shell).toContain("const live=candidate&&!codeDirty&&!historySwitch");
+  expect(shell).toContain("const pendingSavedHead=!live&&!historySwitch&&!codeDirty&&");
+  expect(shell).toContain("const warmSavedUpdate = !historySwitch && restoredVersionPinned !== previewSourceVersion && !codeDirty");
+  expect(shell).toContain("const selectedPreview=live?.cursor??pendingSavedHead??previewSourceVersion;");
+  expect(shell).toContain("expectedSourceVersion: historySwitch.sourceVersion,");
+  expect(shell).toContain("hydratedSourceVersion: previewSourceVersion,");
+  expect(shell).toContain("acknowledgedSourceVersion: reactPreview?.confirmedSourceVersion ?? null,");
   expect(shell).toContain("onSwitchStart=");
   expect(shell).toContain("onSwitchFailure=");
   expect(hook).toContain("resultForProject.confirmed === input.sourceVersion && input.savedSourceReady");

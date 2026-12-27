@@ -40,6 +40,6 @@ describe("TanStack immutable preview decision", () => {
     // source-string test after the TanStack-only cutover.
     expect(shell).not.toContain('props.project.stackId === "react-vite-v1" ? (');
     expect(shell).toContain('const fullStackPreview: RemoteWebPreviewDescriptor = initialStarterPending');
-    expect(shell).toContain("confirmedSourceVersion !== previewSourceVersion");
+    expect(shell).toContain("confirmedSourceVersion !== selectedPreview");
   });
 });

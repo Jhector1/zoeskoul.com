@@ -287,6 +287,8 @@ export function createDevelopmentPreviewEditorLifecycle(input: Readonly<{
   function savedRevision(sourceVersion: number, sourceIsSaved: boolean): void {
     if (disposed || failed) return;
     if (!valid(sourceVersion)) { fail(); return; }
+    if(sourceIsSaved && selectedReady && selectedVersion===sourceVersion &&
+        phase==="ready" && pending===null && !running && input.controller.snapshot()?.sourceVersion===sourceVersion)return;
     selectedVersion = sourceVersion;
     selectedReady = sourceIsSaved;
     if (!sourceIsSaved) {

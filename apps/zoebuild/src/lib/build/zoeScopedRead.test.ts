@@ -56,12 +56,27 @@ describe("AI5D2D shared editing integration fences",()=>{
     expect(hydrate).toContain("chatScopeEpochRef.current += 1");
   });
   it("never promotes the previous frame to the selected revision",()=>{
-    expect(shell).toContain('reactPreview.confirmedSourceVersion !== previewSourceVersion');
+    // The target can be a working cursor, an observed saved head awaiting
+    // adoption, or the authoritative saved revision. Compare against that
+    // exact target; displaying the previous frame is not an acknowledgement.
+    expect(shell).toContain('const selectedPreview=live?.cursor??pendingSavedHead??previewSourceVersion;');
+    expect(shell).toContain('sourceVersion: selectedPreview,');
+    expect(shell).toContain('const visibleReactPreview = reactPreview && reactPreview.confirmedSourceVersion !== selectedPreview');
+    expect(shell).toContain('warmSavedUpdate ? "syncing" as const : "starting" as const');
     expect(shell).toContain('...reactPreview, src:warmSavedUpdate&&(!!live||isWorkingPreviewCursor(reactPreview.lastVisibleSourceVersion))?reactPreview.src:null');
     expect(shell).toContain('restoredVersionPinned !== previewSourceVersion');
     expect(host).toContain('inert={Boolean(previousPreview)}');
     expect(host).toContain('pointerEvents:previousPreview?"none":"auto"');
     expect(host).toContain('entry.preview.runtimeMode === "native"');
     expect(host).toContain('Previous version shown until confirmed.');
+  });
+  it("does not admit or prepare an observed saved head before authoritative adoption",()=>{
+    const preview=readFileSync(new URL("../../components/builder/useProjectDevelopmentPreview.ts",import.meta.url),"utf8");
+    const preparation=readFileSync(new URL("../../components/builder/useSharedPreviewDependencyPreparation.ts",import.meta.url),"utf8");
+    expect(shell).toContain("observedSavedHead?.projectId===props.project.buildProjectId&&observedSavedHead.version>previewSourceVersion");
+    expect(shell).toContain("sourceAdoptionPending: pendingSavedHead!==null");
+    expect(shell).toContain("thumbnailPaused: pendingSavedHead!==null");
+    expect(preview).toContain("savedSourceReady: !input.sourceAdoptionPending&&(working||input.allowDependencyBootstrap)");
+    expect(preparation).toContain("const blocked = input.enabled && !input.sourceAdoptionPending && !isWorkingPreviewCursor(input.sourceVersion)");
   });
 });

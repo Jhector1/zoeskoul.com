@@ -1,4 +1,4 @@
-import type { ProductionBuildJobRequestV1 } from "@zoeskoul/build-executor-contracts";
+import { isWorkingPreviewCursor, type ProductionBuildJobRequestV1 } from "@zoeskoul/build-executor-contracts";
 import type { FullStackPreviewLease, SharedFullStackPreviewRegistry } from "./sharedPreviewRegistry.js";
 import { sharedFullStackPreviews } from "./sharedPreviewRegistry.js";
 import { createTanstackPreviewIdentity, type TanstackPreviewIdentity } from "./tanstackPreviewIdentity.js";
@@ -108,6 +108,28 @@ export class TrustedTanstackDevelopmentSourceStore {
         !sourceMatchesLease(snapshot,lease))
       throw new Error("Development preview committed source identity mismatch.");
     this.records.set(lease.id, Object.freeze({...record,source:snapshot}));
+  }
+
+  /** Complete the exact-byte working-to-saved CAS under the same lease slot.
+   * The old record must still be the working snapshot that was authorized.
+   * Never relax the ordinary increasing-revision update path. */
+  promoteAfterCommittedWorkingLease(previous:FullStackPreviewLease,lease:FullStackPreviewLease,
+    next:ProductionBuildJobRequestV1):void {
+    const record=this.records.get(lease.id),snapshot=copySource(next);
+    if(!record||this.registry.get(lease.id)!==lease||
+        previous.id!==lease.id||previous.mode!=="development"||lease.mode!=="development"||
+        lease.basePath.startsWith("/quarantined/")||previous.basePath!==lease.basePath||
+        previous.ownerKey!==lease.ownerKey||previous.buildProjectId!==lease.buildProjectId||
+        previous.containerId!==lease.containerId||record.ownerKey!==lease.ownerKey||
+        record.buildProjectId!==lease.buildProjectId||record.containerId!==lease.containerId||
+        !isWorkingPreviewCursor(previous.sourceVersion)||isWorkingPreviewCursor(lease.sourceVersion)||
+        lease.sourceVersion>=previous.sourceVersion||!sourceMatchesLease(record.source,previous)||
+        !sourceMatchesLease(snapshot,lease)||previous.identity.fingerprint!==lease.identity.fingerprint||
+        previous.identity.sourceFingerprint!==lease.identity.sourceFingerprint||
+        previous.identity.dependencyFingerprint!==lease.identity.dependencyFingerprint||
+        previous.identity.runtimeImageId!==lease.identity.runtimeImageId)
+      throw Error("Development preview working promotion source mismatch.");
+    this.records.set(lease.id,Object.freeze({...record,source:snapshot}));
   }
 
   /** Revocation only occurs after verified Docker teardown. */

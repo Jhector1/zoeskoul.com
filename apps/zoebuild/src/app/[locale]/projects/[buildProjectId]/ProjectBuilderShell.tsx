@@ -386,17 +386,25 @@ export default function ProjectBuilderShell(props: {
   const platformMaintenancePaused = useZoeBuildMaintenancePreviewPause();
   type WorkingView={projectId:string;executionId:string;baseVersion:number;cursor:number;sequence:number;latest:number;paths:string[]};
   const [working,setWorking]=useState<WorkingView|null>(null);
+  const [observedSavedHead,setObservedSavedHead]=useState<{projectId:string;version:number}|null>(null);
   const [restoredExecution,setRestoredExecution]=useState<string|null>(null);
   const candidate=working?.projectId===props.project.buildProjectId&&working.baseVersion===previewSourceVersion?working:null;
   const live=candidate&&!codeDirty&&!historySwitch&&restoredExecution!==candidate.executionId?candidate:null;
   // Only a privately attested working batch may preview before the first save.
-  const initialStarterPending = previewSourceVersion === 0 && !live;
-  const selectedPreview=live?.cursor??previewSourceVersion;
+  // A task status response is only a hint to read the authoritative head.
+  // Retain the prior working frame while that read is pending; never admit
+  // the hinted revision or prepare dependencies against the old workspace.
+  const pendingSavedHead=!live&&!historySwitch&&!codeDirty&&
+    observedSavedHead?.projectId===props.project.buildProjectId&&observedSavedHead.version>previewSourceVersion
+    ? observedSavedHead.version : null;
+  const initialStarterPending = previewSourceVersion === 0 && !live && pendingSavedHead===null;
+  const selectedPreview=live?.cursor??pendingSavedHead??previewSourceVersion;
   const reactPreview = useProjectDevelopmentPreview({
     enabled: reactPreviewEnabled && !initialStarterPending && !platformMaintenancePaused,
     buildProjectId: props.project.buildProjectId,
     sourceVersion: selectedPreview,
     workspace: previewWorkspace,
+    sourceAdoptionPending: pendingSavedHead!==null,
     allowDependencyBootstrap: !codeDirty && !initialStarterPending,
     onDevelopmentError: (sourceVersion,kind="vite") => {
       if (currentChatProjectRef.current !== props.project.buildProjectId || codeDirtyRef.current ||
@@ -414,7 +422,7 @@ export default function ProjectBuilderShell(props: {
     // The server's explicit drain response activates this wait, never mere AI activity.
     maintenancePaused: () => assistantRequestInFlight.current || sourceApplyInFlightRef.current || historyRestoreInFlightRef.current || backgroundActive,
     thumbnailsEnabled: !live&&props.thumbnailsEnabled,
-    thumbnailPaused: codeDirty || assistantChecking || applyingFileEdit || applyingPlan ||
+    thumbnailPaused: pendingSavedHead!==null || codeDirty || assistantChecking || applyingFileEdit || applyingPlan ||
       verifyingSavedBuild || Boolean(historySwitch),
     restoredDependencyPinned: restoredVersionPinned === previewSourceVersion,
     onSourceConflict: reconcileStalePreview,
@@ -430,7 +438,7 @@ export default function ProjectBuilderShell(props: {
     reactPreview?.runtimeMode === "native" && reactPreview.hmrConnection !== "reconnecting" &&
     reactPreview.state === "ready" && Boolean(reactPreview.src) &&
     reactPreview.confirmedSourceVersion !== selectedPreview;
-  const visibleReactPreview = reactPreview && (live ? reactPreview.confirmedSourceVersion !== live.cursor : reactPreview.confirmedSourceVersion !== previewSourceVersion)
+  const visibleReactPreview = reactPreview && reactPreview.confirmedSourceVersion !== selectedPreview
     ? {...reactPreview, src:warmSavedUpdate&&(!!live||isWorkingPreviewCursor(reactPreview.lastVisibleSourceVersion))?reactPreview.src:null,
         state:reactPreview.state === "error" || reactPreview.state === "paused" ? reactPreview.state :
         warmSavedUpdate ? "syncing" as const : "starting" as const,
@@ -943,6 +951,10 @@ export default function ProjectBuilderShell(props: {
         isWorkingPreviewCursor(target.cursor)&&target.baseVersion===payload.sourceVersion&&Number.isSafeInteger(target.sequence)&&
         Array.isArray(target.paths)&&target.paths.every(path=>typeof path==="string")
         ?{...target,projectId,executionId:payload.executionId}:null);
+      if(payload.executionState==="idle"&&!isWorkingPreviewCursor(payload.sourceVersion)&&payload.sourceVersion>previewSourceTokenRef.current){
+        const version=payload.sourceVersion;
+        setObservedSavedHead(prior=>prior?.projectId===projectId&&prior.version>=version?prior:{projectId,version});
+      }
       if(payload.applicationRequested===true)setApplicationRequested(true);
       setSavedTaskList({projectId,sourceVersion:payload.sourceVersion,tasks,executionState:payload.executionState,executionId:isZoeOperationUuid(payload.executionId)?payload.executionId:null,continuationRequested:payload.executionContinuationRequested===true,autoApplyRequested:payload.executionAutoApplyRequested===true,stage:payload.executionStage==="saving"?"saving":payload.executionStage==="recovering-verification"?"recovering-verification":payload.executionStage==="queued"?"queued":payload.executionStage==="waiting-authorization"?"waiting-authorization":null,initialGeneration:parseInitialBuildGeneration(payload.initialGeneration),initialQueued:payload.initialQueued===true,reauthorization:payload.executionState==="running"?readRetainedGenerationTarget(payload.reauthorization,payload.executionId,payload.sourceVersion):null});
       const view=taskWatchInput.current;

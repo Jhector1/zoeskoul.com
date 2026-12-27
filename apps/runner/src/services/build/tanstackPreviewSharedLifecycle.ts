@@ -1,4 +1,4 @@
-import {previewHeadSupersedes} from "@zoeskoul/build-executor-contracts";
+import {isWorkingPreviewCursor, previewHeadSupersedes} from "@zoeskoul/build-executor-contracts";
 import {reserveWorkspaceRootCapacity} from "../workspace/workspacePolicy.js";
 import {reportPreviewStorage} from "./tanstackSavedSourceAuthorityClient.js";
 import {PreviewSetupError,storageStep} from "./previewSetupError.js";
@@ -92,6 +92,63 @@ async function reattachExactDevelopmentLease(input:AdmittedPreviewStartInput,pri
     sourceVersion:current.sourceVersion,port:5173 as const,basePath:current.basePath};
 }
 
+/** Fast, metadata-only promotion of an already rendered working checkpoint.
+ * The saved request is independently attested, not derived from the working
+ * cursor. The exact source identity includes all materialized binary bytes.
+ * Any source/dependency/runtime mismatch uses the existing restart path.
+ * Database-bound runtimes are intentionally excluded: their private binding
+ * has its own revision authority. */
+async function tryPromoteIdenticalWorkingLease(input:AdmittedPreviewStartInput,prior:FullStackPreviewLease){
+  const {ownerKey,request,identity}=input;
+  const eligible=(lease:FullStackPreviewLease)=>lease.mode==="development"&&
+    lease.ownerKey===ownerKey&&lease.buildProjectId===request.buildProjectId&&
+    isWorkingPreviewCursor(lease.sourceVersion)&&Number.isSafeInteger(request.sourceVersion)&&
+    request.sourceVersion>=1&&request.sourceVersion<lease.sourceVersion&&!isWorkingPreviewCursor(request.sourceVersion)&&
+    lease.identity.fingerprint===identity.fingerprint&&lease.identity.sourceFingerprint===identity.sourceFingerprint&&
+    lease.identity.dependencyFingerprint===identity.dependencyFingerprint&&lease.identity.runtimeImageId===identity.runtimeImageId&&
+    lease.identity.toolchain===identity.toolchain&&lease.identity.toolchainVersion===identity.toolchainVersion&&
+    Date.now()>=lease.createdAt&&Date.now()-lease.createdAt<TANSTACK_DEVELOPMENT_PREVIEW_HARD_LIFETIME_MS&&
+    !lease.basePath.startsWith("/quarantined/")&&standaloneDatabasePreviewAvailability(lease.containerId)==="unbound";
+  if(!eligible(prior)||standaloneDatabaseSourceRequiresBinding(request))return null;
+  let quarantine=false;
+  try{
+    return await sharedFullStackPreviews.withDevelopmentUpdate(prior.id,async initial=>{
+      if(!eligible(initial)||initial.sourceVersion!==prior.sourceVersion)return null;
+      const previous=trustedTanstackDevelopmentSources.resolve(initial);
+      if(!previous||standaloneDatabaseSourceRequiresBinding(previous)||
+          !trustedTanstackDevelopmentWorkspaces.resolve(initial))return null;
+      const endHealth=input.telemetry?.begin("reuse_health_check");
+      const healthy=await sharedFullStackPreviews.checkLive(initial.id,checkLeaseHealth);
+      endHealth?.(healthy?"ok":"error");
+      if(!healthy)return null;
+      await input.authorize(ownerKey,request);
+      if(input.signal?.aborted)throw Error("Preview cancelled.");
+      assertZoebuildPreviewAdmissionOpen();
+      sharedFullStackPreviews.assertProjectNotUserPaused(ownerKey,request.buildProjectId);
+      const current=sharedFullStackPreviews.assertDevelopmentUpdateOpen(initial.id,initial.sourceVersion,initial.identity.fingerprint);
+      if(!eligible(current)||!trustedTanstackDevelopmentSources.resolve(current)||!trustedTanstackDevelopmentWorkspaces.resolve(current))return null;
+      // No await between the two private stores. HTTP/HMR reads remain fenced
+      // by the update slot. On an inconsistent publication, quarantine rather
+      // than expose a half-promoted lease or fall back to an unsafe snapshot.
+      try{
+        const promoted=sharedFullStackPreviews.promoteIdenticalWorkingDevelopment(current.id,{
+          expectedVersion:current.sourceVersion,expectedFingerprint:current.identity.fingerprint,
+          nextVersion:request.sourceVersion,nextIdentity:identity,
+        });
+        trustedTanstackDevelopmentSources.promoteAfterCommittedWorkingLease(current,promoted,request);
+        if(!trustedTanstackDevelopmentSources.resolve(promoted)||!trustedTanstackDevelopmentWorkspaces.resolve(promoted))
+          throw Error("Working preview promotion publication failed.");
+        previewObservability.recordLeaseReuse();
+        console.info("[ZOE-PREVIEW-PROMOTION]",JSON.stringify({from:current.sourceVersion,to:promoted.sourceVersion,retained:true,toolchain:identity.toolchain??"vite"}));
+        return {previewId:promoted.id,buildProjectId:request.buildProjectId,
+          sourceVersion:promoted.sourceVersion,port:5173 as const,basePath:promoted.basePath};
+      }catch(error){quarantine=true;sharedFullStackPreviews.quarantineDevelopmentUpdate(current.id);throw error;}
+    });
+  }finally{
+    if(quarantine)await sharedFullStackPreviews.close(prior.id).catch(()=>undefined);
+  }
+}
+
 /** A healthy existing lease need not queue behind another project's cold start.
  * Use the existing drain gate and health single-flight; never reserve capacity
  * or perform destructive recovery here. Any miss re-enters the canonical queue. */
@@ -182,6 +239,8 @@ async function startAdmittedPreviewWithMode(
           if(prior) {
             const reused=await reattachExactDevelopmentLease(input,prior,false);
             if(reused){previewCapacityWaitQueue.forget(ownerKey,request.buildProjectId);return reused;}
+            const promoted=await tryPromoteIdenticalWorkingLease(input,prior);
+            if(promoted){previewCapacityWaitQueue.forget(ownerKey,request.buildProjectId);return promoted;}
             // A transient readiness failure while another tab is attached
             // must not immediately retire a valid, exact canonical lease.
             const retained=sharedFullStackPreviews.get(prior.id);

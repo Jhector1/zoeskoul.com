@@ -12,7 +12,11 @@ vi.mock("./zoebuildPreviewAdmission.js", async (original) => {
     actual.assertZoebuildPreviewAdmissionOpen(admission.marker);
   } };
 });
+// Each scenario owns its own real start-rate bucket; keep one actor within
+// a scenario so reuse, replacement, and admission still exercise real limits.
+let ownerKey: string;
 beforeEach(() => {
+  ownerKey = `actor-${randomUUID()}`;
   vi.stubEnv("ZOEBUILD_APPLICATION_PREVIEW_DOMAIN","localhost");
   admission.directory = mkdtempSync(join(tmpdir(), "zoebuild-test-admission-"));
   admission.marker = join(admission.directory, "open");
@@ -78,7 +82,7 @@ afterEach(async()=>{
 describe("development lease minting remains internal", () => {
   it("existing start path stays immutable and has no trusted writable handle",async()=>{
     const d = makeDriver();
-    const started=await startAdmittedTanstackPreview({ ownerKey:"actor",request,identity,
+    const started=await startAdmittedTanstackPreview({ ownerKey,request,identity,
       authorize:async()=>undefined,driverFactory:()=>d.driver });
     const lease=sharedFullStackPreviews.get(started.previewId)!;
     expect(lease.mode).toBe("immutable");
@@ -86,7 +90,7 @@ describe("development lease minting remains internal", () => {
   });
   it("mints a driver-owned handle after readiness and revokes only after close",async()=>{
     const d=makeDriver();
-    const started=await startAdmittedTanstackDevelopmentPreview({ownerKey:"actor",request,identity,
+    const started=await startAdmittedTanstackDevelopmentPreview({ownerKey,request,identity,
       authorize:async()=>undefined,driverFactory:()=>d.driver});
     const lease=sharedFullStackPreviews.get(started.previewId)!;
     expect(lease.mode).toBe("development");
@@ -98,10 +102,10 @@ describe("development lease minting remains internal", () => {
       path:started.basePath,method:"GET"})).rejects.toThrow("Preview not found.");
     expect(()=>resolveAdmittedTanstackPreviewCapability({previewId:started.previewId,
       path:started.basePath})).toThrow("Preview not found.");
-    await expect(fetchOwnedTanstackPreview({ownerKey:"actor",previewId:started.previewId,
+    await expect(fetchOwnedTanstackPreview({ownerKey,previewId:started.previewId,
       buildProjectId:"project",sourceVersion:7,path:started.basePath,method:"GET"}))
       .rejects.toThrow("Preview not found.");
-    expect(await verifyAdmittedTanstackPreviewReady({ownerKey:"actor",preview:started})).toBe(false);
+    expect(await verifyAdmittedTanstackPreviewReady({ownerKey,preview:started})).toBe(false);
     await sharedFullStackPreviews.close(started.previewId);
     expect(trustedTanstackDevelopmentWorkspaces.resolve(lease)).toBeNull();
     expect(d.destroy).toHaveBeenCalledOnce();
@@ -109,7 +113,7 @@ describe("development lease minting remains internal", () => {
   });
   it("authorization refusal prevents workspace handle registration",async()=>{
     const d=makeDriver();
-    await expect(startAdmittedTanstackDevelopmentPreview({ownerKey:"actor",request,identity,
+    await expect(startAdmittedTanstackDevelopmentPreview({ownerKey,request,identity,
       authorize:async()=>{throw new Error("unauthorized")},driverFactory:()=>d.driver}))
       .rejects.toThrow("unauthorized");
     expect(sharedFullStackPreviews.count()).toBe(0);
@@ -123,7 +127,7 @@ describe("Phase 4D readiness and non-destructive development startup", () => {
     const authorize=vi.fn(async()=>{
       if(authorize.mock.calls.length === 2) throw Error("DB revision superseded");
     });
-    await expect(startAdmittedTanstackDevelopmentPreview({ownerKey:"actor",request,identity,
+    await expect(startAdmittedTanstackDevelopmentPreview({ownerKey,request,identity,
       authorize,driverFactory:()=>d.driver})).rejects.toThrow("DB revision superseded");
     expect(authorize).toHaveBeenCalledTimes(2);
     expect(d.destroy).toHaveBeenCalledOnce();
@@ -132,10 +136,10 @@ describe("Phase 4D readiness and non-destructive development startup", () => {
   });
   it("replaces a development lease whose trusted identity cannot be reattached",async()=>{
     const firstDriver=makeDriver();
-    const first=await startAdmittedTanstackDevelopmentPreview({ownerKey:"actor",request,identity,
+    const first=await startAdmittedTanstackDevelopmentPreview({ownerKey,request,identity,
       authorize:async()=>undefined,driverFactory:()=>firstDriver.driver});
     const secondDriver=makeDriver();
-    const second=await startAdmittedTanstackDevelopmentPreview({ownerKey:"actor",request,identity,
+    const second=await startAdmittedTanstackDevelopmentPreview({ownerKey,request,identity,
       authorize:async()=>undefined,driverFactory:()=>secondDriver.driver});
     expect(second.previewId).not.toBe(first.previewId);
     expect(sharedFullStackPreviews.get(first.previewId)).toBeNull();
@@ -144,10 +148,10 @@ describe("Phase 4D readiness and non-destructive development startup", () => {
   });
   it("development startup transitions an owned immutable preview in one slot",async()=>{
     const firstDriver=makeDriver();
-    const first=await startAdmittedTanstackPreview({ownerKey:"actor",request,identity,
+    const first=await startAdmittedTanstackPreview({ownerKey,request,identity,
       authorize:async()=>undefined,driverFactory:()=>firstDriver.driver});
     const secondDriver=makeDriver();
-    const second=await startAdmittedTanstackDevelopmentPreview({ownerKey:"actor",request,identity,
+    const second=await startAdmittedTanstackDevelopmentPreview({ownerKey,request,identity,
       authorize:async()=>undefined,driverFactory:()=>secondDriver.driver});
     expect(sharedFullStackPreviews.get(first.previewId)).toBeNull();
     expect(sharedFullStackPreviews.get(second.previewId)?.mode).toBe("development");
@@ -155,21 +159,21 @@ describe("Phase 4D readiness and non-destructive development startup", () => {
   });
   it("reauthorizes immediately before an owned mode transition",async()=>{
     const firstDriver=makeDriver();
-    await startAdmittedTanstackPreview({ownerKey:"actor",request,identity,
+    await startAdmittedTanstackPreview({ownerKey,request,identity,
       authorize:async()=>undefined,driverFactory:()=>firstDriver.driver});
     const authorize=vi.fn(async()=>undefined);
     firstDriver.destroy.mockImplementationOnce(async()=>{
       expect(authorize).toHaveBeenCalledTimes(2);
     });
     const secondDriver=makeDriver();
-    await startAdmittedTanstackDevelopmentPreview({ownerKey:"actor",request,identity,
+    await startAdmittedTanstackDevelopmentPreview({ownerKey,request,identity,
       authorize,driverFactory:()=>secondDriver.driver});
     // Initial admission, destructive transition, and post-readiness publish.
     expect(authorize).toHaveBeenCalledTimes(3);
   });
   it("immutable fallback cannot destroy a healthy development lease",async()=>{
     const developmentDriver=makeDriver();
-    const input={ownerKey:"actor",request:healthySource,identity:healthyIdentity,
+    const input={ownerKey,request:healthySource,identity:healthyIdentity,
       authorize:async()=>undefined};
     const development=await startAdmittedTanstackDevelopmentPreview({...input,
       driverFactory:()=>developmentDriver.driver});
@@ -187,7 +191,7 @@ describe("Phase 4D readiness and non-destructive development startup", () => {
   });
   it("settles an incremental update before judging development health",async()=>{
     const developmentDriver=makeDriver();
-    const input={ownerKey:"actor",request:healthySource,identity:healthyIdentity,
+    const input={ownerKey,request:healthySource,identity:healthyIdentity,
       authorize:async()=>undefined};
     const development=await startAdmittedTanstackDevelopmentPreview({...input,
       driverFactory:()=>developmentDriver.driver});
@@ -223,7 +227,7 @@ describe("Phase 4F5H3 authorized development lease reattachment",()=>{
   it.each(["oj","vite"] as const)("reuses an exact %s lease without entering an idle queue or preparing another workspace",async toolchain=>{
     const identity=createTanstackPreviewIdentity(source,exactIdentity.runtimeImageId,toolchain);
     const factory=vi.fn(()=>makeDriver().driver),authorize=vi.fn(async()=>undefined);
-    const input={ownerKey:"actor",request:source,identity,authorize,driverFactory:factory};
+    const input={ownerKey,request:source,identity,authorize,driverFactory:factory};
     const first=await startAdmittedTanstackDevelopmentPreview(input);
     const telemetry=previewObservability.beginNativeStartup();
     expect(await startAdmittedTanstackDevelopmentPreview({...input,telemetry})).toEqual(first);
@@ -236,7 +240,7 @@ describe("Phase 4F5H3 authorized development lease reattachment",()=>{
   it("reuses an exact authorized live lease without launching a second container",async()=>{
     const firstDriver=makeDriver();
     const authorize=vi.fn(async()=>undefined);
-    const input={ownerKey:"actor",request:source,identity:exactIdentity,
+    const input={ownerKey,request:source,identity:exactIdentity,
       authorize,driverFactory:()=>firstDriver.driver};
     const first=await startAdmittedTanstackDevelopmentPreview(input);
     const unusedDriver=makeDriver();
@@ -251,7 +255,7 @@ describe("Phase 4F5H3 authorized development lease reattachment",()=>{
   });
   it("coalesces concurrent same-project starts and survives one transient readiness failure",async()=>{
     const d=makeDriver(),factory=vi.fn(()=>d.driver);
-    const input={ownerKey:"actor",request:source,identity:exactIdentity,authorize:async()=>undefined,driverFactory:factory};
+    const input={ownerKey,request:source,identity:exactIdentity,authorize:async()=>undefined,driverFactory:factory};
     const [first,second]=await Promise.all([startAdmittedTanstackDevelopmentPreview(input),startAdmittedTanstackDevelopmentPreview(input)]);
     expect(second).toEqual(first);expect(factory).toHaveBeenCalledOnce();
     vi.mocked(fetchNativeApplicationHttpInsideSandbox).mockRejectedValueOnce(Error("transient readiness"));
@@ -260,7 +264,7 @@ describe("Phase 4F5H3 authorized development lease reattachment",()=>{
   });
   it("replaces a mismatched saved revision only after authoritative admission",async()=>{
     const d=makeDriver();
-    const input={ownerKey:"actor",request:source,identity:exactIdentity,
+    const input={ownerKey,request:source,identity:exactIdentity,
       authorize:async()=>undefined,driverFactory:()=>d.driver};
     const first=await startAdmittedTanstackDevelopmentPreview(input);
     const wrong={...source,sourceVersion:source.sourceVersion+1};
@@ -276,7 +280,7 @@ describe("Phase 4F5H3 authorized development lease reattachment",()=>{
   });
   it("reauthorizes after health and rejects a changed authoritative source",async()=>{
     const d=makeDriver();
-    const input={ownerKey:"actor",request:source,identity:exactIdentity,
+    const input={ownerKey,request:source,identity:exactIdentity,
       authorize:async()=>undefined,driverFactory:()=>d.driver};
     const first=await startAdmittedTanstackDevelopmentPreview(input);
     const authorize=vi.fn(async()=>{if(authorize.mock.calls.length===2)throw Error("source superseded")});
@@ -286,7 +290,7 @@ describe("Phase 4F5H3 authorized development lease reattachment",()=>{
   });
   it("waits for an active update instead of destroying a healthy lease",async()=>{
     const d=makeDriver();
-    const input={ownerKey:"actor",request:source,identity:exactIdentity,
+    const input={ownerKey,request:source,identity:exactIdentity,
       authorize:vi.fn(async()=>undefined),driverFactory:()=>d.driver};
     const first=await startAdmittedTanstackDevelopmentPreview(input);
     let release!:()=>void;
@@ -304,9 +308,9 @@ describe("Phase 4F5H3 authorized development lease reattachment",()=>{
     const d=makeDriver();
     const newer={...source,sourceVersion:source.sourceVersion+1};
     const newerIdentity=createTanstackPreviewIdentity(newer,exactIdentity.runtimeImageId);
-    const first=await startAdmittedTanstackDevelopmentPreview({ownerKey:"actor",request:newer,
+    const first=await startAdmittedTanstackDevelopmentPreview({ownerKey,request:newer,
       identity:newerIdentity,authorize:async()=>undefined,driverFactory:()=>d.driver});
-    await expect(startAdmittedTanstackDevelopmentPreview({ownerKey:"actor",request:source,
+    await expect(startAdmittedTanstackDevelopmentPreview({ownerKey,request:source,
       identity:exactIdentity,authorize:async()=>undefined,driverFactory:()=>makeDriver().driver}))
       .rejects.toThrow("stale");
     expect(sharedFullStackPreviews.get(first.previewId)?.sourceVersion).toBe(newer.sourceVersion);
@@ -316,7 +320,7 @@ describe("Phase 4F5H3 authorized development lease reattachment",()=>{
 
 
 describe("GEN12K6 exact ready lease bypasses unrelated cold-start queue",()=>{
-  const inputFor=()=>({ownerKey:"actor",request:healthySource,identity:healthyIdentity,
+  const inputFor=()=>({ownerKey,request:healthySource,identity:healthyIdentity,
     authorize:vi.fn(async()=>undefined),driverFactory:vi.fn(()=>makeDriver().driver)});
   async function holdQueue() {
     let release!:()=>void;
@@ -378,5 +382,47 @@ describe("GEN12K6 exact ready lease bypasses unrelated cold-start queue",()=>{
       expect(calls).toBe(2);expect(sharedFullStackPreviews.get(first.previewId)).toBeNull();
       expect(input.driverFactory).toHaveBeenCalledOnce();
     } finally {await finish();}
+  });
+});
+
+
+describe("authorized exact-byte working preview promotion",()=>{
+  it.each(["oj","vite"] as const)("retains the %s runtime and fences the old working cursor",async(toolchain)=>{
+    const firstDriver=makeDriver(),secondDriver=makeDriver();
+    const working={...healthySource,sourceVersion:1000000001};
+    const saved={...working,sourceVersion:8};
+    const exact=createTanstackPreviewIdentity(working,identity.runtimeImageId,toolchain);
+    const first=await startAdmittedTanstackDevelopmentPreview({ownerKey,request:working,identity:exact,
+      authorize:async()=>undefined,driverFactory:()=>firstDriver.driver});
+    const old=sharedFullStackPreviews.get(first.previewId)!;
+    const authorize=vi.fn(async()=>undefined),factory=vi.fn(()=>secondDriver.driver);
+    const second=await startAdmittedTanstackDevelopmentPreview({ownerKey,request:saved,identity:exact,authorize,driverFactory:factory});
+    expect(second).toMatchObject({previewId:first.previewId,sourceVersion:8,basePath:first.basePath});
+    const current=sharedFullStackPreviews.get(first.previewId)!;
+    expect(current.containerId).toBe(old.containerId);expect(current.createdAt).toBe(old.createdAt);
+    expect(trustedTanstackDevelopmentSources.resolve(old)).toBeNull();
+    expect(trustedTanstackDevelopmentSources.resolve(current)).toMatchObject(saved);
+    expect(trustedTanstackDevelopmentWorkspaces.resolve(current)?.sourceVersion).toBe(8);
+    expect(()=>sharedFullStackPreviews.assertDevelopmentReadOpen({previewId:first.previewId,ownerKey,buildProjectId:"project",sourceVersion:working.sourceVersion})).toThrow();
+    expect(sharedFullStackPreviews.assertDevelopmentReadOpen({previewId:first.previewId,ownerKey,buildProjectId:"project",sourceVersion:8})).toBe(current);
+    expect(authorize).toHaveBeenCalledTimes(2);expect(factory).not.toHaveBeenCalled();expect(firstDriver.destroy).not.toHaveBeenCalled();
+    expect(sharedFullStackPreviews.count()).toBe(1);
+  });
+  it("does not promote if fresh saved authority is revoked after health",async()=>{
+    const d=makeDriver(),working={...healthySource,sourceVersion:1000000001},saved={...working,sourceVersion:8};
+    const exact=createTanstackPreviewIdentity(working,identity.runtimeImageId);
+    const first=await startAdmittedTanstackDevelopmentPreview({ownerKey,request:working,identity:exact,authorize:async()=>undefined,driverFactory:()=>d.driver});
+    let calls=0;
+    await expect(startAdmittedTanstackDevelopmentPreview({ownerKey,request:saved,identity:exact,
+      authorize:async()=>{if(++calls===2)throw Error("saved authority revoked");},driverFactory:()=>makeDriver().driver})).rejects.toThrow("saved authority revoked");
+    expect(sharedFullStackPreviews.get(first.previewId)?.sourceVersion).toBe(working.sourceVersion);
+    expect(d.destroy).not.toHaveBeenCalled();
+  });
+  it("uses the normal replacement path when the saved source differs",async()=>{
+    const d=makeDriver(),working={...healthySource,sourceVersion:1000000001};
+    const saved={...working,sourceVersion:8,files:[...working.files,{path:"src/new.ts",content:"export const x=1;"}]};
+    const first=await startAdmittedTanstackDevelopmentPreview({ownerKey,request:working,identity:createTanstackPreviewIdentity(working,identity.runtimeImageId),authorize:async()=>undefined,driverFactory:()=>d.driver});
+    const second=await startAdmittedTanstackDevelopmentPreview({ownerKey,request:saved,identity:createTanstackPreviewIdentity(saved,identity.runtimeImageId),authorize:async()=>undefined,driverFactory:()=>makeDriver().driver});
+    expect(second.previewId).not.toBe(first.previewId);expect(sharedFullStackPreviews.get(first.previewId)).toBeNull();expect(d.destroy).toHaveBeenCalledOnce();
   });
 });

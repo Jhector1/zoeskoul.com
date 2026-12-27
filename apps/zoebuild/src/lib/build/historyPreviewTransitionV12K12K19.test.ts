@@ -26,7 +26,7 @@ describe("K19 nonblocking, accessible saved-version switching",()=>{
     expect(styles).not.toContain("position:fixed");
     expect(component).toContain('aria-live="polite"');
     expect(shell).not.toContain('addMessage(`Version V${fromVersion}');
-    expect(shell).toContain('confirmedSourceVersion !== previewSourceVersion');
+    expect(shell).toContain('confirmedSourceVersion !== selectedPreview');
     expect(shell).toContain('historySwitch?.sourceVersion === null');
     expect(shell).toContain('setHistorySwitch(current => current?.restoreError');
     expect(shell).not.toContain('sourceVersion === null ? 45_000 : 145_000');
@@ -50,7 +50,7 @@ describe("K19 nonblocking, accessible saved-version switching",()=>{
     // Marking POST acknowledgement does not make the preview visible: only
     // hydrated source + matching runner source may dismiss the overlay.
     expect(shell).toContain("historySwitchHasSettled({");
-    expect(shell).toContain("confirmedSourceVersion !== previewSourceVersion");
+    expect(shell).toContain("confirmedSourceVersion !== selectedPreview");
   });
   it("uses one in-app, accessible confirmation for switching and deleting",()=>{
     const history=read("../../app/[locale]/projects/[buildProjectId]/ProjectRevisionHistory.tsx");

@@ -1,5 +1,5 @@
 import { previewObservability } from "./previewObservability.js";
-import type { TanstackPreviewLeaseMode } from "@zoeskoul/build-executor-contracts";
+import { isWorkingPreviewCursor, type TanstackPreviewLeaseMode } from "@zoeskoul/build-executor-contracts";
 import type { TanstackPreviewIdentity } from "./tanstackPreviewIdentity.js";
 
 /** Canonical live TanStack full-stack preview leases. All preview admission,
@@ -346,6 +346,30 @@ export class SharedFullStackPreviewRegistry {
     this.live.set(id, updated);
     this.generations.set(id, Symbol());
     return updated;
+  }
+
+  /** Domain handoff is deliberately separate from a monotonic HMR update.
+   * Only the authorized startup coordinator may use it, under the exclusive
+   * lease slot, after exact source/runtime equality and a fresh saved-head
+   * attestation. No saved-to-working or arbitrary revision regression. */
+  promoteIdenticalWorkingDevelopment(id:string,input:Readonly<{
+    expectedVersion:number;expectedFingerprint:string;nextVersion:number;
+    nextIdentity:TanstackPreviewIdentity;
+  }>):FullStackPreviewLease {
+    const lease=this.assertDevelopmentUpdateOpen(id,input.expectedVersion,input.expectedFingerprint);
+    const next=input.nextIdentity;
+    if(!isWorkingPreviewCursor(lease.sourceVersion)||!Number.isSafeInteger(input.nextVersion)||
+        input.nextVersion<1||isWorkingPreviewCursor(input.nextVersion)||input.nextVersion>=lease.sourceVersion||
+        next.fingerprint!==lease.identity.fingerprint||next.sourceFingerprint!==lease.identity.sourceFingerprint||
+        next.dependencyFingerprint!==lease.identity.dependencyFingerprint||next.runtimeImageId!==lease.identity.runtimeImageId||
+        next.toolchain!==lease.identity.toolchain||next.toolchainVersion!==lease.identity.toolchainVersion)
+      throw Error("Invalid working preview promotion identity.");
+    const promoted:FullStackPreviewLease={...lease,sourceVersion:input.nextVersion,identity:next,lastActivityAt:Date.now()};
+    this.live.set(id,promoted);
+    // A completed health probe or HMR stream for the working cursor is not
+    // proof of the saved epoch. Invalidate health and require fresh read access.
+    this.generations.set(id,Symbol());
+    return promoted;
   }
 
   /** A failed or interrupted workspace write must never remain publicly

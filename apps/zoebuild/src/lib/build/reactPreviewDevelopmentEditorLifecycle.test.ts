@@ -360,3 +360,15 @@ it("requires fresh admission for working and saved transitions but uses updates 
   expect(controller.update.mock.calls).toEqual([[1000000003]]);
   lifecycle.dispose();
 });
+
+it("does not republish or readmit an already confirmed head on duplicate notifications",async()=>{
+  const f=make();f.lifecycle.savedRevision(7,true);await flush();
+  for(let i=0;i<3;i++){f.lifecycle.savedRevision(7,true);await flush();}
+  expect(f.onDocument).toHaveBeenCalledOnce();expect(f.controller.start).toHaveBeenCalledOnce();expect(f.controller.restart).not.toHaveBeenCalled();
+  f.lifecycle.savedRevision(8,true);await flush();expect(f.controller.update).toHaveBeenCalledExactlyOnceWith(8);f.lifecycle.dispose();
+});
+it("fences an observed saved head until authoritative adoption then readmits",async()=>{
+  const f=make();f.lifecycle.savedRevision(1000000001,true);await flush();
+  f.lifecycle.savedRevision(1,false);await flush();expect(f.lifecycle.readyDocument()).toBeNull();expect(f.controller.restart).not.toHaveBeenCalled();
+  f.lifecycle.savedRevision(1,true);await flush();expect(f.controller.restart).toHaveBeenCalledExactlyOnceWith(1);expect(f.lifecycle.readyDocument()?.sourceVersion).toBe(1);f.lifecycle.dispose();
+});
