@@ -1,0 +1,48 @@
+/** V1D3B3 — fail-closed, provider-neutral hosted-link attempt state policy.
+ * Pure logic only: no browser API, Square network calls, money movement, or DB IO.
+ * LINK_CREATING without persisted provider IDs is deliberately NOT retryable:
+ * a previous create call may have succeeded despite a network timeout. */
+export class ExternalHostedLinkStateError extends Error {
+  constructor(public readonly code: string) {
+    super('External hosted checkout unavailable');
+    this.name = 'ExternalHostedLinkStateError';
+  }
+}
+export const EXTERNAL_LINK_CREATING = 'LINK_CREATING' as const;
+export const EXTERNAL_LINK_CREATED = 'LINK_CREATED' as const;
+export type HostedLinkLedgerMode = 'CLAIM_NEW' | 'RETRIEVE_EXISTING' | 'RECOVERY_REQUIRED';
+export type HostedLinkLedgerRow = Readonly<{
+  status: string;
+  providerPaymentLinkId: string | null;
+  providerOrderId: string | null;
+  verifiedProviderPaymentId: string | null;
+}>;
+const id = (s: unknown): s is string => typeof s === 'string' && /^[A-Za-z0-9_-]{3,192}$/.test(s);
+function stop(code: string): never { throw new ExternalHostedLinkStateError(code); }
+/** An unrecorded response is ambiguous. Do NOT create another link automatically. */
+export function externalHostedLinkMode(row: HostedLinkLedgerRow): HostedLinkLedgerMode {
+  if (!row || row.verifiedProviderPaymentId !== null) stop('PAYMENT_STATE_NOT_SUPPORTED');
+  if (row.status === 'PREPARED') {
+    if (row.providerPaymentLinkId !== null || row.providerOrderId !== null) stop('PREPARED_HAS_PROVIDER_IDS');
+    return 'CLAIM_NEW';
+  }
+  if (row.status === EXTERNAL_LINK_CREATING) {
+    if (row.providerPaymentLinkId !== null || row.providerOrderId !== null) stop('REQUESTED_HAS_PROVIDER_IDS');
+    return 'RECOVERY_REQUIRED';
+  }
+  if (row.status === EXTERNAL_LINK_CREATED) {
+    if (!id(row.providerPaymentLinkId) || !id(row.providerOrderId)) stop('CREATED_MISSING_PROVIDER_IDS');
+    return 'RETRIEVE_EXISTING';
+  }
+  return stop('UNRECOGNIZED_OR_TERMINAL_STATUS');
+}
+/** Bind a link only after Square response+order are independently verified.
+ * The caller cannot transition a PREPARED checkout directly to LINK_CREATED. */
+export function assertHostedLinkBinding(row: HostedLinkLedgerRow, paymentLinkId: string, orderId: string): 'BIND' | 'ALREADY_BOUND' {
+  if (!id(paymentLinkId) || !id(orderId)) stop('PROVIDER_IDS_INVALID');
+  const mode = externalHostedLinkMode(row);
+  if (mode === 'RECOVERY_REQUIRED') return 'BIND';
+  if (mode === 'RETRIEVE_EXISTING' && row.providerPaymentLinkId === paymentLinkId && row.providerOrderId === orderId)
+    return 'ALREADY_BOUND';
+  return stop('BINDING_STATE_CONFLICT');
+}

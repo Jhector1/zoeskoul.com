@@ -1,0 +1,84 @@
+/**
+ * Server-side preparation of a provider-owned commerce checkout, independently
+ * of ZileCommerce ProductVariant/OrderItem relations. Pure plan only:
+ * NO database writes, stock holds, provider network traffic or chargeable link.
+ *
+ * All arguments MUST originate from authenticated, tenant-bound server services;
+ * never pass a browser JSON object through as purported seller, buyer or quote proof.
+ */
+import {createHash} from 'node:crypto';
+
+export type ExternalCheckoutLine = Readonly<{
+  productId:string;variantId:string;quantity:number;unitPriceMinor:number;
+}>;
+export type ExternalCheckoutDraft = Readonly<{
+  provider:'square';environment:'SANDBOX';
+  organizationId:string;storeId:string;connectionId:string;merchantId:string;locationId:string;
+  buyerIdentityHash:string;checkoutAttemptId:string;
+  currency:'USD';lines:readonly ExternalCheckoutLine[];
+  subtotalMinor:number;taxMinor:number;shippingMinor:number;totalMinor:number;
+  taxQuoteRef:string;shippingQuoteRef:string;fulfillment:'SHIP'|'PICKUP'|'DIGITAL';
+  addressFingerprint:string|null;
+  inventoryVerifiedAtMs:number;quoteExpiresAtMs:number;
+}>;
+export type ExternalCheckoutSnapshot=Readonly<ExternalCheckoutDraft & {
+  fingerprint:string; providerIdempotencyKey:string;
+}>;
+export class ExternalCheckoutPlanError extends Error{
+  constructor(public readonly code:string){super('External checkout plan unavailable');this.name='ExternalCheckoutPlanError';}
+}
+function reject(code:string):never {throw new ExternalCheckoutPlanError(code);}
+const ident=(s:unknown):s is string=>typeof s==='string'&&/^[A-Za-z0-9_-]{3,192}$/.test(s);
+const hash=(s:string)=>createHash('sha256').update(s).digest('hex');
+const minor=(n:unknown)=>Number.isSafeInteger(n)&&typeof n==='number'&&n>=0&&n<=2_147_483_647;
+const fp=(s:unknown):s is string=>typeof s==='string'&&/^[a-f0-9]{64}$/.test(s);
+/** Canonical order-independent cart snapshot, bound to one buyer, seller, location and quote.
+ * This is NOT an authorization to create a payment link: the durable ledger and
+ * payment-confirmation gates must approve separately. */
+export function prepareExternalCheckoutSnapshot(input:ExternalCheckoutDraft,nowMs:number=Date.now()):ExternalCheckoutSnapshot {
+  if(!input||input.provider!=='square'||input.environment!=='SANDBOX'||input.currency!=='USD')reject('PROVIDER_INVALID');
+  for(const key of ['organizationId','storeId','connectionId','merchantId','locationId','checkoutAttemptId'] as const)
+    if(!ident(input[key]))reject('SCOPE_INVALID');
+  if(!fp(input.buyerIdentityHash)||!ident(input.taxQuoteRef)||!ident(input.shippingQuoteRef))reject('QUOTE_OWNER_INVALID');
+  if(!['SHIP','PICKUP','DIGITAL'].includes(input.fulfillment)||
+     (input.fulfillment==='SHIP'&&!fp(input.addressFingerprint))||
+     (input.fulfillment!=='SHIP'&&input.addressFingerprint!==null))reject('FULFILLMENT_INVALID');
+  if(!minor(input.subtotalMinor)||!minor(input.taxMinor)||!minor(input.shippingMinor)||
+     !minor(input.totalMinor)||input.subtotalMinor<1||
+     input.subtotalMinor+input.taxMinor+input.shippingMinor!==input.totalMinor)
+    reject('TOTAL_INVALID');
+  if((input.fulfillment!=='SHIP'&&input.shippingMinor!==0))reject('SHIPPING_INVALID');
+  if(!Number.isSafeInteger(nowMs)||!Number.isSafeInteger(input.inventoryVerifiedAtMs)||
+     input.inventoryVerifiedAtMs>nowMs||nowMs-input.inventoryVerifiedAtMs>60_000||
+     !Number.isSafeInteger(input.quoteExpiresAtMs)||input.quoteExpiresAtMs<=nowMs||
+     input.quoteExpiresAtMs-nowMs>15*60_000)
+    reject('PROOF_EXPIRED');
+  if(!Array.isArray(input.lines)||input.lines.length<1||input.lines.length>20)reject('LINES_INVALID');
+  const seen=new Set<string>();let quantity=0;let subtotal=0;
+  const lines=input.lines.map(line=>{
+    if(!line||!ident(line.productId)||!ident(line.variantId)||!Number.isSafeInteger(line.quantity)||
+      line.quantity<1||line.quantity>20||!minor(line.unitPriceMinor)||line.unitPriceMinor<1)
+      reject('LINE_INVALID');
+    if(seen.has(line.variantId))reject('LINE_DUPLICATE');
+    seen.add(line.variantId);quantity+=line.quantity;
+    const lineMinor=line.quantity*line.unitPriceMinor;
+    subtotal+=lineMinor;
+    if(!Number.isSafeInteger(subtotal)||subtotal>2_147_483_647||quantity>50)
+      reject('CART_LIMIT');
+    return Object.freeze({productId:line.productId,variantId:line.variantId,
+      quantity:line.quantity,unitPriceMinor:line.unitPriceMinor});
+  }).sort((a,b)=>a.variantId<b.variantId?-1:a.variantId>b.variantId?1:0);
+  if(subtotal!==input.subtotalMinor)reject('SUBTOTAL_MISMATCH');
+  const fingerprint=hash(JSON.stringify({v:1,provider:input.provider,env:input.environment,
+    org:input.organizationId,store:input.storeId,connection:input.connectionId,
+    merchant:input.merchantId,location:input.locationId,buyer:input.buyerIdentityHash,
+    attempt:input.checkoutAttemptId,currency:input.currency,lines,
+    subtotal:input.subtotalMinor,tax:input.taxMinor,shipping:input.shippingMinor,total:input.totalMinor,
+    taxQuote:input.taxQuoteRef,shippingQuote:input.shippingQuoteRef,
+    fulfillment:input.fulfillment,address:input.addressFingerprint,
+    checkedAt:input.inventoryVerifiedAtMs,quoteExpiresAt:input.quoteExpiresAtMs}));
+  // Deterministic for retries of ONE durable attempt. Never generate a new key
+  // after a Square create request has an uncertain result.
+  const providerIdempotencyKey='sq_'+hash('square-itemized-checkout-v1:'+input.checkoutAttemptId+':'+fingerprint);
+  return Object.freeze({...input,lines:Object.freeze(lines),fingerprint,providerIdempotencyKey});
+}

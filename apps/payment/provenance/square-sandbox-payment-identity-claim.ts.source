@@ -1,0 +1,118 @@
+/**
+ * Internal server-only Square Sandbox payment-ID claim (NOT settlement).
+ * The authenticated tenant-bound Square GetPayment is executed once outside
+ * the retryable transaction. The transaction re-reads every mutable binding,
+ * checkout, order, connection and store-selection field and only writes
+ * SquareSandboxCheckoutBinding.verifiedPaymentId. No order, payment ledger,
+ * provider event, stock, digital grant or provider API writes occur here.
+ *
+ * No HTTP route calls this function. All claim/read flags remain default OFF.
+ */
+import { prisma } from "@acme/core/lib/prisma";
+import { runSerializableCommerceLedger } from "./provider-ledger-transaction";
+import { readMerchantSquareSandboxBoundPaymentProof } from "./square-sandbox-bound-payment-reconciliation";
+import { squareBoundPaymentIdentity } from "./square-sandbox-bound-payment-policy";
+import { decideSquareSandboxVerifiedPaymentClaim,
+  SquareSandboxPaymentClaimError } from "./square-sandbox-payment-claim-policy";
+
+function reject(code: string): never { throw new SquareSandboxPaymentClaimError(code); }
+const validId = (v: unknown, min = 3): v is string =>
+  typeof v === "string" && v.length >= min && v.length <= 192 &&
+  /^[A-Za-z0-9_-]+$/.test(v);
+const boundSelect = {
+  id:true,organizationId:true,storeId:true,checkoutAttemptId:true,
+  orderId:true,connectionId:true,merchantId:true,locationId:true,
+  paymentLinkId:true,squareOrderId:true,verifiedPaymentId:true,
+  amountMinor:true,currency:true,requestFingerprint:true,
+  attempt:{select:{id:true,organizationId:true,storeId:true,
+    orderId:true,connectionId:true,status:true,providerSessionId:true,
+    requestFingerprint:true}},
+  order:{select:{id:true,organizationId:true,storeId:true,status:true,
+    totalMinor:true,currency:true}},
+  connection:{select:{id:true,organizationId:true,provider:true,
+    paymentEnvironment:true,status:true,accountRef:true,capabilities:true}},
+} as const;
+const selectionSelect = {
+  mode:true,previewLocked:true,selectedProvider:true,
+  selectedConnectionId:true,squareLocationId:true,
+} as const;
+export type ClaimSquareSandboxPaymentArgs = Readonly<{
+  userId: string; organizationId: string; storeId: string;
+  checkoutAttemptId: string; paymentId: string;
+}>;
+export async function claimVerifiedSquareSandboxPaymentIdentity(
+  args: ClaimSquareSandboxPaymentArgs,
+): Promise<Readonly<{
+  provider:"square";environment:"SANDBOX";checkoutEnabled:false;
+  checkoutAttemptId:string;paymentId:string;replay:boolean;
+}>> {
+  if (process.env.ZILECOMMERCE_SQUARE_SANDBOX_PAYMENT_ID_CLAIM_ENABLED !== "true")
+    reject("SQUARE_PAYMENT_CLAIM_DISABLED");
+  if (!args || !validId(args.userId) || !validId(args.organizationId) ||
+      !validId(args.storeId) || !validId(args.checkoutAttemptId, 8) ||
+      !validId(args.paymentId, 8))
+    reject("SQUARE_PAYMENT_CLAIM_INVALID_INPUT");
+
+  // Reuse authenticated Square evidence, including current permissions/vault,
+  // tenant scope, merchant, location and post-GetPayment replay checks.
+  // A candidate payment ID is never sufficient by itself.
+  const proof = await readMerchantSquareSandboxBoundPaymentProof(args);
+  const evidence = proof?.evidence;
+  if (!evidence || evidence.paymentId !== args.paymentId)
+    reject("SQUARE_PAYMENT_CLAIM_EVIDENCE_MISMATCH");
+
+  return runSerializableCommerceLedger(async tx => {
+    // Enforce the feature flag again on each transaction retry.
+    if (process.env.ZILECOMMERCE_SQUARE_SANDBOX_PAYMENT_ID_CLAIM_ENABLED !== "true")
+      reject("SQUARE_PAYMENT_CLAIM_DISABLED");
+    const [binding, selection] = await Promise.all([
+      tx.squareSandboxCheckoutBinding.findUnique({
+        where:{organizationId_checkoutAttemptId:{
+          organizationId:args.organizationId,checkoutAttemptId:args.checkoutAttemptId}},
+        select:boundSelect,
+      }),
+      tx.storeCheckoutConfiguration.findUnique({
+        where:{organizationId_storeId:{organizationId:args.organizationId,storeId:args.storeId}},
+        select:selectionSelect,
+      }),
+    ]);
+    if (!binding || binding.organizationId !== args.organizationId ||
+        binding.storeId !== args.storeId)
+      reject("SQUARE_PAYMENT_CLAIM_BINDING_CHANGED");
+    const scope = {
+      organizationId:args.organizationId,storeId:args.storeId,
+      checkoutAttemptId:args.checkoutAttemptId,connectionId:binding.connectionId,
+      merchantId:binding.merchantId,locationId:binding.locationId,
+    };
+    if (!proof || !proof.scope ||
+        proof.scope.organizationId !== scope.organizationId ||
+        proof.scope.storeId !== scope.storeId ||
+        proof.scope.checkoutAttemptId !== scope.checkoutAttemptId ||
+        proof.scope.connectionId !== scope.connectionId ||
+        proof.scope.merchantId !== scope.merchantId ||
+        proof.scope.locationId !== scope.locationId ||
+        proof.bindingIdentity !== squareBoundPaymentIdentity(binding))
+      reject("SQUARE_PAYMENT_CLAIM_BINDING_CHANGED");
+    const decision = decideSquareSandboxVerifiedPaymentClaim(binding,selection,scope,evidence);
+    if (decision === "REPLAY") {
+      return Object.freeze({provider:"square" as const,environment:"SANDBOX" as const,
+        checkoutEnabled:false as const,checkoutAttemptId:args.checkoutAttemptId,
+        paymentId:args.paymentId,replay:true});
+    }
+    // Tenant + attempt + exact immutable Square identities and NULL-only CAS.
+    // The existing DB unique (merchantId, verifiedPaymentId) is the final
+    // cross-tenant duplicate-payment guard. A conflict aborts the transaction.
+    const claimed = await tx.squareSandboxCheckoutBinding.updateMany({
+      where:{id:binding.id,organizationId:args.organizationId,storeId:args.storeId,
+        checkoutAttemptId:args.checkoutAttemptId,connectionId:binding.connectionId,
+        merchantId:binding.merchantId,locationId:binding.locationId,
+        paymentLinkId:binding.paymentLinkId,squareOrderId:binding.squareOrderId,
+        requestFingerprint:binding.requestFingerprint,verifiedPaymentId:null},
+      data:{verifiedPaymentId:args.paymentId},
+    });
+    if (claimed.count !== 1) reject("SQUARE_PAYMENT_CLAIM_CONFLICT");
+    return Object.freeze({provider:"square" as const,environment:"SANDBOX" as const,
+      checkoutEnabled:false as const,checkoutAttemptId:args.checkoutAttemptId,
+      paymentId:args.paymentId,replay:false});
+  }, "Square Sandbox payment-ID claim conflict");
+}

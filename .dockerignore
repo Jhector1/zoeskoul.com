@@ -93,3 +93,6 @@ zoe-infra/redis-data
 !.env.example
 !.env*.example
 # END ZOESKOUL WAVE3D8
+
+# Archived Zile source evidence never enters image builds.
+apps/payment/provenance/

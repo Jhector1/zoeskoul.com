@@ -1,0 +1,104 @@
+/**
+ * Pure, read-only binding/attempt/order/seller correlation. This only compares
+ * persisted tenant-scoped rows with a proposed Square payment ID; it does not
+ * prove that a Square payment is authentic or authorise any ledger effects.
+ * Call only after checking merchant permission, vault token and seller identity.
+ */
+import type { ExpectedSquareSandboxPayment } from "./square-sandbox-paid-evidence";
+
+export class SquareSandboxBoundPaymentError extends Error {
+  constructor(public readonly code: string) {
+    super("Square Sandbox checkout payment correlation is not verified");
+    this.name = "SquareSandboxBoundPaymentError";
+  }
+}
+function reject(code: string): never { throw new SquareSandboxBoundPaymentError(code); }
+const validId = (value: unknown, min = 3, max = 192): value is string =>
+  typeof value === "string" && value.length >= min && value.length <= max &&
+  /^[A-Za-z0-9_-]+$/.test(value);
+export type BoundSquareCheckout = Readonly<{
+  id: string; organizationId: string; storeId: string; checkoutAttemptId: string;
+  orderId: string; connectionId: string; merchantId: string; locationId: string;
+  paymentLinkId: string; squareOrderId: string; verifiedPaymentId: string | null;
+  amountMinor: number; currency: string; requestFingerprint: string;
+  attempt: Readonly<{
+    id: string; organizationId: string; storeId: string; orderId: string;
+    connectionId: string; status: string; providerSessionId: string | null;
+    requestFingerprint: string;
+  }>;
+  order: Readonly<{
+    id: string; organizationId: string; storeId: string; status: string;
+    totalMinor: number; currency: string;
+  }>;
+  connection: Readonly<{
+    id: string; organizationId: string; provider: string;
+    paymentEnvironment: string; status: string; accountRef: string;
+    capabilities: readonly string[];
+  }>;
+}>;
+export type BoundPaymentReadScope = Readonly<{
+  organizationId: string; storeId: string; checkoutAttemptId: string;
+  connectionId: string; merchantId: string; locationId: string;
+}>;
+/** Re-read stability fingerprint of only security-relevant persisted columns. */
+export function squareBoundPaymentIdentity(binding: BoundSquareCheckout): string {
+  if (!binding || !binding.attempt || !binding.order || !binding.connection)
+    reject("SQUARE_BOUND_CHECKOUT_MISSING");
+  const b = binding;
+  return JSON.stringify([
+    b.id,b.organizationId,b.storeId,b.checkoutAttemptId,b.orderId,
+    b.connectionId,b.merchantId,b.locationId,b.paymentLinkId,
+    b.squareOrderId,b.verifiedPaymentId,b.amountMinor,b.currency,
+    b.requestFingerprint,
+    b.attempt.id,b.attempt.organizationId,b.attempt.storeId,
+    b.attempt.orderId,b.attempt.connectionId,b.attempt.status,
+    b.attempt.providerSessionId,b.attempt.requestFingerprint,
+    b.order.id,b.order.organizationId,b.order.storeId,b.order.status,
+    b.order.totalMinor,b.order.currency,
+    b.connection.id,b.connection.organizationId,b.connection.provider,
+    b.connection.paymentEnvironment,b.connection.status,
+    b.connection.accountRef,b.connection.capabilities,
+  ]);
+}
+
+export function assertSquareSandboxBoundPaymentRead(
+  binding: BoundSquareCheckout | null,
+  scope: BoundPaymentReadScope,
+  paymentId: string,
+): ExpectedSquareSandboxPayment {
+  if (!binding || !scope || !validId(paymentId,8) ||
+      !validId(scope.organizationId) || !validId(scope.storeId) ||
+      !validId(scope.checkoutAttemptId) || !validId(scope.connectionId) ||
+      !validId(scope.merchantId,8) || !validId(scope.locationId,1,128))
+    reject("SQUARE_BOUND_CHECKOUT_MISSING");
+  const b = binding;
+  if (!validId(b.paymentLinkId,8) || !validId(b.squareOrderId,8) ||
+      !validId(b.requestFingerprint,8,512) ||
+      !Number.isSafeInteger(b.amountMinor) || b.amountMinor <= 0 ||
+      !/^[A-Z]{3}$/.test(b.currency) ||
+      b.organizationId !== scope.organizationId || b.storeId !== scope.storeId ||
+      b.checkoutAttemptId !== scope.checkoutAttemptId ||
+      b.connectionId !== scope.connectionId ||
+      b.merchantId !== scope.merchantId || b.locationId !== scope.locationId ||
+      (b.verifiedPaymentId !== null && b.verifiedPaymentId !== paymentId))
+    reject("SQUARE_BOUND_PAYMENT_IDENTITY_MISMATCH");
+  const a=b.attempt, o=b.order, c=b.connection;
+  if (!a || !o || !c ||
+      a.id !== b.checkoutAttemptId || a.organizationId !== b.organizationId ||
+      a.storeId !== b.storeId || a.orderId !== b.orderId ||
+      a.connectionId !== b.connectionId ||
+      a.requestFingerprint !== b.requestFingerprint ||
+      a.status !== "SESSION_CREATED" || a.providerSessionId !== b.paymentLinkId ||
+      o.id !== b.orderId || o.organizationId !== b.organizationId ||
+      o.storeId !== b.storeId || o.status !== "PENDING" ||
+      o.totalMinor !== b.amountMinor || o.currency !== b.currency ||
+      c.id !== b.connectionId || c.organizationId !== b.organizationId ||
+      c.provider !== "square" || c.paymentEnvironment !== "SANDBOX" ||
+      c.status !== "VERIFIED" || c.accountRef !== b.merchantId ||
+      !Array.isArray(c.capabilities) || !c.capabilities.includes("payments"))
+    reject("SQUARE_BOUND_CHECKOUT_STATE_MISMATCH");
+  return Object.freeze({
+    paymentId,squareOrderId:b.squareOrderId,locationId:b.locationId,
+    amountMinor:b.amountMinor,currency:b.currency,
+  });
+}

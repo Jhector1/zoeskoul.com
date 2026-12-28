@@ -1,0 +1,306 @@
+{
+  "repository": "zileCommerce",
+  "revision": "873daaee8d59297c624ac15f6eaafb98db0f710f",
+  "files": {
+    "packages/core/src/lib/checkout-transaction.ts": {
+      "baseBlob": "7a7e986bf2357604fd6a3c2a281bb8d3ff342cef",
+      "sha256": "1192b2a66a855b67bf6f0a76af8f45ef1334d7965203e9abaf7ae15153467b28",
+      "bytes": 16832,
+      "override": false
+    },
+    "packages/core/src/lib/commerce-invariants.ts": {
+      "baseBlob": "ceedb338422ca7d4bc6b55b4790dc5bea08d7ca2",
+      "sha256": "01a6c1ee526c642a2ea05a3f32de6c84dade1d002e0b2331b22f1ec23390c866",
+      "bytes": 7072,
+      "override": false
+    },
+    "packages/core/src/lib/merchant-provider-vault.test.ts": {
+      "baseBlob": "af950ee736bf410bbd796b358f901cdeba1c1ffc",
+      "sha256": "ba83ee183179473612a90ae34acdbefca87db1df81fce5176a0edefc734813ec",
+      "bytes": 1169,
+      "override": false
+    },
+    "packages/core/src/lib/merchant-provider-vault.ts": {
+      "baseBlob": "a187d448f41cf4cf3ecd0b9761fdbff7f034d47d",
+      "sha256": "b7b28b45e42b44beb3771e32f07b2be6fd40d49f9753dd26ba117c4434fff061",
+      "bytes": 2207,
+      "override": false
+    },
+    "packages/core/src/lib/merchant-square-account-adapter.ts": {
+      "baseBlob": "97456ba282164f6c14e2ff3f222cccfc9924ac0c",
+      "sha256": "1358676c4c974efb1193e5b5c1d271173b56526b54ca2894f89adc8edaa5f02e",
+      "bytes": 5625,
+      "override": false
+    },
+    "packages/core/src/lib/merchant-square-connection-lifecycle.ts": {
+      "baseBlob": "95e53f8bf9b0a808af1ab10d6e407976e0201d10",
+      "sha256": "62623c8140430a40a315889635c495113805c773d2ea74b3500b5907eae91317",
+      "bytes": 6952,
+      "override": false
+    },
+    "packages/core/src/lib/merchant-square-oauth.ts": {
+      "baseBlob": "702b6ad2fb4b05022b6e64d4608bf8209688a0a6",
+      "sha256": "0cfca4030609a727e72dca75be1c2a90d0b13ca07a092f5ca4ccd117a71b53f4",
+      "bytes": 11297,
+      "override": true
+    },
+    "packages/core/src/lib/merchant-square-renewal-job.ts": {
+      "baseBlob": "fa8e7591985de7c636f00f8f9c5e2f8b07204c19",
+      "sha256": "ac1afd66ad4f20a7405a388044773b7186396f8b9f1c0001ed575bebf0812fb7",
+      "bytes": 2214,
+      "override": false
+    },
+    "packages/core/src/lib/partial-refund-policy.test.ts": {
+      "baseBlob": "8b0a97a0953d9c55286a4bad3258300425b51b9c",
+      "sha256": "3d85881cc143e0011452d569e2b62a17bb0c21de3335caf93ebe9fede430911c",
+      "bytes": 4313,
+      "override": false
+    },
+    "packages/core/src/lib/partial-refund-policy.ts": {
+      "baseBlob": "e87b28e8bc3998cf68cc9f2608ab7f969a398881",
+      "sha256": "1b4f69bb42ea96a1852b264c272ec633ffd61aad66abd81e96a40afd61027c5e",
+      "bytes": 4309,
+      "override": false
+    },
+    "packages/core/src/lib/payment-handoff.ts": {
+      "baseBlob": "f6976984c3488b9b49811d8185673eeae1bdd9f3",
+      "sha256": "fc41361606662f715dc6abff12a04380e78938d1e055338f45e3acddc9d8c756",
+      "bytes": 12272,
+      "override": false
+    },
+    "packages/core/src/lib/provider-neutral-external-checkout-ledger.ts": {
+      "baseBlob": null,
+      "sha256": "68e91b09ae9ea09980e2278cf35869806926c488b789ec0ad207e2c7d6567e3c",
+      "bytes": 4580,
+      "override": true
+    },
+    "packages/core/src/lib/provider-neutral-external-checkout.ts": {
+      "baseBlob": null,
+      "sha256": "b4d62a3f44918b56599a0641e3dc7899fcf1a09899c515ee53416b7f8cd44b97",
+      "bytes": 5548,
+      "override": true
+    },
+    "packages/core/src/lib/provider-neutral-external-link-transition.ts": {
+      "baseBlob": null,
+      "sha256": "bf8f789a9e5daa3c73cfff5f7751a52d96b4d9c91fc7f40b9ec9915fdbe0588a",
+      "bytes": 2636,
+      "override": true
+    },
+    "packages/core/src/lib/provider-payment-contract.test.ts": {
+      "baseBlob": "a72ce37b49c11d93d18062f56f5afe54f09d440e",
+      "sha256": "53a5a60ff7a13061494000f374e44a9fe18fb6c773a21a614029396410d8429d",
+      "bytes": 4572,
+      "override": false
+    },
+    "packages/core/src/lib/provider-payment-contract.ts": {
+      "baseBlob": "be73b2d1c5cbe8571a0472634987e06915ab0f3a",
+      "sha256": "068f0431b6b32c9ad650b1e4bbbb37b98c461f8ac2d00149f23078b735a40d15",
+      "bytes": 5068,
+      "override": false
+    },
+    "packages/core/src/lib/provider-refund-journal-policy.test.ts": {
+      "baseBlob": "7ef5b810dc5ee52c99641a00a6f4537fb5470b2d",
+      "sha256": "867a6402cdf424ba4aff0783a55bb84bb05e8ffba7868e72e6f563821078deea",
+      "bytes": 2889,
+      "override": false
+    },
+    "packages/core/src/lib/provider-refund-journal-policy.ts": {
+      "baseBlob": "f7e0bcc212c7f433844d67777ce8f4e266c00e2f",
+      "sha256": "8c3f22300abd650213b73a302cee149e61198cba618079fa383f08a06600d8da",
+      "bytes": 2111,
+      "override": false
+    },
+    "packages/core/src/lib/square-sandbox-bound-payment-policy.ts": {
+      "baseBlob": "7ad73427f176843409f09de37c3c2f388176ca23",
+      "sha256": "d46240624bef6eacede24f6df784c6b3b5566576db9089555b85abfc9a401666",
+      "bytes": 5269,
+      "override": true
+    },
+    "packages/core/src/lib/square-sandbox-bound-payment-reconciliation.ts": {
+      "baseBlob": "ccbcb61a6c345004f93dacdf21d853711d14fa78",
+      "sha256": "56e1b8f34e90581b85576a6c07791cdaff5f4aa80bf66c5e12c2071858746a2f",
+      "bytes": 5293,
+      "override": false
+    },
+    "packages/core/src/lib/square-sandbox-buyer-gate.ts": {
+      "baseBlob": "fdad9d611f7508c250380af7bf7bff5d72168a91",
+      "sha256": "1becf6d5a25164a9affe899e60b42d6445c8e593e15eca713b9981a33d313e73",
+      "bytes": 3367,
+      "override": false
+    },
+    "packages/core/src/lib/square-sandbox-buyer-handoff.ts": {
+      "baseBlob": "e62885f7fcfdc9f11ed0960246598af78dbe1295",
+      "sha256": "529e1d52a52349d47876190cbe3d7ed1e6b5f2f69287908dfd9896ca40383453",
+      "bytes": 5535,
+      "override": false
+    },
+    "packages/core/src/lib/square-sandbox-checkout-binding-policy.ts": {
+      "baseBlob": "b8310809c6e9a0443f2fb9f1b1e0ca4a8efe3dee",
+      "sha256": "27f294fe5b205e1c88f6a2d2d0095cc7825680a74e3ba9fc50e5bce76ccd042f",
+      "bytes": 3686,
+      "override": false
+    },
+    "packages/core/src/lib/square-sandbox-checkout-binding.ts": {
+      "baseBlob": "11e7f99b9126aa3d174fdbcaaa2656dae434c912",
+      "sha256": "54c8c3e449cfd8cbe1409358535f3183eebcda6be844d7223a9ea92c0f2f7f49",
+      "bytes": 4972,
+      "override": false
+    },
+    "packages/core/src/lib/square-sandbox-checkout-oauth-status.ts": {
+      "baseBlob": "6404edb1689c6f550295bcbdb2e6927411d52e59",
+      "sha256": "61d840552de02716f66004534d5b16eee95b5fc50846dd8bc6a18ce86c2107ca",
+      "bytes": 1577,
+      "override": false
+    },
+    "packages/core/src/lib/square-sandbox-hosted-lifecycle-policy.ts": {
+      "baseBlob": "484702984f72d85cdbe799ea39784b2230aaacb0",
+      "sha256": "0e28223b0eadb2d193c2dca637719f0ad8102ab44d89530d783a28b84a666525",
+      "bytes": 10542,
+      "override": false
+    },
+    "packages/core/src/lib/square-sandbox-link-retirement.ts": {
+      "baseBlob": "1b6bccf59fdd37209b26412ac0be20b9b7af0b6f",
+      "sha256": "ba3d8f3ecf2aebd953efa1a67c11fd3732fe0dfbbac5713a7eacbc4aa18e4bc9",
+      "bytes": 3210,
+      "override": false
+    },
+    "packages/core/src/lib/square-sandbox-paid-evidence.ts": {
+      "baseBlob": "68e52637926802917a6625be4f2a1152bb0eff9e",
+      "sha256": "1a96c78a5fa4a7849240cd260d633973b0ded6a22cb2754259bb62b8458cb6d0",
+      "bytes": 4392,
+      "override": false
+    },
+    "packages/core/src/lib/square-sandbox-payment-claim-policy.ts": {
+      "baseBlob": "820348ad2a0041bf605e445cddcf51d53a81aee1",
+      "sha256": "5e8893c56f59feeb82734c18e47745b36ed55f903660ac3bfca10c325e0ef17a",
+      "bytes": 2833,
+      "override": true
+    },
+    "packages/core/src/lib/square-sandbox-payment-identity-claim.ts": {
+      "baseBlob": "8bc19692752ea8576e49f273140db2e7bb1268a0",
+      "sha256": "24bd59a02b1722f4693925cf99a5de807f25340255c9b32ba92d711e1b8e9b59",
+      "bytes": 6374,
+      "override": true
+    },
+    "packages/core/src/lib/square-sandbox-payment-reader.ts": {
+      "baseBlob": "515f31f53233031e40536fc1f0f8a7a5b0f52f1f",
+      "sha256": "9a09074715bdc833f55112811e134da6a30022c153c3773a7e1d1077779fdb27",
+      "bytes": 4395,
+      "override": false
+    },
+    "packages/core/src/lib/square-sandbox-payment-scope.test.ts": {
+      "baseBlob": "e0989422415e026186f253ee238af80ad9c3c5d6",
+      "sha256": "e597ac7d578d7965450621b133a9ad025caeb3c3d131b5cfa0f17bef489c5f98",
+      "bytes": 2275,
+      "override": false
+    },
+    "packages/core/src/lib/square-sandbox-payment-scope.ts": {
+      "baseBlob": "a7dda13b8b3d7efd1c56d89072439f0d88fb9695",
+      "sha256": "3aa9bf249fba9c311c4dfb2532f08e1ff5c5247ad32ff45c312da5201da79700",
+      "bytes": 2010,
+      "override": false
+    },
+    "packages/core/src/lib/square-sandbox-recovery-gate.ts": {
+      "baseBlob": "6ddcc663960e0a3221b0a9639986503d09c3567b",
+      "sha256": "24ac46c9cd9b680720917b7baf9389632166397e04d43aef0a245062457872b5",
+      "bytes": 2861,
+      "override": false
+    },
+    "packages/core/src/lib/square-sandbox-recovery-runner.ts": {
+      "baseBlob": "cbdd729e4f6a7b496f2c0f2598e353385b7bc07c",
+      "sha256": "c95e4df10e137004840adc755947844ad10ad0f1767750cae6b348cc314a8528",
+      "bytes": 9376,
+      "override": false
+    },
+    "packages/core/src/lib/square-sandbox-recovery-store.ts": {
+      "baseBlob": "152a5a5c77dc0fb3c3db5581d18d60f80e7d49db",
+      "sha256": "64ade313eb3c78d4ac196c39465a77ebcbf783e7f7b2d6aefc2b8d3adb424552",
+      "bytes": 4950,
+      "override": false
+    },
+    "packages/core/src/lib/square-sandbox-tenant-readiness.ts": {
+      "baseBlob": "c9770c736654e2c86621aac0f41284c619e4663b",
+      "sha256": "08962950c1e5bf83bb5984b7ba6a99ca2c888325257a19e411d752cfe937f38e",
+      "bytes": 7987,
+      "override": false
+    },
+    "packages/core/src/lib/stripe-async-failed-evidence.ts": {
+      "baseBlob": "f8533acbc00988957cc518810c6cd960b90fd782",
+      "sha256": "0f1a6a2a47b7967b2a920f00d8cb08a9ea8c2971620f9206f8b96b9a54325327",
+      "bytes": 3291,
+      "override": false
+    },
+    "packages/core/src/lib/stripe-checkout-contract.ts": {
+      "baseBlob": "2c56b7ad9ea9356922fe66edc98ab2f404ed8221",
+      "sha256": "4687ad832e6eb532e3fc4dca3768180b68157b726db6ce561a47628027f99bf2",
+      "bytes": 7427,
+      "override": false
+    },
+    "packages/core/src/lib/stripe-closed-evidence.ts": {
+      "baseBlob": "5c3cb2b22b352c2116a9b6f609391838c4751af8",
+      "sha256": "42d5291c4cc3d04f2757fc0482f2023d1f571fed927dc56f1e2a52e2e7299c1d",
+      "bytes": 3225,
+      "override": false
+    },
+    "packages/core/src/lib/stripe-closed-ledger.ts": {
+      "baseBlob": "be54e5d675689c5cd723f2590bf2f98b1bf2dc9e",
+      "sha256": "b9cb6a0e3cbe7fc14d0b2bfdf9181137473cab3294558961317be9efcff27d99",
+      "bytes": 6897,
+      "override": false
+    },
+    "packages/core/src/lib/stripe-paid-evidence.ts": {
+      "baseBlob": "5d80eaf659ab3daa1898065aa2cb8b47de2ebbce",
+      "sha256": "823bdf666f3542ffc8181014e22f1193b11402082e51b48b86b9429d5f5aa787",
+      "bytes": 4880,
+      "override": false
+    },
+    "packages/core/src/lib/stripe-payment-ledger.ts": {
+      "baseBlob": "2c627f7385ccc844b4417da55f1ad48a76e890ed",
+      "sha256": "9710587285bc45e670d9a73ef384c690af55d10930e54622f59724b71e9156fe",
+      "bytes": 4479,
+      "override": false
+    },
+    "packages/core/src/lib/stripe-recovery-evidence.ts": {
+      "baseBlob": "6239837e68db29cdc8762a9ef666c4e8cb078114",
+      "sha256": "dc0195745c8177ae7f2013ea7d37379b13cfc4be9d65aeae315d82f09e4dddd0",
+      "bytes": 5538,
+      "override": false
+    },
+    "packages/core/src/lib/stripe-refund-journal.ts": {
+      "baseBlob": "837d18541daf9413af9fc9d9c20f11fbae299fa0",
+      "sha256": "c5a235154836562d0c7f1b1702937c35c9e296a22637b66dcecc95d9378932e2",
+      "bytes": 9331,
+      "override": false
+    },
+    "packages/core/src/lib/stripe-refund-ledger.ts": {
+      "baseBlob": "a842155b5d62f9c4d3d5e9f707eb9118b247b120",
+      "sha256": "4f8c6e58b0a8f2e8332569dbd701f3a5401b0fb35d2659d94349d0bae6ba37d0",
+      "bytes": 4221,
+      "override": false
+    },
+    "packages/core/src/lib/stripe-tax-calculation-id.ts": {
+      "baseBlob": "94587856429f4bac0a28f4b5b8485f987df7a2ec",
+      "sha256": "3688dba157d38cb8c248e7603de0443f40cbf4626a2aad25aca05fbcda722961",
+      "bytes": 613,
+      "override": false
+    },
+    "packages/core/src/lib/stripe-test-checkout-input.ts": {
+      "baseBlob": "a08a2595ea197840960a3655da9d8d15eaa4b22d",
+      "sha256": "e08e529018449ffcff1f5deabfb670967d863da9a3aa996c5c2adea53fe98670",
+      "bytes": 2608,
+      "override": false
+    },
+    "packages/core/src/lib/stripe-test-checkout-retry-policy.ts": {
+      "baseBlob": "04f20d8b7801ae3078da217345b999e270458359",
+      "sha256": "52f767bdce35beb7e8932d56d59ec614a930a840ee97528ea6140c7efeb0e40d",
+      "bytes": 598,
+      "override": false
+    },
+    "packages/db/prisma/schema.prisma": {
+      "baseBlob": "00a3be98f3b628fcfd1b58ee80e90a7cd865c518",
+      "sha256": "59d3c9209d7dc3667945b3458a2985ca9801ac4f58b690cfb0596ba5f79dc382",
+      "bytes": 45568,
+      "override": true
+    }
+  }
+}
