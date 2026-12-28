@@ -1,15 +1,17 @@
 import { prisma } from "@zoeskoul/db";
-import { mode } from "./security";
+import { paymentWork, mode } from "./security";
 import { sweep } from "./merchant/events";
 
 export async function tick() {
-  const now = new Date();
-  const row = await prisma.paymentAuthority.findUnique({ where: { domain: "merchant" } });
-  if (row && row.environment !== mode()) throw Error("WORKER_ENVIRONMENT");
-  await prisma.paymentNonce.deleteMany({ where: { expiresAt: { lt: now } } });
-  await prisma.paymentThrottle.deleteMany({ where: { expiresAt: { lt: now } } });
-  await prisma.paymentAuthorization.deleteMany({ where: { expiresAt: { lt: now } } });
-  return row?.owner === "payment" ? sweep() : { paused: true };
+  return paymentWork("merchant", async () => {
+    const now = new Date();
+    const row = await prisma.paymentAuthority.findUnique({ where: { domain: "merchant" } });
+    if (row && row.environment !== mode()) throw Error("WORKER_ENVIRONMENT");
+    await prisma.paymentNonce.deleteMany({ where: { expiresAt: { lt: now } } });
+    await prisma.paymentThrottle.deleteMany({ where: { expiresAt: { lt: now } } });
+    await prisma.paymentAuthorization.deleteMany({ where: { expiresAt: { lt: now } } });
+    return row?.owner === "payment" ? sweep() : { paused: true };
+  });
 }
 let scheduled = false;
 export function schedule() {

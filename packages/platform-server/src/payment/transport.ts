@@ -1,6 +1,5 @@
 import { generation, withAuthority } from "@zoeskoul/platform-server/payment/admission";
 import { createHmac, randomUUID } from "node:crypto";
-import { prisma } from "../prisma";
 export const signedHeaders = [
   "cookie",
   "authorization",
@@ -88,21 +87,6 @@ export async function sendPayment(caller: "web" | "zoebuild" | "commerce" | "wor
     if (result.headers.has(f)) headers.set(f, result.headers.get(f)!);
   for (const c of result.headers.getSetCookie()) headers.append("set-cookie", c);
   return new Response(result.body, { status: result.status, headers });
-}
-
-/** Undefined means legacy authority. Once enrolled, outages never fall back to a second writer. */
-export async function delegateBilling(caller: "web" | "zoebuild", path: string, req?: Request) {
-  if (!process.env.PAYMENT_DELEGATION) return;
-  try {
-    if (process.env.PAYMENT_DELEGATION !== "fenced" || !req) return unavailable();
-    const row = await prisma.paymentAuthority.findUnique({ where: { domain: "platform" } });
-    if (!row || row.environment !== process.env.PAYMENT_ENVIRONMENT) return unavailable();
-    if (row.owner === "legacy") return;
-    if (row.owner !== "payment") return unavailable();
-    return await sendPayment(caller, "/internal/platform/" + caller + "/" + path, req);
-  } catch {
-    return unavailable();
-  }
 }
 
 /** Hold the legacy admission until work completes. Remote failure is terminal. */

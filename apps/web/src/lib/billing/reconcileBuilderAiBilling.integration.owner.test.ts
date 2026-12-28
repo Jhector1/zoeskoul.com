@@ -14,7 +14,7 @@ describe("Builder AI billing ownership", () => {
     expect(source).toContain("await reconcileBuilderAiBillingForUser(userId);");
   });
   it("revokes subscription grants after customer deletion", () => {
-    const source = read("./stripeWebhookReconciliation.ts");
+    const source = read("../../../../payment/canonical/web/operations/stripeWebhookReconciliation.ts");
     expect(source.indexOf("await reconcileBuilderAiBillingForUser(user.id);")).toBeGreaterThan(
       source.indexOf('status: "canceled"'),
     );

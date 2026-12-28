@@ -96,6 +96,8 @@ export async function importSquare(row: SquareExport, mapping: Readonly<Record<s
 }
 export async function rewrap(connectionId: string) {
   return prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT public.payment_import_gate(${mode()},${setting("PAYMENT_DB_SYSTEM_ID")},
+      ${setting("PAYMENT_DATABASE")},${setting("PAYMENT_MERCHANT_GENERATION")})`;
     const c = await tx.paymentConnection.findUniqueOrThrow({
       where: { id: id(connectionId) },
       include: { vault: true },

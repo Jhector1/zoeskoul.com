@@ -1,6 +1,6 @@
 import { createHmac } from "node:crypto";
 import { prisma, type Prisma } from "@zoeskoul/db";
-import { authority, bounded, check, equal, hash, id, mode, publicOrigin, setting } from "../security";
+import { paymentWork, authority, bounded, check, equal, hash, id, mode, publicOrigin, setting } from "../security";
 import { enabled, stripe, square } from "./providers";
 import { dispute, reconcile, resolveRefund } from "./ledger";
 import { credential } from "./connections";
@@ -63,25 +63,26 @@ export function signedEvent(provider: "square" | "stripe", raw: Buffer, headers:
 }
 export async function ingest(req: Request, provider: string) {
   try {
-    await authority("merchant");
-    check(provider === "square" || provider === "stripe");
-    enabled(provider);
-    const raw = await bounded(req, 1048576);
-    let event;
-    try {
-      event = signedEvent(provider, raw, req.headers);
-    } catch {
-      console.warn(JSON.stringify({ event: "webhook.invalid", provider }));
-      return new Response(null, { status: 400 });
-    }
-    if (event) {
-      const receipt = await prisma.paymentReceipt.createMany({
-        data: [{ ...event, status: "queued" }],
-        skipDuplicates: true,
-      });
-      console.info(JSON.stringify({ event: receipt.count ? "webhook.queued" : "webhook.duplicate", provider }));
-    }
-    return new Response(null, { status: 204 });
+    return await paymentWork("merchant", async () => {
+      check(provider === "square" || provider === "stripe");
+      enabled(provider);
+      const raw = await bounded(req, 1048576);
+      let event;
+      try {
+        event = signedEvent(provider, raw, req.headers);
+      } catch {
+        console.warn(JSON.stringify({ event: "webhook.invalid", provider }));
+        return new Response(null, { status: 400 });
+      }
+      if (event) {
+        const receipt = await prisma.paymentReceipt.createMany({
+          data: [{ ...event, status: "queued" }],
+          skipDuplicates: true,
+        });
+        console.info(JSON.stringify({ event: receipt.count ? "webhook.queued" : "webhook.duplicate", provider }));
+      }
+      return new Response(null, { status: 204 });
+    });
   } catch {
     return new Response(null, { status: 503 });
   }

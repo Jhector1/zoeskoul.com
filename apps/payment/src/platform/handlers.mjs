@@ -9,7 +9,7 @@ import * as h6 from "../../canonical/web/billing/portal";
 import * as h7 from "../../canonical/web/billing/status";
 import * as h8 from "../../canonical/web/billing/subscription/resume";
 import * as h9 from "../../canonical/web/billing/zoebuild-ai-credits";
-import * as h10 from "../../../web/src/app/api/stripe/webhook/route";
+import * as h10 from "../../canonical/web/stripe/webhook";
 import * as h11 from "../../canonical/web/admin/builder-plans";
 import * as h12 from "../../canonical/web/admin/builder-plans/activation";
 import * as h13 from "../../canonical/web/admin/builder-plans/refund-recovery";
