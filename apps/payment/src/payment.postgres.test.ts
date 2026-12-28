@@ -28,6 +28,7 @@ vi.mock("stripe", () => ({
   },
 }));
 import { finish, disconnect } from "./merchant/connections";
+import { tick } from "./worker";
 import { ingest, processEvent } from "./merchant/events";
 import { importSquare, rewrap } from "./merchant/import";
 import { encryptProviderToken, providerTokenContext } from "./merchant/merchant-provider-vault";
@@ -447,6 +448,87 @@ describe.runIf(process.env.PAYMENT_TEST_DATABASE === "payment_v18")("isolated Po
     await disconnect(await owned(ownerId, seller.id));
     expect(oauth.deauthorize).toHaveBeenCalledOnce();
     await expect(lookup(input)).rejects.toThrow();
+  }, 20000);
+  test("a restarted worker verifies an interrupted MonCash checkout by order without repeating CreatePayment", async () => {
+    const client = randomUUID();
+    vi.stubEnv("PAYMENT_MONCASH_" + hash(ownerId), JSON.stringify({ client, secret: "synthetic_secret" }));
+    const order = await prisma.commerceOrder.create({
+      data: {
+        storeId,
+        subtotalMinor: 1025,
+        totalMinor: 1025,
+        currency: "HTG",
+        paymentProvider: "payment",
+        paymentEnvironment: "test",
+      },
+    });
+    let reference = "";
+    const fetcher = vi.fn(async (url: string, init: RequestInit) => {
+      if (url.endsWith("/oauth/token"))
+        return Response.json({ token_type: "bearer", access_token: "simulated_token", expires_in: 300 });
+      if (url.endsWith("/v1/CreatePayment")) {
+        reference = JSON.parse(String(init.body)).orderId;
+        throw Error("simulated provider response loss");
+      }
+      if (url.endsWith("/v1/RetrieveOrderPayment") && JSON.parse(String(init.body)).orderId === reference) {
+        return Response.json({
+          status: 200,
+          payment: { transaction_id: "987654321", reference, message: "successful", cost: "10.25" },
+        });
+      }
+      throw Error("Unexpected simulator call");
+    });
+    vi.stubGlobal("fetch", fetcher);
+    const c = await owned(ownerId, (await connectMon(actor)).connectionId);
+    await bind(c, t);
+    const command = { ...t, connectionId: c.id, orderId: order.id };
+    const attempt = await checkout(command);
+    expect(attempt.state).toBe("review");
+    expect(reference).toBe(attempt.paymentId);
+    await prisma.merchantPayment.update({ where: { id: reference }, data: { dueAt: new Date(0) } });
+    await tick();
+    await tick();
+    expect(await lookup(command)).toMatchObject({ state: "succeeded", chargeRef: "987654321" });
+    expect(fetcher.mock.calls.filter(([url]) => url.endsWith("/v1/CreatePayment"))).toHaveLength(1);
+    expect(await prisma.paymentOutbox.count({ where: { orderId: order.id } })).toBe(1);
+  }, 20000);
+  test("an abandoned Square refresh cannot reuse a single-use token and revocation is scoped", async () => {
+    const c = await prisma.paymentConnection.create({
+      data: {
+        ownerId,
+        provider: "square",
+        accountRef: "lost_" + randomUUID(),
+        environment: "test",
+        status: "active",
+        capabilities: ["checkout"],
+        locations: ["loc_123"],
+      },
+    });
+    await prisma.paymentCredential.create({
+      data: {
+        connectionId: c.id,
+        ...seal({ access: "prior_access", refresh: "single_use" }, context(c)),
+        leaseId: randomUUID(),
+        leaseUntil: new Date(0),
+        expiresAt: new Date(0),
+      },
+    });
+    const fetcher = vi.fn(async (url: string, init: RequestInit) => {
+      if (!url.endsWith("/oauth2/revoke") || JSON.parse(String(init.body)).merchant_id !== c.accountRef)
+        throw Error("unexpected call");
+      return Response.json({ success: true });
+    });
+    vi.stubGlobal("fetch", fetcher);
+    vi.stubEnv("PAYMENT_SQUARE_SECRET", "local_fixture");
+    await tick();
+    const stale = await owned(ownerId, c.id);
+    expect(stale.status).toBe("reauthorize");
+    await expect(credential(stale, ownerId)).rejects.toThrow();
+    expect(fetcher.mock.calls.filter(([url]) => url.endsWith("/oauth2/token"))).toHaveLength(0);
+    await disconnect(stale);
+    expect((await owned(ownerId, c.id)).status).toBe("revoked");
+    expect(await prisma.paymentCredential.findUnique({ where: { connectionId: c.id } })).toBeNull();
+    expect((await owned(ownerId, connectionId)).status).toBe("active");
   }, 20000);
   test("Zile inactive import, repeat, conflict, key rotation and preservation", async () => {
     vi.stubEnv("ZILECOMMERCE_PROVIDER_TOKEN_KEY", "dc".repeat(32));
