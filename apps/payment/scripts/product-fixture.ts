@@ -1,6 +1,7 @@
-import { vi } from "vitest";
+import { vi, expect } from "vitest";
 // Product unit fixtures lack a database. PostgreSQL acceptance exercises the real admission path.
 if (
+  !expect.getState().testPath?.endsWith("/paymentService.test.ts") &&
   !process.env.BILLING_ACCEPTANCE_RUN &&
   !process.env.AI_SETTLEMENT_ACCEPTANCE_RUN &&
   !process.env.PAYMENT_TEST_DATABASE

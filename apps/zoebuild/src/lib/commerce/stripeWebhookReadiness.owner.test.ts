@@ -7,7 +7,7 @@ const app = resolve(fileURLToPath(new URL("../../../", import.meta.url)));
 const read = (relative: string) => readFileSync(resolve(app, relative), "utf8");
 const routes = read("src/app/api/build/projects/[buildProjectId]/commerce/providers/route.ts");
 const ui = read("src/app/[locale]/projects/[buildProjectId]/StripeConnectionPanel.tsx");
-const checkout = read("src/lib/commerce/stripeCommerceCheckout.ts");
+const checkout = read("../payment/canonical/zoebuild/store/stripeCommerceCheckout.ts");
 const webhook = read("src/app/api/build/projects/[buildProjectId]/commerce/providers/stripe/webhook/[environment]/route.ts");
 
 describe("Stripe payment activation webhook readiness", () => {

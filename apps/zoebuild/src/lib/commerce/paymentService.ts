@@ -1,22 +1,12 @@
 import "server-only";
-import { prisma } from "@zoeskoul/platform-server/prisma";
+import { withAuthority } from "@zoeskoul/platform-server/payment/admission";
 import { sendPayment } from "@zoeskoul/platform-server/payment";
 import type { PreparedStripeCommercePayments } from "./stripeCommerceCheckout";
 import type { CommercePaymentInspection } from "@zoeskoul/provider-contracts";
 
 type Store = { buildProjectId: string; environment: "test" | "live"; connection: { id: string } };
 export async function storeDelegated(environment: string) {
-  if (!process.env.PAYMENT_STORE_DELEGATION) return false;
-  const row = await prisma.paymentAuthority.findUnique({ where: { domain: "merchant" } });
-  if (
-    process.env.PAYMENT_STORE_DELEGATION !== "fenced" ||
-    !row ||
-    row.environment !== environment ||
-    environment !== process.env.PAYMENT_ENVIRONMENT ||
-    !["legacy", "payment"].includes(row.owner)
-  )
-    throw Error("STORE_PAYMENT_FENCED");
-  return row.owner === "payment";
+  return withAuthority("merchant", "product", async (owner) => owner === "delegate", environment);
 }
 async function invoke(input: Store, orderId: string, action: string, reference?: string) {
   const body = {

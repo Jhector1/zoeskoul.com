@@ -3,7 +3,7 @@ import { plan, reconcile as archive } from "./merchant/history";
 import { randomUUID } from "node:crypto";
 import { vi } from "vitest";
 import { prisma } from "@zoeskoul/db";
-import { delegateBilling, sendPayment } from "@zoeskoul/platform-server/payment";
+import { platformRoute, sendPayment } from "@zoeskoul/platform-server/payment";
 import { commercePayments } from "@zoeskoul/provider-contracts";
 import { POST as commerce } from "./app/internal/commerce/route";
 import { authorize, bounded, hash } from "./security";
@@ -59,7 +59,7 @@ describe.runIf(process.env.PAYMENT_TEST_DATABASE === "payment_v18")("isolated Po
       PAYMENT_ENVIRONMENT: "test",
       PAYMENT_PLATFORM_GENERATION: "4",
       PAYMENT_MERCHANT_GENERATION: "2",
-      PAYMENT_DELEGATION: "fenced",
+      PAYMENT_DELEGATION: "",
       PAYMENT_SQUARE_MODE: "test",
       PAYMENT_MONCASH_MODE: "test",
       PAYMENT_INTERNAL_ORIGIN: "https://payment.internal",
@@ -170,7 +170,7 @@ describe.runIf(process.env.PAYMENT_TEST_DATABASE === "payment_v18")("isolated Po
     vi.stubGlobal("fetch", fn);
     await sendPayment("web", "/internal/platform/web/billing/checkout", make());
     fn.mockRejectedValueOnce(Error("outage"));
-    expect((await delegateBilling("web", "billing/checkout", make()))?.status).toEqual(503);
+    expect((await platformRoute("web", "billing/checkout", make(), async () => new Response())).status).toBe(503);
   });
   test("callback bound to verified owner, browser session and single use", async () => {
     const state = new URL((await begin(actor, "square", "ht")).url).searchParams.get("state")!;

@@ -5,7 +5,17 @@ import { storeDelegated, storeWebhook } from "./paymentService";
 import type { BuildSecretStore } from "@zoeskoul/platform-server/security/buildSecretStore";
 
 const findUnique = vi.hoisted(() => vi.fn());
-vi.mock("@zoeskoul/platform-server/prisma", () => ({ prisma: { paymentAuthority: { findUnique } } }));
+vi.mock("@zoeskoul/db", () => ({
+  prisma: {
+    $queryRaw: async (sql: TemplateStringsArray, ...args: string[]) => {
+      if (sql.join("").includes("payment_leave")) return [{ released: true }];
+      const row = await findUnique();
+      if (!row || row.environment !== args[3] || row.owner === "frozen") throw Error("STORE_PAYMENT_FENCED");
+      return [{ owner: row.owner === "payment" ? "delegate" : "legacy" }];
+    },
+  },
+}));
+
 const read = vi.fn();
 const input = {
   buildProjectId: "demo_project",
@@ -41,7 +51,7 @@ const request = {
   amountMinor: order.totalMinor,
 };
 beforeEach(() => {
-  vi.stubEnv("PAYMENT_MERCHANT_GENERATION","2");
+  vi.stubEnv("PAYMENT_MERCHANT_GENERATION", "2");
   vi.stubEnv("PAYMENT_STORE_DELEGATION", "fenced");
   vi.stubEnv("PAYMENT_ENVIRONMENT", "test");
   vi.stubEnv("PAYMENT_KEY_ZOEBUILD", "ee".repeat(32));
@@ -55,15 +65,16 @@ afterEach(() => {
 });
 it("leaves the original provider in charge by default and blocks frozen and mismatched requests", async () => {
   vi.stubEnv("PAYMENT_STORE_DELEGATION", undefined);
+  findUnique.mockResolvedValueOnce({ owner: "legacy", environment: "test" });
   expect(await storeDelegated("test")).toBe(false);
-  expect(findUnique).not.toHaveBeenCalled();
+  expect(findUnique).toHaveBeenCalledOnce();
   vi.stubEnv("PAYMENT_STORE_DELEGATION", "fenced");
   findUnique
     .mockResolvedValueOnce({ owner: "legacy", environment: "test" })
     .mockResolvedValueOnce({ owner: "frozen", environment: "test" });
   expect(await storeDelegated("test")).toBe(false);
   await expect(storeDelegated("test")).rejects.toThrow("STORE_PAYMENT_FENCED");
-  await expect(storeDelegated("live")).rejects.toThrow("STORE_PAYMENT_FENCED");
+  await expect(storeDelegated("live")).rejects.toThrow("PAYMENT_CONFIG");
 });
 it("delegates checkout with only order references and refuses fallback on outage", async () => {
   const sent = vi

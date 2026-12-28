@@ -46,7 +46,7 @@ describe(
 
     const stripe =
       source(
-        "apps/zoebuild/src/lib/commerce/stripeCommerceCheckout.ts",
+        "apps/payment/canonical/zoebuild/store/stripeCommerceCheckout.ts",
       );
 
     const returnGateway =
