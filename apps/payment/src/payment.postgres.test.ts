@@ -2,6 +2,8 @@ import { randomUUID } from "node:crypto";
 import { vi } from "vitest";
 import { prisma } from "@zoeskoul/db";
 import { delegateBilling, sendPayment } from "@zoeskoul/platform-server/payment";
+import { commercePayments } from "@zoeskoul/provider-contracts";
+import { POST as commerce } from "./app/internal/commerce/route";
 import { authorize, bounded, hash } from "./security";
 import {
   begin,
@@ -217,6 +219,44 @@ describe.runIf(process.env.PAYMENT_TEST_DATABASE === "payment_v18")("isolated Po
     await expect(refund(p, "request_4", 1)).rejects.toThrow();
     expect((await refund(p, "request_3", 400)).status).toBe("REVIEW");
     expect(f).toHaveBeenCalledTimes(2);
+  });
+  test("signed Commerce client retries interrupted delivery, enforces scope and acknowledges after durable acceptance", async () => {
+    vi.stubEnv("PAYMENT_KEY_COMMERCE", "ee".repeat(32));
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string, options: RequestInit) => commerce(new Request(url, options))),
+    );
+    const client = commercePayments(t, "test", sendPayment);
+    expect((await client.methods())[0].connectionId).toBe(connectionId);
+    expect((await client.status(orderId, connectionId)).state).toBe("partially_refunded");
+    await expect(commercePayments(t, "live", sendPayment).methods()).rejects.toThrow();
+    await expect(
+      commercePayments({ ...t, projectId: randomUUID() }, "test", sendPayment).status(orderId, connectionId),
+    ).rejects.toThrow();
+    const committed = new Set<string>();
+    await expect(
+      client.synchronize(connectionId, async (e) => {
+        committed.add(e.id);
+        throw Error("interrupted after commit");
+      }),
+    ).rejects.toThrow("interrupted");
+    expect(await prisma.paymentOutbox.count({ where: { orderId, acknowledgedAt: null } })).toBe(2);
+    const seen: string[] = [];
+    expect(
+      await client.synchronize(connectionId, async (e) => {
+        expect(e.orderId).toBe(orderId);
+        expect(e.amountMinor).toBe(1000);
+        seen.push(e.state);
+        committed.add(e.id);
+      }),
+    ).toBe(2);
+    expect(seen).toEqual(["succeeded", "partially_refunded"]);
+    expect(committed.size).toBe(2);
+    expect(
+      await client.synchronize(connectionId, async () => {
+        throw Error("unexpected replay");
+      }),
+    ).toBe(0);
   });
   test("ambiguous creation never resubmits", async () => {
     const o = await prisma.commerceOrder.create({

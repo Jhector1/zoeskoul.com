@@ -10,14 +10,15 @@ export async function POST(req: Request) {
     const raw = await bounded(req, 8192);
     if (!(await authorize("commerce", req, raw))) return new Response(null, { status: 403 });
     await authority("merchant");
-    const cmd = JSON.parse(raw.toString()) as MerchantCommand;
+    const cmd = JSON.parse(raw.toString()) as MerchantCommand & { environment: string };
+    check(cmd.environment === mode());
     const scope = target(cmd.target);
     await limit("store:" + scope.storeId, 120);
     if (cmd.action === "methods") return Response.json(await methods(scope));
     if (cmd.action === "checkout") return Response.json(await checkout(cmd.target));
     if (cmd.action === "status") return Response.json(view(await lookup(cmd.target)));
     // Refunds require interactive, verified owner authority on /internal/merchant.
-    if (cmd.action === "refund") return new Response(null, { status: 403 });
+    if (!["history", "events", "ack"].includes(cmd.action)) return new Response(null, { status: 403 });
     const { connectionId } = await binding(cmd.target);
     const where = { ...scope, connectionId, environment: mode() } as const;
     if (cmd.action === "history")
@@ -41,10 +42,11 @@ export async function POST(req: Request) {
     if (cmd.action === "events")
       return Response.json(
         await prisma.$queryRaw`
-      SELECT o.* FROM "PaymentOutbox" o JOIN "MerchantPayment" p
+      SELECT o.id, o."connectionId",o."storeId",o."orderId",o.state,o.version,o."amountMinor",o.currency,o."createdAt",
+        p.id AS "paymentId",p.environment FROM "PaymentOutbox" o JOIN "MerchantPayment" p
         ON p."storeId"=o."storeId" AND p."orderId"=o."orderId" AND p."connectionId"=o."connectionId"
       WHERE o."connectionId"=${connectionId} AND o."storeId"=${scope.storeId}
-        AND p."deploymentId"=${scope.deploymentId} AND p."projectId"=${scope.projectId}
+        AND p.environment::text=${where.environment} AND p."deploymentId"=${scope.deploymentId} AND p."projectId"=${scope.projectId}
         AND o."acknowledgedAt" IS NULL ORDER BY o."createdAt",o."version",o.id LIMIT 50`,
       );
     check(cmd.action === "ack");
