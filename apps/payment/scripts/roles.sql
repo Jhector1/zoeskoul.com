@@ -37,4 +37,21 @@ GRANT SELECT,INSERT,UPDATE ON "StripeEvent","FeatureGrant","Subscription","Platf
  "ZoeBuildAiCreditCheckoutAttempt","AiCreditWallet","AiCreditLot","AiCreditLedgerEntry","AiCreditPaymentRiskEvent",
  "AiCreditPaymentReversalSnapshot" TO zoe_payment_runtime;
 GRANT SELECT ON "Subscription","FeatureGrant","AiCreditWallet","AiCreditLot","PlatformBillingIdentity" TO zoe_payment_product;
+-- Serialize an approved, fully drained import with merchant handovers.
+CREATE OR REPLACE FUNCTION public.payment_import_gate(env text,cluster_id text,db_name text,rev text)
+RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp SET lock_timeout='2s' AS $$
+BEGIN
+ PERFORM pg_advisory_xact_lock(18002,hashtext('merchant'));
+ IF NOT pg_has_role(session_user,'zoe_payment_import','member')
+    OR current_setting('transaction_isolation')<>'read committed'
+    OR cluster_id IS DISTINCT FROM (SELECT system_identifier::text FROM pg_control_system())
+    OR db_name IS DISTINCT FROM current_database()::text
+    OR NOT EXISTS(SELECT FROM public."PaymentAuthority" WHERE domain='merchant' AND owner='frozen'
+       AND environment::text=env AND generation::text=rev)
+    OR EXISTS(SELECT FROM public."PaymentAdmission" WHERE domain='merchant')
+ THEN RAISE EXCEPTION 'PAYMENT_IMPORT_FENCED'; END IF;
+ RETURN true;
+END $$;
+REVOKE ALL ON FUNCTION public.payment_import_gate(text,text,text,text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.payment_import_gate(text,text,text,text) TO zoe_payment_import;
 COMMIT;

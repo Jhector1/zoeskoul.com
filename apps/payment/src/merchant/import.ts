@@ -1,5 +1,5 @@
 import { prisma } from "@zoeskoul/db";
-import { check, id, mode } from "../security";
+import { check, id, mode, setting } from "../security";
 import { context, open, seal } from "./connections";
 import { providerTokenContext, decryptProviderToken } from "./merchant-provider-vault";
 import type { Tokens } from "./providers";
@@ -42,9 +42,8 @@ export async function importSquare(row: SquareExport, mapping: Readonly<Record<s
   const connectionId = id(row.connectionId);
   const environment = mode();
   return prisma.$transaction(async (tx) => {
-    const [fence] = await tx.$queryRaw<{ owner: string }[]>`SELECT owner FROM "PaymentAuthority"
-      WHERE domain='merchant' AND environment='test' FOR SHARE`;
-    check(fence?.owner === "frozen");
+    await tx.$queryRaw`SELECT public.payment_import_gate('test',${setting("PAYMENT_DB_SYSTEM_ID")},
+      ${setting("PAYMENT_DATABASE")},${setting("PAYMENT_MERCHANT_GENERATION")})`;
     await tx.user.findUniqueOrThrow({ where: { id: ownerId }, select: { id: true } });
     const existing = await tx.paymentConnection.findFirst({
       where: { OR: [{ id: connectionId }, { provider: "square", accountRef: row.accountRef, environment }] },
