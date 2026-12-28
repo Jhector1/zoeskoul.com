@@ -19,6 +19,7 @@
     ]
   },
   "include": [
+    "scripts/**/*.ts",
     "src/**/*.ts",
     "src/**/*.d.ts",
     ".next/types/**/*.ts"

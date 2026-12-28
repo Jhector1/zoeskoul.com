@@ -3,10 +3,23 @@ import { vi } from "vitest";
 import { prisma } from "@zoeskoul/db";
 import { delegateBilling, sendPayment } from "@zoeskoul/platform-server/payment";
 import { authorize, bounded, hash } from "./security";
-import { begin, bind, continuation, claim, connectMon, credential, owned } from "./merchant/connections";
+import {
+  begin,
+  bind,
+  context,
+  seal,
+  continuation,
+  claim,
+  connectMon,
+  credential,
+  owned,
+} from "./merchant/connections";
 import { checkout, lookup, methods, reconcile, refund } from "./merchant/ledger";
 import * as adapter from "./merchant/adapters";
 import { ingest } from "./merchant/events";
+import { importSquare, rewrap } from "./merchant/import";
+import { encryptProviderToken, providerTokenContext } from "./merchant/merchant-provider-vault";
+import { requiredSquareSandboxScopes } from "./merchant/square-sandbox-payment-scope";
 import { createHmac } from "node:crypto";
 
 describe.runIf(process.env.PAYMENT_TEST_DATABASE === "payment_v18")("isolated PostgreSQL", () => {
@@ -85,6 +98,13 @@ describe.runIf(process.env.PAYMENT_TEST_DATABASE === "payment_v18")("isolated Po
         status: "active",
       },
     });
+    await prisma.paymentCredential.create({
+      data: {
+        connectionId,
+        ...seal({ access: "square_access", refresh: "square_refresh" }, context(c)),
+        expiresAt: new Date(Date.now() + 3 * 86400000),
+      },
+    });
     await bind(c, t, "loc_123");
   });
   afterEach(() => {
@@ -129,23 +149,53 @@ describe.runIf(process.env.PAYMENT_TEST_DATABASE === "payment_v18")("isolated Po
     vi.stubEnv("PAYMENT_ENVIRONMENT", "test");
   });
   test("twelve concurrent checkout calls create one link and two settlement workers emit one receipt", async () => {
-    const create = vi
-      .spyOn(adapter, "createHosted")
-      .mockResolvedValue({ sessionRef: "order_123", checkoutUrl: "https://sandbox.square.link/123" });
+    const create = vi.fn(async () =>
+      Response.json({ payment_link: { order_id: "order_123", url: "https://sandbox.square.link/123" } }),
+    );
+    vi.stubGlobal("fetch", create);
     const results = await Promise.all(Array.from({ length: 12 }, () => checkout(cmd)));
     expect(new Set(results.map((r) => r.paymentId)).size).toBe(1);
     expect(create).toHaveBeenCalledOnce();
     const p = await lookup(cmd);
-    vi.spyOn(adapter, "verify").mockResolvedValue({ chargeRef: "payment_123", sessionRef: "order_123" });
+    const read = vi.fn(async (url: string) =>
+      url.includes("/orders/")
+        ? Response.json({
+            order: {
+              id: "order_123",
+              reference_id: p.id,
+              location_id: "loc_123",
+              tenders: [{ payment_id: "payment_123" }],
+            },
+          })
+        : Response.json({
+            payment: {
+              id: "payment_123",
+              status: "COMPLETED",
+              order_id: "order_123",
+              location_id: "loc_123",
+              total_money: { amount: 1000, currency: "USD" },
+            },
+          }),
+    );
+    vi.stubGlobal("fetch", read);
+    await expect(adapter.verify({ ...p, amountMinor: 7 })).rejects.toThrow();
     await Promise.allSettled([reconcile(p), reconcile(p)]);
     expect((await lookup(cmd)).state).toBe("succeeded");
     expect(await prisma.paymentOutbox.count({ where: { orderId } })).toBe(1);
   }, 20000);
   test("same refund key replays, pending money counts and over-refund fails", async () => {
     const p = await lookup(cmd);
-    const f = vi
-      .spyOn(adapter, "providerRefund")
-      .mockResolvedValue({ providerRef: "refund_123", status: "SUCCEEDED" });
+    const f = vi.fn(async () =>
+      Response.json({
+        refund: {
+          id: "refund_123",
+          status: "COMPLETED",
+          payment_id: "payment_123",
+          amount_money: { amount: 600, currency: "USD" },
+        },
+      }),
+    );
+    vi.stubGlobal("fetch", f);
     await Promise.all([refund(p, "request_1", 600), refund(p, "request_1", 600)]);
     expect(f).toHaveBeenCalledOnce();
     expect((await lookup(cmd)).state).toBe("partially_refunded");
@@ -204,5 +254,63 @@ describe.runIf(process.env.PAYMENT_TEST_DATABASE === "payment_v18")("isolated Po
     await Promise.allSettled(Array.from({ length: 6 }, () => credential(c, ownerId)));
     expect(await credential(c, ownerId)).toBe("private_access");
     expect(f).toHaveBeenCalledTimes(2);
+  });
+  test("concurrent Square refresh uses one PKCE token and validates seller, scopes and location", async () => {
+    const c = await owned(ownerId, connectionId);
+    await prisma.paymentCredential.update({ where: { connectionId }, data: { expiresAt: new Date(0) } });
+    const f = vi.fn(async (url: string) => {
+      if (url.endsWith("/token"))
+        return Response.json({
+          merchant_id: seller,
+          token_type: "bearer",
+          access_token: "new_access",
+          refresh_token: "new_refresh",
+          expires_at: new Date(Date.now() + 7 * 86400000).toISOString(),
+        });
+      if (url.endsWith("/status"))
+        return Response.json({
+          merchant_id: seller,
+          client_id: "sandbox-local",
+          scopes: requiredSquareSandboxScopes,
+        });
+      return Response.json({
+        locations: [{ id: "loc_123", merchant_id: seller, country: "US", currency: "USD", status: "ACTIVE" }],
+      });
+    });
+    vi.stubGlobal("fetch", f);
+    await Promise.allSettled(Array.from({ length: 8 }, () => credential(c, ownerId)));
+    expect(await credential(c, ownerId)).toBe("new_access");
+    expect(f.mock.calls.filter(([url]) => url.endsWith("/token"))).toHaveLength(1);
+  });
+  test("Zile inactive import, repeat, conflict, key rotation and preservation", async () => {
+    vi.stubEnv("ZILECOMMERCE_PROVIDER_TOKEN_KEY", "dc".repeat(32));
+    const organizationId = randomUUID(),
+      accountRef = randomUUID(),
+      scope = { organizationId, provider: "square", accountRef };
+    const row = {
+      ...scope,
+      connectionId: randomUUID(),
+      paymentEnvironment: "SANDBOX",
+      status: "VERIFIED",
+      refreshLeaseId: null,
+      encryptedAccess: encryptProviderToken("old_access", providerTokenContext({ ...scope, kind: "access" })),
+      encryptedRefresh: encryptProviderToken("old_refresh", providerTokenContext({ ...scope, kind: "refresh" })),
+      expiresAt: new Date().toISOString(),
+    };
+    const map = { [organizationId]: ownerId };
+    await expect(importSquare(row, map, true)).rejects.toThrow();
+    await prisma.paymentAuthority.update({ where: { domain: "merchant" }, data: { owner: "frozen" } });
+    try {
+      expect(await importSquare(row, map)).toBe("eligible");
+      expect(await importSquare(row, map, true)).toBe("imported");
+      await expect(importSquare({ ...row, accountRef: "different" }, map, true)).rejects.toThrow();
+      vi.stubEnv("PAYMENT_VAULT_ACTIVE", "green");
+      vi.stubEnv("PAYMENT_VAULT_green", "34".repeat(32));
+      await rewrap(row.connectionId);
+      expect(await importSquare(row, map, true)).toBe("unchanged");
+      expect(await prisma.paymentBinding.count({ where: { connectionId: row.connectionId } })).toBe(0);
+    } finally {
+      await prisma.paymentAuthority.update({ where: { domain: "merchant" }, data: { owner: "payment" } });
+    }
   });
 });
