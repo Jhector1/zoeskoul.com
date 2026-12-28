@@ -71,7 +71,7 @@ export async function GET(req?: Request) {
     });
   }
 
-  const userId = (session.user as any).id as string;
+  const userId = (session.user as {id:string}).id;
 
   const u = await prisma.user.findUnique({
     where: { id: userId },

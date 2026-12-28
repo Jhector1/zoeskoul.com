@@ -1,4 +1,5 @@
-export {readBuildHandoffSession as session} from "../../../web/src/lib/auth/buildHandoffStore";
+import { URL } from "node:url";
+export { readBuildHandoffSession as session } from "../../../web/src/lib/auth/buildHandoffStore";
 import * as h1 from "../../../web/src/app/api/billing/checkout/route";
 import * as h2 from "../../../web/src/app/api/billing/checkout/resume/route";
 import * as h3 from "../../../web/src/app/api/billing/checkout/release/route";
@@ -41,7 +42,8 @@ export const routes = {
   "POST web/admin/builder-plans/refund-recovery": h13.POST,
   "GET web/admin/billing-promotions": h14.GET,
   "POST web/admin/billing-promotions": h14.POST,
-  "PATCH web/admin/billing-promotions/edit": req=>h15.PATCH(req,{params:Promise.resolve({id:new URL(req.url).searchParams.get("campaign")})}),
+  "PATCH web/admin/billing-promotions/edit": (req) =>
+    h15.PATCH(req, { params: Promise.resolve({ id: new URL(req.url).searchParams.get("campaign") }) }),
   "POST zoebuild/billing/checkout": h16.POST,
   "POST zoebuild/billing/plan-change/confirm": h17.POST,
   "GET zoebuild/billing/plan-change/review": h18.GET,

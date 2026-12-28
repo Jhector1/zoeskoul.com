@@ -3,21 +3,28 @@ export default {
   poweredByHeader: false,
   output: "standalone",
   outputFileTracingRoot: path.resolve("../.."),
-  experimental: {cpus: 2},
-  webpack(config, {webpack}) {
+  experimental: { cpus: 2 },
+  webpack(config, { webpack }) {
     // Preserve each extracted handler's source alias even when both use @/lib/auth.
-    config.plugins.push(new webpack.NormalModuleReplacementPlugin(/^@\//, resource => {
-      const root = resource.context.match(/^(.*\/apps\/(?:web|zoebuild)\/src)(?:\/|$)/);
-      if (root) resource.request = path.join(root[1], resource.request.slice(2));
-    }));
+    config.plugins.push(
+      new webpack.NormalModuleReplacementPlugin(/^@\//, (resource) => {
+        const root = resource.context.match(/^(.*\/apps\/(?:web|zoebuild)\/src)(?:\/|$)/);
+        if (root) resource.request = path.join(root[1], resource.request.slice(2));
+      }),
+    );
     return config;
   },
   async headers() {
-    return [{ source: "/:path*", headers: [
-      {key:"Cache-Control",value:"private, no-store"},
-      {key:"Referrer-Policy",value:"no-referrer"},
-      {key:"X-Content-Type-Options",value:"nosniff"},
-      {key:"Content-Security-Policy",value:"default-src 'none'; frame-ancestors 'none'"},
-    ]}];
+    return [
+      {
+        source: "/:path*",
+        headers: [
+          { key: "Cache-Control", value: "private, no-store" },
+          { key: "Referrer-Policy", value: "no-referrer" },
+          { key: "X-Content-Type-Options", value: "nosniff" },
+          { key: "Content-Security-Policy", value: "default-src 'none'; frame-ancestors 'none'" },
+        ],
+      },
+    ];
   },
 };
