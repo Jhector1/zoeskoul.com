@@ -503,6 +503,11 @@ export async function prepareStripeCommercePayments(
     );
   }
 
+  if (process.env.PAYMENT_STORE_DELEGATION) {
+    const {storeDelegated,storeCheckout}=await import("./paymentService");
+    if(await storeDelegated(input.environment))return storeCheckout(input);
+  }
+
   const createClient =
     dependencies.createClient ??
     defaultStripeClient;

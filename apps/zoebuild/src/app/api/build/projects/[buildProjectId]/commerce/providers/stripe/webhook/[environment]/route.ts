@@ -524,6 +524,11 @@ export async function POST(
         context,
       );
 
+    if(process.env.PAYMENT_STORE_DELEGATION){
+      const {storeDelegated,storeWebhook}=await import("@/lib/commerce/paymentService");
+      if(await storeDelegated(environment))return await storeWebhook(request,buildProjectId,environment);
+    }
+
     const signature =
       request.headers
         .get(

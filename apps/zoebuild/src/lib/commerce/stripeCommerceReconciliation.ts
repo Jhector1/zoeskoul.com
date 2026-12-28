@@ -310,7 +310,9 @@ export async function prepareStripeCommercePaymentReconciliation(
     dependencies.createClient ??
     defaultStripeClient;
 
-  const stripe =
+  const remote=process.env.PAYMENT_STORE_DELEGATION?await import("./paymentService"):null;
+  const delegated=remote&&await remote.storeDelegated(input.environment)?remote:null;
+  const stripe = delegated ? null :
     await stripeClientFor(
       input,
       createClient,
@@ -337,8 +339,9 @@ export async function prepareStripeCommercePaymentReconciliation(
             );
           }
 
+          if(delegated)return delegated.inspectStore(input,order.id,remoteResourceId,"inspect");
           const session =
-            await stripe
+            await stripe!
               .checkout
               .sessions
               .retrieve(
@@ -372,8 +375,9 @@ export async function prepareStripeCommercePaymentReconciliation(
             );
           }
 
+          if(delegated)return delegated.inspectStore(input,order.id,remoteResourceId,"expire");
           const session =
-            await stripe
+            await stripe!
               .checkout
               .sessions
               .expire(
