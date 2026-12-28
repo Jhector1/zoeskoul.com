@@ -1,3 +1,5 @@
+import { paymentProviders } from "@zoeskoul/provider-contracts";
+import { enabled } from "../../../merchant/providers";
 import { prisma } from "@zoeskoul/db";
 import { session } from "../../../platform/handlers.mjs";
 import { authority, authorize, bounded, check, id, limit, mode } from "../../../security";
@@ -28,6 +30,50 @@ export async function POST(req: Request) {
       actor = { ownerId, sessionHash };
     await limit("owner:" + ownerId);
     const { action, provider } = input;
+    if (action === "options") {
+      const projectId = id(input.projectId),
+        environment = mode();
+      await prisma.buildProject.findFirstOrThrow({
+        where: { id: projectId, status: { not: "archived" }, codeProject: { ownerId, archivedAt: null } },
+        select: { id: true },
+      });
+      const store = await prisma.commerceStore.findFirst({
+        where: { buildProjectId: projectId, status: "active" },
+        select: { id: true },
+      });
+      const deployments = await prisma.buildDeployment.findMany({
+        where: {
+          buildProjectId: projectId,
+          status: "ready",
+          environment: environment === "live" ? "production" : "preview",
+          ...(environment === "live" ? { hostedActivations: { some: { buildProjectId: projectId } } } : {}),
+        },
+        orderBy: { createdAt: "desc" },
+        take: 25,
+        select: { id: true, createdAt: true },
+      });
+      const connections = await prisma.paymentConnection.findMany({
+        where: { ownerId, organizationId: null, environment, status: { not: "revoked" } },
+        select: {
+          id: true,
+          provider: true,
+          status: true,
+          locations: true,
+          bindings: { where: { projectId, revokedAt: null }, select: { deploymentId: true, locationId: true } },
+        },
+        orderBy: { createdAt: "desc" },
+        take: 100,
+      });
+      const providers = Object.keys(paymentProviders).filter((key) => {
+        try {
+          enabled(key);
+          return true;
+        } catch {
+          return false;
+        }
+      });
+      return Response.json({ environment, providers, storeId: store?.id ?? null, deployments, connections });
+    }
     if (action === "begin") return Response.json(await begin(actor, id(provider)));
     if (action === "finish") return Response.json(await finish(actor, id(provider), input.state));
     if (action === "moncash") return Response.json(await connectMon(actor));
