@@ -1,6 +1,9 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { useParams } from "next/navigation";
+import { normalizeSupportedLocale } from "@zoeskoul/app-config";
+import { merchantCopy, statusLabel } from "./merchantCopy";
 import styles from "./StripeConnectionPanel.module.css";
 
 type Seller = {
@@ -29,6 +32,8 @@ async function call<T>(command: object) {
 }
 
 export default function MerchantConnections({ projectId }: { projectId: string }) {
+  const locale = normalizeSupportedLocale(useParams<{ locale: string }>().locale);
+  const text = merchantCopy[locale];
   const [data, setData] = useState<Options>();
   const [deployment, setDeployment] = useState("");
   const [revision, setRevision] = useState(0);
@@ -47,22 +52,22 @@ export default function MerchantConnections({ projectId }: { projectId: string }
         }
       })
       .catch(() => {
-        if (!cancelled) setError("Could not load merchant accounts.");
+        if (!cancelled) setError(text.loadError);
       });
     return () => {
       cancelled = true;
     };
-  }, [projectId, revision]);
+  }, [projectId, revision, text]);
 
   async function run(action: string, seller?: Seller, provider?: string) {
     if (!data || busy) return;
-    if (action === "disconnect" && !window.confirm("Disconnect this account from every linked store and project?"))
-      return;
+    if (action === "disconnect" && !window.confirm(text.confirm)) return;
     setBusy(true);
     setError("");
     try {
       const result = await call<{ url?: string }>({
         action,
+        locale,
         provider,
         connectionId: seller?.id,
         locationId: seller ? locations[seller.id] : undefined,
@@ -80,30 +85,26 @@ export default function MerchantConnections({ projectId }: { projectId: string }
         window.location.assign(u.href);
       } else setRevision((v) => v + 1);
     } catch {
-      setError("Could not confirm the change. Refresh the account status before trying again.");
+      setError(text.changeError);
     } finally {
       setBusy(false);
     }
   }
   return (
-    <section className={styles.panel} aria-label="Merchant accounts">
+    <section className={styles.panel} aria-label={text.title}>
       <div className="zb-stripe-heading">
-        <h3>Merchant accounts{data?.environment === "test" ? " · Test" : data ? " · Live" : ""}</h3>
-        <p>
-          Choose which account can accept payments for this deployment. Access is granted separately for each
-          project.
-        </p>
+        <h3>
+          {text.title}
+          {data && " · " + text[data.environment]}
+        </h3>
+        <p>{text.intro}</p>
       </div>
       {error && <p role="alert">{error}</p>}
       <fieldset disabled={busy} style={{ border: 0, display: "grid", gap: 12, padding: 12 }}>
         <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
           {data?.providers.map((p) => (
             <button type="button" key={p} onClick={() => run(p === "moncash" ? "moncash" : "begin", undefined, p)}>
-              {p === "moncash"
-                ? "Verify MonCash credentials"
-                : p === "stripe"
-                  ? "Connect Stripe"
-                  : "Connect Square"}
+              {p === "moncash" ? text.moncash : p === "stripe" ? text.stripe : text.square}
             </button>
           ))}
           <button
@@ -113,20 +114,20 @@ export default function MerchantConnections({ projectId }: { projectId: string }
               setRevision((r) => r + 1);
             }}
           >
-            Refresh
+            {text.refresh}
           </button>
         </div>
-        {data && data.providers.length === 0 && <p>Merchant connections are currently unavailable.</p>}
+        {data && data.providers.length === 0 && <p>{text.offline}</p>}
         {data && (!data.storeId || !data.deployments.length) ? (
-          <p>An active store and a ready deployment are required to grant access.</p>
+          <p>{text.required}</p>
         ) : (
           data && (
             <label>
-              Deployment{" "}
+              {text.deployment}{" "}
               <select value={deployment} onChange={(e) => setDeployment(e.target.value)}>
                 {data.deployments.map((d) => (
                   <option key={d.id} value={d.id}>
-                    {new Date(d.createdAt).toLocaleString()} · {d.id.slice(-8)}
+                    {new Date(d.createdAt).toLocaleString(locale)} · {d.id.slice(-8)}
                   </option>
                 ))}
               </select>
@@ -141,20 +142,21 @@ export default function MerchantConnections({ projectId }: { projectId: string }
               <strong>
                 {c.provider} · {c.id.slice(-8)}
               </strong>
-              <span>{c.status}</span>
+              <span>{statusLabel(locale, c.status)}</span>
               {c.status === "onboarding" && (
                 <button type="button" onClick={() => run("onboard", c)}>
-                  Finish onboarding
+                  {text.finish}
                 </button>
               )}
               {["active", "onboarding"].includes(c.status) && (
                 <button type="button" onClick={() => run("health", c)}>
-                  Check status
+                  {text.check}
                 </button>
               )}
               {grant ? (
                 <button type="button" onClick={() => run("unbind", c)}>
-                  Remove access{grant.locationId ? " · " + grant.locationId : ""}
+                  {text.remove}
+                  {grant.locationId ? " · " + grant.locationId : ""}
                 </button>
               ) : (
                 c.status === "active" &&
@@ -163,25 +165,25 @@ export default function MerchantConnections({ projectId }: { projectId: string }
                   <>
                     {square && (
                       <select
-                        aria-label="Square location"
+                        aria-label={text.location}
                         value={locations[c.id] ?? ""}
                         onChange={(e) => setLocations({ ...locations, [c.id]: e.target.value })}
                       >
-                        <option value="">Choose location</option>
+                        <option value="">{text.choose}</option>
                         {c.locations.map((l) => (
                           <option key={l}>{l}</option>
                         ))}
                       </select>
                     )}
                     <button type="button" disabled={square && !locations[c.id]} onClick={() => run("bind", c)}>
-                      Grant access
+                      {text.grant}
                     </button>
                   </>
                 )
               )}
               {c.status !== "revoked" && (
                 <button type="button" onClick={() => run("disconnect", c)}>
-                  Disconnect
+                  {text.disconnect}
                 </button>
               )}
             </div>

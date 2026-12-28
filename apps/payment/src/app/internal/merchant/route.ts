@@ -74,7 +74,7 @@ export async function POST(req: Request) {
       });
       return Response.json({ environment, providers, storeId: store?.id ?? null, deployments, connections });
     }
-    if (action === "begin") return Response.json(await begin(actor, id(provider)));
+    if (action === "begin") return Response.json(await begin(actor, id(provider), input.locale));
     if (action === "finish") return Response.json(await finish(actor, id(provider), input.state));
     if (action === "moncash") return Response.json(await connectMon(actor));
     if (action === "list")
@@ -97,7 +97,7 @@ export async function POST(req: Request) {
     const c = await owned(ownerId, input.connectionId);
     switch (action) {
       case "onboard":
-        return Response.json(await onboard(c));
+        return Response.json(await onboard(c, input.locale));
       case "health":
         return Response.json(await health(c));
       case "bind":

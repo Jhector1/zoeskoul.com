@@ -22,6 +22,7 @@ sed '/^\/\/\/ No authority row grants permission/,$d' packages/db/prisma/schema.
 pnpm --filter @zoeskoul/db exec prisma migrate diff --from-empty --to-schema "$base/baseline.prisma" --script > "$base/base.sql"
 sed -n '/^CREATE FUNCTION public.zoebuild_reviewed_legacy_subscription/,$p' packages/db/prisma/migrations/20261218110000_reviewed_legacy_subscription_history/migration.sql >> "$base/base.sql"
 psql -X -v ON_ERROR_STOP=1 "$DATABASE_URL" -f "$base/base.sql" >"$base/schema.log"
+export NODE_OPTIONS="--require=$PWD/apps/payment/scripts/no-network.cjs"
 node packages/db/scripts/run-billing-crossapp-postgres-dev-acceptance.mjs
 AI_SETTLEMENT_ACCEPTANCE_RUN=V12J8A_VERIFIED_DEVELOPMENT_DATABASE pnpm --filter @zoeskoul/web exec vitest run src/lib/billing/aiCreditSettlementPostgres.acceptance.test.ts
 psql -X "$DATABASE_URL" -f apps/payment/scripts/preflight.sql >"$base/before"
@@ -29,6 +30,12 @@ psql -X -v ON_ERROR_STOP=1 -1 "$DATABASE_URL" -f packages/db/prisma/migrations/2
 psql -X "$DATABASE_URL" -f apps/payment/scripts/preflight.sql >"$base/after"
 diff -u "$base/before" "$base/after"
 echo "Existing billing fingerprints preserved"
+psql -X -v ON_ERROR_STOP=1 -1 "$DATABASE_URL" -f packages/db/prisma/migrations/20261229090000_payment_fence/migration.sql >>"$base/upgrade.log"
+psql -X -v ON_ERROR_STOP=1 "$DATABASE_URL" -f apps/payment/scripts/roles.sql >>"$base/upgrade.log"
+export PAYMENT_DATABASE=payment_v18
+PAYMENT_DB_SYSTEM_ID=$(psql -XAt "$DATABASE_URL" -c "SELECT system_identifier FROM pg_control_system()")
+export PAYMENT_DB_SYSTEM_ID
+python3 apps/payment/scripts/rehearse-authority.py
 PAYMENT_TEST_DATABASE=payment_v18 pnpm --filter @zoeskoul/payment test
 psql -X "$DATABASE_URL" -f apps/payment/scripts/postflight.sql
-pnpm --filter @zoeskoul/db exec tsx ../../apps/payment/scripts/smoke.ts
+pnpm --filter @zoeskoul/db exec node --import tsx ../../apps/payment/scripts/smoke.ts

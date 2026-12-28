@@ -1,3 +1,4 @@
+import { plan, reconcile as archive } from "./merchant/history";
 import { randomUUID } from "node:crypto";
 import { vi } from "vitest";
 import { prisma } from "@zoeskoul/db";
@@ -36,6 +37,7 @@ import { requiredSquareSandboxScopes } from "./merchant/square-sandbox-payment-s
 import { createHmac } from "node:crypto";
 
 describe.runIf(process.env.PAYMENT_TEST_DATABASE === "payment_v18")("isolated PostgreSQL", () => {
+  const lease = randomUUID();
   const ownerId = randomUUID(),
     sessionHash = hash(randomUUID()),
     actor = { ownerId, sessionHash };
@@ -67,10 +69,7 @@ describe.runIf(process.env.PAYMENT_TEST_DATABASE === "payment_v18")("isolated Po
       PAYMENT_SQUARE_WEBHOOK_KEY: "signature",
     }))
       vi.stubEnv(k, v);
-    await prisma.paymentAuthority.createMany({
-      data: ["merchant", "platform"].map((domain) => ({ domain, owner: "payment", environment: "test" as const })),
-      skipDuplicates: true,
-    });
+    await prisma.$queryRaw`SELECT payment_enter('merchant',${lease}::uuid,'payment','test','2',${process.env.PAYMENT_DB_SYSTEM_ID},'payment_v18') AS owner`;
     await prisma.user.create({ data: { id: ownerId } });
     const cp = await prisma.codeProject.create({
       data: { ownerId, title: "synthetic", language: "js", workspace: {} },
@@ -144,13 +143,16 @@ describe.runIf(process.env.PAYMENT_TEST_DATABASE === "payment_v18")("isolated Po
     expect((await delegateBilling("web", "billing/checkout", make()))?.status).toEqual(503);
   });
   test("callback bound to verified owner, browser session and single use", async () => {
-    const state = new URL((await begin(actor, "square")).url).searchParams.get("state")!;
+    const state = new URL((await begin(actor, "square", "ht")).url).searchParams.get("state")!;
     const url = await continuation("square", state, "syntheticcode");
     expect(url).not.toContain("syntheticcode");
     await expect(continuation("square", state, "syntheticcode")).rejects.toThrow();
     await expect(claim({ ...actor, sessionHash: hash("other") }, "square", state)).rejects.toThrow();
     await expect(claim(actor, "stripe", state)).rejects.toThrow();
     const tries = await Promise.allSettled([claim(actor, "square", state), claim(actor, "square", state)]);
+    expect(tries.find((r) => r.status === "fulfilled")?.value.returnTo).toBe(
+      "https://builder.example/ht/projects",
+    );
     expect(tries.filter((r) => r.status === "fulfilled")).toHaveLength(1);
   });
   test("tenant and deployment isolation", async () => {
@@ -547,8 +549,22 @@ describe.runIf(process.env.PAYMENT_TEST_DATABASE === "payment_v18")("isolated Po
     };
     const map = { [organizationId]: ownerId };
     await expect(importSquare(row, map, true)).rejects.toThrow();
-    await prisma.paymentAuthority.update({ where: { domain: "merchant" }, data: { owner: "frozen" } });
+    await prisma.$queryRaw`SELECT payment_leave(${lease}::uuid)`;
+    await prisma.$queryRaw`SELECT payment_transition('merchant',2,'frozen','test')`;
+    vi.stubEnv("PAYMENT_MERCHANT_GENERATION", "3");
     try {
+      const payload = { id: organizationId, createdAt: "2026-01-01", updatedAt: "2026-01-02" };
+      const history = () =>
+        plan([{ kind: "Organization", payload }], {
+          [organizationId]: { ownerId, environment: "test", stores: [], identities: [], accounts: {} },
+        });
+      const batch = history();
+      expect(await archive(batch)).toMatchObject({ inserted: 0, pending: 1 });
+      await expect(archive(batch, "incorrect")).rejects.toThrow();
+      expect(await archive(batch, batch.digest)).toMatchObject({ inserted: 1 });
+      expect(await archive(batch, batch.digest)).toMatchObject({ unchanged: 1, inserted: 0 });
+      payload.updatedAt = "2026-01-03";
+      expect((await archive(history(), history().digest)).conflicts).toHaveLength(1);
       expect(await importSquare(row, map)).toBe("eligible");
       expect(await importSquare(row, map, true)).toBe("imported");
       await expect(importSquare({ ...row, accountRef: "different" }, map, true)).rejects.toThrow();
@@ -558,7 +574,7 @@ describe.runIf(process.env.PAYMENT_TEST_DATABASE === "payment_v18")("isolated Po
       expect(await importSquare(row, map, true)).toBe("unchanged");
       expect(await prisma.paymentBinding.count({ where: { connectionId: row.connectionId } })).toBe(0);
     } finally {
-      await prisma.paymentAuthority.update({ where: { domain: "merchant" }, data: { owner: "payment" } });
+      await prisma.$queryRaw`SELECT payment_transition('merchant',3,'payment','test')`;
     }
   });
 });

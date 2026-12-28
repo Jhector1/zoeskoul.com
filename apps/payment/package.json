@@ -5,10 +5,12 @@
   "scripts": {
     "build": "next build --webpack",
     "start": "next start --port 3010",
-    "test": "vitest run --globals src",
+    "test": "NODE_OPTIONS=--require=./scripts/no-network.cjs vitest run --globals src",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@zoeskoul/app-config": "workspace:*",
+    "@zoeskoul/build-application": "workspace:*",
     "@zoeskoul/db": "workspace:*",
     "@zoeskoul/platform-server": "workspace:*",
     "@zoeskoul/provider-contracts": "workspace:*",

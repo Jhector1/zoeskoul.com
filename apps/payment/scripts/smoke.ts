@@ -17,6 +17,7 @@ async function main() {
     stdio: "inherit",
     env: {
       PATH: process.env.PATH,
+      NODE_OPTIONS: "--require=" + resolve("../../apps/payment/scripts/no-network.cjs"),
       PORT: "13019",
       HOSTNAME: "127.0.0.1",
       DATABASE_URL: db.href,

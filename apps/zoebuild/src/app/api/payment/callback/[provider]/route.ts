@@ -1,3 +1,4 @@
+import { supportedLocales } from "@zoeskoul/app-config";
 import { NextRequest } from "next/server";
 import { merchantRequest } from "@/lib/billing/merchantPayment";
 export const dynamic = "force-dynamic";
@@ -14,11 +15,16 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ provider: s
   )
     return new Response(null, { status: 400 });
   const result = await merchantRequest(req, { action: "finish", provider, state: url.searchParams.get("state") });
-  if (!result.ok) return result;
+  if (!result.ok) return new Response(null, { status: 400 });
+  const body = await result.json().catch(() => null);
+  const location = supportedLocales
+    .map((locale) => registered + "/" + locale + "/projects")
+    .find((dest) => dest === body?.returnTo);
+  if (!location) return new Response(null, { status: 400 });
   return new Response(null, {
     status: 303,
     headers: {
-      location: registered + "/en/projects",
+      location,
       "cache-control": "no-store",
       "referrer-policy": "no-referrer",
     },

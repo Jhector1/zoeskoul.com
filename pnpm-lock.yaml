@@ -227,6 +227,12 @@ importers:
 
   apps/payment:
     dependencies:
+      '@zoeskoul/app-config':
+        specifier: workspace:*
+        version: link:../../packages/app-config
+      '@zoeskoul/build-application':
+        specifier: workspace:*
+        version: link:../../packages/build-application
       '@zoeskoul/db':
         specifier: workspace:*
         version: link:../../packages/db

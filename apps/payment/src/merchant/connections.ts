@@ -1,3 +1,4 @@
+import { normalizeSupportedLocale, supportedLocales } from "@zoeskoul/app-config";
 import { randomBytes, randomUUID } from "node:crypto";
 import { prisma, type Prisma } from "@zoeskoul/db";
 import type { PaymentTarget } from "@zoeskoul/provider-contracts";
@@ -75,8 +76,9 @@ async function save(actor: Actor, provider: Provider, grant: Grant) {
     return { connectionId: c.id, locations };
   });
 }
-const destination = () => origin(setting("NEXT_PUBLIC_ZOEBUILD_ORIGIN")) + "/en/projects";
-export async function begin(actor: Actor, name: string) {
+const destination = (locale?: string) =>
+  origin(setting("NEXT_PUBLIC_ZOEBUILD_ORIGIN")) + "/" + normalizeSupportedLocale(locale) + "/projects";
+export async function begin(actor: Actor, name: string, locale?: string) {
   const provider = enabled(name);
   check(provider !== "moncash");
   await limit("oauth:" + actor.ownerId, 5);
@@ -92,7 +94,7 @@ export async function begin(actor: Actor, name: string) {
       environment: mode(),
       provider,
       redirectUri,
-      returnTo: destination(),
+      returnTo: destination(locale),
       verifier: provider === "square" ? JSON.stringify(seal({ verifier }, stateHash)) : null,
       expiresAt: new Date(Date.now() + 300000),
     },
@@ -111,7 +113,7 @@ export async function claim(actor: Actor, provider: Provider, state: string) {
       consumedAt: null,
       expiresAt: { gt: new Date() },
       redirectUri: callback(provider),
-      returnTo: destination(),
+      returnTo: { in: supportedLocales.map(destination) },
     },
     data: { consumedAt: new Date() },
   });
@@ -131,7 +133,7 @@ export async function continuation(name: string, state: string, code: string) {
     redirectUri: callback(provider),
     consumedAt: null,
     expiresAt: { gt: new Date() },
-    returnTo: destination(),
+    returnTo: { in: supportedLocales.map(destination) },
   } as const;
   const initial = await prisma.paymentAuthorization.findFirstOrThrow({ where });
   const existing = initial.verifier
@@ -256,13 +258,13 @@ export async function health(c: Connection) {
   });
   return { locations };
 }
-export async function onboard(c: Connection) {
+export async function onboard(c: Connection, locale?: string) {
   check(enabled(c.provider) === "stripe" && c.status === "onboarding");
   const result = await stripe().accountLinks.create({
     account: c.accountRef,
     type: "account_onboarding",
-    return_url: destination(),
-    refresh_url: destination(),
+    return_url: destination(locale),
+    refresh_url: destination(locale),
   });
   const url = new URL(result.url);
   check(url.origin === "https://connect.stripe.com" && !url.username && !url.password);
