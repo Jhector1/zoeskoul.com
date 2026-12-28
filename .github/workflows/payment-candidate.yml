@@ -2,7 +2,14 @@ name: Payment candidate checks
 on:
   pull_request:
     paths:
+      - ".github/workflows/payment-candidate.yml"
       - "apps/payment/**"
+      - "apps/web/src/app/api/stripe/**"
+      - "apps/web/src/app/api/admin/billing-promotions/**"
+      - "apps/web/src/app/api/admin/builder-plans/**"
+      - "apps/zoebuild/src/**/commerce/**"
+      - "apps/zoebuild/src/app/api/payment/**"
+      - "zoe-infra/hosts/web/*payment*"
       - "apps/web/src/**/billing/**"
       - "apps/zoebuild/src/**/billing/**"
       - "packages/platform-server/**"
@@ -30,6 +37,8 @@ jobs:
           pnpm --filter @zoeskoul/db prisma:generate
           pnpm --filter @zoeskoul/db build
           pnpm -r --filter @zoeskoul/curriculum-runtime... run build
+          pnpm --filter @zoeskoul/provider-contracts typecheck
+          pnpm --filter @zoeskoul/provider-contracts test
           pnpm --filter @zoeskoul/payment typecheck
           pnpm --filter @zoeskoul/payment build
           export PATH="$(pg_config --bindir):$PATH"
