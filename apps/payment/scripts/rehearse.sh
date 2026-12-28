@@ -37,10 +37,19 @@ psql -X -v ON_ERROR_STOP=1 "$DATABASE_URL" -f apps/payment/scripts/roles.sql >>"
 export PAYMENT_DATABASE=payment_v18
 PAYMENT_DB_SYSTEM_ID=$(psql -XAt "$DATABASE_URL" -c "SELECT system_identifier FROM pg_control_system()")
 export PAYMENT_DB_SYSTEM_ID
+# The HTTP process gets a distinct, synthetic non-owner login, never the setup credential.
+export V18_RUNTIME_PASSWORD="$(openssl rand -hex 32)"
+psql -X -v ON_ERROR_STOP=1 "$DATABASE_URL" <<'RUNTIME'
+\getenv pw V18_RUNTIME_PASSWORD
+CREATE ROLE v18runtime LOGIN PASSWORD :'pw' IN ROLE zoe_payment_runtime;
+RUNTIME
 psql -X -v ON_ERROR_STOP=1 "$DATABASE_URL" -f apps/payment/scripts/audit-roles.sql
 python3 apps/payment/scripts/rehearse-authority.py
 PAYMENT_TEST_DATABASE=payment_v18 pnpm --filter @zoeskoul/payment test
 psql -X "$DATABASE_URL" -f apps/payment/scripts/postflight.sql
 if [[ "${1:-}" != "--database-only" ]]; then
-  pnpm --filter @zoeskoul/db exec node --import tsx ../../apps/payment/scripts/smoke.ts
+  DATABASE_URL="postgresql://v18runtime:$V18_RUNTIME_PASSWORD@127.0.0.1:$port/payment_v18" \
+    pnpm --filter @zoeskoul/db exec node --import tsx ../../apps/payment/scripts/smoke.ts
+  [[ "$(psql -XAtq -v ON_ERROR_STOP=1 "$DATABASE_URL" -c 'SELECT count(*) FROM "PaymentAdmission"')" == 0 ]]
+  echo "RESTRICTED_RUNTIME_DRAIN_PASS"
 fi

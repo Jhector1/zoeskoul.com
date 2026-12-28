@@ -109,7 +109,7 @@ export function validateRuntime() {
   if (
     testing &&
     db.hostname === "127.0.0.1" &&
-    db.username === "v18local" &&
+    (db.username === "v18runtime" || (process.env.NODE_ENV === "test" && db.username === "v18local")) &&
     db.pathname === "/payment_v18" &&
     db.port &&
     !db.search &&

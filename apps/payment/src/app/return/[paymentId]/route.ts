@@ -4,7 +4,7 @@ export const dynamic = "force-dynamic";
 export async function GET(_req: Request, ctx: { params: Promise<{ paymentId: string }> }) {
   // This is a hint only. A customer-controlled navigation can never settle a payment.
   try {
-    return await paymentWork("merchant", async () => {
+    await paymentWork("merchant", async () => {
       const paymentId = id((await ctx.params).paymentId);
       await prisma.merchantPayment.updateMany({
         where: {

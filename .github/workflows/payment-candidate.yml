@@ -5,6 +5,13 @@ on:
       - ".github/workflows/payment-candidate.yml"
       - "apps/payment/**"
       - "apps/web/src/app/api/stripe/**"
+      - "apps/web/src/app/api/tutoring/credits/**"
+      - "apps/web/src/app/api/tutoring/payment-method/**"
+      - "apps/web/src/app/api/account/zoebuild-ai-access/**"
+      - "apps/web/src/lib/tutoring/**"
+      - "apps/web/src/lib/stripe.ts"
+      - "apps/zoebuild/src/lib/build/buildSecretStore*"
+      - "apps/zoebuild/src/lib/auth/**"
       - "apps/web/src/app/api/admin/billing-promotions/**"
       - "apps/web/src/app/api/admin/builder-plans/**"
       - "apps/zoebuild/src/**/commerce/**"
@@ -38,6 +45,7 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test -z "$(git status --porcelain)"
+          python3 apps/payment/scripts/release-audit.py
           corepack enable
           pnpm install --frozen-lockfile --ignore-scripts
           export DATABASE_URL=postgresql://localhost:5432/build_only

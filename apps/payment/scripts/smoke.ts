@@ -9,7 +9,7 @@ async function main() {
   const db = new URL(process.env.DATABASE_URL ?? "");
   assert.equal(db.hostname, "127.0.0.1");
   assert.equal(db.pathname, "/payment_v18");
-  assert.equal(db.username, "v18local");
+  assert.equal(db.username, "v18runtime");
   const key = randomBytes(32).toString("hex");
   const webKey = randomBytes(32).toString("hex");
   const root = "http://127.0.0.1:13019";
@@ -49,6 +49,9 @@ async function main() {
     }
     assert(started);
     assert.equal((await fetch(root + "/ready")).status, 200);
+    const hint = await fetch(root + "/return/unknown_fixture");
+    assert.equal(hint.status, 200);
+    assert.equal(await hint.text(), "Return to your store to check payment status.");
     const path = "/internal/platform/zoebuild/billing/checkout";
     assert.equal((await fetch(root + path, { method: "POST" })).status, 403);
     const headers = new Headers({
