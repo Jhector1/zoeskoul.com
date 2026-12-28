@@ -31,6 +31,8 @@ psql -X "$DATABASE_URL" -f apps/payment/scripts/preflight.sql >"$base/after"
 diff -u "$base/before" "$base/after"
 echo "Existing billing fingerprints preserved"
 psql -X -v ON_ERROR_STOP=1 -1 "$DATABASE_URL" -f packages/db/prisma/migrations/20261229090000_payment_fence/migration.sql >>"$base/upgrade.log"
+psql -X "$DATABASE_URL" -f apps/payment/scripts/preflight.sql >"$base/after-fence"
+diff -u "$base/before" "$base/after-fence"
 psql -X -v ON_ERROR_STOP=1 "$DATABASE_URL" -f apps/payment/scripts/roles.sql >>"$base/upgrade.log"
 export PAYMENT_DATABASE=payment_v18
 PAYMENT_DB_SYSTEM_ID=$(psql -XAt "$DATABASE_URL" -c "SELECT system_identifier FROM pg_control_system()")

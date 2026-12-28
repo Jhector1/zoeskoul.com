@@ -64,15 +64,25 @@ export async function withAuthority<T>(
     return work(existing.owner);
   const { owner, ticket } = await acquire(domain, side, environment);
   const state = { domain, owner, active: true };
-  try {
-    return await context.run(state, () => work(owner));
-  } finally {
+  const release = async () => {
     state.active = false;
-    if (ticket) {
-      const [result] = await prisma.$queryRaw<
-        { released: boolean }[]
-      >`SELECT public.payment_leave(${ticket}::uuid) AS released`;
-      if (!result?.released) throw Error("PAYMENT_DRAIN_UNCONFIRMED");
+    if (!ticket) return;
+    const [result] = await prisma.$queryRaw<
+      { released: boolean }[]
+    >`SELECT public.payment_leave(${ticket}::uuid) AS released`;
+    if (!result?.released) throw Error("PAYMENT_DRAIN_UNCONFIRMED");
+  };
+  let result: T;
+  try {
+    result = await context.run(state, () => work(owner));
+  } catch (cause) {
+    try {
+      await release();
+    } catch (drain) {
+      throw new AggregateError([cause, drain], "PAYMENT_DRAIN_UNCONFIRMED", { cause: drain });
     }
+    throw cause;
   }
+  await release();
+  return result;
 }
