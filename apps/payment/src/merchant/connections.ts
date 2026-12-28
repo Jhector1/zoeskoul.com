@@ -122,7 +122,7 @@ export async function claim(actor: Actor, provider: Provider, state: string) {
 // Never forward the provider code to another application or store it in plaintext.
 export async function continuation(name: string, state: string, code: string) {
   const provider = enabled(name);
-  check(provider !== "moncash" && /^[a-zA-Z0-9_-]{8,1024}$/.test(code) && /^[a-zA-Z0-9_-]{43}$/.test(state));
+  check(provider !== "moncash" && /^[!-~]{8,1024}$/.test(code) && /^[a-zA-Z0-9_-]{43}$/.test(state));
   const stateHash = hash(state);
   const where = {
     stateHash,
@@ -182,7 +182,9 @@ export async function credential(c: Connection, actor: string) {
   const provider = enabled(c.provider);
   if (provider === "stripe") return "";
   const connectionId = c.id;
-  const v = await prisma.paymentCredential.findUniqueOrThrow({ where: { connectionId } });
+  const v = await prisma.paymentCredential.findUniqueOrThrow({
+    where: { connectionId, connection: { status: "active", environment: mode() } },
+  });
   await prisma.paymentAudit.create({ data: { actor, subject: connectionId, action: "credential.read" } });
   const stored = open<Tokens | MonKeys>(v, context(c));
   if (
@@ -267,6 +269,8 @@ export async function onboard(c: Connection) {
   return { url: result.url };
 }
 export async function disconnect(c: Connection) {
+  if (c.status === "revoked") return;
+  check(["active", "onboarding", "reauthorize"].includes(c.status));
   const provider = enabled(c.provider);
   await prisma.$transaction(async (tx) => {
     await tx.paymentConnection.update({
@@ -314,10 +318,11 @@ export async function ownerFor(t: PaymentTarget) {
 }
 export async function bind(c: Connection, t: PaymentTarget, locationId?: string, remove = false) {
   const scope = { connectionId: c.id, ...target(t) };
+  if (remove) locationId = undefined;
   if (!remove) {
     check((await ownerFor(t)) === c.ownerId && c.status === "active");
     if (c.provider === "square") check(c.locations.includes(id(locationId)));
-    else check(!locationId);
+    else check(locationId == null);
   }
   const data = { locationId: locationId ?? null, grantedAt: new Date(), revokedAt: null };
   await prisma.$transaction(async (tx) => {

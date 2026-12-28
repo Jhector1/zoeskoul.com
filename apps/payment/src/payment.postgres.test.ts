@@ -16,7 +16,17 @@ import {
 } from "./merchant/connections";
 import { checkout, lookup, methods, reconcile, refund } from "./merchant/ledger";
 import * as adapter from "./merchant/adapters";
-import { ingest } from "./merchant/events";
+const simulator = vi.hoisted(() => ({ api: null as object | null }));
+vi.mock("stripe", () => ({
+  default: class {
+    constructor() {
+      if (!simulator.api) throw new Error("Stripe simulator unavailable");
+      return simulator.api;
+    }
+  },
+}));
+import { finish, disconnect } from "./merchant/connections";
+import { ingest, processEvent } from "./merchant/events";
 import { importSquare, rewrap } from "./merchant/import";
 import { encryptProviderToken, providerTokenContext } from "./merchant/merchant-provider-vault";
 import { requiredSquareSandboxScopes } from "./merchant/square-sandbox-payment-scope";
@@ -108,6 +118,7 @@ describe.runIf(process.env.PAYMENT_TEST_DATABASE === "payment_v18")("isolated Po
     await bind(c, t, "loc_123");
   });
   afterEach(() => {
+    simulator.api = null;
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
   });
@@ -282,6 +293,121 @@ describe.runIf(process.env.PAYMENT_TEST_DATABASE === "payment_v18")("isolated Po
     expect(await credential(c, ownerId)).toBe("new_access");
     expect(f.mock.calls.filter(([url]) => url.endsWith("/token"))).toHaveLength(1);
   });
+  test("Connect consent, scoped direct charge and refund recover after lost replies without resubmission", async () => {
+    vi.stubEnv("PAYMENT_STRIPE_MODE", "test");
+    vi.stubEnv("PAYMENT_CONNECT_KEY", "sk_test_localfixture");
+    vi.stubEnv("PAYMENT_CONNECT_CLIENT_ID", "ca_synthetic");
+    const accountRef = "acct_" + randomUUID().replaceAll("-", "");
+    const create = vi.fn().mockRejectedValue(Error("lost checkout response"));
+    const retrieve = vi.fn();
+    const refunds = { create: vi.fn().mockRejectedValue(Error("lost refund response")), retrieve: vi.fn() };
+    const oauth = {
+      authorizeUrl: ({ state }: { state: string }) => "https://connect.stripe.com/oauth/authorize?state=" + state,
+      token: vi.fn().mockResolvedValue({ scope: "read_write", livemode: false, stripe_user_id: accountRef }),
+      deauthorize: vi.fn().mockResolvedValue({ stripe_user_id: accountRef }),
+    };
+    const api = {
+      oauth,
+      accounts: {
+        retrieve: async () => ({ id: accountRef, country: "US", default_currency: "usd", charges_enabled: true }),
+      },
+      checkout: { sessions: { create, retrieve } },
+      refunds,
+    };
+    simulator.api = { ...api, on: vi.fn() };
+    const state = new URL((await begin(actor, "stripe")).url).searchParams.get("state")!;
+    await continuation("stripe", state, "code_fixture");
+    await expect(finish({ ...actor, ownerId: randomUUID() }, "stripe", state)).rejects.toThrow();
+    await finish(actor, "stripe", state);
+    await expect(finish(actor, "stripe", state)).rejects.toThrow();
+    expect(oauth.token).toHaveBeenCalledOnce();
+    const seller = await prisma.paymentConnection.findFirstOrThrow({ where: { accountRef, ownerId } });
+    await bind(seller, t);
+    const order = await prisma.commerceOrder.create({
+      data: {
+        storeId,
+        subtotalMinor: 1200,
+        totalMinor: 1200,
+        currency: "USD",
+        paymentProvider: "payment",
+        paymentEnvironment: "test",
+      },
+    });
+    const input = { ...t, connectionId: seller.id, orderId: order.id };
+    const attempt = await checkout(input);
+    expect(attempt.state).toBe("review");
+    expect(create).toHaveBeenCalledWith(expect.objectContaining({ client_reference_id: order.id }), {
+      stripeAccount: accountRef,
+      idempotencyKey: attempt.paymentId,
+    });
+    const metadata = { paymentId: attempt.paymentId };
+    const charge = {
+      id: "ch_local",
+      currency: "usd",
+      paid: true,
+      captured: true,
+      amount_captured: 1200,
+      amount_refunded: 0,
+      disputed: false,
+    };
+    const session = {
+      id: "cs_local",
+      mode: "payment",
+      status: "complete",
+      payment_status: "paid",
+      client_reference_id: order.id,
+      amount_total: 1200,
+      currency: "usd",
+      metadata,
+      livemode: false,
+      payment_intent: { metadata, status: "succeeded", latest_charge: charge },
+    };
+    const receipt = await prisma.paymentReceipt.create({
+      data: {
+        id: randomUUID(),
+        accountRef,
+        environment: "test",
+        provider: "stripe",
+        kind: "session",
+        objectRef: session.id,
+        status: "queued",
+      },
+    });
+    retrieve.mockResolvedValue({ ...session, amount_total: 1201 });
+    await expect(processEvent(receipt)).rejects.toThrow();
+    expect((await lookup(input)).sessionRef).toBeNull();
+    retrieve.mockResolvedValue(session);
+    await processEvent(receipt);
+    await processEvent(receipt);
+    expect(create).toHaveBeenCalledOnce();
+    expect(retrieve).toHaveBeenCalledWith(session.id, expect.anything(), { stripeAccount: accountRef });
+    const paid = await lookup(input);
+    expect(paid).toMatchObject({ state: "succeeded", chargeRef: charge.id, sessionRef: session.id });
+    const r = await refund(paid, "request_xyz", 1200);
+    expect(r.status).toBe("REVIEW");
+    const ref = { ...receipt, kind: "refund", objectRef: "re_fixture" };
+    refunds.retrieve.mockResolvedValue({
+      id: ref.objectRef,
+      metadata: { request: r.refundId },
+      charge: charge.id,
+      status: "succeeded",
+      currency: "usd",
+      amount: 1200,
+    });
+    await processEvent(ref);
+    await processEvent(ref);
+    await processEvent(receipt);
+    expect(refunds.create).toHaveBeenCalledExactlyOnceWith(
+      { amount: 1200, charge: charge.id, metadata: { request: r.refundId } },
+      { stripeAccount: accountRef, idempotencyKey: r.refundId },
+    );
+    expect((await lookup(input)).state).toBe("refunded");
+    expect(await prisma.paymentOutbox.count({ where: { orderId: order.id } })).toBe(2);
+    await disconnect(await owned(ownerId, seller.id));
+    await disconnect(await owned(ownerId, seller.id));
+    expect(oauth.deauthorize).toHaveBeenCalledOnce();
+    await expect(lookup(input)).rejects.toThrow();
+  }, 20000);
   test("Zile inactive import, repeat, conflict, key rotation and preservation", async () => {
     vi.stubEnv("ZILECOMMERCE_PROVIDER_TOKEN_KEY", "dc".repeat(32));
     const organizationId = randomUUID(),

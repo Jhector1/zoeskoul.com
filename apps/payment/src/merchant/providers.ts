@@ -16,7 +16,11 @@ export function supports(provider: Provider, currency: string) {
 export function stripe() {
   const key = setting("PAYMENT_CONNECT_KEY");
   check(key.startsWith("sk_" + mode() + "_") && key !== process.env.LEARNOIR_STRIPE_SECRET_KEY);
-  return new Stripe(key, { timeout: 8000, maxNetworkRetries: 0 });
+  const client = new Stripe(key, { timeout: 8000, maxNetworkRetries: 0 });
+  client.on("response", ({ elapsed, status }) =>
+    console.info(JSON.stringify({ event: "provider.response", provider: "stripe", elapsedMs: elapsed, status })),
+  );
+  return client;
 }
 export async function stripeHealth(account: string) {
   const a = await stripe().accounts.retrieve(id(account));
@@ -50,9 +54,20 @@ export function authorizeUrl(provider: "stripe" | "square", state: string, redir
   }).toString();
   return url.href;
 }
+async function request(provider: "moncash" | "square", url: string, options: RequestInit) {
+  const start = Date.now();
+  let status = 0;
+  try {
+    const response = await fetch(url, options);
+    status = response.status;
+    return response;
+  } finally {
+    console.info(JSON.stringify({ event: "provider.response", provider, status, elapsedMs: Date.now() - start }));
+  }
+}
 export async function square<T>(path: string, access?: string, data?: object, revoke = false): Promise<T> {
   check(/^\/(oauth2|v2)\/[a-zA-Z0-9_/-]+$/.test(path));
-  const response = await fetch(squareBase() + path, {
+  const response = await request("square", squareBase() + path, {
     method: data ? "POST" : "GET",
     redirect: "error",
     cache: "no-store",
@@ -138,7 +153,7 @@ export async function revoke(provider: Provider, account: string) {
 export const monBase = () =>
   mode() === "test" ? "https://sandbox.moncashbutton.digicelgroup.com" : "https://moncashbutton.digicelgroup.com";
 async function monRequest(path: string, authorization: string, body: string) {
-  const r = await fetch(monBase() + "/Api" + path, {
+  const r = await request("moncash", monBase() + "/Api" + path, {
     method: "POST",
     cache: "no-store",
     redirect: "error",

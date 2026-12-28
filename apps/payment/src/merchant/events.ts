@@ -1,7 +1,7 @@
 import { createHmac } from "node:crypto";
 import { prisma, type Prisma } from "@zoeskoul/db";
 import { authority, bounded, check, equal, hash, id, mode, publicOrigin, setting } from "../security";
-import { enabled, stripe } from "./providers";
+import { enabled, stripe, square } from "./providers";
 import { dispute, reconcile, resolveRefund } from "./ledger";
 import { credential } from "./connections";
 
@@ -87,18 +87,79 @@ export async function ingest(req: Request, provider: string) {
   }
 }
 
-async function processEvent(e: Prisma.PaymentReceiptGetPayload<object>) {
+// A signed event can arrive before the create response is persisted. Resolve the
+// original attempt through the provider, then run the normal verification path.
+// No reference is written on a mismatch and no creation operation is retried.
+async function recoverSession(e: Prisma.PaymentReceiptGetPayload<object>) {
+  const { provider, accountRef, environment, objectRef } = e;
+  const c = await prisma.paymentConnection.findFirstOrThrow({
+    where: { provider, environment, accountRef, status: "active" },
+  });
+  let attempt: string;
+  if (provider === "stripe") {
+    const session = await stripe().checkout.sessions.retrieve(id(objectRef), { stripeAccount: accountRef });
+    check(session.id === objectRef && session.livemode === (environment === "live"));
+    attempt = id(session.metadata?.paymentId);
+  } else {
+    check(provider === "square");
+    const { order } = await square<{ order: { id: string; reference_id: string } }>(
+      "/v2/orders/" + id(objectRef),
+      await credential(c, "worker"),
+    );
+    check(order.id === objectRef);
+    attempt = id(order.reference_id);
+  }
+  const p = await prisma.merchantPayment.findFirstOrThrow({
+    where: {
+      id: attempt,
+      connectionId: c.id,
+      environment,
+      sessionRef: null,
+      state: { in: ["submitting", "review"] },
+    },
+    include: { connection: true },
+  });
+  await reconcile({ ...p, sessionRef: objectRef });
+  await prisma.merchantPayment.findFirstOrThrow({
+    where: { id: p.id, sessionRef: objectRef },
+    select: { id: true },
+  });
+}
+
+export async function processEvent(e: Prisma.PaymentReceiptGetPayload<object>) {
   const { provider, accountRef, environment, objectRef } = e;
   const connection = { provider, environment, accountRef };
+  check(environment === mode());
+  enabled(provider);
   if (e.kind === "refund") {
-    const r = await prisma.merchantRefund.findFirstOrThrow({
+    const r = await prisma.merchantRefund.findFirst({
       where: { providerRef: objectRef, payment: { connection } },
       include: { payment: { include: { connection: true } } },
     });
-    if (r.status === "PENDING") await resolveRefund(r.payment, r);
+    if (!r) {
+      check(provider === "stripe");
+      await prisma.paymentConnection.findFirstOrThrow({
+        where: { ...connection, status: "active" },
+        select: { id: true },
+      });
+      const remote = await stripe().refunds.retrieve(id(objectRef), { stripeAccount: accountRef });
+      check(remote.id === objectRef);
+      const lost = await prisma.merchantRefund.findFirstOrThrow({
+        where: {
+          id: id(remote.metadata?.request),
+          providerRef: null,
+          status: { in: ["SUBMITTING", "REVIEW"] },
+          payment: { connection, environment, chargeRef: id(remote.charge) },
+        },
+        include: { payment: { include: { connection: true } } },
+      });
+      await resolveRefund(lost.payment, { ...lost, providerRef: objectRef });
+      return;
+    }
+    if (r.status === "PENDING" || r.status === "REVIEW") await resolveRefund(r.payment, r);
     return;
   }
-  const p = await prisma.merchantPayment.findFirstOrThrow({
+  const p = await prisma.merchantPayment.findFirst({
     where: {
       connection,
       environment,
@@ -106,6 +167,8 @@ async function processEvent(e: Prisma.PaymentReceiptGetPayload<object>) {
     },
     include: { connection: true },
   });
+  if (!p && e.kind === "session") return recoverSession(e);
+  check(p);
   if (e.kind === "dispute") await dispute(p);
   else await reconcile(p);
 }
@@ -183,6 +246,15 @@ export async function sweep() {
       });
     }
   }
+  const abandoned = await prisma.paymentConnection.updateMany({
+    where: {
+      provider: "square",
+      environment,
+      status: "active",
+      vault: { leaseId: { not: null }, leaseUntil: { lt: now } },
+    },
+    data: { status: "reauthorize" },
+  });
   const expiring = await prisma.paymentConnection.findMany({
     where: {
       provider: "square",
@@ -199,5 +271,10 @@ export async function sweep() {
       console.warn(JSON.stringify({ event: "refresh.failed", provider: "square" }));
     }
   }
-  return { events: events.length, payments: pending.length, refunds: refunds.length };
+  return {
+    abandonedRefreshes: abandoned.count,
+    events: events.length,
+    payments: pending.length,
+    refunds: refunds.length,
+  };
 }

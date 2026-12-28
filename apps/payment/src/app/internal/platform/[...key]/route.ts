@@ -19,6 +19,7 @@ async function dispatch(req: Request) {
     const headers = new Headers();
     for (const f of signedHeaders) if (req.headers.has(f)) headers.set(f, req.headers.get(f)!);
     headers.set("host", new URL(source).host);
+    if (req.method !== "GET") headers.set("content-length", String(raw.length));
     const target = new Request(source + "/api/" + segments.join("/") + url.search, {
       method: req.method,
       headers,

@@ -70,10 +70,22 @@ export function authentic(caller: Caller, req: Request, raw: Uint8Array) {
   });
 }
 export async function authorize(caller: Caller, req: Request, raw: Uint8Array) {
-  if (!authentic(caller, req, raw)) return false;
+  const start = Date.now();
+  if (!authentic(caller, req, raw)) {
+    console.warn(JSON.stringify({ event: "payment.denied", caller }));
+    return false;
+  }
   const result = await prisma.paymentNonce.createMany({
     data: [{ id: req.headers.get("x-nonce")!, expiresAt: new Date(Date.now() + 90000) }],
     skipDuplicates: true,
   });
+  console.info(
+    JSON.stringify({
+      event: result.count ? "payment.authorized" : "payment.replay",
+      caller,
+      requestId: req.headers.get("x-nonce"),
+      elapsedMs: Date.now() - start,
+    }),
+  );
   return result.count === 1;
 }

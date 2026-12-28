@@ -262,7 +262,10 @@ export async function resolveRefund(p: Payment, r: Refund, create = false) {
           amountMinor: i.amountMinor,
           status: i.status as RefundRecordStatus,
         }));
-    const updated = await tx.merchantRefund.update({ where: { id: r.id, status: r.status }, data: outcome });
+    const updated = await tx.merchantRefund.update({
+      where: { id: r.id, paymentId: p.id, status: r.status },
+      data: outcome,
+    });
     const totals = assertMonotonicRefundJournal(
       scope,
       journal(row.refunds.map((i) => (i.id === r.id ? updated : i))),
