@@ -24,7 +24,7 @@ describe(
     it("reuses the canonical tutoring checkout owner with an embedded mode", () => {
       const checkout =
         source(
-          "src/lib/tutoring/tutoringCreditCheckout.ts",
+          "../payment/canonical/web/tutoring/tutoringCreditCheckout.ts",
         );
 
       expect(
@@ -67,7 +67,7 @@ describe(
     it("keeps hosted Checkout as the default purchase mode", () => {
       const checkout =
         source(
-          "src/lib/tutoring/tutoringCreditCheckout.ts",
+          "../payment/canonical/web/tutoring/tutoringCreditCheckout.ts",
         );
 
       expect(
@@ -105,7 +105,7 @@ describe(
     it("never grants tutoring credit from the browser", () => {
       const webhook =
         source(
-          "src/lib/tutoring/tutoringCreditWebhook.ts",
+          "../payment/canonical/web/tutoring/tutoringCreditWebhook.ts",
         );
       const client =
         source(

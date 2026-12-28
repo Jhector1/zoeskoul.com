@@ -27,7 +27,16 @@ import * as h24 from "../../canonical/zoebuild/billing/verification";
 import * as h25 from "../../canonical/web/account/zoebuild-ai-access";
 import * as h26 from "../../canonical/web/admin/builder-plans/commercial";
 import {activateVerified} from "../../canonical/zoebuild/operations/freeAccount";
+import * as h27 from "../../canonical/web/tutoring/credits/checkout";
+import * as h28 from "../../canonical/web/tutoring/credits/refund";
+import * as h29 from "../../canonical/web/tutoring/credits/saved-card";
+import * as h30 from "../../canonical/web/tutoring/payment-method";
 export const routes = {
+  "POST web/tutoring/payment-method": h30.POST,
+  "GET web/tutoring/payment-method": h30.GET,
+  "POST web/tutoring/credits/saved-card": h29.POST,
+  "POST web/tutoring/credits/refund": h28.POST,
+  "POST web/tutoring/credits/checkout": h27.POST,
   "POST zoebuild/account/free": activateVerified,
   "POST web/admin/builder-plans/commercial": h26.POST,
   "GET web/admin/builder-plans/commercial": h26.GET,
