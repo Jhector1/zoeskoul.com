@@ -189,6 +189,7 @@ describe.runIf(enabled)("V12J.5A signed webhook -> real PostgreSQL subscription 
     subscription = currentSubscription("active");
     provider.current = {
       webhooks: stripe.webhooks,
+      accounts: { retrieve: async () => ({id: `acct_${prefix}`}) },
       subscriptions: { retrieve: async (id: string) => {
         if (failNextRetrieve) {
           failNextRetrieve = false;

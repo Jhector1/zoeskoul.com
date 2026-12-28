@@ -1,0 +1,66 @@
+/** Immutable, tenant-scoped external checkout ledger input policy. No IO. */
+import {createHash} from 'node:crypto';
+import {prepareExternalCheckoutSnapshot,ExternalCheckoutPlanError} from './provider-neutral-external-checkout';
+import type {ExternalCheckoutSnapshot} from './provider-neutral-external-checkout';
+export class ExternalCheckoutLedgerError extends Error {
+  constructor(public readonly code:string) {super('External checkout unavailable');this.name='ExternalCheckoutLedgerError';}
+}
+const digest=(s:string)=>createHash('sha256').update(s).digest('hex');
+const deny=(code:string):never=>{throw new ExternalCheckoutLedgerError(code);};
+export type ExternalCheckoutLedgerSeed=Readonly<{
+  organizationId:string;storeId:string;connectionId:string;
+  provider:'square';environment:'SANDBOX';merchantId:string;locationId:string;
+  buyerIdentityHash:string;attemptKeyHash:string;requestFingerprint:string;
+  providerIdempotencyKey:string;currency:'USD';subtotalMinor:number;
+  taxMinor:number;shippingMinor:number;totalMinor:number;
+  fulfillment:'PICKUP'|'SHIP'|'DIGITAL';taxQuoteRef:string;shippingQuoteRef:string;
+  addressFingerprint:string|null;inventoryVerifiedAt:Date;quoteExpiresAt:Date;
+  lines:readonly Readonly<{productId:string;variantId:string;quantity:number;unitPriceMinor:number}>[];
+}>;
+/** Prepare only a server-authored snapshot; never construct this from client prices. */
+export function makeExternalCheckoutLedgerSeed(snapshot:ExternalCheckoutSnapshot, nowMs:number=Date.now()):ExternalCheckoutLedgerSeed {
+  if(!snapshot || typeof snapshot!=='object')deny('SNAPSHOT_INVALID');
+  let calculated:ExternalCheckoutSnapshot;
+  try {calculated=prepareExternalCheckoutSnapshot(snapshot,nowMs);}catch(e){
+    if(e instanceof ExternalCheckoutPlanError)deny('SNAPSHOT_INVALID');
+    throw e;
+  }
+  if(calculated.fingerprint!==snapshot.fingerprint||calculated.providerIdempotencyKey!==snapshot.providerIdempotencyKey)
+    deny('SNAPSHOT_FINGERPRINT_CHANGED');
+  if(JSON.stringify(calculated.lines)!==JSON.stringify(snapshot.lines))deny('SNAPSHOT_LINES_NOT_CANONICAL');
+  return Object.freeze({
+    organizationId:snapshot.organizationId,storeId:snapshot.storeId,connectionId:snapshot.connectionId,
+    provider:snapshot.provider,environment:snapshot.environment,merchantId:snapshot.merchantId,
+    locationId:snapshot.locationId,buyerIdentityHash:snapshot.buyerIdentityHash,
+    attemptKeyHash:digest('external-checkout-attempt-v1:'+snapshot.checkoutAttemptId),
+    requestFingerprint:snapshot.fingerprint,providerIdempotencyKey:snapshot.providerIdempotencyKey,
+    currency:snapshot.currency,subtotalMinor:snapshot.subtotalMinor,taxMinor:snapshot.taxMinor,
+    shippingMinor:snapshot.shippingMinor,totalMinor:snapshot.totalMinor,
+    fulfillment:snapshot.fulfillment,taxQuoteRef:snapshot.taxQuoteRef,shippingQuoteRef:snapshot.shippingQuoteRef,
+    addressFingerprint:snapshot.addressFingerprint,
+    inventoryVerifiedAt:new Date(snapshot.inventoryVerifiedAtMs),quoteExpiresAt:new Date(snapshot.quoteExpiresAtMs),
+    lines:Object.freeze(snapshot.lines.map(line=>Object.freeze({...line}))),
+  });
+}
+export type ExternalCheckoutLedgerStored=Readonly<Omit<ExternalCheckoutLedgerSeed,'lines'> & {
+  status:string;
+  lines:readonly Readonly<{productId:string;variantId:string;quantity:number;unitPriceMinor:number}>[];
+}>;
+/** Existing attempts may be replayed but NEVER updated with another buyer, total, or cart. */
+export function assertExternalCheckoutLedgerReplay(existing:ExternalCheckoutLedgerStored,expected:ExternalCheckoutLedgerSeed):void {
+  if(!existing || !expected)deny('REPLAY_MISSING');
+  const keys=[
+    'organizationId','storeId','connectionId','provider','environment','merchantId','locationId',
+    'buyerIdentityHash','attemptKeyHash','requestFingerprint','providerIdempotencyKey',
+    'currency','subtotalMinor','taxMinor','shippingMinor','totalMinor','fulfillment',
+    'taxQuoteRef','shippingQuoteRef','addressFingerprint',
+  ] as const;
+  if(keys.some(k=>existing[k]!==expected[k]))deny('REPLAY_OWNER_OR_QUOTE_CHANGED');
+  if(existing.inventoryVerifiedAt.getTime()!==expected.inventoryVerifiedAt.getTime()||
+     existing.quoteExpiresAt.getTime()!==expected.quoteExpiresAt.getTime())deny('REPLAY_PROOF_CHANGED');
+  if(existing.lines.length!==expected.lines.length||existing.lines.some((line,i)=>{
+    const other=expected.lines[i];
+    return !other||line.productId!==other.productId||line.variantId!==other.variantId||
+      line.quantity!==other.quantity||line.unitPriceMinor!==other.unitPriceMinor;
+  }))deny('REPLAY_CART_CHANGED');
+}

@@ -12,7 +12,7 @@ describe("live billing presentation readiness",()=>{
     expect(offers).toHaveBeenCalledOnce();
   });
   it("requires the live catalog for checkout and changes independently of AI approval",()=>{
-    const source=readFileSync(new URL("./platformStripeProvider.ts",import.meta.url),"utf8");
+    const source=readFileSync(new URL("../../../../payment/canonical/zoebuild/operations/platformStripeProvider.ts",import.meta.url),"utf8");
     expect(source).toContain("assertLiveBuilderCatalog({revisionId,plans,bindings,prices})");
     expect(source).not.toContain("assertZoeProductionBillingReady");
     expect(source).toContain("async function readLiveBuilderCheckoutCatalog() {\n  return readLiveBuilderCatalog();");

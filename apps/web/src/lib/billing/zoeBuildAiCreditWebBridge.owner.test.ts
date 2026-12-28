@@ -2,16 +2,16 @@ import {describe,expect,it} from "vitest";
 import {readFileSync} from "node:fs";
 const file=(relative:string)=>readFileSync(new URL(relative,import.meta.url),"utf8");
 describe("V12J.20 canonical payment ownership",()=>{
-  it("keeps signed webhook verification, environment guard and durable event ledger in Web",()=>{
-    const webhook=file("../../app/api/stripe/webhook/route.ts");
+  it("keeps signed webhook verification, environment guard and durable event ledger in Payment",()=>{
+    const webhook=file("../../../../payment/canonical/web/stripe/webhook.ts");
     for(const key of ["getStripe().webhooks.constructEvent", "checkPlatformStripeEventEnvironment", "processPlatformBillingWebhook", "claimStripeEvent"])
       expect(webhook).toContain(key);
-    const handler=file("./stripeWebhookReconciliation.ts");
+    const handler=file("../../../../payment/canonical/web/operations/stripeWebhookReconciliation.ts");
     expect(handler).toContain("reconcileZoeBuildAiCreditCheckoutEvent(event)");
     expect(handler).toContain("reconcileZoeBuildStripeRiskWebhook(event)");
   });
   it("never exposes a live catalog without verified Stripe price and reviewed live pack",()=>{
-    const handler=file("./zoeBuildAiCreditStripeCheckout.server.ts");
+    const handler=file("../../../../payment/canonical/web/operations/zoeBuildAiCreditStripeCheckout.server.ts");
     const funding=file("./zoeBuildAiCreditStripeFunding.ts");
     expect(handler).toContain("verifiedZoeBuildAiCreditCatalog");
     expect(handler).toContain("actual.livemode !== expectedLive");

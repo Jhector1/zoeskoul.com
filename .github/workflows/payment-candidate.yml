@@ -1,0 +1,83 @@
+name: Payment candidate checks
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/payment-candidate.yml"
+      - "apps/payment/**"
+      - "apps/web/src/app/api/stripe/**"
+      - "apps/web/src/app/api/tutoring/credits/**"
+      - "apps/web/src/app/api/tutoring/payment-method/**"
+      - "apps/web/src/app/api/account/zoebuild-ai-access/**"
+      - "apps/web/src/lib/tutoring/**"
+      - "apps/web/src/lib/stripe.ts"
+      - "apps/zoebuild/src/lib/build/buildSecretStore*"
+      - "apps/zoebuild/src/lib/auth/**"
+      - "apps/web/src/app/api/admin/billing-promotions/**"
+      - "apps/web/src/app/api/admin/builder-plans/**"
+      - "apps/zoebuild/src/**/commerce/**"
+      - "apps/zoebuild/src/app/api/payment/**"
+      - "zoe-infra/hosts/web/*payment*"
+      - "apps/web/src/**/billing/**"
+      - "apps/zoebuild/src/**/billing/**"
+      - "packages/platform-server/**"
+      - "packages/db/prisma/**"
+      - "packages/provider-contracts/**"
+      - "packages/app-config/**"
+      - "packages/db/scripts/**"
+      - ".dockerignore"
+      - "pnpm-lock.yaml"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Build isolated service and run tests
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -z "$(git status --porcelain)"
+          python3 apps/payment/scripts/release-audit.py
+          corepack enable
+          pnpm install --frozen-lockfile --ignore-scripts
+          export DATABASE_URL=postgresql://localhost:5432/build_only
+          pnpm --filter @zoeskoul/db exec prisma validate
+          pnpm --filter @zoeskoul/db prisma:generate
+          pnpm --filter @zoeskoul/db build
+          pnpm -r --filter @zoeskoul/curriculum-runtime... run build
+          pnpm --filter @zoeskoul/provider-contracts typecheck
+          pnpm --filter @zoeskoul/platform-server typecheck
+          NODE_OPTIONS="--require=$PWD/apps/payment/scripts/no-network.cjs" pnpm --filter @zoeskoul/provider-contracts test
+          export NEXT_PUBLIC_WEBSITE_ORIGIN=https://zoeskoul.test NEXT_PUBLIC_ZOEBUILD_ORIGIN=https://zoebuild.test
+          pnpm --filter @zoeskoul/payment typecheck
+          pnpm --filter @zoeskoul/payment build
+          export PATH="$(pg_config --bindir):$PATH"
+          bash apps/payment/scripts/rehearse.sh
+      - name: Build and smoke local candidate only
+        env:
+          NODE_IMAGE: ${{ vars.PAYMENT_NODE_IMAGE }}
+        run: |
+          set -euo pipefail
+          [[ "$NODE_IMAGE" =~ ^[a-zA-Z0-9./:_-]+@sha256:[0-9a-f]{64}$ ]]
+          image="payment-ci:$GITHUB_SHA"
+          docker build -f apps/payment/Dockerfile --build-arg NODE_IMAGE="$NODE_IMAGE" \
+            --build-arg VCS_REF="$GITHUB_SHA" --build-arg NEXT_PUBLIC_WEBSITE_ORIGIN=https://zoeskoul.test \
+            --build-arg NEXT_PUBLIC_ZOEBUILD_ORIGIN=https://zoebuild.test -t "$image" .
+          test "$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$image")" = "$GITHUB_SHA"
+          digest=$(docker image inspect --format '{{.Id}}' "$image")
+          echo "Local image ID $digest for $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+          cid=$(docker run -d --network none "$digest")
+          trap 'docker stop "$cid"' EXIT
+          for i in {1..30}; do
+            if docker exec "$cid" node -e "Promise.all(['/health','/ready'].map(p=>fetch('http://127.0.0.1:3010'+p))).then(([h,r])=>process.exit(h.ok&&r.status===503?0:1))"; then exit 0; fi
+            sleep 1
+          done
+          exit 1

@@ -6,6 +6,7 @@ import {
   useState,
 } from "react";
 
+import MerchantConnections from "./MerchantConnections";
 import StripeConnectionPanel from "./StripeConnectionPanel";
 import manageStyles from "./SiteSettingsWorkspacePanel.module.css";
 import directoryStyles from "@/components/builder/ProviderDirectory.module.css";
@@ -626,6 +627,10 @@ export default function CommerceWorkspacePanel(
           </p>
         </section>
       </div>
+      ) : null}
+
+      {paymentsOnly && process.env.NEXT_PUBLIC_PAYMENT_CONNECTIONS === "1" ? (
+        <MerchantConnections key={props.project.buildProjectId} projectId={props.project.buildProjectId} />
       ) : null}
 
       {paymentsOnly && openedProvider === "stripe" && currentConfiguration ? (

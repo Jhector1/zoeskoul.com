@@ -24,7 +24,7 @@ describe(
   () => {
     const stripe =
       source(
-        "src/lib/commerce/stripeCommerceCheckout.ts",
+        "../payment/canonical/zoebuild/store/stripeCommerceCheckout.ts",
       );
 
     const checkout =

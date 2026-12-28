@@ -16,6 +16,10 @@ export const accountsStagingOrigins = {
 } as const;
 export type AccountsEnvironment = ZoeSkoulDeploymentEnvironment | "staging";
 type Env = Readonly<Record<string,string|undefined>>;
+/** The isolated Payment process has its own pin and cannot inherit the product role. */
+export function expectedDatabaseLogin(env:Env=process.env){
+  return env.PAYMENT_RUNTIME==="canonical"?"zoeskoul_payment":"zoeskoul_app";
+}
 /** Explicit request is fail-closed even when its configuration is malformed. */
 export function accountsStagingRequested(env:Env=process.env):boolean {
   const flag=env.ZOESKOUL_ACCOUNTS_CENTRAL_STAGING;
@@ -35,7 +39,7 @@ export function accountsStagingConfigured(env:Env=process.env):boolean {
     const db=new URL(env.DATABASE_URL??"");
     const redis=new URL(env.ZOESKOUL_BUILD_HANDOFF_REDIS_URL??"");
     return (db.protocol==="postgresql:"||db.protocol==="postgres:") && db.hostname==="zoeskoul-postgres17" &&
-      db.port==="5432" && db.pathname==="/zoeskoul" && db.username==="zoeskoul_app" && !!db.password &&
+      db.port==="5432" && db.pathname==="/zoeskoul" && db.username===expectedDatabaseLogin(env) && !!db.password &&
       (db.searchParams.get("schema")??"public")==="public" &&
       [...db.searchParams.keys()].every(k=>["schema","sslmode","connection_limit","pool_timeout","connect_timeout","pgbouncer","application_name","statement_cache_size"].includes(k)) &&
       redis.protocol==="redis:" && redis.hostname==="zoebuild-handoff-redis" && redis.port==="6379" &&

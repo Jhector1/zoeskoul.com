@@ -1,0 +1,1163 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ZileDigital canonical commerce schema. One physical DB, one set of models,
+// merchant ownership at organization level, storefront publication explicitly scoped.
+// Prices use minor units; NEVER use Float for money.
+
+enum OrganizationRole {
+  OWNER
+  ADMIN
+  MEMBER
+}
+
+enum StoreRole {
+  MANAGER
+  EDITOR
+  VIEWER
+}
+
+enum PublicationStatus {
+  DRAFT
+  PUBLISHED
+  ARCHIVED
+}
+
+enum FulfillmentKind {
+  PHYSICAL
+  DIGITAL
+}
+
+// Product offerings classify what is sold, separately from category and delivery.
+// v39B creates this structure; existing checkout keeps using ProductVariant.
+enum OfferingKind {
+  ORIGINAL
+  PRINT
+  DOWNLOAD
+  MERCHANDISE
+}
+
+enum InventoryPolicy {
+  TRACKED
+  UNLIMITED
+}
+
+enum OrderStatus {
+  PENDING
+  PAID
+  FULFILLING
+  FULFILLED
+  CANCELLED
+  REFUNDED
+}
+
+enum PaymentStatus {
+  PENDING
+  SUCCEEDED
+  FAILED
+  REFUNDED
+}
+
+// Provider refund lifecycle is independent of PaymentStatus. A partial refund
+// does not make the entire payment/order REFUNDED.
+enum RefundRecordStatus {
+  PENDING
+  SUCCEEDED
+  FAILED
+  CANCELED
+}
+
+enum ShipmentStatus {
+  PENDING
+  SHIPPED
+  DELIVERED
+  RETURNED
+}
+
+enum DomainStatus {
+  PENDING
+  VERIFIED
+  DISABLED
+}
+
+enum CheckoutAttemptStatus {
+  PREPARED
+  SESSION_CREATING
+  SESSION_CREATED
+  PAID
+  EXPIRED
+  CANCELLED
+  FAILED
+}
+
+enum StockHoldStatus {
+  HELD
+  CONSUMED
+  RELEASED
+}
+
+enum ConnectionStatus {
+  PENDING
+  VERIFIED
+  DISABLED
+}
+
+enum PaymentConnectionEnvironment {
+  SANDBOX
+  LIVE
+}
+
+enum StoreCheckoutMode {
+  DISABLED
+  SANDBOX
+  LIVE
+}
+
+enum ProviderEventStatus {
+  RECEIVED
+  PROCESSING
+  PROCESSED
+  FAILED
+}
+
+// Identity remains global. Merchant data never lives on User.
+model User {
+  id              String @id @default(cuid())
+  email           String @unique
+  name            String?
+  passwordHash    String?
+  emailVerified   DateTime?
+  image           String?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+  memberships     OrganizationMember[]
+  storeGrants     StoreMember[]
+  accounts        Account[]
+  sessions        Session[]
+  customerRecords Customer[]
+  guestClaims GuestPurchaseClaim[]
+  savedAddresses  CustomerAddress[]
+  savedFavorites StoreFavorite[]
+  merchantSignupChallenge MerchantSignupChallenge?
+  merchantOnboardingClaim MerchantOnboardingClaim?
+  merchantMfaCredential MerchantMfaCredential?
+  merchantMfaRecoveryCodes MerchantMfaRecoveryCode[]
+}
+
+model Account {
+  id                String @id @default(cuid())
+  userId            String
+  type              String
+  provider          String
+  providerAccountId String
+  refresh_token     String?
+  access_token      String?
+  expires_at        Int?
+  token_type        String?
+  scope             String?
+  id_token          String?
+  session_state     String?
+  user              User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  @@unique([provider, providerAccountId])
+}
+
+model Session {
+  id           String @id @default(cuid())
+  sessionToken String @unique
+  userId       String
+  expires      DateTime
+  user         User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model VerificationToken {
+  identifier String
+  token      String @unique
+  expires    DateTime
+  @@unique([identifier, token])
+}
+
+model MerchantSignupChallenge {
+  userId         String @id
+  tokenHash      String @unique
+  expiresAt      DateTime
+  lastSentAt     DateTime @default(now())
+  resendCount    Int @default(0)
+  createdAt      DateTime @default(now())
+  user           User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model MerchantOnboardingClaim {
+  userId         String @id
+  organizationId String @unique
+  createdAt      DateTime @default(now())
+  user           User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model MerchantMfaCredential {
+  userId           String @id
+  version          String
+  secretCiphertext String
+  enabledAt        DateTime?
+  pendingExpiresAt DateTime?
+  lastUsedStep     BigInt?
+  failedAttempts   Int @default(0)
+  lockedUntil      DateTime?
+  updatedAt        DateTime @updatedAt
+  user             User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model MerchantMfaRecoveryCode {
+  codeHash String @id
+  userId   String
+  user     User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  @@index([userId])
+}
+
+model Organization {
+  id          String @id @default(cuid())
+  slug        String @unique
+  name        String
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+  members     OrganizationMember[]
+  stores      Storefront[]
+  storeGrants StoreMember[]
+  categories  Category[]
+  products    Product[]
+  offerings   ProductOffering[]
+  optionGroups CatalogOptionGroup[]
+  variants    ProductVariant[]
+  listings    StoreListing[]
+  assets      MediaAsset[]
+  digitalFiles DigitalFile[]
+  locations   InventoryLocation[]
+  levels      InventoryLevel[]
+  customers   Customer[]
+  carts       Cart[]
+  orders      Order[]
+  payments    Payment[]
+  shipments   Shipment[]
+  downloads   DigitalGrant[]
+  reviews     Review[]
+  connections IntegrationConnection[]
+  events      ProviderEvent[]
+  checkoutAttempts CheckoutAttempt[]
+  externalCheckouts ExternalCommerceCheckout[]
+  guestClaims GuestPurchaseClaim[]
+  auditLogs   MerchantAuditLog[]
+  staffInvitations StaffInvitation[]
+  customerNotes CustomerNote[]
+  savedAddresses CustomerAddress[]
+}
+
+model OrganizationMember {
+  organizationId String
+  userId         String
+  role           OrganizationRole
+  createdAt      DateTime @default(now())
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  user           User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  @@id([organizationId, userId])
+  @@index([userId])
+}
+
+model Storefront {
+  id             String @id @default(cuid())
+  organizationId String
+  name           String
+  slug           String
+  published      Boolean @default(false)
+  theme          Json?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  members        StoreMember[]
+  domains        StoreDomain[]
+  squareOAuthAttempts SquareOAuthAttempt[]
+  checkoutConfiguration StoreCheckoutConfiguration?
+  listings       StoreListing[]
+  carts          Cart[]
+  orders         Order[]
+  shipments      Shipment[]
+  checkoutAttempts CheckoutAttempt[]
+  externalCheckouts ExternalCommerceCheckout[]
+  guestClaims GuestPurchaseClaim[]
+  reviews        Review[]
+  @@unique([organizationId, slug])
+  @@unique([organizationId, id])
+  savedAddresses CustomerAddress[]
+  shippingConfiguration StoreShippingConfiguration?
+  shippingRates StoreShippingRate[]
+}
+
+// Explicit merchant settings for TEST physical checkout; never merchant secrets.
+model StoreShippingConfiguration {
+  organizationId String
+  storeId        String
+  enabled        Boolean @default(false)
+  physicalTaxCode String? @db.VarChar(13)
+  shippingTaxCode String? @db.VarChar(13)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+  store          Storefront @relation(fields: [organizationId, storeId], references: [organizationId, id], onDelete: Cascade)
+  @@id([organizationId, storeId])
+}
+
+// Flat merchant rates. Empty region = countrywide; exact region overrides it.
+model StoreShippingRate {
+  id             String @id @default(cuid())
+  organizationId String
+  storeId        String
+  country        String @db.VarChar(2)
+  region         String @default("") @db.VarChar(16)
+  currency       String @db.VarChar(3)
+  amountMinor    Int
+  enabled        Boolean @default(false)
+  createdAt      DateTime @default(now())
+  store          Storefront @relation(fields: [organizationId, storeId], references: [organizationId, id], onDelete: Cascade)
+  @@unique([organizationId, storeId, country, region, currency])
+  @@index([organizationId, storeId, enabled])
+}
+
+// Org OWNER/ADMIN may manage all stores; MEMBER requires an explicit store grant.
+model StoreMember {
+  organizationId String
+  storeId        String
+  userId         String
+  role           StoreRole
+  createdAt      DateTime @default(now())
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  store          Storefront @relation(fields: [organizationId, storeId], references: [organizationId, id], onDelete: Cascade)
+  user           User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  @@id([organizationId, storeId, userId])
+  @@index([userId])
+}
+
+// Never route by unverified hostname. Normalized host unique across platform.
+model StoreCheckoutConfiguration {
+  organizationId String
+  storeId String
+  selectedProvider String? @db.VarChar(16)
+  selectedConnectionId String?
+  squareLocationId String?
+  mode StoreCheckoutMode @default(DISABLED)
+  previewLocked Boolean @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @default(now()) @updatedAt
+  store Storefront @relation(fields: [organizationId, storeId], references: [organizationId, id], onDelete: Cascade)
+  selectedConnection IntegrationConnection? @relation(fields: [organizationId, selectedConnectionId], references: [organizationId, id], onDelete: Restrict, map: "SCC_org_connection_fkey")
+  @@id([organizationId, storeId])
+  @@index([organizationId, selectedConnectionId], map: "SCC_org_connection_idx")
+}
+
+model StoreDomain {
+  hostname       String @id
+  organizationId String
+  storeId        String
+  status         DomainStatus @default(PENDING)
+  verifiedAt     DateTime?
+  claimTokenHash String? @db.VarChar(64)
+  claimExpiresAt DateTime?
+  claimAttempts Int @default(0)
+  createdAt      DateTime @default(now())
+  store          Storefront @relation(fields: [organizationId, storeId], references: [organizationId, id], onDelete: Cascade)
+  @@index([organizationId, storeId])
+}
+
+model Category {
+  id             String @id @default(cuid())
+  organizationId String
+  name           String
+  slug           String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  productLinks   ProductCategory[]
+  @@unique([organizationId, slug])
+  @@unique([organizationId, id])
+}
+
+model Product {
+  id             String @id @default(cuid())
+  organizationId String
+  title          String
+  description    String @default("")
+  status         PublicationStatus @default(DRAFT)
+  offersDigitalLicenses Boolean @default(false)
+  offersFraming Boolean @default(false)
+  offersGlazing Boolean @default(false)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  variants       ProductVariant[]
+  offerings      ProductOffering[]
+  media          ProductMedia[]
+  categories     ProductCategory[]
+  listings       StoreListing[]
+  reviews        Review[]
+  @@unique([organizationId, id])
+  @@index([organizationId, status])
+}
+
+model ProductCategory {
+  organizationId String
+  productId      String
+  categoryId     String
+  product        Product @relation(fields: [organizationId, productId], references: [organizationId, id], onDelete: Cascade)
+  category       Category @relation(fields: [organizationId, categoryId], references: [organizationId, id], onDelete: Cascade)
+  @@id([organizationId, productId, categoryId])
+}
+
+model ProductVariant {
+  id             String @id @default(cuid())
+  organizationId String
+  productId      String
+  offeringId     String? // optional until all variant creation paths adopt offerings
+  name           String
+  sku            String?
+  attributes     Json?
+  fulfillment    FulfillmentKind
+  inventoryPolicy InventoryPolicy @default(UNLIMITED)
+  priceMinor     Int
+  /// Display-only regular price, when higher than the currently charged priceMinor.
+  compareAtMinor Int?
+  currency       String @db.VarChar(3)
+  active         Boolean @default(true)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  product        Product @relation(fields: [organizationId, productId], references: [organizationId, id], onDelete: Restrict)
+  offering       ProductOffering? @relation(fields: [organizationId, productId, offeringId], references: [organizationId, productId, id], onDelete: Restrict)
+  inventory      InventoryLevel[]
+  digitalFiles   DigitalFile[]
+  cartItems      CartItem[]
+  orderItems     OrderItem[]
+  @@unique([organizationId, sku])
+  @@unique([organizationId, id])
+  @@index([organizationId, productId])
+  @@index([organizationId, productId, offeringId])
+}
+
+// An offering is a way to sell an existing product; it is NOT a separate listing,
+// stock ledger, cart line, or checkout price. Variants remain authoritative.
+model ProductOffering {
+  id             String @id @default(cuid())
+  organizationId String
+  productId      String
+  kind           OfferingKind
+  name           String
+  slug           String
+  status         PublicationStatus @default(DRAFT)
+  sortOrder      Int @default(0)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  product        Product @relation(fields: [organizationId, productId], references: [organizationId, id], onDelete: Restrict)
+  variants       ProductVariant[]
+  optionGroups   OfferingOptionGroup[]
+  @@unique([organizationId, id])
+  @@unique([organizationId, productId, id])
+  @@unique([organizationId, productId, slug])
+  @@index([organizationId, productId, sortOrder])
+}
+
+// Reusable vocabulary belongs to the merchant organization, not the platform.
+// For example, "grind" or "frame" can be shared among the merchant's offerings.
+model CatalogOptionGroup {
+  id             String @id @default(cuid())
+  organizationId String
+  key            String
+  name           String
+  active         Boolean @default(true)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  values         CatalogOptionValue[]
+  offerings      OfferingOptionGroup[]
+  @@unique([organizationId, id])
+  @@unique([organizationId, key])
+}
+
+model CatalogOptionValue {
+  id             String @id @default(cuid())
+  organizationId String
+  groupId        String
+  key            String
+  label          String
+  active         Boolean @default(true)
+  sortOrder      Int @default(0)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+  group          CatalogOptionGroup @relation(fields: [organizationId, groupId], references: [organizationId, id], onDelete: Restrict)
+  @@unique([organizationId, groupId, id])
+  @@unique([organizationId, groupId, key])
+  @@index([organizationId, groupId, sortOrder])
+}
+
+// Composite FKs make cross-organization or cross-product links impossible.
+// Future seller UI can attach reusable groups to offerings explicitly.
+model OfferingOptionGroup {
+  organizationId String
+  productId      String
+  offeringId     String
+  groupId        String
+  required       Boolean @default(false)
+  sortOrder      Int @default(0)
+  offering       ProductOffering @relation(fields: [organizationId, productId, offeringId], references: [organizationId, productId, id], onDelete: Cascade)
+  group          CatalogOptionGroup @relation(fields: [organizationId, groupId], references: [organizationId, id], onDelete: Restrict)
+  @@id([organizationId, productId, offeringId, groupId], map: "OfferingOptionGroup_pkey")
+  @@index([organizationId, groupId])
+}
+
+// A Product can be shared across the merchant's stores only by creating a listing.
+model StoreListing {
+  organizationId String
+  storeId        String
+  productId      String
+  slug           String
+  status         PublicationStatus @default(DRAFT)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  store          Storefront @relation(fields: [organizationId, storeId], references: [organizationId, id], onDelete: Restrict)
+  product        Product @relation(fields: [organizationId, productId], references: [organizationId, id], onDelete: Restrict)
+  reviews        Review[]
+  savedBy        StoreFavorite[]
+  @@id([organizationId, storeId, productId])
+  @@unique([organizationId, storeId, slug])
+  @@index([organizationId, productId])
+}
+
+// Buyer favorites are per verified store, per authenticated user and per published listing.
+// The composite listing foreign key prevents cross-tenant links even in raw SQL.
+model StoreFavorite {
+  organizationId String
+  storeId        String
+  userId         String
+  productId      String
+  createdAt      DateTime @default(now())
+  user           User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  listing        StoreListing @relation(fields: [organizationId, storeId, productId], references: [organizationId, storeId, productId], onDelete: Cascade)
+  @@id([organizationId, storeId, userId, productId])
+  @@index([userId, organizationId, storeId])
+}
+
+model MediaAsset {
+  id             String @id @default(cuid())
+  organizationId String
+  storageKey     String @unique
+  mimeType       String
+  sizeBytes      BigInt
+  checksumSha256 String?
+  private        Boolean @default(true)
+  createdAt      DateTime @default(now())
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  productMedia   ProductMedia[]
+  digitalFiles   DigitalFile[]
+  @@unique([organizationId, id])
+}
+
+model ProductMedia {
+  organizationId String
+  productId      String
+  assetId        String
+  sortOrder      Int @default(0)
+  altText        String? @db.VarChar(180)
+  product        Product @relation(fields: [organizationId, productId], references: [organizationId, id], onDelete: Cascade)
+  asset          MediaAsset @relation(fields: [organizationId, assetId], references: [organizationId, id], onDelete: Restrict)
+  @@id([organizationId, productId, assetId])
+}
+
+model DigitalFile {
+  id             String @id @default(cuid())
+  organizationId String
+  variantId      String
+  assetId        String
+  label          String
+  retiredAt      DateTime?
+  createdAt      DateTime @default(now())
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  variant        ProductVariant @relation(fields: [organizationId, variantId], references: [organizationId, id], onDelete: Restrict)
+  asset          MediaAsset @relation(fields: [organizationId, assetId], references: [organizationId, id], onDelete: Restrict)
+  grants         DigitalGrant[]
+  orderSnapshots OrderDigitalFile[]
+  @@unique([organizationId, id])
+  @@unique([organizationId, variantId, assetId])
+  @@index([organizationId, variantId, retiredAt], map: "DigitalFile_org_variant_active_idx")
+}
+
+model InventoryLocation {
+  id             String @id @default(cuid())
+  organizationId String
+  name           String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  levels         InventoryLevel[]
+  @@unique([organizationId, id])
+  @@unique([organizationId, name])
+}
+
+model InventoryLevel {
+  organizationId String
+  variantId      String
+  locationId     String
+  onHand         Int @default(0)
+  reserved       Int @default(0)
+  updatedAt      DateTime @updatedAt
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  variant        ProductVariant @relation(fields: [organizationId, variantId], references: [organizationId, id], onDelete: Restrict)
+  location       InventoryLocation @relation(fields: [organizationId, locationId], references: [organizationId, id], onDelete: Restrict)
+  holds          StockHold[]
+  @@id([organizationId, variantId, locationId])
+}
+
+// Customers are organization-specific even if a global user account exists.
+model Customer {
+  id             String @id @default(cuid())
+  organizationId String
+  userId         String?
+  email          String
+  name           String?
+  createdAt      DateTime @default(now())
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  user           User? @relation(fields: [userId], references: [id], onDelete: SetNull)
+  orders         Order[]
+  guestClaims    GuestPurchaseClaim[]
+  notes          CustomerNote[]
+  @@unique([organizationId, id])
+  @@unique([organizationId, email])
+}
+
+
+// Buyer-owned saved shipping addresses scoped to a single published storefront.
+// Order.shippingAddress remains an immutable per-order snapshot at checkout.
+model CustomerAddress {
+  id             String @id @default(cuid())
+  organizationId String
+  storeId        String
+  userId         String
+  label          String? @db.VarChar(60)
+  street         String @db.VarChar(200)
+  city           String @db.VarChar(120)
+  state          String @db.VarChar(120)
+  postalCode     String @db.VarChar(30)
+  country        String @db.VarChar(2)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  store          Storefront @relation(fields: [organizationId, storeId], references: [organizationId, id], onDelete: Restrict)
+  user           User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  @@index([organizationId, storeId, userId, createdAt])
+}
+
+model Cart {
+  id             String @id @default(cuid())
+  organizationId String
+  storeId        String
+  customerId     String?
+  guestTokenHash String? @unique
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  store          Storefront @relation(fields: [organizationId, storeId], references: [organizationId, id], onDelete: Restrict)
+  items          CartItem[]
+  @@unique([organizationId, id])
+  @@index([organizationId, storeId])
+}
+
+model CartItem {
+  id             String @id @default(cuid())
+  organizationId String
+  cartId         String
+  variantId      String
+  quantity       Int
+  cart           Cart @relation(fields: [organizationId, cartId], references: [organizationId, id], onDelete: Cascade)
+  variant        ProductVariant @relation(fields: [organizationId, variantId], references: [organizationId, id], onDelete: Restrict)
+  @@unique([organizationId, cartId, variantId])
+}
+
+model Order {
+  id             String @id @default(cuid())
+  organizationId String
+  storeId        String
+  customerId     String?
+  status         OrderStatus @default(PENDING)
+  currency       String @db.VarChar(3)
+  subtotalMinor  Int
+  taxMinor       Int @default(0)
+  shippingMinor  Int @default(0)
+  totalMinor     Int
+  shippingAddress Json?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  store          Storefront @relation(fields: [organizationId, storeId], references: [organizationId, id], onDelete: Restrict)
+  customer       Customer? @relation(fields: [organizationId, customerId], references: [organizationId, id], onDelete: Restrict)
+  items          OrderItem[]
+  payments       Payment[]
+  shipments      Shipment[]
+  checkoutAttempts CheckoutAttempt[]
+  squareSandboxCheckoutBindings SquareSandboxCheckoutBinding[]
+  guestClaims GuestPurchaseClaim[]
+  @@unique([organizationId, id])
+  @@unique([organizationId, storeId, id])
+  @@index([organizationId, storeId, createdAt])
+}
+
+// Immutable purchase snapshot. Product/variant cannot be removed while sold.
+model OrderItem {
+  id             String @id @default(cuid())
+  organizationId String
+  orderId        String
+  variantId      String
+  titleSnapshot  String
+  skuSnapshot    String?
+  fulfillment    FulfillmentKind
+  attributesSnapshot Json?
+  quantity       Int
+  unitPriceMinor Int
+  totalMinor     Int
+  order          Order @relation(fields: [organizationId, orderId], references: [organizationId, id], onDelete: Restrict)
+  variant        ProductVariant @relation(fields: [organizationId, variantId], references: [organizationId, id], onDelete: Restrict)
+  grants         DigitalGrant[]
+  purchasedFiles OrderDigitalFile[]
+  shipments      ShipmentItem[]
+  reviews        Review[]
+  stockHolds     StockHold[]
+  @@unique([organizationId, id])
+  @@index([organizationId, orderId])
+}
+
+model Payment {
+  id              String @id @default(cuid())
+  organizationId  String
+  orderId         String
+  provider        String
+  providerAccount String
+  providerPaymentId String
+  amountMinor     Int
+  currency        String @db.VarChar(3)
+  status          PaymentStatus @default(PENDING)
+  createdAt       DateTime @default(now())
+  organization    Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  order           Order @relation(fields: [organizationId, orderId], references: [organizationId, id], onDelete: Restrict)
+  refunds         PaymentRefund[]
+  @@unique([organizationId, id])
+  @@unique([organizationId, provider, providerAccount, providerPaymentId])
+  @@index([organizationId, orderId])
+}
+
+// One provider refund object, independent of webhook retries and their event IDs.
+// Success totals are computed from successful refund records only. Recording a
+// partial refund never automatically revokes purchased digital access.
+model PaymentRefund {
+  id                 String @id @default(cuid())
+  organizationId     String
+  paymentId          String
+  provider           String
+  providerAccount    String
+  providerRefundId   String
+  providerChargeId   String
+  amountMinor        Int
+  currency           String @db.VarChar(3)
+  status             RefundRecordStatus
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+  payment            Payment @relation(fields: [organizationId, paymentId], references: [organizationId, id], onDelete: Restrict)
+  @@unique([provider, providerAccount, providerRefundId])
+  @@index([organizationId, paymentId, status])
+}
+
+model Shipment {
+  id             String @id @default(cuid())
+  organizationId String
+  storeId        String
+  orderId        String
+  status         ShipmentStatus @default(PENDING)
+  trackingNumber String?
+  carrier        String?
+  planKey        String? @unique @db.VarChar(64)
+  planFingerprint String? @db.VarChar(64)
+  createdAt      DateTime @default(now())
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  store          Storefront @relation(fields: [organizationId, storeId], references: [organizationId, id], onDelete: Restrict)
+  order          Order @relation(fields: [organizationId, storeId, orderId], references: [organizationId, storeId, id], onDelete: Restrict)
+  items          ShipmentItem[]
+  @@unique([organizationId, id])
+}
+
+model ShipmentItem {
+  organizationId String
+  shipmentId     String
+  orderItemId    String
+  quantity       Int
+  shipment       Shipment @relation(fields: [organizationId, shipmentId], references: [organizationId, id], onDelete: Cascade)
+  orderItem      OrderItem @relation(fields: [organizationId, orderItemId], references: [organizationId, id], onDelete: Restrict)
+  @@id([organizationId, shipmentId, orderItemId])
+}
+
+// Snapshot entitled file IDs at purchase time, in the SAME transaction as order item.
+// File ownership/variant association is validated on creation and again at settlement.
+model OrderDigitalFile {
+  organizationId String
+  orderItemId    String
+  digitalFileId  String
+  item           OrderItem @relation(fields: [organizationId, orderItemId], references: [organizationId, id], onDelete: Restrict)
+  file           DigitalFile @relation(fields: [organizationId, digitalFileId], references: [organizationId, id], onDelete: Restrict)
+  @@id([organizationId, orderItemId, digitalFileId])
+  @@index([organizationId, digitalFileId])
+}
+
+// Tokens are hashed, never store reusable signed download URLs.
+model DigitalGrant {
+  id             String @id @default(cuid())
+  organizationId String
+  orderItemId    String
+  digitalFileId  String
+  tokenHash      String @unique
+  expiresAt      DateTime?
+  maximumUses    Int?
+  uses           Int @default(0)
+  revokedAt      DateTime?
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  item           OrderItem @relation(fields: [organizationId, orderItemId], references: [organizationId, id], onDelete: Restrict)
+  file           DigitalFile @relation(fields: [organizationId, digitalFileId], references: [organizationId, id], onDelete: Restrict)
+  @@unique([organizationId, orderItemId, digitalFileId])
+  @@index([organizationId, orderItemId])
+}
+
+// One verified review per purchased line and storefront (no unverified score injection).
+model Review {
+  id             String @id @default(cuid())
+  organizationId String
+  storeId        String
+  productId      String
+  orderItemId    String
+  rating         Int
+  body           String?
+  createdAt      DateTime @default(now())
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  store          Storefront @relation(fields: [organizationId, storeId], references: [organizationId, id], onDelete: Restrict)
+  product        Product @relation(fields: [organizationId, productId], references: [organizationId, id], onDelete: Restrict)
+  item           OrderItem @relation(fields: [organizationId, orderItemId], references: [organizationId, id], onDelete: Restrict)
+  listing        StoreListing @relation(fields: [organizationId, storeId, productId], references: [organizationId, storeId, productId], onDelete: Restrict)
+  @@unique([organizationId, orderItemId])
+  @@index([organizationId, storeId, productId])
+}
+
+// No provider secrets or OAuth tokens in Prisma; encrypted secret-store refs only.
+model IntegrationConnection {
+  id             String @id @default(cuid())
+  organizationId String
+  provider       String
+  accountRef     String
+  secretRef      String
+  capabilities   String[]
+  status         ConnectionStatus @default(PENDING)
+  paymentEnvironment PaymentConnectionEnvironment @default(SANDBOX)
+  verifiedAt     DateTime?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  checkoutAttempts CheckoutAttempt[]
+  externalCheckouts ExternalCommerceCheckout[]
+  squareSandboxCheckoutBindings SquareSandboxCheckoutBinding[]
+  checkoutConfigurations StoreCheckoutConfiguration[]
+  providerCredential MerchantProviderCredential?
+  @@unique([organizationId, id])
+  @@unique([organizationId, provider, accountRef])
+  @@index([organizationId, provider, paymentEnvironment, status], map: "IC_org_provider_env_status_idx")
+}
+
+// One-time Square Sandbox OAuth state: only hash is stored; expires in five minutes.
+model SquareOAuthAttempt {
+  id String @id @default(cuid())
+  organizationId String
+  storeId String
+  actorUserId String
+  stateHash String @unique @db.VarChar(64)
+  sessionHash String @db.VarChar(64)
+  expiresAt DateTime
+  consumedAt DateTime?
+  createdAt DateTime @default(now())
+  store Storefront @relation(fields:[organizationId,storeId],references:[organizationId,id],onDelete:Cascade)
+  @@index([organizationId,actorUserId,createdAt])
+}
+
+// Dedicated encrypted credential vault. No plaintext provider tokens are stored;
+// AES-256-GCM ciphertext is authenticated against org, provider, seller and kind.
+// The independent encryption key MUST be held outside Postgres.
+model MerchantProviderCredential {
+  id String @id @default(cuid())
+  organizationId String
+  connectionId String
+  encryptedAccess String @db.Text
+  encryptedRefresh String @db.Text
+  expiresAt DateTime
+  // Provider-neutral renewal coordination; leases are scoped to this vault row.
+  lastRefreshedAt DateTime @default(now())
+  refreshLeaseId String? @db.VarChar(36)
+  refreshLeaseUntil DateTime?
+  refreshRetryAfter DateTime?
+  refreshFailureCount Int @default(0)
+  refreshLastErrorCode String? @db.VarChar(64)
+  lastRefreshFailureAt DateTime?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  connection IntegrationConnection @relation(fields:[organizationId,connectionId],references:[organizationId,id],onDelete:Cascade)
+  @@unique([organizationId,connectionId])
+  @@index([refreshRetryAfter, refreshLeaseUntil, lastRefreshedAt], map: "MPC_refresh_due_idx")
+}
+
+model ProviderEvent {
+  id             String @id @default(cuid())
+  organizationId String
+  provider       String
+  providerEventId String
+  receivedAt     DateTime @default(now())
+  status         ProviderEventStatus @default(RECEIVED)
+  attempts       Int @default(0)
+  processedAt    DateTime?
+  failureCode    String?
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  @@unique([provider, providerEventId])
+  @@index([status, receivedAt])
+}
+
+// One-use email invitation. Only a token hash is persisted, never the link secret.
+// activeKey is unique while open and set NULL after acceptance or revocation.
+model StaffInvitation {
+  id             String @id @default(cuid())
+  organizationId String
+  email          String @db.VarChar(254)
+  role           OrganizationRole
+  storeId        String?
+  tokenHash      String @unique @db.VarChar(64)
+  activeKey      String? @unique @db.VarChar(400)
+  deliveryStatus String @default("PENDING") @db.VarChar(12)
+  providerMessageId String?
+  createdByUserId String
+  expiresAt      DateTime
+  sentAt         DateTime?
+  acceptedAt     DateTime?
+  revokedAt      DateTime?
+  createdAt      DateTime @default(now())
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  @@index([organizationId, createdAt])
+  @@index([organizationId, email])
+}
+
+// Customer notes remain private to a specific storefront; never enter receipts.
+model CustomerNote {
+  id             String @id @default(cuid())
+  organizationId String
+  storeId        String
+  customerId     String
+  actorUserId    String
+  body           String @db.VarChar(2000)
+  createdAt      DateTime @default(now())
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  customer       Customer @relation(fields: [organizationId, customerId], references: [organizationId, id], onDelete: Restrict)
+  @@index([organizationId, storeId, customerId, createdAt])
+}
+
+model MerchantAuditLog {
+  id             String @id @default(cuid())
+  organizationId String
+  actorUserId    String?
+  action         String
+  targetType     String
+  targetId       String
+  metadata       Json?
+  createdAt      DateTime @default(now())
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  @@index([organizationId, createdAt])
+}
+
+// No provider charge is initiated here. One attempt per merchant/store/idempotency key.
+// A caller must re-use an existing attempt or reject fingerprint disagreement.
+model CheckoutAttempt {
+  id                  String @id @default(cuid())
+  organizationId      String
+  storeId             String
+  orderId             String
+  connectionId        String
+  idempotencyKeyHash  String
+  requestFingerprint  String
+  status              CheckoutAttemptStatus @default(PREPARED)
+  expiresAt           DateTime
+  providerSessionId   String?
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+  organization        Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  store               Storefront @relation(fields: [organizationId, storeId], references: [organizationId, id], onDelete: Restrict)
+  order               Order @relation(fields: [organizationId, storeId, orderId], references: [organizationId, storeId, id], onDelete: Restrict)
+  connection          IntegrationConnection @relation(fields: [organizationId, connectionId], references: [organizationId, id], onDelete: Restrict)
+  squareSandboxCheckoutBindings SquareSandboxCheckoutBinding[]
+  squareSandboxRecovery SquareSandboxCheckoutRecovery?
+  @@unique([organizationId, storeId, id])
+  @@unique([organizationId, storeId, idempotencyKeyHash])
+  @@unique([organizationId, providerSessionId])
+  @@index([status, expiresAt])
+}
+
+
+// External commerce checkout records never reference native ZileCommerce OrderItem
+// or ProductVariant. This is a separate tenant-scoped, provider-owned order journal.
+// V1D3B2 only prepares immutable checkout lines; link creation, webhook writes,
+// payment confirmation, stock reservations, and production enablement are UNWIRED.
+model ExternalCommerceCheckout {
+  id                     String @id @default(cuid())
+  organizationId         String
+  storeId                String
+  connectionId           String
+  provider               String @db.VarChar(24)
+  environment            PaymentConnectionEnvironment @default(SANDBOX)
+  merchantId             String @db.VarChar(192)
+  locationId             String @db.VarChar(192)
+  buyerIdentityHash      String @db.VarChar(64)
+  attemptKeyHash         String @db.VarChar(64)
+  requestFingerprint     String @db.VarChar(64)
+  providerIdempotencyKey String @db.VarChar(80)
+  currency               String @db.VarChar(3)
+  subtotalMinor          Int
+  taxMinor               Int
+  shippingMinor          Int
+  totalMinor             Int
+  fulfillment            String @db.VarChar(16)
+  taxQuoteRef            String @db.VarChar(192)
+  shippingQuoteRef       String @db.VarChar(192)
+  addressFingerprint     String? @db.VarChar(64)
+  inventoryVerifiedAt    DateTime
+  quoteExpiresAt         DateTime
+  status                 String @default("PREPARED") @db.VarChar(24)
+  providerPaymentLinkId  String? @db.VarChar(192)
+  providerOrderId        String? @db.VarChar(192)
+  verifiedProviderPaymentId String? @db.VarChar(192)
+  createdAt              DateTime @default(now())
+  updatedAt              DateTime @updatedAt
+  organization           Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  store                  Storefront @relation(fields: [organizationId, storeId], references: [organizationId, id], onDelete: Restrict)
+  connection             IntegrationConnection @relation(fields: [organizationId, connectionId], references: [organizationId, id], onDelete: Restrict)
+  lines                  ExternalCommerceCheckoutLine[]
+  @@unique([organizationId, storeId, id], map: "ExternalCheckout_tenant_id_uq")
+  @@unique([organizationId, storeId, attemptKeyHash], map: "ExternalCheckout_tenant_attempt_uq")
+  @@unique([provider, merchantId, providerIdempotencyKey], map: "ExternalCheckout_provider_idempotency_uq")
+  @@unique([provider, merchantId, providerOrderId], map: "ExternalCheckout_provider_order_uq")
+  @@unique([provider, merchantId, providerPaymentLinkId], map: "ExternalCheckout_provider_link_uq")
+  @@unique([provider, merchantId, verifiedProviderPaymentId], map: "ExternalCheckout_provider_payment_uq")
+  @@index([organizationId, storeId, status], map: "ExternalCheckout_tenant_status_idx")
+}
+
+model ExternalCommerceCheckoutLine {
+  organizationId String
+  storeId        String
+  checkoutId     String
+  productId      String @db.VarChar(192)
+  variantId      String @db.VarChar(192)
+  quantity       Int
+  unitPriceMinor Int
+  checkout       ExternalCommerceCheckout @relation(fields: [organizationId, storeId, checkoutId], references: [organizationId, storeId, id], onDelete: Restrict)
+  @@id([organizationId, storeId, checkoutId, variantId], map: "ExternalCheckoutLine_scope_variant_pk")
+}
+
+// Square Sandbox hosted-checkout correlation only. Unlike expiring Stripe sessions,
+// a Square hosted link's local timeout does not prove that the external link
+// is closed. This record cannot itself authorize settlement or stock release.
+// An independently verified Square payment ID is stored only in a later wave.
+model SquareSandboxCheckoutBinding {
+  id                  String @id @default(cuid())
+  organizationId      String
+  storeId             String
+  checkoutAttemptId   String
+  orderId             String
+  connectionId        String
+  merchantId          String
+  locationId          String
+  paymentLinkId       String
+  squareOrderId       String
+  verifiedPaymentId   String?
+  amountMinor         Int
+  currency            String @db.VarChar(3)
+  requestFingerprint  String
+  createdAt           DateTime @default(now())
+  attempt             CheckoutAttempt @relation(fields: [organizationId, storeId, checkoutAttemptId], references: [organizationId, storeId, id], onDelete: Restrict, map: "SquareSandboxCheckoutBinding_attempt_fkey")
+  order               Order @relation(fields: [organizationId, storeId, orderId], references: [organizationId, storeId, id], onDelete: Restrict, map: "SquareSandboxCheckoutBinding_order_fkey")
+  connection          IntegrationConnection @relation(fields: [organizationId, connectionId], references: [organizationId, id], onDelete: Restrict, map: "SquareSandboxCheckoutBinding_connection_fkey")
+  @@unique([organizationId, checkoutAttemptId], map: "SquareSandboxCheckoutBinding_org_attempt_key")
+  @@unique([merchantId, paymentLinkId])
+  @@unique([merchantId, squareOrderId])
+  @@unique([merchantId, verifiedPaymentId])
+  @@index([organizationId, storeId, orderId])
+}
+
+// Durable, sandbox-only checkout-link retirement journal. This is NOT a payment,
+// refund, stock-release or fulfillment record. One row per tenant checkout.
+model SquareSandboxCheckoutRecovery {
+  id                    String @id @default(cuid())
+  organizationId        String
+  storeId               String
+  checkoutAttemptId     String
+  phase                 String @default("RETRY_REQUIRED") @db.VarChar(32)
+  lastReason            String? @db.VarChar(100)
+  paymentId             String? @db.VarChar(192)
+  runCount              Int @default(0)
+  nextAttemptAt         DateTime @default(now())
+  leaseId               String? @db.VarChar(64)
+  leaseUntil            DateTime?
+  retirementIntentAt    DateTime?
+  retirementReturnedAt  DateTime?
+  postDeleteEvidenceAt  DateTime?
+  createdAt             DateTime @default(now())
+  updatedAt             DateTime @updatedAt
+  attempt               CheckoutAttempt @relation(fields: [organizationId, storeId, checkoutAttemptId], references: [organizationId, storeId, id], onDelete: Restrict, map: "SquareSandboxRecovery_attempt_fk")
+  @@unique([organizationId, storeId, checkoutAttemptId], map: "SquareSandboxRecovery_tenant_attempt_uq")
+  @@index([phase, leaseUntil], map: "SquareSandboxRecovery_phase_lease_idx")
+  @@index([organizationId, storeId, phase], map: "SquareSandboxRecovery_tenant_phase_idx")
+}
+
+// A real, expiring hold is linked to the purchased line AND physical stock location.
+// All mutations to InventoryLevel.reserved and StockHold must share one transaction.
+model StockHold {
+  id             String @id @default(cuid())
+  organizationId String
+  orderItemId    String
+  variantId      String
+  locationId     String
+  quantity       Int
+  status         StockHoldStatus @default(HELD)
+  expiresAt      DateTime
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+  item           OrderItem @relation(fields: [organizationId, orderItemId], references: [organizationId, id], onDelete: Restrict)
+  level          InventoryLevel @relation(fields: [organizationId, variantId, locationId], references: [organizationId, variantId, locationId], onDelete: Restrict)
+  @@unique([organizationId, orderItemId, locationId])
+  @@index([status, expiresAt])
+}
+
+// A mailbox possession challenge only. The token is NEVER persisted in plaintext.
+// No public endpoint is installed by v18; verified session + trusted mail delivery
+// must be wired and rate-limited before accepting customer claim requests.
+model GuestPurchaseClaim {
+  id               String @id @default(cuid())
+  organizationId   String
+  storeId          String
+  orderId          String
+  customerId       String
+  requesterUserId  String
+  tokenHash        String @unique
+  expiresAt        DateTime
+  consumedAt       DateTime?
+  createdAt        DateTime @default(now())
+  organization     Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  store            Storefront @relation(fields: [organizationId, storeId], references: [organizationId, id], onDelete: Restrict)
+  order            Order @relation(fields: [organizationId, storeId, orderId], references: [organizationId, storeId, id], onDelete: Restrict)
+  customer         Customer @relation(fields: [organizationId, customerId], references: [organizationId, id], onDelete: Restrict)
+  requester        User @relation(fields: [requesterUserId], references: [id], onDelete: Restrict)
+  @@index([requesterUserId, createdAt])
+  @@index([organizationId, storeId, orderId, createdAt])
+  @@index([expiresAt])
+}

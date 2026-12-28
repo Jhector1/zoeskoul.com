@@ -10,7 +10,7 @@ const source =
   fs.readFileSync(
     path.join(
       process.cwd(),
-      "src/app/api/tutoring/credits/refund/route.ts",
+      "../payment/canonical/web/tutoring/credits/refund.ts",
     ),
     "utf8",
   );
