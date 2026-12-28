@@ -11,6 +11,7 @@ import type {BuilderCurrentPackageKey} from "@/lib/billing/platformBillingFlowEv
 import type {BuilderCapabilityRevision} from "@zoeskoul/platform-server/billing/platformCapabilityPolicy";
 import {BUILDER_PLAN_FEATURE_ROWS} from "@zoeskoul/platform-server/billing/platformCapabilityVocabulary";
 import {packageCapabilityDisplay} from "./packageCapabilityDisplay";
+import {verifiedHostedStripeInvoiceUrl} from "@zoeskoul/platform-server/billing/platformBillingRequest";
 import type {BuilderFreeCheckoutOffer} from "@/lib/billing/v1FreeCheckoutUiPolicy";
 
 const packages=[{key:"basic",label:"Basic"},{key:"intermediate",label:"Intermediate"},{key:"advanced",label:"Advanced"}] as const;
@@ -19,6 +20,7 @@ export type PackagePreview={key:typeof packages[number]["key"];state:"draft"|"pu
 export default function BuilderPackageCards({locale,checkoutMode,capabilityPolicy=null,preview,loading,unavailable,currentPackageKey=null,reviewEnabled=false,freeOffer=null,freeStatus=null,freeCheckoutOffers=[],checkoutBusy=false,checkoutAttemptPrice=null,onChoosePackage,onManageSubscription,cancellationScheduled=false,subscriptionRecovery=false}:{locale:string;checkoutMode?:"test"|"live";capabilityPolicy?:BuilderCapabilityRevision|null;preview:readonly PackagePreview[]|null;loading:boolean;unavailable:boolean;currentPackageKey?:BuilderCurrentPackageKey|null;reviewEnabled?:boolean;freeOffer?:{monthlyUnits:string;storageBytes:string}|null;freeStatus?:FreeChatPresentation|null;freeCheckoutOffers?:readonly BuilderFreeCheckoutOffer[];checkoutBusy?:boolean;checkoutAttemptPrice?:string|null;onChoosePackage?:(offer:BuilderFreeCheckoutOffer)=>Promise<void>;onManageSubscription?:()=>Promise<void>;cancellationScheduled?:boolean;subscriptionRecovery?:boolean}){
  const [schedule,setSchedule]=useState<ScheduleStatus|null>(null);
  const [scheduleUnavailable,setScheduleUnavailable]=useState(false);
+ const [confirmationStatus,setConfirmationStatus]=useState("");
  useEffect(()=>{
   let active=true;setSchedule(null);setScheduleUnavailable(false);
   if(reviewEnabled&&currentPackageKey){
@@ -26,17 +28,25 @@ export default function BuilderPackageCards({locale,checkoutMode,capabilityPolic
     const response=await fetch("/api/billing/plan-change/schedule",{credentials:"same-origin",cache:"no-store"});
     if(!response.ok)throw Error("SCHEDULE_UNAVAILABLE");
     const data=await response.json() as ScheduleStatus;
-    if(data.kind!=="none"&&(data.kind!=="scheduled"||data.current!==currentPackageKey||!packages.some(p=>p.key===data.target)||data.currency!=="usd"||!Number.isSafeInteger(data.nextAmountMinor)||data.nextAmountMinor<=0||!Number.isFinite(Date.parse(data.effectiveAt))))throw Error("SCHEDULE_UNVERIFIED");
+    if(data.kind!=="none"){
+     if(data.current!==currentPackageKey)throw Error("SCHEDULE_UNVERIFIED");
+     if(data.kind==="scheduled"){
+      if(!packages.some(p=>p.key===data.target)||data.currency!=="usd"||!Number.isSafeInteger(data.nextAmountMinor)||data.nextAmountMinor<=0||!Number.isFinite(Date.parse(data.effectiveAt)))throw Error("SCHEDULE_UNVERIFIED");
+     }else if(data.kind==="cancellation_scheduled"){
+      if(!Number.isFinite(Date.parse(data.effectiveAt)))throw Error("SCHEDULE_UNVERIFIED");
+     }else if(data.kind==="pending_payment"){
+      if(packages.findIndex(p=>p.key===data.target)<=packages.findIndex(p=>p.key===data.current)||data.currency!=="usd"||!Number.isSafeInteger(data.amountMinor)||data.amountMinor<=0||!(Date.parse(data.expiresAt)>Date.now())||!verifiedHostedStripeInvoiceUrl(data.paymentUrl))throw Error("SCHEDULE_UNVERIFIED");
+     }else throw Error("SCHEDULE_UNVERIFIED");
+    }
     if(active)setSchedule(data);
    }catch{if(active)setScheduleUnavailable(true);}})();
   }
   return ()=>{active=false;};
- },[reviewEnabled,currentPackageKey]);
+ },[reviewEnabled,currentPackageKey,cancellationScheduled,confirmationStatus]);
  const [review,setReview]=useState<PlanChangeReview|null>(null);
  const [pending,setPending]=useState<PlanChangeTarget|null>(null);
  const [reviewError,setReviewError]=useState("");
  const [confirming,setConfirming]=useState(false);
- const [confirmationStatus,setConfirmationStatus]=useState("");
  const confirmationLock=useRef(false);
  const reviewDialogRef=useRef<HTMLDialogElement>(null);
  const reviewTriggerRef=useRef<HTMLButtonElement|null>(null);
@@ -71,7 +81,7 @@ export default function BuilderPackageCards({locale,checkoutMode,capabilityPolic
     confirmationLock.current=false;setReview(null);setReviewError("Quote expired or changed. Review the new amount before confirming.");return;
    }
    if(response.status!==202||data.target!==review.target||!["awaiting_webhook","pending_payment"].includes(data.kind))throw Error("UNKNOWN_OUTCOME");
-   setConfirmationStatus(data.kind==="pending_payment"?"Payment is pending. Check billing status; do not pay again.":"Upgrade submitted. Waiting for verified payment and credits. Do not pay again.");
+   setConfirmationStatus(data.kind==="pending_payment"?"Payment is pending. Complete the existing verified invoice if shown below. Do not start another upgrade.":"Upgrade submitted. Waiting for verified payment and credits. Do not pay again.");
   }catch{setConfirmationStatus(review.direction==="downgrade"?"Downgrade outcome not confirmed. Refresh billing; do not submit another schedule.":"Upgrade outcome not confirmed. Check billing status; do not submit another payment.");}
   finally{setConfirming(false);setReview(null);}
  };
@@ -143,6 +153,8 @@ export default function BuilderPackageCards({locale,checkoutMode,capabilityPolic
   </div>
   {reviewEnabled&&reviewed&&!loading&&<p className="text-xs opacity-70">{checkoutMode==="live"?"Live mode · eligible upgrades only":"Test mode · eligible plan changes only"}.</p>}
   {reviewEnabled&&schedule?.kind==="scheduled"&&<div role="status" className="space-y-1 rounded-md border border-current/15 p-2 text-xs"><p className="font-medium">Scheduled change to {displayPackages.find(p=>p.key===schedule.target)?.label}</p><p>Effective {new Date(schedule.effectiveAt).toLocaleDateString(locale)} · {formatBuilderBillingAmount(locale,schedule.currency,schedule.nextAmountMinor)} /mo</p><p className="opacity-70">Current benefits remain until period end. Existing files are not deleted.</p></div>}
+  {reviewEnabled&&schedule?.kind==="cancellation_scheduled"&&<div role="status" className="space-y-1 rounded-md border border-current/15 p-2 text-xs"><p className="font-medium">Cancellation scheduled for {new Date(schedule.effectiveAt).toLocaleDateString(locale)}</p><p>Current benefits remain until period end. No paid plan change is scheduled. Existing files are not deleted.</p></div>}
+  {reviewEnabled&&schedule?.kind==="pending_payment"&&<div role="status" className="space-y-2 rounded-md border border-current/15 p-2 text-xs"><p className="font-medium">Upgrade payment pending · {formatBuilderBillingAmount(locale,schedule.currency,schedule.amountMinor)}</p><p>Complete the existing Stripe invoice before {new Date(schedule.expiresAt).toLocaleString(locale)}. Your current plan remains active until verified payment. Do not start another upgrade.</p>{verifiedHostedStripeInvoiceUrl(schedule.paymentUrl)&&<a href={verifiedHostedStripeInvoiceUrl(schedule.paymentUrl)!} target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer" className="inline-flex rounded-md border border-current/15 px-3 py-2 font-medium">Complete payment</a>} <button type="button" onClick={()=>window.location.reload()} className="rounded-md border border-current/15 px-2 py-1">Refresh billing</button></div>}
   {reviewEnabled&&scheduleUnavailable&&<p role="alert" className="text-xs">Plan change status unavailable. Refresh billing before making changes.</p>}
   {reviewEnabled&&!schedule&&!scheduleUnavailable&&<p role="status" className="text-xs opacity-70">Checking scheduled changes…</p>}
   {reviewEnabled&&reviewError&&<p role="alert" className="text-xs">{reviewError}</p>}

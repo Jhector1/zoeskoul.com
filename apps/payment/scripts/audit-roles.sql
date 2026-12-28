@@ -35,6 +35,25 @@ BEGIN
       OR EXISTS(SELECT FROM pg_proc WHERE pronamespace='public'::regnamespace AND proname LIKE 'payment\_%'
           AND pg_has_role(r.oid,proowner,'member'))
    THEN RAISE EXCEPTION 'Unsafe Payment privileges for %',r.rolname; END IF;
+   IF operative='zoe_payment_runtime' THEN
+     -- Session authority dependencies are read-only; storage metering needs only two columns.
+     FOREACH t IN ARRAY ARRAY['ZoeBuildSupportSession','UserOnboardingProfile','UserOnboardingDepartment'] LOOP
+       IF NOT has_table_privilege(r.oid,format('public.%I',t),'SELECT') OR
+          has_table_privilege(r.oid,format('public.%I',t),'INSERT,UPDATE,DELETE,TRUNCATE') OR
+          has_any_column_privilege(r.oid,format('public.%I',t),'INSERT,UPDATE')
+       THEN RAISE EXCEPTION 'Unsafe Payment session reader % on %',r.rolname,t; END IF;
+     END LOOP;
+     IF NOT has_column_privilege(r.oid,'public."BuildManagedBinaryUploadIntent"','ownerId','SELECT') OR
+        NOT has_column_privilege(r.oid,'public."BuildManagedBinaryUploadIntent"','byteLength','SELECT') OR
+        has_table_privilege(r.oid,'public."BuildManagedBinaryUploadIntent"','SELECT,INSERT,UPDATE,DELETE,TRUNCATE') OR
+        has_any_column_privilege(r.oid,'public."BuildManagedBinaryUploadIntent"','INSERT,UPDATE') OR
+        EXISTS(SELECT FROM pg_attribute a WHERE a.attrelid='public."BuildManagedBinaryUploadIntent"'::regclass
+          AND a.attnum>0 AND NOT a.attisdropped AND a.attname NOT IN ('ownerId','byteLength')
+          AND has_column_privilege(r.oid,a.attrelid,a.attnum,'SELECT'))
+     THEN RAISE EXCEPTION 'Unsafe Payment storage meter %',r.rolname; END IF;
+     IF NOT has_column_privilege(r.oid,'public."User"','updatedAt','UPDATE')
+     THEN RAISE EXCEPTION 'Missing Payment User timestamp permission for %',r.rolname; END IF;
+   END IF;
    IF operative='zoe_payment_product' THEN
      FOREACH t IN ARRAY ARRAY['Subscription','StripeEvent','PlatformBillingIdentity','MerchantPayment','MerchantRefund','PaymentConnection','PaymentArchive'] LOOP
        IF has_table_privilege(r.oid,format('public.%I',t),'INSERT,UPDATE,DELETE,TRUNCATE') OR

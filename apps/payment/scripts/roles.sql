@@ -28,7 +28,9 @@ GRANT SELECT,INSERT,UPDATE,DELETE ON "PaymentAuthorization","PaymentThrottle","P
 GRANT SELECT,INSERT,UPDATE ON "PaymentConnection","PaymentBinding","PaymentOutbox","MerchantPayment","MerchantRefund","PaymentReceipt" TO zoe_payment_runtime;
 GRANT SELECT,INSERT ON "PaymentAudit" TO zoe_payment_runtime;
 GRANT SELECT ON "User","CodeProject","BuildProject","BuildDeployment","CommerceStore","CommerceOrder","CommerceOrderItem","CommerceProviderConnection","CommerceProviderRoute","CommerceInventoryReservation","CommerceInventoryItem","CommerceCart" TO zoe_payment_runtime;
-GRANT UPDATE ("stripeCustomerId","billingCheckoutAttemptId","billingCheckoutReservedAt") ON "User" TO zoe_payment_runtime;
+GRANT SELECT ON "ZoeBuildSupportSession","UserOnboardingProfile","UserOnboardingDepartment" TO zoe_payment_runtime;
+GRANT SELECT ("ownerId","byteLength") ON "BuildManagedBinaryUploadIntent" TO zoe_payment_runtime;
+GRANT UPDATE ("stripeCustomerId","billingCheckoutAttemptId","billingCheckoutReservedAt","updatedAt") ON "User" TO zoe_payment_runtime;
 GRANT UPDATE ("paymentProviderRef","status","paymentStatus","placedAt","updatedAt") ON "CommerceOrder" TO zoe_payment_runtime;
 GRANT UPDATE ON "CommerceInventoryReservation","CommerceInventoryItem","CommerceCart" TO zoe_payment_runtime;
 GRANT SELECT,INSERT,UPDATE ON "StripeEvent","FeatureGrant","Subscription","PlatformSubscriptionHistoryReview",

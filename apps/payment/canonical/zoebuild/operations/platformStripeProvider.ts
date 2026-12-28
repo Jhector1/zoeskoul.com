@@ -3,10 +3,10 @@ import {assertBuilderStripeEnvironment,assertBuilderStagingBillingDatabase,isBui
 import {readBuilderPaidAccess} from "@zoeskoul/platform-server/billing/platformBuilderPaidAccess";
 import {assertSimpleDowngradeSubscription,buildDowngradeScheduleUpdate,assertScheduledDowngrade} from "@/lib/billing/v1DowngradeSchedule";
 import {projectV1UpgradeProration} from "@/lib/billing/v1UpgradeProration";
-import type {BuilderUpgradeExpectation} from "@zoeskoul/platform-server/billing/platformBuilderInvoiceEvidence";
-import {reserveBuilderUpgradeCommand,reserveBuilderDowngradeCommand,readBuilderDowngradePeriod,matchesBuilderDowngradeCommand,type BuilderDowngradeExpectation} from "@zoeskoul/platform-server/billing/platformBuilderUpgradeCommand";
+import {verifyBuilderPendingUpgradeRecovery,type BuilderUpgradeExpectation} from "@zoeskoul/platform-server/billing/platformBuilderInvoiceEvidence";
+import {reserveBuilderUpgradeCommand,readBuilderUpgradeCommand,reserveBuilderDowngradeCommand,readBuilderDowngradePeriod,matchesBuilderDowngradeCommand,type BuilderDowngradeExpectation} from "@zoeskoul/platform-server/billing/platformBuilderUpgradeCommand";
 import type {PlanChangeReview} from "@/lib/billing/v1PlanChangeReview";
-import {projectV1PlanChangeReview,projectV1UpgradeConfirmation,projectV1DowngradeConfirmation,builderDowngradeConfirmationAllowed,localPlanChangeAcceptanceAllowed,builderPlanChangeRevision,builderUpgradeConfirmationAllowed,paidDowngradeTarget,type PlanChangeTarget,type ScheduleStatus,type ScheduledPlanChange} from "@/lib/billing/v1PlanChangeReview";
+import {projectV1PlanChangeReview,projectV1UpgradeConfirmation,projectV1DowngradeConfirmation,builderDowngradeConfirmationAllowed,localPlanChangeAcceptanceAllowed,builderPlanChangeRevision,builderUpgradeConfirmationAllowed,paidDowngradeTarget,projectVerifiedPeriodEndCancellation,type PlanChangeTarget,type ScheduleStatus} from "@/lib/billing/v1PlanChangeReview";
 import { authorizeBuilderV1TestCheckout,builderV1FreeCheckoutAcceptanceAllowed } from "@/lib/billing/builderV1DraftCheckout";
 import {assertBuilderFreeCheckoutRecovery,readBuilderFreeMonth} from "@zoeskoul/platform-server/ai-credits/ledger";
 import {matchesFreeCheckoutReservation,type BuilderFreeCheckoutOffer} from "@/lib/billing/v1FreeCheckoutUiPolicy";
@@ -153,7 +153,7 @@ export async function readBuilderV1PlanChangeReview(userId:string,target:PlanCha
 }
 
 type DowngradeContext={sub:Stripe.Subscription;currentPriceId:string;targetPriceId:string;customerId:string;revisionId:string;targetAmountMinor:number};
-async function inspectBuilderV1PlanChange(userId:string,target:PlanChangeTarget,quotedAt?:number,readSchedule=false):Promise<{review:PlanChangeReview;expectation:BuilderUpgradeExpectation|null;downgrade?:DowngradeContext;scheduled?:ScheduledPlanChange;targetRevisionId?:string}> {
+async function inspectBuilderV1PlanChange(userId:string,target:PlanChangeTarget,quotedAt?:number,readSchedule=false):Promise<{review:PlanChangeReview;expectation:BuilderUpgradeExpectation|null;downgrade?:DowngradeContext;scheduled?:ScheduleStatus;targetRevisionId?:string}> {
   await assertBuilderStagingBillingDatabase(prisma,process.env);
   const staging=isBuilderStagingBilling(process.env);
   const bootstrap=builderPlanChangeRevision(userId,process.env);
@@ -174,7 +174,7 @@ async function inspectBuilderV1PlanChange(userId:string,target:PlanChangeTarget,
     prisma.platformBuilderCatalogRevision.findUnique({where:{id:access.revisionId}}),
   ]);
   if(!remote || !revision || remote.status!=="active" || remote.periodEnd!==access.periodEnd.toISOString() ||
-      remote.cancelAtPeriodEnd || remote.cancelAt) throw Error("BUILDER_PLAN_CHANGE_CURRENT_UNVERIFIED");
+      (!readSchedule&&(remote.cancelAtPeriodEnd || remote.cancelAt))) throw Error("BUILDER_PLAN_CHANGE_CURRENT_UNVERIFIED");
   const originalPlans=readReviewedBuilderCatalog(revision);
   const current=originalPlans.find(p=>p.key===access.packageKey);
   if(!current)throw Error("BUILDER_PLAN_CHANGE_CURRENT_UNVERIFIED");
@@ -186,10 +186,10 @@ async function inspectBuilderV1PlanChange(userId:string,target:PlanChangeTarget,
   const item=sub.items.data[0];
   if(!owner || owner.userId!==userId || owner.stripeCustomerId!==user.stripeCustomerId || owner.priceId!==current.priceId ||
       owner.billingProduct!=="builder_ai" || owner.status!=="active" || owner.currentPeriodEnd?.getTime()!==access.periodEnd.getTime() ||
-      sub.livemode!==live || sub.status!=="active" || (typeof sub.customer==="string"?sub.customer:sub.customer.id)!==user.stripeCustomerId ||
+      sub.id!==remote.subscriptionId || sub.livemode!==live || sub.status!=="active" || (typeof sub.customer==="string"?sub.customer:sub.customer.id)!==user.stripeCustomerId ||
       sub.metadata.userId!==userId || sub.metadata.billingProduct!=="builder_ai" || sub.items.has_more!==false || sub.items.data.length!==1 ||
       !item || item.price.id!==current.priceId || item.price.livemode!==live || item.quantity!==1 || item.current_period_end*1000!==access.periodEnd.getTime() ||
-      (sub.schedule&&!readSchedule) || sub.pending_update || sub.cancel_at_period_end || sub.cancel_at || sub.pause_collection)
+      (!readSchedule&&(sub.schedule || sub.pending_update || sub.cancel_at_period_end || sub.cancel_at)) || sub.pause_collection)
     throw Error("BUILDER_PLAN_CHANGE_CURRENT_UNVERIFIED");
   const catalog=resolvePlatformBillingCatalog(process.env);
   const products=registeredBuilderStripeProducts(process.env);
@@ -219,6 +219,25 @@ async function inspectBuilderV1PlanChange(userId:string,target:PlanChangeTarget,
   if(next&&next.key!==current.key)await verifyPlan(next,selectedRevision,true);
   const projected=projectV1PlanChangeReview({current,target,plans,periodEnd:access.periodEnd,now:new Date()});
   const review={...projected,...(strictReview&&next?{reviewBinding:createHash("sha256").update(JSON.stringify([userId,sub.id,item.id,revision.id,selectedRevision,current.priceId,next.priceId,access.periodEnd.toISOString()])).digest("hex")}: {})};
+  if(readSchedule){
+    if(target!=="free")throw Error("BUILDER_PLAN_CHANGE_STATUS_INVALID");
+    const cancellation=projectVerifiedPeriodEndCancellation({current:current.key,periodEnd:item.current_period_end,remote,subscription:sub});
+    if(cancellation)return {review,expectation:null,scheduled:cancellation};
+    if(sub.pending_update){
+      if(sub.schedule!==null)throw Error("BUILDER_UPGRADE_RECOVERY_UNVERIFIED");
+      const original=await prisma.platformBuilderPeriodPayment.findUnique({where:{subscriptionId_periodStart:{subscriptionId:sub.id,periodStart:new Date(item.current_period_start*1000)}},include:{lot:true,upgradeCommand:true,upgrade:true,downgradeCommand:true}});
+      if(!original?.upgradeCommand||original.upgrade||original.downgradeCommand||original.lot.userId!==userId||original.customerId!==user.stripeCustomerId||original.priceId!==current.priceId||original.periodEnd.getTime()!==access.periodEnd.getTime())throw Error("BUILDER_UPGRADE_RECOVERY_UNVERIFIED");
+      const binding=await prisma.platformBuilderCatalogPriceBinding.findUnique({where:{priceId:original.upgradeCommand.targetPriceId}});
+      if(!binding||(!live&&binding.revisionId!==selectedRevision))throw Error("BUILDER_UPGRADE_RECOVERY_UNVERIFIED");
+      const expected=await readBuilderUpgradeCommand({client:prisma,userId,subscriptionId:sub.id,periodEnd:access.periodEnd,revisionId:binding.revisionId});
+      if(expected.originalInvoiceId!==original.invoiceId||expected.current.priceId!==current.priceId||expected.customerId!==user.stripeCustomerId||expected.itemId!==item.id||expected.target.key!==binding.packageKey)throw Error("BUILDER_UPGRADE_RECOVERY_UNVERIFIED");
+      await verifyPlan(expected.target,binding.revisionId);
+      const invoiceId=typeof sub.latest_invoice==="string"?sub.latest_invoice:sub.latest_invoice?.id;
+      if(!invoiceId)throw Error("BUILDER_UPGRADE_RECOVERY_UNVERIFIED");
+      const recovery=await verifyBuilderPendingUpgradeRecovery({invoiceId,expected,subscription:sub,secretKey:process.env.LEARNOIR_STRIPE_SECRET_KEY,catalog,builderProductIds:products,reader:{retrieveInvoice:id=>stripe.invoices.retrieve(id),listInvoiceLines:id=>stripe.invoices.listLineItems(id,{limit:3})}});
+      return {review,expectation:null,scheduled:recovery};
+    }
+  }
   if(sub.schedule){
     // Only the status reader may inspect an existing schedule. All mutation
     // and quote paths continue to refuse any attached schedule.
@@ -245,8 +264,9 @@ async function inspectBuilderV1PlanChange(userId:string,target:PlanChangeTarget,
   // A reserved command with no complete remote schedule is an unknown outcome,
   // never a green light for a new mutation or a misleading "no schedule".
   if(readSchedule){
-    const original=await prisma.platformBuilderPeriodPayment.findUnique({where:{subscriptionId_periodStart:{subscriptionId:sub.id,periodStart:new Date(item.current_period_start*1000)}},select:{downgradeCommand:{select:{originalInvoiceId:true}}}});
+    const original=await prisma.platformBuilderPeriodPayment.findUnique({where:{subscriptionId_periodStart:{subscriptionId:sub.id,periodStart:new Date(item.current_period_start*1000)}},select:{downgradeCommand:{select:{originalInvoiceId:true}},upgradeCommand:{select:{originalInvoiceId:true}},upgrade:{select:{originalInvoiceId:true}}}});
     if(original?.downgradeCommand)throw Error("BUILDER_DOWNGRADE_CHECK_STATUS_NO_RETRY");
+    if(original?.upgradeCommand&&!original.upgrade)throw Error("BUILDER_UPGRADE_CHECK_STATUS_NO_RETRY");
   }
   if(review.direction!=="upgrade"||!next)return {review,expectation:null,...(next?{downgrade:{sub,currentPriceId:current.priceId,targetPriceId:next.priceId,customerId:user.stripeCustomerId,revisionId:selectedRevision,targetAmountMinor:next.unitAmountMinor}}:{})};
   // Preview only: no subscription update, charge, or ledger mutation.

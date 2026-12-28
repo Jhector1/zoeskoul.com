@@ -272,3 +272,14 @@ describe("V1 subscription feature comparison",()=>{
    expect(css).toContain('140ms ease-out');
  });
 });
+
+it("rechecks plan-change state after confirmation and offers only an existing verified invoice",()=>{
+ const cards=read("BuilderPackageCards.tsx");
+ expect(cards).toContain("[reviewEnabled,currentPackageKey,cancellationScheduled,confirmationStatus]");
+ expect(cards).toContain('schedule?.kind==="pending_payment"');
+ expect(cards).toContain('verifiedHostedStripeInvoiceUrl(schedule.paymentUrl)');
+ expect(cards).toContain('Complete payment');
+ expect(cards).toContain('rel="noopener noreferrer"');
+ expect(cards).toContain('schedule?.kind==="cancellation_scheduled"');
+ expect(cards).toContain('schedule?.kind==="none"');
+});

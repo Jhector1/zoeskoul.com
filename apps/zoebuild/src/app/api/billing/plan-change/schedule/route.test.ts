@@ -37,3 +37,16 @@ it("admits explicit staging only with the existing production-built review bound
  expect((await POST(req({...payload,reviewBinding:"c".repeat(64)}))).status).toBe(503);
  expect(m.schedule).toHaveBeenCalledOnce();
 });
+
+it("returns an authenticated recovery link repeatedly without dispatching a mutation",async()=>{
+ const pending={kind:"pending_payment",current:"basic",target:"intermediate",amountMinor:1000,currency:"usd",expiresAt:payload.periodEnd,paymentUrl:"https://invoice.stripe.com/i/acct_fixture/invoice_fixture"};
+ m.read.mockResolvedValue(pending);
+ for(let i=0;i<2;i++){
+  const r=await GET(new Request(url));expect(r.status).toBe(200);expect(r.headers.get("cache-control")).toBe("no-store");expect(await r.json()).toEqual(pending);
+ }
+ expect(m.read).toHaveBeenCalledTimes(2);expect(m.read).toHaveBeenCalledWith("tester");expect(m.schedule).not.toHaveBeenCalled();
+});
+it("returns verified cancellation instead of a stale paid downgrade",async()=>{
+ const cancellation={kind:"cancellation_scheduled",current:"advanced",effectiveAt:payload.periodEnd};m.read.mockResolvedValue(cancellation);
+ const r=await GET(new Request(url));expect(r.status).toBe(200);expect(await r.json()).toEqual(cancellation);expect(m.schedule).not.toHaveBeenCalled();
+});

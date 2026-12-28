@@ -3,6 +3,7 @@ import { checkPlatformStripeEventEnvironment } from "./platformStripeEventEnviro
 import { verifiedStripePlatformProduct, stripePriceProductId } from "./platformStripeProductIdentity";
 import type { PlatformPriceRecord } from "./productCatalog";
 import type { ReviewedBuilderPackage } from "./platformBuilderPlans";
+import {verifiedHostedStripeInvoiceUrl} from "./platformBillingRequest";
 
 // Provider responses enter as unknown: missing fields, pagination or a changed
 // Stripe response shape must never turn into a successful financial grant.
@@ -144,14 +145,15 @@ export type BuilderUpgradeProof=Readonly<{
   periodStart:Date; periodEnd:Date; prorationDate:Date;
 }>;
 
-/** Verify the completed same-item, same-cycle upgrade, not its preview. The
- * existing monthly verifier continues to reject subscription_update invoices.
- * Only simple positive, single-payment invoices in the configured mode are accepted. */
-export async function verifyBuilderUpgradeInvoiceEvidence(input:Readonly<{
+type UpgradeEvidenceInput=Readonly<{
   invoiceId:string;secretKey:string|undefined;catalog:readonly PlatformPriceRecord[];
-  builderProductIds:ReadonlySet<string>;reader:BuilderInvoiceProviderReader;expected:BuilderUpgradeExpectation;
-}>):Promise<BuilderUpgradeProof> {
-  const {reader,expected:e}=input;
+  builderProductIds:ReadonlySet<string>;reader:Pick<BuilderInvoiceProviderReader,"retrieveInvoice"|"listInvoiceLines">;expected:BuilderUpgradeExpectation;
+}>;
+
+/** Both the recovery link and the paid settlement require the same immutable
+ * original invoice, amount, product, item, prices and exact proration lines. */
+async function verifyUpgradeInvoiceTerms(input:UpgradeEvidenceInput,status:"open"|"paid") {
+  const {expected:e}=input;
   const invoiceId=id(input.invoiceId,"in_");
   assert(invoiceId!==id(e.originalInvoiceId,"in_") && e.userId.trim());
   const customerId=id(e.customerId,"cus_"),subscriptionId=id(e.subscriptionId,"sub_"),itemId=id(e.itemId,"si_");
@@ -168,18 +170,22 @@ export async function verifyBuilderUpgradeInvoiceEvidence(input:Readonly<{
     subscriptionProductHint:"builder_ai",catalog:input.catalog,builderProductIds:input.builderProductIds})==="builder_ai");
   const checkMode=(r:RecordValue)=>assert(checkPlatformStripeEventEnvironment({secretKey:input.secretKey,event:{livemode:r.livemode}})==="accepted");
   const noAdjustments=(r:RecordValue,key:string)=>assert(Array.isArray(r[key]) && r[key].length===0);
-  const invoice=record(await reader.retrieveInvoice(invoiceId)); checkMode(invoice);
-  assert(invoice.object==="invoice" && invoice.id===invoiceId && invoice.status==="paid" &&
+  const invoice=record(await input.reader.retrieveInvoice(invoiceId)); checkMode(invoice);
+  assert(invoice.object==="invoice" && invoice.id===invoiceId && invoice.status===status &&
     invoice.billing_reason==="subscription_update" && invoice.collection_method==="charge_automatically" &&
     invoice.currency===currency && id(invoice.customer,"cus_")===customerId && invoice.starting_balance===0 &&
-    invoice.amount_due===amount && invoice.amount_paid===amount && invoice.amount_remaining===0 && invoice.total===amount &&
+    invoice.amount_due===amount && invoice.amount_paid===(status==="paid"?amount:0) && invoice.amount_remaining===(status==="paid"?0:amount) && invoice.total===amount &&
     record(invoice.automatic_tax).enabled===false);
   noAdjustments(invoice,"total_discount_amounts");noAdjustments(invoice,"total_taxes");
   const parent=record(invoice.parent);
   assert(parent.type==="subscription_details" && id(record(parent.subscription_details).subscription,"sub_")===subscriptionId);
-  const [lineValue,paymentValue,subValue]=await Promise.all([reader.listInvoiceLines(invoiceId),reader.listInvoicePayments(invoiceId),reader.retrieveSubscription(subscriptionId)]);
-  const lines=record(lineValue),sub=record(subValue),payment=single(paymentValue);
-  checkMode(sub);checkMode(payment);
+  return {invoice,invoiceId,customerId,subscriptionId,itemId,productId,currentPriceId,targetPriceId,currency,amount,start,end,proration,checkMode};
+}
+
+function verifyUpgradeInvoiceLines(e:BuilderUpgradeExpectation,terms:Awaited<ReturnType<typeof verifyUpgradeInvoiceTerms>>,lineValue:unknown){
+  const {subscriptionId,itemId,productId,currentPriceId,targetPriceId,currency,amount,checkMode}=terms;
+  const noAdjustments=(r:RecordValue,key:string)=>assert(Array.isArray(r[key]) && r[key].length===0);
+  const lines=record(lineValue);
   assert(lines.has_more===false && Array.isArray(lines.data) && lines.data.length===2);
   let credit:number|undefined,debit:number|undefined;
   for(const value of lines.data) {
@@ -201,6 +207,19 @@ export async function verifyBuilderUpgradeInvoiceEvidence(input:Readonly<{
     } else throw Error("BUILDER_INVOICE_EVIDENCE_INVALID");
   }
   assert(credit!==undefined && debit!==undefined && debit+credit===amount);
+}
+
+/** Verify the completed same-item, same-cycle upgrade, not its preview. The
+ * existing monthly verifier continues to reject subscription_update invoices.
+ * Only simple positive, single-payment invoices in the configured mode are accepted. */
+export async function verifyBuilderUpgradeInvoiceEvidence(input:UpgradeEvidenceInput & Readonly<{reader:BuilderInvoiceProviderReader}>):Promise<BuilderUpgradeProof> {
+  const {reader,expected:e}=input;
+  const terms=await verifyUpgradeInvoiceTerms(input,"paid");
+  const {invoiceId,customerId,subscriptionId,itemId,productId,currentPriceId,targetPriceId,currency,amount,start,end,proration,checkMode}=terms;
+  const [lineValue,paymentValue,subValue]=await Promise.all([reader.listInvoiceLines(invoiceId),reader.listInvoicePayments(invoiceId),reader.retrieveSubscription(subscriptionId)]);
+  verifyUpgradeInvoiceLines(e,terms,lineValue);
+  const sub=record(subValue),payment=single(paymentValue);
+  checkMode(sub);checkMode(payment);
   assert(sub.object==="subscription" && sub.id===subscriptionId && sub.status==="active" && id(sub.customer,"cus_")===customerId &&
     sub.pending_update===null && sub.schedule===null && sub.cancel_at_period_end===false && sub.cancel_at===null && sub.pause_collection===null);
   const meta=record(sub.metadata);assert(meta.userId===e.userId && meta.billingProduct==="builder_ai");
@@ -211,4 +230,30 @@ export async function verifyBuilderUpgradeInvoiceEvidence(input:Readonly<{
   const paymentProof=await verifyInvoicePayment({reader,checkMode,payment,invoiceId,customerId,currency,amount});
   return {...paymentProof,invoiceId,subscriptionId,customerId,itemId,originalInvoiceId:e.originalInvoiceId,currentPriceId,targetPriceId,
     amountMinor:amount,currency,periodStart:start,periodEnd:end,prorationDate:proration};
+}
+
+/** Read-only recovery of an existing unpaid upgrade. This returns a hosted
+ * payment link, never proof of payment, a new charge or an entitlement. */
+export async function verifyBuilderPendingUpgradeRecovery(input:UpgradeEvidenceInput & Readonly<{subscription:unknown;now?:Date}>) {
+  const {expected:e}=input;
+  const terms=await verifyUpgradeInvoiceTerms(input,"open");
+  const {invoice,invoiceId,customerId,subscriptionId,itemId,productId,currentPriceId,targetPriceId,currency,amount,checkMode}=terms;
+  verifyUpgradeInvoiceLines(e,terms,await input.reader.listInvoiceLines(invoiceId));
+  const sub=record(input.subscription);checkMode(sub);
+  const now=(input.now??new Date()).getTime();
+  assert(sub.object==="subscription" && sub.id===subscriptionId && sub.status==="active" && id(sub.customer,"cus_")===customerId &&
+    id(sub.latest_invoice,"in_")===invoiceId && sub.schedule===null && sub.cancel_at_period_end===false && sub.cancel_at===null && sub.pause_collection===null);
+  const meta=record(sub.metadata);assert(meta.userId===e.userId && meta.billingProduct==="builder_ai");
+  const item=single(sub.items),price=record(item.price),recurring=record(price.recurring);checkMode(price);
+  assert(item.id===itemId && item.quantity===1 && item.current_period_start===e.periodStart && item.current_period_end===e.periodEnd &&
+    price.id===currentPriceId && stripePriceProductId(price.product)===productId && price.currency===currency &&
+    price.unit_amount===e.current.unitAmountMinor && recurring.interval==="month" && recurring.interval_count===1);
+  const pending=record(sub.pending_update),expires=date(pending.expires_at);
+  assert(Number.isFinite(now) && now>=e.prorationDate*1000 && now<e.periodEnd*1000 && expires.getTime()>now);
+  assert(Array.isArray(pending.subscription_items) && pending.subscription_items.length===1);
+  const pendingItem=record(pending.subscription_items[0]);
+  assert(pendingItem.id===itemId && pendingItem.quantity===1 && id(pendingItem.price,"price_")===targetPriceId);
+  const paymentUrl=verifiedHostedStripeInvoiceUrl(invoice.hosted_invoice_url);
+  assert(paymentUrl);
+  return {kind:"pending_payment",current:e.current.key,target:e.target.key,amountMinor:amount,currency,expiresAt:expires.toISOString(),paymentUrl} as const;
 }
