@@ -1,0 +1,49 @@
+name: Payment candidate checks
+on:
+  pull_request:
+    paths:
+      - "apps/payment/**"
+      - "apps/web/src/**/billing/**"
+      - "apps/zoebuild/src/**/billing/**"
+      - "packages/platform-server/**"
+      - "packages/db/prisma/**"
+      - "packages/provider-contracts/**"
+      - "pnpm-lock.yaml"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Build isolated service and run tests
+        run: |
+          corepack enable
+          pnpm install --frozen-lockfile --ignore-scripts
+          export DATABASE_URL=postgresql://localhost:5432/build_only
+          pnpm --filter @zoeskoul/db exec prisma validate
+          pnpm --filter @zoeskoul/db prisma:generate
+          pnpm --filter @zoeskoul/db build
+          pnpm -r --filter @zoeskoul/curriculum-runtime... run build
+          pnpm --filter @zoeskoul/payment typecheck
+          pnpm --filter @zoeskoul/payment build
+          export PATH="$(pg_config --bindir):$PATH"
+          bash apps/payment/scripts/rehearse.sh
+      - name: Build and smoke local candidate only
+        env:
+          NODE_IMAGE: ${{ vars.PAYMENT_NODE_IMAGE }}
+        run: |
+          [[ "$NODE_IMAGE" =~ @sha256:[0-9a-f]{64}$ ]]
+          docker build -f apps/payment/Dockerfile --build-arg NODE_IMAGE="$NODE_IMAGE" -t payment-ci:local .
+          cid=$(docker run -d --network none payment-ci:local)
+          trap 'docker stop "$cid"' EXIT
+          for i in {1..30}; do
+            if docker exec "$cid" node -e "fetch('http://127.0.0.1:3010/health').then(r=>process.exit(r.ok?0:1))"; then exit 0; fi
+            sleep 1
+          done
+          exit 1

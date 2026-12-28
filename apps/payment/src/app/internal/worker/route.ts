@@ -1,16 +1,11 @@
 import { prisma } from "@zoeskoul/db";
 import { authorize, bounded, mode, unavailable } from "../../../security";
-import { sweep } from "../../../merchant/events";
+import { tick } from "../../../worker";
 export const dynamic = "force-dynamic";
 export async function POST(req: Request) {
   try {
     if (!(await authorize("worker", req, await bounded(req, 128)))) return new Response(null, { status: 403 });
-    const now = new Date();
-    await prisma.paymentNonce.deleteMany({ where: { expiresAt: { lt: now } } });
-    await prisma.paymentThrottle.deleteMany({ where: { expiresAt: { lt: now } } });
-    await prisma.paymentAuthorization.deleteMany({ where: { expiresAt: { lt: now } } });
-    const row = await prisma.paymentAuthority.findUnique({ where: { domain: "merchant" } });
-    return Response.json(row?.owner === "payment" ? await sweep() : { paused: true });
+    return Response.json(await tick());
   } catch {
     return unavailable();
   }
