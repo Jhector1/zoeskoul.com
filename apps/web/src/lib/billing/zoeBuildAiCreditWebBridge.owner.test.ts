@@ -11,7 +11,7 @@ describe("V12J.20 canonical payment ownership",()=>{
     expect(handler).toContain("reconcileZoeBuildStripeRiskWebhook(event)");
   });
   it("never exposes a live catalog without verified Stripe price and reviewed live pack",()=>{
-    const handler=file("./zoeBuildAiCreditStripeCheckout.server.ts");
+    const handler=file("../../../../payment/canonical/web/operations/zoeBuildAiCreditStripeCheckout.server.ts");
     const funding=file("./zoeBuildAiCreditStripeFunding.ts");
     expect(handler).toContain("verifiedZoeBuildAiCreditCatalog");
     expect(handler).toContain("actual.livemode !== expectedLive");

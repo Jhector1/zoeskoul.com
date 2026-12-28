@@ -41,6 +41,7 @@ const request = {
   amountMinor: order.totalMinor,
 };
 beforeEach(() => {
+  vi.stubEnv("PAYMENT_MERCHANT_GENERATION","2");
   vi.stubEnv("PAYMENT_STORE_DELEGATION", "fenced");
   vi.stubEnv("PAYMENT_ENVIRONMENT", "test");
   vi.stubEnv("PAYMENT_KEY_ZOEBUILD", "ee".repeat(32));

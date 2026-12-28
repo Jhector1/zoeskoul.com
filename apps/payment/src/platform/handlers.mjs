@@ -8,23 +8,26 @@ import * as h5 from "../../canonical/web/billing/platform-sync";
 import * as h6 from "../../canonical/web/billing/portal";
 import * as h7 from "../../canonical/web/billing/status";
 import * as h8 from "../../canonical/web/billing/subscription/resume";
-import * as h9 from "../../../web/src/app/api/billing/zoebuild-ai-credits/route";
+import * as h9 from "../../canonical/web/billing/zoebuild-ai-credits";
 import * as h10 from "../../../web/src/app/api/stripe/webhook/route";
 import * as h11 from "../../../web/src/app/api/admin/builder-plans/route";
 import * as h12 from "../../../web/src/app/api/admin/builder-plans/activation/route";
 import * as h13 from "../../../web/src/app/api/admin/builder-plans/refund-recovery/route";
 import * as h14 from "../../../web/src/app/api/admin/billing-promotions/route";
 import * as h15 from "../../../web/src/app/api/admin/billing-promotions/[id]/route";
-import * as h16 from "../../../zoebuild/src/app/api/billing/checkout/route";
-import * as h17 from "../../../zoebuild/src/app/api/billing/plan-change/confirm/route";
-import * as h18 from "../../../zoebuild/src/app/api/billing/plan-change/review/route";
-import * as h19 from "../../../zoebuild/src/app/api/billing/plan-change/schedule/route";
-import * as h20 from "../../../zoebuild/src/app/api/billing/plans/route";
-import * as h21 from "../../../zoebuild/src/app/api/billing/portal/route";
-import * as h22 from "../../../zoebuild/src/app/api/billing/status/route";
-import * as h23 from "../../../zoebuild/src/app/api/billing/subscription/cancel/route";
-import * as h24 from "../../../zoebuild/src/app/api/billing/verification/route";
+import * as h16 from "../../canonical/zoebuild/billing/checkout";
+import * as h17 from "../../canonical/zoebuild/billing/plan-change/confirm";
+import * as h18 from "../../canonical/zoebuild/billing/plan-change/review";
+import * as h19 from "../../canonical/zoebuild/billing/plan-change/schedule";
+import * as h20 from "../../canonical/zoebuild/billing/plans";
+import * as h21 from "../../canonical/zoebuild/billing/portal";
+import * as h22 from "../../canonical/zoebuild/billing/status";
+import * as h23 from "../../canonical/zoebuild/billing/subscription/cancel";
+import * as h24 from "../../canonical/zoebuild/billing/verification";
+import * as h25 from "../../canonical/web/account/zoebuild-ai-access";
 export const routes = {
+  "POST web/account/zoebuild-ai-access": h25.POST,
+  "GET web/account/zoebuild-ai-access": h25.GET,
   "POST web/billing/checkout": h1.POST,
   "GET web/billing/checkout/resume": h2.GET,
   "POST web/billing/checkout/release": h3.POST,
