@@ -87,7 +87,7 @@ async function main() {
       fs.readFile("../../apps/payment/src/platform/handlers.mjs", "utf8"),
     );
     const entries = Array.from(registry.matchAll(/"(GET|POST|PATCH) ((?:web|zoebuild)\/[a-z/-]+)":/g));
-    assert.equal(entries.length, 30);
+    assert.equal(entries.length, 33);
     for (const [, method, entry] of entries) {
       const denied = await fetch(root + "/internal/platform/" + entry, { method, redirect: "manual" });
       assert.equal(denied.status, 403, entry);

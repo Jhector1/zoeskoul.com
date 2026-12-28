@@ -10,7 +10,8 @@ const table = Array.from(
   registry.matchAll(/"(GET|POST|PATCH) (web|zoebuild)\/([^"]+)":\s*(?:\(req\)\s*=>\s*)?(h\d+)\.(GET|POST|PATCH)/g),
 );
 test("all registered operations are unique and resolve to source handlers", () => {
-  expect(table).toHaveLength(30);
+  expect(table).toHaveLength(32);
+  expect(registry).toContain('"POST zoebuild/account/free": activateVerified');
   expect(new Set(table.map(([, method, caller, path]) => [method, caller, path].join(" "))).size).toBe(
     table.length,
   );

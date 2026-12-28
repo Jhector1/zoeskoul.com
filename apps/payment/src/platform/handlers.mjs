@@ -10,11 +10,11 @@ import * as h7 from "../../canonical/web/billing/status";
 import * as h8 from "../../canonical/web/billing/subscription/resume";
 import * as h9 from "../../canonical/web/billing/zoebuild-ai-credits";
 import * as h10 from "../../../web/src/app/api/stripe/webhook/route";
-import * as h11 from "../../../web/src/app/api/admin/builder-plans/route";
-import * as h12 from "../../../web/src/app/api/admin/builder-plans/activation/route";
-import * as h13 from "../../../web/src/app/api/admin/builder-plans/refund-recovery/route";
-import * as h14 from "../../../web/src/app/api/admin/billing-promotions/route";
-import * as h15 from "../../../web/src/app/api/admin/billing-promotions/[id]/route";
+import * as h11 from "../../canonical/web/admin/builder-plans";
+import * as h12 from "../../canonical/web/admin/builder-plans/activation";
+import * as h13 from "../../canonical/web/admin/builder-plans/refund-recovery";
+import * as h14 from "../../canonical/web/admin/billing-promotions";
+import * as h15 from "../../canonical/web/admin/billing-promotions/edit";
 import * as h16 from "../../canonical/zoebuild/billing/checkout";
 import * as h17 from "../../canonical/zoebuild/billing/plan-change/confirm";
 import * as h18 from "../../canonical/zoebuild/billing/plan-change/review";
@@ -25,7 +25,12 @@ import * as h22 from "../../canonical/zoebuild/billing/status";
 import * as h23 from "../../canonical/zoebuild/billing/subscription/cancel";
 import * as h24 from "../../canonical/zoebuild/billing/verification";
 import * as h25 from "../../canonical/web/account/zoebuild-ai-access";
+import * as h26 from "../../canonical/web/admin/builder-plans/commercial";
+import {activateVerified} from "../../canonical/zoebuild/operations/freeAccount";
 export const routes = {
+  "POST zoebuild/account/free": activateVerified,
+  "POST web/admin/builder-plans/commercial": h26.POST,
+  "GET web/admin/builder-plans/commercial": h26.GET,
   "POST web/account/zoebuild-ai-access": h25.POST,
   "GET web/account/zoebuild-ai-access": h25.GET,
   "POST web/billing/checkout": h1.POST,
