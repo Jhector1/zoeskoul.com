@@ -25,6 +25,7 @@ const values: Record<string, string | number | null> = {
   paymentEnvironment: "SANDBOX",
   leaseId: null,
   refreshLeaseId: null,
+  status: "SUCCEEDED",
   totalMinor: 3,
   attempts: 1,
   runCount: 0,
@@ -79,4 +80,17 @@ test.each([
   const { conflicts } = plan(rows, mapping);
   expect(conflicts.length).toBeGreaterThan(0);
   expect(JSON.stringify(conflicts)).not.toContain("never");
+});
+
+test("reconciles partial refund totals and preserves failed journal records", () => {
+  const rows = fixture();
+  const original = rows.find((r) => r.kind === "PaymentRefund")!;
+  const second = { ...original, payload: { ...original.payload, id: "second", providerRefundId: "refund2" } };
+  expect(plan([...rows, second], mapping).conflicts).toHaveLength(1);
+  expect(plan([second, ...rows], mapping).conflicts).toHaveLength(1);
+  for (const status of ["PENDING", "CANCELED", "FAILED"]) {
+    expect(plan([...rows, { ...second, payload: { ...second.payload, status } }], mapping).conflicts).toEqual([]);
+  }
+  rows.find((r) => r.kind === "Payment")!.payload.amountMinor = 2;
+  expect(plan([...rows, second], mapping).conflicts).toEqual([]);
 });

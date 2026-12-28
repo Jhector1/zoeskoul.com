@@ -76,4 +76,36 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
 $$;
 REVOKE ALL ON FUNCTION public.payment_store_secret(text,text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.payment_store_secret(text,text) TO zoe_payment_runtime;
+-- The approved CLI takes payment_import_gate before reading the graph. Also
+-- guard direct DML from the import identity, including a stale or abandoned CLI.
+CREATE OR REPLACE FUNCTION public.payment_import_guard() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp SET lock_timeout='2s' AS $$
+BEGIN
+ IF pg_has_role(session_user,'zoe_payment_import','member')
+    AND NOT EXISTS(SELECT FROM pg_roles WHERE rolname=session_user AND rolsuper) THEN
+   PERFORM pg_advisory_xact_lock(18002,hashtext('merchant'));
+   IF current_setting('transaction_isolation')<>'read committed'
+      OR NOT EXISTS(SELECT FROM public."PaymentAuthority" WHERE domain='merchant' AND owner='frozen')
+      OR EXISTS(SELECT FROM public."PaymentAdmission" WHERE domain='merchant')
+   THEN RAISE EXCEPTION 'PAYMENT_IMPORT_FENCED'; END IF;
+   IF TG_LEVEL='ROW' THEN
+     IF NEW.status IS DISTINCT FROM 'imported' OR NEW.provider IS DISTINCT FROM 'square'
+        OR NEW.environment IS DISTINCT FROM 'test' OR NEW."organizationId" IS NULL
+        OR cardinality(NEW.capabilities) IS DISTINCT FROM 0 OR cardinality(NEW.locations) IS DISTINCT FROM 0
+     THEN RAISE EXCEPTION 'PAYMENT_INACTIVE_ONLY'; END IF;
+   END IF;
+ END IF;
+ IF TG_LEVEL='ROW' THEN RETURN NEW; END IF;
+ RETURN NULL;
+END $$;
+REVOKE ALL ON FUNCTION public.payment_import_guard() FROM PUBLIC;
+DO $import$
+DECLARE t text;
+BEGIN
+ FOREACH t IN ARRAY ARRAY['PaymentConnection','PaymentArchive','PaymentCredential','PaymentAudit'] LOOP
+  EXECUTE format('CREATE OR REPLACE TRIGGER payment_import_check BEFORE INSERT OR UPDATE ON public.%I FOR EACH STATEMENT EXECUTE FUNCTION public.payment_import_guard()',t);
+ END LOOP;
+END $import$;
+CREATE OR REPLACE TRIGGER payment_import_inactive BEFORE INSERT ON public."PaymentConnection"
+ FOR EACH ROW EXECUTE FUNCTION public.payment_import_guard();
 COMMIT;

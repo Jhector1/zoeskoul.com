@@ -132,8 +132,10 @@ export function plan(rows: Row[], mapping: Mapping) {
       conflicts.push({ line: i + 1, reason: "invalid, duplicate or unmapped source" });
     }
   });
-  rows.forEach(({ kind, payload: p }, i) => {
+  const successfulRefunds = new Map<string, number>();
+  rows.forEach((input, i) => {
     try {
+      const { kind, payload: p } = input;
       const row = index.get(kind + "/" + (p.id ?? p.userId));
       check(row);
       const parent = (type: string, ref: unknown) => {
@@ -147,8 +149,19 @@ export function plan(rows: Row[], mapping: Mapping) {
       parent("Organization", row.organizationId);
       if (p.orderId) parent("Order", p.orderId);
       if (p.checkoutAttemptId) parent("CheckoutAttempt", p.checkoutAttemptId);
-      if (p.paymentId && kind === "PaymentRefund")
-        check(Number(p.amountMinor) <= Number(parent("Payment", p.paymentId).amountMinor));
+      if (kind === "PaymentRefund") {
+        const payment = parent("Payment", p.paymentId);
+        const amount = Number(p.amountMinor);
+        check(amount <= Number(payment.amountMinor));
+        check(["SUCCEEDED", "PENDING", "FAILED", "CANCELED"].includes(String(p.status)));
+        // The source journal counts only successful refunds against the paid amount.
+        if (p.status === "SUCCEEDED") {
+          const key = String(p.paymentId);
+          const total = (successfulRefunds.get(key) ?? 0) + amount;
+          check(Number.isSafeInteger(total) && total <= Number(payment.amountMinor));
+          successfulRefunds.set(key, total);
+        }
+      }
       if (p.connectionId) {
         const c = parent("IntegrationConnection", p.connectionId);
         if (p.merchantId) check(p.merchantId === c.accountRef);

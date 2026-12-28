@@ -77,11 +77,21 @@ sql('runtime','UPDATE "Subscription" SET status=status WHERE false','PAYMENT_WRI
 sql('product',f"SELECT payment_enter('platform','{uuid4()}','payment','test','4','{cluster}','payment_v18')",'PAYMENT_ROLE')
 assert sql('operator','SELECT count(*) FROM "PaymentAdmission"')=='0'
 assert sql('operator','SELECT count(*) FROM "PaymentAuthorityAudit"')=='5'
+merchant_ticket=uuid4()
+assert sql('product',f"SELECT payment_enter('merchant','{merchant_ticket}','product','','','','')")=='legacy'
 assert sql('operator',"SELECT payment_transition('merchant',0,'frozen','test')")=='1'
+gate=f"SELECT payment_import_gate('test','{cluster}','payment_v18','1')"
+sql('import',gate,'PAYMENT_IMPORT_FENCED')
+sql('import','UPDATE "PaymentCredential" SET encrypted=encrypted WHERE false','PAYMENT_IMPORT_FENCED')
+assert leave('product',merchant_ticket)=='t'
+assert sql('import',gate)=='t'
+sql('import',f"SELECT payment_import_gate('test','{cluster}','payment_v18','2')",'PAYMENT_IMPORT_FENCED')
+sql('import','''INSERT INTO "PaymentConnection"(status) VALUES('active')''','PAYMENT_INACTIVE_ONLY')
+sql('import','UPDATE "PaymentCredential" SET encrypted=encrypted WHERE false')
 assert sql('operator',"SELECT payment_transition('merchant',1,'payment','test')")=='2'
 sql('product',"SELECT * FROM payment_store_secret('missing','unknown')",'permission denied')
 sql('runtime','SELECT * FROM "BuildSecret" LIMIT 0','permission denied')
 assert sql('runtime',"SELECT count(*) FROM payment_store_secret('missing','unknown')")=='0'
 sql('import','UPDATE "PaymentCredential" SET "leaseId"=NULL WHERE false','permission denied')
-sql('import','UPDATE "PaymentCredential" SET encrypted=encrypted WHERE false','PAYMENT_WRITE_DENIED')
+sql('import','UPDATE "PaymentCredential" SET encrypted=encrypted WHERE false','PAYMENT_IMPORT_FENCED')
 print('AUTHORITY_AND_ROLES_PASS admissions=16 generation=4 merchant=2')
