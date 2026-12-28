@@ -20,6 +20,16 @@ test.each(table.map(([, method, caller, path, alias, handler]) => [caller, path,
   async (caller, path, method, alias, handler) => {
     expect(handler).toBe(method);
     const file = caller + "/src/app/api/" + path.replace(/promotions\/edit$/, "promotions/[id]") + "/route";
+    const canonical = "../../canonical/" + caller + "/" + path;
+    if (registry.includes("import * as " + alias + ' from "' + canonical + '"')) {
+      const product = read("../" + file + ".ts").replace(/\s/g, "");
+      expect(product).toContain('platformRoute("' + caller + '","' + path + '",req,()=>billing.' + method);
+      expect(product).not.toContain("PAYMENT_DELEGATION");
+      const implementation = read("canonical/" + caller + "/" + path + ".ts");
+      expect(implementation).toContain("export async function " + method + "(");
+      expect(implementation).not.toContain("delegateBilling");
+      return;
+    }
     expect(registry).toContain("import * as " + alias + ' from "../../../' + file + '"');
     const entry = read("../" + file + ".ts")
       .split("export async function " + method + "(")[1]

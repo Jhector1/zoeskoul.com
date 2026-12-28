@@ -6,7 +6,7 @@ function read(relative: string) {
 }
 describe("Builder AI billing ownership", () => {
   it("reconciles permissions only after canonical Stripe persistence", () => {
-    const source = read("./stripeService.ts");
+    const source = read("../../../../payment/canonical/web/operations/stripeService.ts");
     expect(source.indexOf("await prisma.subscription.upsert({")).toBeGreaterThanOrEqual(0);
     expect(source.indexOf("await reconcileBuilderAiBillingForUser(user.id);")).toBeGreaterThan(
       source.indexOf("await prisma.subscription.upsert({"),

@@ -8,6 +8,11 @@ export default {
     // Preserve each extracted handler's source alias even when both use @/lib/auth.
     config.plugins.push(
       new webpack.NormalModuleReplacementPlugin(/^@\//, (resource) => {
+        const owner = resource.context.match(/^(.*\/apps)\/payment\/canonical\/(web|zoebuild)(?:\/|$)/);
+        if (owner) {
+          resource.request = path.join(owner[1], owner[2], "src", resource.request.slice(2));
+          return;
+        }
         const root = resource.context.match(/^(.*\/apps\/(?:web|zoebuild)\/src)(?:\/|$)/);
         if (root) resource.request = path.join(root[1], resource.request.slice(2));
       }),
