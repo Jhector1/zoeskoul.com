@@ -56,13 +56,44 @@ export function accountsExchangeConfig(env: Readonly<Record<string,string|undefi
   return accountsExchangeEnvironment(config)==="development" ? config : null;
 }
 /** Never infer a production browser authority from forwarded-host alone. */
-export function accountsWebsiteRequestAllowed(request:Request,config:AccountsExchangeConfig):boolean {
+/** Canonicalize only the known Next.js staging bind origin, after verifying
+ * the exact browser-facing Host and trusted staging ingress headers.
+ * Production and development retain their existing origin policies.
+ * The staging ingress must overwrite forwarded headers and stay private. */
+export function accountsCanonicalRequestUrl(request:Request,config:AccountsExchangeConfig,audience:"website"|"accounts"):URL|null {
   try {
     const environment=accountsExchangeEnvironment(config);
-    const url=new URL(request.url);
-    return !!environment && url.origin===config.website && !url.username && !url.password &&
-      (environment==="development" || request.headers.get("host")===new URL(config.website).host);
-  }catch{return false;}
+    if(!environment)return null;
+    const expected=new URL(config[audience]);
+    const actual=new URL(request.url);
+    if(actual.username || actual.password || actual.hash)return null;
+    if((audience==="accounts" || environment!=="development") && request.headers.get("host")!==expected.host)return null;
+    if(actual.origin===expected.origin)return actual;
+    if(environment==="development" && audience==="accounts") {
+      const normalized=new URL(expected);
+      normalized.hostname="localhost";
+      if(actual.origin!==normalized.origin)return null;
+    } else if(environment==="staging") {
+      // Next 16 may construct Request.url from its listen hostname and port,
+      // even when Caddy preserves the exact external Host. Never accept an
+      // arbitrary internal hostname, HTTP transport, or another app's port.
+      const port=audience==="website"?"3000":String(accountsApplication.localPort);
+      if(actual.protocol!=="https:" || actual.port!==port ||
+        !["0.0.0.0","127.0.0.1","localhost","[::]","[::1]"].includes(actual.hostname) ||
+        request.headers.get("x-forwarded-host")!==expected.host ||
+        request.headers.get("x-forwarded-proto")!=="https")return null;
+      const forwardedPort=request.headers.get("x-forwarded-port");
+      if(forwardedPort!==null && forwardedPort!=="443")return null;
+    } else return null;
+    // Mutate authority, not pathname resolution (including // paths).
+    actual.hostname=expected.hostname;
+    actual.port=expected.port;
+    return actual.origin===expected.origin?actual:null;
+  }catch{return null;}
+}
+
+export function accountsWebsiteRequestAllowed(request:Request,config:AccountsExchangeConfig):boolean {
+  return accountsCanonicalRequestUrl(request,config,"website")!==null;
 }
 export function accountsAuthHostConfigured(config:AccountsExchangeConfig, host:"website"|"accounts", env:Readonly<Record<string,string|undefined>> = process.env):boolean {
   const secret = env.AUTH_SECRET ?? env.NEXTAUTH_SECRET;
