@@ -9,12 +9,14 @@ RUN pnpm install --frozen-lockfile --ignore-scripts
 RUN DATABASE_URL=postgresql://localhost:5432/build_only pnpm --filter @zoeskoul/db prisma:generate \
     && pnpm --filter @zoeskoul/db build \
     && pnpm -r --filter @zoeskoul/curriculum-runtime... run build \
+    && pnpm -r --filter @zoeskoul/curriculum-registry... run build \
+    && pnpm --filter @zoeskoul/progress-contracts --filter @zoeskoul/pty-auth --filter @zoeskoul/curriculum-compiler run build \
     && pnpm --filter @zoeskoul/provider-contracts typecheck
 RUN --network=none pnpm --filter @zoeskoul/payment typecheck \
     && pnpm --filter @zoeskoul/payment test
 ARG NEXT_PUBLIC_ZOEBUILD_ORIGIN
 ARG NEXT_PUBLIC_WEBSITE_ORIGIN
-RUN pnpm --filter @zoeskoul/payment build
+RUN DATABASE_URL=postgresql://localhost:5432/build_only pnpm --filter @zoeskoul/payment build
 
 FROM ${NODE_IMAGE}
 ARG VCS_REF

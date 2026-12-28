@@ -62,10 +62,26 @@ jobs:
           INCLUDE_WEB: ${{ inputs.include_web }}
           INCLUDE_RUNNER: ${{ inputs.include_runner }}
           INCLUDE_HOSTED_RUNTIME: ${{ inputs.include_hosted_runtime }}
+          PAYMENT_NODE_IMAGE: ${{ vars.PAYMENT_NODE_IMAGE }}
         shell: bash
         run: |
           set -Eeuo pipefail
-          if [[ "$GITHUB_REF" == refs/heads/staging/v16d4h-stripe ]]; then
+          if [[ "$GITHUB_REF" == refs/heads/staging/v19-accounts-payment ]]; then
+            if [[ "$APPLICATION_ONLY" != true ||
+                  "$INCLUDE_WEB" != true ||
+                  "$INCLUDE_SIGNER" != true ||
+                  "$INCLUDE_RUNNER" == true ||
+                  "$INCLUDE_HOSTED_RUNTIME" == true ||
+                  "$RUNNER_ONLY" == true ]]; then
+              echo "::error::V19 staging requires Web, ZoeBuild, Accounts, Payment and signer only"
+              exit 1
+            fi
+            if [[ ! "$PAYMENT_NODE_IMAGE" =~ ^[a-zA-Z0-9./:_-]+@sha256:[0-9a-f]{64}$ ]]; then
+              echo "::error::Set PAYMENT_NODE_IMAGE to a reviewed Node 22 Bookworm image digest"
+              exit 1
+            fi
+            echo "V19_STAGING_SELECTION=PASS"
+          elif [[ "$GITHUB_REF" == refs/heads/staging/v16d4h-stripe ]]; then
             if [[ "$APPLICATION_ONLY" != true ||
                   "$INCLUDE_WEB" != true ||
                   "$INCLUDE_SIGNER" == true ||
@@ -113,7 +129,7 @@ jobs:
 
   images:
     needs: selection
-    if: ${{ !inputs.runner_only && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/staging/v16d4h-stripe') }}
+    if: ${{ !inputs.runner_only && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/staging/v16d4h-stripe' || github.ref == 'refs/heads/staging/v19-accounts-payment') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -141,7 +157,7 @@ jobs:
             ZOEBUILD_BUILD_NATIVE_HMR=${{ inputs.native_hmr }}
           platforms: linux/amd64
           push: true
-          tags: ghcr.io/${{ steps.owner.outputs.name }}/zoeskoul-zoebuild:${{ github.sha }}${{ inputs.native_hmr && '-native-hmr' || '' }}${{ github.ref == 'refs/heads/staging/v16d4h-stripe' && '-staging' || '' }}
+          tags: ghcr.io/${{ steps.owner.outputs.name }}/zoeskoul-zoebuild:${{ github.sha }}${{ inputs.native_hmr && '-native-hmr' || '' }}${{ (github.ref == 'refs/heads/staging/v16d4h-stripe' || github.ref == 'refs/heads/staging/v19-accounts-payment') && '-staging' || '' }}
           labels: |
             org.opencontainers.image.revision=${{ github.sha }}
       - name: Build signer (immutable SHA tag only)
@@ -153,7 +169,7 @@ jobs:
           file: zoe-infra/hosts/zoebuild/ingress-signer/Dockerfile
           platforms: linux/amd64
           push: true
-          tags: ghcr.io/${{ steps.owner.outputs.name }}/zoeskoul-zoebuild-ingress-signer:${{ github.sha }}
+          tags: ghcr.io/${{ steps.owner.outputs.name }}/zoeskoul-zoebuild-ingress-signer:${{ github.sha }}${{ github.ref == 'refs/heads/staging/v19-accounts-payment' && '-staging' || '' }}
           labels: |
             org.opencontainers.image.revision=${{ github.sha }}
       - name: Build shared Web (immutable SHA tag only)
@@ -165,14 +181,14 @@ jobs:
           file: apps/web/Dockerfile
           platforms: linux/amd64
           push: true
-          tags: ghcr.io/${{ steps.owner.outputs.name }}/zoeskoul-web:${{ github.sha }}-zoebuild${{ github.ref == 'refs/heads/staging/v16d4h-stripe' && '-staging' || '' }}
+          tags: ghcr.io/${{ steps.owner.outputs.name }}/zoeskoul-web:${{ github.sha }}-zoebuild${{ (github.ref == 'refs/heads/staging/v16d4h-stripe' || github.ref == 'refs/heads/staging/v19-accounts-payment') && '-staging' || '' }}
           labels: |
             org.opencontainers.image.revision=${{ github.sha }}
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
           cache-from: type=gha,scope=web
           cache-to: type=gha,mode=max,scope=web
       - name: Build isolated Accounts staging candidate
-        if: ${{ github.ref == 'refs/heads/staging/v16d4h-stripe' && inputs.application_only && inputs.include_web }}
+        if: ${{ (github.ref == 'refs/heads/staging/v16d4h-stripe' || github.ref == 'refs/heads/staging/v19-accounts-payment') && inputs.application_only && inputs.include_web }}
         id: accounts_staging
         uses: docker/build-push-action@v6
         with:
@@ -195,6 +211,76 @@ jobs:
           set -Eeuo pipefail
           bash scripts/ci/smoke-accounts-candidate.sh
           printf 'Accounts: %s\n' "$ACCOUNTS_IMAGE" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Build isolated Payment staging candidate locally
+        if: github.ref == 'refs/heads/staging/v19-accounts-payment'
+        id: payment_staging
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: apps/payment/Dockerfile
+          platforms: linux/amd64
+          load: true
+          push: false
+          build-args: |
+            NODE_IMAGE=${{ vars.PAYMENT_NODE_IMAGE }}
+            VCS_REF=${{ github.sha }}
+            NEXT_PUBLIC_WEBSITE_ORIGIN=https://zoeskoul.test
+            NEXT_PUBLIC_ZOEBUILD_ORIGIN=https://zoebuild.test
+          tags: ghcr.io/${{ steps.owner.outputs.name }}/zoeskoul-payment:${{ github.sha }}-staging
+          labels: |
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+          cache-from: type=gha,scope=payment-staging
+          cache-to: type=gha,mode=max,scope=payment-staging
+
+      - name: Verify isolated Payment image before publication
+        if: github.ref == 'refs/heads/staging/v19-accounts-payment'
+        env:
+          PAYMENT_IMAGE: ghcr.io/${{ steps.owner.outputs.name }}/zoeskoul-payment:${{ github.sha }}-staging
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          test "$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$PAYMENT_IMAGE")" = "$GITHUB_SHA"
+          test "$(docker image inspect --format '{{.Config.User}}' "$PAYMENT_IMAGE")" = node
+          cid=$(docker run -d --network none "$PAYMENT_IMAGE")
+          trap 'docker rm -f "$cid" >/dev/null 2>&1 || true' EXIT
+          ready=false
+          for i in {1..60}; do
+            if docker exec "$cid" node -e "Promise.all(['/health','/ready'].map(p=>fetch('http://127.0.0.1:3010'+p,{signal:AbortSignal.timeout(3000)}))).then(([h,r])=>process.exit(h.status===200&&r.status===503?0:1)).catch(()=>process.exit(1))"; then
+              ready=true
+              break
+            fi
+            sleep 1
+          done
+          test "$ready" = true
+          docker stop -t 30 "$cid" >/dev/null
+          test "$(docker inspect --format '{{.State.OOMKilled}}' "$cid")" = false
+          case "$(docker inspect --format '{{.State.ExitCode}}' "$cid")" in
+            0|143) ;;
+            *) echo "::error::Payment candidate did not stop cleanly"; exit 1 ;;
+          esac
+          echo "PAYMENT_OFFLINE_IMAGE_SMOKE=PASS"
+
+      - name: Publish tested Payment staging candidate and record digest
+        if: github.ref == 'refs/heads/staging/v19-accounts-payment'
+        env:
+          PAYMENT_REPOSITORY: ghcr.io/${{ steps.owner.outputs.name }}/zoeskoul-payment
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          tag="$PAYMENT_REPOSITORY:$GITHUB_SHA-staging"
+          docker push "$tag"
+          digest=$(docker buildx imagetools inspect "$tag" | awk '/^Digest:/ {print $2}')
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          pinned="$PAYMENT_REPOSITORY@$digest"
+          test "$(docker buildx imagetools inspect "$pinned" | awk '/^Digest:/ {print $2}')" = "$digest"
+          docker pull "$pinned"
+          test "$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$pinned")" = "$GITHUB_SHA"
+          test "$(docker image inspect --format '{{.Id}}' "$tag")" = "$(docker image inspect --format '{{.Id}}' "$pinned")"
+          printf 'Payment: %s\n' "$pinned" >> "$GITHUB_STEP_SUMMARY"
+          printf 'PAYMENT_STAGING_IMAGE=%s\n' "$pinned"
+          echo "PAYMENT_STAGING_PUBLICATION=PASS"
 
       - name: Verify and record image digests
         env:
