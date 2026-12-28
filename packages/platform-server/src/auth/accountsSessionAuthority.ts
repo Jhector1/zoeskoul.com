@@ -21,10 +21,21 @@ export async function issueAccountsSessionAuthority(userId:string):Promise<Accou
 export function verifyAccountsSessionAuthority(userId:unknown,proof:unknown):Promise<boolean> {
   return validateAccountsSessionProof(userId,proof,readEpoch);
 }
-export async function readActiveAccountsIdentity(token:unknown,audience:"accounts"|"website"):Promise<AccountsIdentity|null> {
+function claims(token:unknown,audience:"accounts"|"website"):AccountsIdentity|null {
   if(!token || typeof token!=="object")return null;
   const t=token as Record<string,unknown>;
   const authority=activeAccountsSessionProof(t.accounts_authority);
-  if(t.accounts_audience!==audience || !authority || typeof t.uid!=="string" || !isAccountsProvider(t.provider) || !await verifyAccountsSessionAuthority(t.uid,authority))return null;
+  if(t.accounts_audience!==audience || !authority || typeof t.uid!=="string" || !isAccountsProvider(t.provider) || !t.uid.trim() || t.uid.length>128)return null;
   return {userId:t.uid,provider:t.provider,authority,...(t.provider==="keycloak" && typeof t.kc_id_token==="string" && t.kc_id_token.length<=16384?{keycloakIdToken:t.kc_id_token}:{})};
+}
+
+export async function readActiveAccountsIdentity(token:unknown,audience:"accounts"|"website"):Promise<AccountsIdentity|null> {
+  const identity = claims(token, audience);
+  return identity && await verifyAccountsSessionAuthority(identity.userId, identity.authority) ? identity : null;
+}
+
+// Logout only. A verified Accounts JWT is no longer active after the product
+// POST. These claims can only match an already-issued one-use continuation.
+export function logoutCookieClaims(token: unknown) {
+  return claims(token, "accounts");
 }
