@@ -172,3 +172,15 @@ test("Pages signer uses one protected credential-file contract and rejects legac
   }
   assert.throws(()=>readCloudflarePreviewConfig(flag,()=>{throw Error(secret)}),e=>e.message==="CLOUDFLARE_PREVIEW_CONFIG_INVALID");
 });
+
+test("logout reaches Next with trusted HTTPS forwarding only", async () => {
+  const result = await request("/api/auth/handoff/logout", {headers: {
+    ...trustedHeaders(), forwarded: "host=evil.test;proto=http",
+    "x-forwarded-host": "evil.test", "x-forwarded-port": "3004", "x-forwarded-proto": "http"
+  }});
+  assert.equal(result.status, 200);
+  assert.equal(last.headers.forwarded, undefined);
+  assert.equal(last.headers["x-forwarded-host"], "build.zoeskoul.com");
+  assert.equal(last.headers["x-forwarded-proto"], "https");
+  assert.equal(last.headers["x-forwarded-port"], "443");
+});

@@ -1,5 +1,7 @@
 "use client";
 
+import { submitLogout } from "@zoeskoul/auth-client";
+
 import Link from "next/link";
 import { useBuilderSessionContinuity } from "@/lib/auth/useBuilderSessionContinuity";
 import {
@@ -122,9 +124,7 @@ export function ZoeBuildHeader(props: {
             profileHref={profileHref}
             progressHref={projectsHref}
             onSignOut={() => {
-              window.location.assign(
-                logoutHref,
-              );
+              submitLogout(logoutHref);
             }}
             renderLink={({
               href,

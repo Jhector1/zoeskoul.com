@@ -126,10 +126,10 @@ export async function renewBuilderSession(sessionToken: string | undefined): Pro
   } catch { return { kind: "unavailable" }; }
 }
 
-export async function revokeBuilderSession(sessionToken: string | undefined, scope:"session"|"account"="session"): Promise<boolean> {
+export async function revokeBuilderSession(sessionToken: string | undefined): Promise<boolean> {
   if (!isOpaque(sessionToken)) return true;
   try {
-    const response = await websiteServicePost("/api/auth/build-handoff/revoke", { sessionHash: sha256(sessionToken), ...(scope==="account"?{scope}:{}) });
+    const response = await websiteServicePost("/api/auth/build-handoff/revoke", { sessionHash: sha256(sessionToken) });
     return response.ok;
   } catch { return false; }
 }
@@ -146,4 +146,18 @@ export async function requestBuilderAiCreditService(
   return websiteServicePost("/api/billing/zoebuild-ai-credits", {
     ...command, sessionHash: sha256(sessionToken),
   }, 20000);
+}
+
+/** Web owns the central-mode gate. A legacy service returns 204. Never
+ * redirect the browser to a URL supplied by a service response. */
+export async function requestBuilderLogout(sessionToken: string, locale: string) {
+  const response = await websiteServicePost("/api/auth/build-handoff/revoke", {
+    scope: "account", sessionHash: sha256(sessionToken), locale,
+  }, 15000);
+  if (response.status === 204) return {kind: "legacy"} as const;
+  if (response.status !== 200) throw Error("Logout unavailable");
+  const data = await response.json() as {ticket?: unknown; expired?: unknown};
+  if (data.expired === true) return {kind: "expired"} as const;
+  if (typeof data.ticket !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(data.ticket)) throw Error("Invalid logout ticket");
+  return {kind: "central", ticket: data.ticket} as const;
 }

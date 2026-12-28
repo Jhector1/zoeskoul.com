@@ -17,7 +17,7 @@ const HOP_FIELDS = new Set([
   "transfer-encoding", "proxy-authenticate", "proxy-authorization", "host",
   ...SIGNED_FIELDS, ...EDGE_FIELDS, EDGE_AUTH, EDGE_HOST, EDGE_IP,
   "x-forwarded-for", "x-real-ip", "cf-connecting-ip",
-  "x-forwarded-host", "x-forwarded-proto", "x-zoebuild-original-target",
+  "forwarded", "x-forwarded-port", "x-forwarded-host", "x-forwarded-proto", "x-zoebuild-original-target",
   "x-zoebuild-admin-monitor-secret",
 ]);
 
@@ -194,6 +194,7 @@ export function createSignerHandler({ edgeSecret, privateEdgeSecret, cloudflareP
     forwarded["x-forwarded-for"] = edgeIp;
     forwarded["x-real-ip"] = edgeIp;
     forwarded["x-forwarded-proto"] = "https";
+    forwarded["x-forwarded-port"] = "443";
     // The incoming Host is not used for upstream selection, but preserve it for Next origins.
     const host = previewHost ?? incomingHost;
     if (!host || host.includes("/") || /[\r\n]/.test(host)) {

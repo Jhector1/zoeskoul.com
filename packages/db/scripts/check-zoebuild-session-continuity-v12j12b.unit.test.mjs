@@ -12,8 +12,10 @@ const hook=read("apps/zoebuild/src/lib/auth/useBuilderSessionContinuity.ts");
 const header=read("apps/zoebuild/src/components/chrome/ZoeBuildHeader.tsx");
 const shell=read("apps/zoebuild/src/app/[locale]/projects/[buildProjectId]/ProjectBuilderShell.tsx");
 test("Web Redis and Builder HttpOnly cookie share 24h inactivity policy",()=>{
-  assert.match(protocol,/BUILD_SESSION_SECONDS = 24 \* 60 \* 60/);
-  assert.match(builder,/SESSION_SECONDS = 24 \* 60 \* 60/);
+  const keys=read("packages/platform-server/src/auth/buildHandoffKeys.ts");
+  assert.match(keys,/BUILD_SESSION_SECONDS\s*=\s*24\s*\*\s*60\s*\*\s*60/);
+  assert.match(protocol,/BUILD_SESSION_SECONDS\} from "@zoeskoul\/platform-server\/auth\/buildHandoffKeys"/);
+  assert.match(builder,/BUILD_SESSION_SECONDS as SESSION_SECONDS\} from "@zoeskoul\/platform-server\/auth\/buildHandoffKeys"/);
   assert.match(renew,/httpOnly: true, secure: true, sameSite: "lax", path: "\/"/);
 });
 test("renewal checks epoch/index atomically and never recreates a revoked session",()=>{

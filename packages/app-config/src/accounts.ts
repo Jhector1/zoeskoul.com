@@ -1,4 +1,4 @@
-import { normalizeConfiguredAppOrigin, type ZoeSkoulDeploymentEnvironment } from "./index";
+import { getLocalAppOrigin, getProductionAppOrigin, normalizeSupportedLocale, websiteRoutingLocale, normalizeConfiguredAppOrigin, type ZoeSkoulDeploymentEnvironment } from "./index";
 
 /** Identity entry point, NOT a product API browser client or implicit CORS grant. */
 export const ACCOUNTS_ENTRY_PATH = "/api/auth/accounts-entry";
@@ -71,4 +71,37 @@ export function accountsProductionRequested(env:Readonly<Record<string,string|un
 }
 export function accountsExchangeRequested(env:Readonly<Record<string,string|undefined>> = process.env):boolean {
   return accountsProductionRequested(env) || (env.NODE_ENV==="development" && env.ZOESKOUL_ACCOUNTS_CENTRAL_DEV==="true");
+}
+
+export const ACCOUNTS_LOGOUT_PATH = "/api/auth/central/logout";
+export const LOGOUT_COMPLETE_PATH = ACCOUNTS_LOGOUT_PATH + "/complete";
+export type LogoutProduct = "website" | "builder";
+
+// The editor has no Accounts credentials or runtime gates. Match the whole
+// deployment tuple before accepting a service-issued navigation ticket.
+export function logoutOrigins(website: string) {
+  if (website === accountsStagingOrigins.website) return accountsStagingOrigins;
+  if (website === getProductionAppOrigin("website")) {
+    return {website, builder: getProductionAppOrigin("zoebuild"), accounts: accountsApplication.productionOrigin};
+  }
+  if (website === getLocalAppOrigin("website")) {
+    return {website, builder: "https://zoebuild-editor.localhost", accounts: "http://127.0.0.1:3005"};
+  }
+  throw Error("Invalid logout deployment");
+}
+
+export function logoutHome(website: string, product: LogoutProduct, locale: string) {
+  const origins = logoutOrigins(website);
+  if (product === "website") return new URL("/" + websiteRoutingLocale(locale), origins.website);
+  if (product !== "builder") throw Error("Invalid logout product");
+  // /{locale} redirects to protected projects. Keep the preferences cookie.
+  const home = new URL("/", origins.builder);
+  home.searchParams.set("locale", normalizeSupportedLocale(locale));
+  return home;
+}
+
+export function explicitLogoutPost(request: Request, origin: string) {
+  const site = request.headers.get("sec-fetch-site");
+  return request.method === "POST" && !request.headers.has("authorization") &&
+    request.headers.get("origin") === origin && (site === null || site === "same-origin");
 }

@@ -1,5 +1,7 @@
 "use client";
 
+import { submitLogout } from "@zoeskoul/auth-client";
+
 import { createPortal } from "react-dom";
 import { useSession } from "next-auth/react";
 import { useTranslations, useLocale } from "next-intl";
@@ -102,7 +104,7 @@ const learnerHeader = createLearnerHeader({
       minVisibleMs: 700,
     });
 
-    window.location.assign(
+    submitLogout(
       buildWebLogoutUrl({
         websiteOrigin: window.location.origin,
         locale,

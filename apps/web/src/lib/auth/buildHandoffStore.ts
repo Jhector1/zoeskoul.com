@@ -19,7 +19,7 @@ export const EMPTY_BUILD_SESSION: AppSessionResponse = {
 };
 
 export async function issueBuildHandoff(args: {
-  userId: string; state: string; expectedGenerationEpoch?:string;
+  userId: string; state: string; expectedGenerationEpoch?:string; logoutBinding?:string;
 }): Promise<string> {
   if (!isSha256(args.state) || !args.userId.trim()) throw new Error("Invalid handoff request");
   const redis = await getBuildHandoffRedisReady();
@@ -32,7 +32,7 @@ export async function issueBuildHandoff(args: {
   const ticket = randomOpaque();
   const saved = await redis.set(
     TICKET_PREFIX + sha256(ticket),
-    JSON.stringify({ userId: args.userId, state: args.state, generationEpoch,
+    JSON.stringify({ userId: args.userId, state: args.state, generationEpoch, logoutBinding: args.logoutBinding,
       epoch: (await redis.get(EPOCH_PREFIX + args.userId)) ?? "0" }),
     "EX", HANDOFF_TICKET_SECONDS, "NX",
   );
@@ -48,8 +48,8 @@ export async function exchangeBuildHandoff(args: {
   // GETDEL atomically consumes the ticket, including for invalid exchange attempts.
   const raw = await redis.getdel(TICKET_PREFIX + sha256(args.ticket));
   if (!raw) return false;
-  let record: { userId: string; state: string; epoch: string; generationEpoch:string };
-  try { record = JSON.parse(raw) as { userId: string; state: string; epoch: string; generationEpoch:string }; }
+  let record: { userId: string; state: string; epoch: string; generationEpoch:string; logoutBinding?:string };
+  try { record = JSON.parse(raw) as { userId: string; state: string; epoch: string; generationEpoch:string; logoutBinding?:string }; }
   catch { return false; }
   if (!record.userId || !constantTimeEqual(record.state, args.state) ||
       record.epoch !== ((await redis.get(EPOCH_PREFIX + record.userId)) ?? "0")) return false;
@@ -61,7 +61,7 @@ export async function exchangeBuildHandoff(args: {
   const sessionKey = SESSION_PREFIX + args.sessionHash;
   let sessionCreated=false;
   try {
-    const result = await redis.set(sessionKey, JSON.stringify({ userId: account.id, epoch: record.epoch }),
+    const result = await redis.set(sessionKey, JSON.stringify({ userId: account.id, epoch: record.epoch, logoutBinding: record.logoutBinding }),
       "EX", BUILD_SESSION_SECONDS, "NX");
     if(result!=="OK"){await revokeGenerationSessionAuthority(prisma,args.sessionHash);return false;}
     sessionCreated=true;
@@ -160,4 +160,21 @@ export async function renewBuildHandoffSession(sessionHash: string): Promise<App
   // A concurrent logout may have happened immediately after the Lua script;
   // the authority must still validate identity/epoch before reporting success.
   return readBuildHandoffSession(sessionHash);
+}
+
+// Use the immutable epoch registered for THIS session, never a new lookup
+// of the account's current epoch after validating a potentially old cookie.
+export async function builderLogoutAuthority(sessionHash: string) {
+  const session = await readBuildHandoffSession(sessionHash);
+  if (!session.authenticated || !session.user?.id) return null;
+  const redis = await getBuildHandoffRedisReady();
+  const raw = await redis.get(SESSION_PREFIX + sessionHash);
+  if (!raw) return null;
+  const record = JSON.parse(raw);
+  const row = await prisma.zoeBuildGenerationSessionAuthority.findUnique({
+    where: {sessionHash}, select: {userId: true, epoch: true, revokedAt: true},
+  });
+  if (!row || row.revokedAt || row.userId !== session.user.id || record.userId !== row.userId) return null;
+  if (record.logoutBinding !== undefined && !isSha256(record.logoutBinding)) return null;
+  return {userId: row.userId, epoch: row.epoch, binding: record.logoutBinding as string | undefined};
 }

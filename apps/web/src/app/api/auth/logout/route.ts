@@ -10,7 +10,9 @@ import {
   resolveLogoutRedirect,
 } from "@/lib/auth/logout";
 import { getToken } from "next-auth/jwt";
-import {accountsExchangeRequested,accountsProductionRequested} from "@zoeskoul/app-config/accounts";
+import {ACCOUNTS_LOGOUT_PATH, accountsExchangeRequested, explicitLogoutPost, logoutHome} from "@zoeskoul/app-config/accounts";
+import {accountsExchangeConfig, accountsAuthHostConfigured, accountsWebsiteRequestAllowed, accountsTokenSecureCookie} from "@zoeskoul/platform-server/auth/accountsExchangeProtocol";
+import {beginLogout, logoutBinding, logoutHeaders as headers} from "@zoeskoul/platform-server/auth/globalLogout";
 import {
   type NextRequest,
   NextResponse,
@@ -20,6 +22,42 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 export async function GET(req: NextRequest) {
+  if (accountsExchangeRequested() || req.headers.get("sec-fetch-site") === "cross-site" || req.headers.has("authorization"))
+    return new Response(null, {status: 403, headers});
+  return legacyLogout(req);
+}
+
+export async function POST(req: NextRequest) {
+  if (!accountsExchangeRequested()) {
+    const origin = resolveLogoutWebsiteOrigin({requestOrigin: req.nextUrl.origin, nodeEnv: process.env.NODE_ENV, vercelEnv: process.env.VERCEL_ENV});
+    if (!explicitLogoutPost(req, origin)) return new Response(null, {status: 403, headers});
+    return legacyLogout(req);
+  }
+  const config = accountsExchangeConfig();
+  if (!config || !accountsAuthHostConfigured(config, "website") || !accountsWebsiteRequestAllowed(req, config))
+    return new Response("Session revocation unavailable", {status: 503, headers});
+  if (!explicitLogoutPost(req, config.website)) return new Response(null, {status: 403, headers});
+  try {
+    const {readActiveAccountsIdentity} = await import("@zoeskoul/platform-server/auth/accountsSessionAuthority");
+    const token = await getToken({req, secret: process.env.AUTH_SECRET ?? process.env.NEXTAUTH_SECRET,
+      secureCookie: accountsTokenSecureCookie(config)});
+    const identity = await readActiveAccountsIdentity(token, "website");
+    const locale = req.nextUrl.searchParams.get("locale") ?? "en";
+    const home = logoutHome(config.website, "website", locale);
+    const ticket = identity && await beginLogout(config, {product: "website", locale},
+      identity.userId, identity.authority.epoch, logoutBinding(identity));
+    if (identity && !ticket) return new Response(null, {status: 409, headers});
+    await signOut({redirect: false, redirectTo: home.href});
+    if (!ticket) return NextResponse.redirect(home, {status: 303, headers});
+    const next = new URL(ACCOUNTS_LOGOUT_PATH, config.accounts);
+    next.searchParams.set("ticket", ticket);
+    return NextResponse.redirect(next, {status: 303, headers});
+  } catch {
+    return new Response("Session revocation unavailable", {status: 503, headers});
+  }
+}
+
+async function legacyLogout(req: NextRequest) {
   const websiteOrigin =
     resolveLogoutWebsiteOrigin({
       requestOrigin: req.nextUrl.origin,
@@ -41,12 +79,6 @@ export async function GET(req: NextRequest) {
   const secret =
     process.env.AUTH_SECRET ??
     process.env.NEXTAUTH_SECRET;
-  if(accountsProductionRequested()){
-    const {accountsExchangeConfig,accountsAuthHostConfigured,accountsWebsiteRequestAllowed}=await import("@zoeskoul/platform-server/auth/accountsExchangeProtocol");
-    const config=accountsExchangeConfig();
-    if(!config || !accountsAuthHostConfigured(config,"website") || !accountsWebsiteRequestAllowed(req,config))return new Response("Session revocation unavailable",{status:503,headers:{"Cache-Control":"no-store"}});
-    if(req.headers.has("authorization") || req.headers.get("sec-fetch-site")==="cross-site")return new Response(null,{status:403,headers:{"Cache-Control":"no-store"}});
-  }
   let token: unknown = null;
 
   if (secret) {
@@ -54,7 +86,6 @@ export async function GET(req: NextRequest) {
       token = await getToken({
         req,
         secret,
-        ...(accountsProductionRequested()?{secureCookie:true}:{}),
       });
     } catch {
       // A malformed or stale JWT must not prevent local session cleanup.
@@ -71,22 +102,8 @@ export async function GET(req: NextRequest) {
     ? ("uid" in token && typeof token.uid === "string" ? token.uid
       : "sub" in token && typeof token.sub === "string" ? token.sub : null)
     : null;
-  let centralLogout=false;
-  if(token && typeof token==="object" && "accounts_authority" in token){
-    try {
-      const {accountsExchangeConfig,accountsAuthHostConfigured,accountsWebsiteRequestAllowed}=await import("@zoeskoul/platform-server/auth/accountsExchangeProtocol");
-      const {readActiveAccountsIdentity}=await import("@zoeskoul/platform-server/auth/accountsSessionAuthority");
-      const config=accountsExchangeConfig();
-      if(req.headers.has("authorization"))return new Response(null,{status:403,headers:{"Cache-Control":"no-store"}});
-      centralLogout=!!config && accountsAuthHostConfigured(config,"website") && accountsWebsiteRequestAllowed(req,config) && !!await readActiveAccountsIdentity(token,"website");
-      if(centralLogout && req.headers.get("sec-fetch-site")==="cross-site")return new Response(null,{status:403,headers:{"Cache-Control":"no-store"}});
-    }catch{return new Response("Session revocation unavailable",{status:503});}
-  }
-  const pilotToken=!!token && typeof token==="object" && "accounts_authority" in token;
-  // A stale central cookie cannot revoke a newer account epoch. It still gets
-  // cleared below. Legacy compatibility logout retains its original behavior.
-  const centralRequested=accountsExchangeRequested();
-  if (userId && (centralLogout || (!pilotToken && !centralRequested && process.env.ZOESKOUL_BUILD_HANDOFF_SECRET))) {
+  const pilotToken = !!token && typeof token === "object" && "accounts_authority" in token;
+  if (userId && !pilotToken && process.env.ZOESKOUL_BUILD_HANDOFF_SECRET) {
     try { await revokeUserBuildSessions(userId); }
     catch { return new Response("Session revocation unavailable", { status: 503 }); }
   }
@@ -99,7 +116,7 @@ export async function GET(req: NextRequest) {
   });
 
   const keycloakLogout =
-    provider === "keycloak"
+    !pilotToken && provider === "keycloak"
       ? buildKeycloakEndSessionUrl({
           issuer:
             process.env.KEYCLOAK_ISSUER,
@@ -112,6 +129,7 @@ export async function GET(req: NextRequest) {
   const response = NextResponse.redirect(
     keycloakLogout ??
       postLogoutRedirect,
+    {status: 303, headers},
   );
 
   response.headers.set(
