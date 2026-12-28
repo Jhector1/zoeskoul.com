@@ -20,7 +20,7 @@ export function origin(value: string) {
 }
 export function publicOrigin() {
   const host = origin(setting("PAYMENT_PUBLIC_ORIGIN"));
-  check(host === (mode() === "live" ? "https://payments.zoeskoul.com" : "https://payments.staging.zoeskoul.com"));
+  check(host === (mode() === "live" ? "https://payments.zoeskoul.com" : "https://payments.zoeskoul.test"));
   return host;
 }
 export function id(value: unknown) {

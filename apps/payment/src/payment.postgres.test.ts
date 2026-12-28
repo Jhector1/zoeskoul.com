@@ -1,3 +1,4 @@
+import { withAuthority, admitted } from "@zoeskoul/platform-server/payment/admission";
 import { plan, reconcile as archive } from "./merchant/history";
 import { randomUUID } from "node:crypto";
 import { vi } from "vitest";
@@ -61,8 +62,8 @@ describe.runIf(process.env.PAYMENT_TEST_DATABASE === "payment_v18")("isolated Po
       PAYMENT_MONCASH_MODE: "test",
       PAYMENT_INTERNAL_ORIGIN: "https://payment.internal",
       PAYMENT_KEY_WEB: "11".repeat(32),
-      PAYMENT_PUBLIC_ORIGIN: "https://payments.staging.zoeskoul.com",
-      NEXT_PUBLIC_ZOEBUILD_ORIGIN: "https://builder.example",
+      PAYMENT_PUBLIC_ORIGIN: "https://payments.zoeskoul.test",
+      NEXT_PUBLIC_ZOEBUILD_ORIGIN: "https://zoebuild.test",
       PAYMENT_VAULT_ACTIVE: "blue",
       PAYMENT_VAULT_blue: "ab".repeat(32),
       PAYMENT_SQUARE_APP_ID: "sandbox-local",
@@ -128,6 +129,33 @@ describe.runIf(process.env.PAYMENT_TEST_DATABASE === "payment_v18")("isolated Po
     vi.unstubAllEnvs();
     await prisma.$disconnect();
   });
+  test("database admissions reject stale, empty and misdirected product configuration", async () => {
+    const legacy = vi.fn(async () => true);
+    vi.stubEnv("PAYMENT_DELEGATION", "");
+    try {
+      for (const rev of ["", "1", "3", "5"]) {
+        vi.stubEnv("PAYMENT_PLATFORM_GENERATION", rev);
+        await expect(withAuthority("platform", "product", legacy)).rejects.toThrow();
+      }
+      vi.stubEnv("PAYMENT_PLATFORM_GENERATION", "4");
+      await expect(withAuthority("platform", "legacy", legacy)).rejects.toThrow();
+      await expect(withAuthority("platform", "product", legacy, "live")).rejects.toThrow();
+      expect(legacy).not.toHaveBeenCalled();
+      expect(await withAuthority("platform", "product", async (owner) => owner)).toBe("delegate");
+      await expect(
+        withAuthority("platform", "payment", async () => {
+          expect(admitted("platform", "payment")).toBe(true);
+          return withAuthority("platform", "legacy", async () => {
+            throw Error("ambiguous");
+          });
+        }),
+      ).rejects.toThrow("ambiguous");
+      expect(admitted("platform")).toBe(false);
+      expect(await prisma.paymentAdmission.count({ where: { domain: "platform" } })).toBe(0);
+    } finally {
+      vi.stubEnv("PAYMENT_DELEGATION", "fenced");
+    }
+  });
   test("nonce consumed once and unavailable service never falls back", async () => {
     const make = () => new Request("https://web.example/api/billing/checkout", { method: "POST", body: "{}" });
     const fn = vi.fn(async (url: string, init: RequestInit) => {
@@ -150,9 +178,7 @@ describe.runIf(process.env.PAYMENT_TEST_DATABASE === "payment_v18")("isolated Po
     await expect(claim({ ...actor, sessionHash: hash("other") }, "square", state)).rejects.toThrow();
     await expect(claim(actor, "stripe", state)).rejects.toThrow();
     const tries = await Promise.allSettled([claim(actor, "square", state), claim(actor, "square", state)]);
-    expect(tries.find((r) => r.status === "fulfilled")?.value.returnTo).toBe(
-      "https://builder.example/ht/projects",
-    );
+    expect(tries.find((r) => r.status === "fulfilled")?.value.returnTo).toBe("https://zoebuild.test/ht/projects");
     expect(tries.filter((r) => r.status === "fulfilled")).toHaveLength(1);
   });
   test("tenant and deployment isolation", async () => {
@@ -277,7 +303,7 @@ describe.runIf(process.env.PAYMENT_TEST_DATABASE === "payment_v18")("isolated Po
     expect(f).toHaveBeenCalledOnce();
   });
   test("duplicate signed Square delivery queues one durable record", async () => {
-    const url = "https://payments.staging.zoeskoul.com/webhooks/merchant/square";
+    const url = "https://payments.zoeskoul.test/webhooks/merchant/square";
     const body = JSON.stringify({
       merchant_id: seller,
       event_id: randomUUID(),

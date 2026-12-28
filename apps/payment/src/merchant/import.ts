@@ -89,6 +89,7 @@ export async function importSquare(row: SquareExport, mapping: Readonly<Record<s
     await tx.paymentCredential.create({ data: { connectionId, ...envelope, expiresAt: new Date(row.expiresAt) } });
     await tx.paymentAudit.create({
       data: { actor: "migration", subject: connectionId, action: "square.imported.inactive" },
+      select: { id: true },
     });
     return "imported";
   });

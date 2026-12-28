@@ -19,12 +19,12 @@ import { requiredSquareSandboxScopes } from "./merchant/square-sandbox-payment-s
 
 beforeEach(() => {
   vi.stubEnv("PAYMENT_ENVIRONMENT", "test");
-  vi.stubEnv("PAYMENT_PUBLIC_ORIGIN", "https://payments.staging.zoeskoul.com");
+  vi.stubEnv("PAYMENT_PUBLIC_ORIGIN", "https://payments.zoeskoul.test");
   vi.stubEnv("PAYMENT_INTERNAL_ORIGIN", "https://payment.internal");
   vi.stubEnv("PAYMENT_KEY_WEB", "ef".repeat(32));
   vi.stubEnv("PAYMENT_KEY_ZOEBUILD", "fa".repeat(32));
   vi.stubEnv("PAYMENT_SQUARE_APP_ID", "sandbox-test");
-  vi.stubEnv("NEXT_PUBLIC_ZOEBUILD_ORIGIN", "https://builder.example");
+  vi.stubEnv("NEXT_PUBLIC_ZOEBUILD_ORIGIN", "https://zoebuild.test");
 });
 afterEach(() => {
   vi.unstubAllEnvs();

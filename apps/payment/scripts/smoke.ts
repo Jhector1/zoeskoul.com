@@ -27,8 +27,8 @@ async function main() {
       ZOESKOUL_BUILD_HANDOFF_SECRET: randomBytes(32).toString("hex"),
       STRIPE_WEBHOOK_SECRET: "whsec_synthetic",
       LEARNOIR_STRIPE_SECRET_KEY: "sk_test_synthetic",
-      NEXT_PUBLIC_ZOEBUILD_ORIGIN: "https://builder.example",
-      NEXT_PUBLIC_WEBSITE_ORIGIN: "https://website.example",
+      NEXT_PUBLIC_ZOEBUILD_ORIGIN: "https://zoebuild.test",
+      NEXT_PUBLIC_WEBSITE_ORIGIN: "https://zoeskoul.test",
     },
   });
   const exit = once(child, "exit");

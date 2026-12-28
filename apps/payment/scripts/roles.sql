@@ -22,7 +22,7 @@ GRANT EXECUTE ON FUNCTION public.payment_enter(text,uuid,text,text,text,text,tex
 GRANT SELECT,INSERT ON "PaymentArchive" TO zoe_payment_import;
 GRANT SELECT (id) ON "User" TO zoe_payment_import;
 GRANT SELECT,INSERT ON "PaymentConnection","PaymentCredential" TO zoe_payment_import;
-GRANT INSERT ON "PaymentAudit" TO zoe_payment_import;
+GRANT INSERT,SELECT (id) ON "PaymentAudit" TO zoe_payment_import;
 GRANT SELECT,INSERT,UPDATE,DELETE ON "PaymentAuthorization","PaymentThrottle","PaymentNonce","PaymentCredential" TO zoe_payment_runtime;
 GRANT SELECT,INSERT,UPDATE ON "PaymentConnection","PaymentBinding","PaymentOutbox","MerchantPayment","MerchantRefund","PaymentReceipt" TO zoe_payment_runtime;
 GRANT SELECT,INSERT ON "PaymentAudit" TO zoe_payment_runtime;

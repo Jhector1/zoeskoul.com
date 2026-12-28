@@ -1,5 +1,5 @@
 PAYMENT_ENVIRONMENT=test
-PAYMENT_PUBLIC_ORIGIN=https://payments.staging.zoeskoul.com
+PAYMENT_PUBLIC_ORIGIN=https://payments.zoeskoul.test
 PAYMENT_NETWORK=zoeskoul-payment-staging-private
 PAYMENT_REPOSITORY=
 PAYMENT_DIGEST=

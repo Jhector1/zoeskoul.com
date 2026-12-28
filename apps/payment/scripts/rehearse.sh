@@ -35,6 +35,7 @@ psql -X -v ON_ERROR_STOP=1 "$DATABASE_URL" -f apps/payment/scripts/roles.sql >>"
 export PAYMENT_DATABASE=payment_v18
 PAYMENT_DB_SYSTEM_ID=$(psql -XAt "$DATABASE_URL" -c "SELECT system_identifier FROM pg_control_system()")
 export PAYMENT_DB_SYSTEM_ID
+psql -X -v ON_ERROR_STOP=1 "$DATABASE_URL" -f apps/payment/scripts/audit-roles.sql
 python3 apps/payment/scripts/rehearse-authority.py
 PAYMENT_TEST_DATABASE=payment_v18 pnpm --filter @zoeskoul/payment test
 psql -X "$DATABASE_URL" -f apps/payment/scripts/postflight.sql

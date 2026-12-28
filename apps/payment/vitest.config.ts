@@ -1,7 +1,7 @@
 import { defineConfig } from "vitest/config";
 export default defineConfig({
   test: {
-    setupFiles: ["./scripts/no-network.cjs"],
+    setupFiles: ["./scripts/simulator-setup.ts"],
     include: ["src/**/*.test.ts"],
     environment: "node",
     globals: true,
