@@ -7,6 +7,7 @@ services:
       - ${PAYMENT_RUNTIME_FILE:?private service configuration required}
     environment:
       NODE_ENV: production
+      PAYMENT_RUNTIME: canonical
       PAYMENT_ENVIRONMENT: ${PAYMENT_ENVIRONMENT:?test or live}
       PAYMENT_PUBLIC_ORIGIN: ${PAYMENT_PUBLIC_ORIGIN:?registered origin}
       PAYMENT_DELEGATION: ""

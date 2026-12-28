@@ -48,3 +48,9 @@ test.each([
 ])("reject mixed staging configuration %j", (change) => {
   expect(() => checkPayment({ ...env, ...change }, cluster)).toThrow();
 });
+
+test("canonical Payment must use its own principal even under Accounts staging", () => {
+  expect(checkAccounts({ ...accounts, ...env, PAYMENT_RUNTIME: "canonical" })).toBe(cluster);
+  expect(() => checkAccounts({ ...accounts, PAYMENT_RUNTIME: "canonical" })).toThrow();
+  expect(() => checkAccounts({ ...accounts, ...env })).toThrow();
+});

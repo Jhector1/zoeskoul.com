@@ -58,7 +58,7 @@ async function request(provider: "moncash" | "square", url: string, options: Req
   const start = Date.now();
   let status = 0;
   try {
-    const response = await fetch(url, options);
+    const response = await fetch(url, { ...options, redirect: "error" });
     status = response.status;
     return response;
   } finally {

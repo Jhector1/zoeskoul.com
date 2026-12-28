@@ -1,3 +1,6 @@
+import { getProductionAppOrigin } from "@zoeskoul/app-config";
+import { accountsStagingOrigins } from "@zoeskoul/app-config/accounts";
+import { checkPayment, checkAccounts } from "./staging";
 import { generation, withAuthority, type Domain } from "@zoeskoul/platform-server/payment/admission";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { prisma } from "@zoeskoul/db";
@@ -94,7 +97,49 @@ export async function authorize(caller: Caller, req: Request, raw: Uint8Array) {
   return result.count === 1;
 }
 
+export function validateRuntime() {
+  publicOrigin();
+  const db = new URL(setting("DATABASE_URL"));
+  const testing = mode() === "test";
+  const website = testing ? accountsStagingOrigins.website : getProductionAppOrigin("website");
+  const builder = testing ? accountsStagingOrigins.builder : getProductionAppOrigin("zoebuild");
+  check(process.env.NEXT_PUBLIC_WEBSITE_ORIGIN === website && process.env.NEXT_PUBLIC_ZOEBUILD_ORIGIN === builder);
+  check(!process.env.PAYMENT_DELEGATION && !process.env.PAYMENT_STORE_DELEGATION);
+  // Only synthetic loopback fixtures with a dedicated database and login are exempt from hosted policy.
+  if (
+    testing &&
+    db.hostname === "127.0.0.1" &&
+    db.username === "v18local" &&
+    db.pathname === "/payment_v18" &&
+    db.port &&
+    !db.search &&
+    !db.hash &&
+    setting("PAYMENT_DATABASE") === "payment_v18"
+  )
+    return;
+  check(
+    db.username === "zoeskoul_payment" && db.pathname === "/zoeskoul" && db.password && !db.search && !db.hash,
+  );
+  check(setting("PAYMENT_DATABASE") === "zoeskoul" && setting("PAYMENT_RUNTIME") === "canonical");
+  if (testing) {
+    checkPayment(process.env, checkAccounts(process.env));
+    check(setting("ZOEBUILD_BILLING_ENVIRONMENT") === "staging");
+  } else {
+    check(
+      setting("ZOESKOUL_ACCOUNTS_CENTRAL_PROD") === "true" &&
+        process.env.ZOESKOUL_ACCOUNTS_CENTRAL_STAGING !== "true",
+    );
+    check(setting("ZOEBUILD_APP_DB_PLATFORM_SYSTEM_ID") === setting("PAYMENT_DB_SYSTEM_ID"));
+    check(setting("ZOESKOUL_ACCOUNTS_ORIGIN") === "https://accounts.zoeskoul.com");
+  }
+  check(!process.env.PAYMENT_NATCASH_MODE);
+  for (const key of ["STRIPE", "SQUARE", "MONCASH"]) {
+    const value = process.env["PAYMENT_" + key + "_MODE"];
+    check(!value || value === mode());
+  }
+}
 export function paymentWork<T>(domain: Domain, work: () => Promise<T>) {
+  validateRuntime();
   return withAuthority(domain, "payment", async () => {
     await authority(domain);
     return work();

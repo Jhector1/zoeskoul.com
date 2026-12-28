@@ -83,15 +83,6 @@ function mapStatus(s: Stripe.Subscription.Status): StripeSubscriptionStatus {
     }
 }
 
-function formatMoney(amount: number, currency: string) {
-    return new Intl.NumberFormat("en-US", {
-        style: "currency",
-        currency: currency.toUpperCase(),
-        maximumFractionDigits: 0,
-    }).format(amount);
-}
-
-// Add near the top with your other helpers
 function unitAmountMinorForCurrency(price: Stripe.Price, currency: string): number | null {
     const cur = currency.toLowerCase();
 
@@ -100,7 +91,7 @@ function unitAmountMinorForCurrency(price: Stripe.Price, currency: string): numb
         return priceUnitAmountMinor(price);
     }
 
-    const opts: any = (price as any).currency_options;
+    const opts = price.currency_options;
     const o = opts?.[cur];
     if (!o) return null;
 
@@ -680,15 +671,15 @@ async function withValidCustomer<T>(
 function minItemPeriodEndSec(sub: Stripe.Subscription): number | null {
     const secs =
         (sub.items?.data ?? [])
-            .map((it: any) => it?.current_period_end)
-            .filter((x: any): x is number => typeof x === "number");
+            .map((it) => it?.current_period_end)
+            .filter((x): x is number => typeof x === "number");
 
     return secs.length ? Math.min(...secs) : null;
 }
 
 function subscriptionPeriodEndSec(sub: Stripe.Subscription): number | null {
     // Old Stripe API versions have sub.current_period_end
-    const s = (sub as any).current_period_end;
+    const s = (sub as Stripe.Subscription & {current_period_end?:unknown}).current_period_end;
     if (typeof s === "number") return s;
 
     // Newer versions: item-level periods

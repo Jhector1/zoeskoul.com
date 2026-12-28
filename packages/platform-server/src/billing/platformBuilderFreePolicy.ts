@@ -1,3 +1,4 @@
+import {expectedDatabaseLogin} from "@zoeskoul/app-config/accounts";
 /** Previously issued Free lots are authoritative for their original period.
  * Only call with an owner-scoped, identity-checked persisted monthly lot. A
  * later commercial revision must not rewrite an issued grant. */
@@ -48,7 +49,7 @@ export function isBuilderStagingBillingConfigured(env:BillingEnvironment):boolea
     const parameters=["schema","sslmode","connection_limit","pool_timeout","connect_timeout","pgbouncer","application_name","statement_cache_size"];
     if([...db.searchParams.keys()].some(k=>!parameters.includes(k))||db.searchParams.getAll("schema").length>1)return false;
     return ["postgres:","postgresql:"].includes(db.protocol)&&db.hostname==="zoeskoul-postgres17"&&
-      (!db.port||db.port==="5432")&&db.pathname==="/zoeskoul"&&db.username==="zoeskoul_app"&&
+      (!db.port||db.port==="5432")&&db.pathname==="/zoeskoul"&&db.username===expectedDatabaseLogin(env)&&
       (db.searchParams.get("schema")??"public")==="public"&&
       !db.searchParams.has("options")&&!db.searchParams.has("host")&&!db.searchParams.has("hostaddr");
   }catch{return false;}
@@ -64,7 +65,7 @@ export function assertBuilderStripeEnvironment(env:BillingEnvironment):void {
 /** Actual identity of the connected database, not merely its URL or name. */
 export async function verifyBuilderStagingBillingDatabase(client:{ $queryRaw<T>(query:TemplateStringsArray,...values:unknown[]):PromiseLike<T> },env:BillingEnvironment):Promise<boolean> {
   if(!isBuilderStagingBillingConfigured(env))return false;
-  const rows=await client.$queryRaw<Array<{ok:boolean}>>`SELECT current_database()='zoeskoul' AND current_schema()='public' AND inet_server_port()=5432 AND current_user='zoeskoul_app' AND session_user='zoeskoul_app' AND current_setting('server_version_num')::int>=170000 AND current_setting('server_version_num')::int<180000 AND NOT pg_is_in_recovery() AND (SELECT system_identifier::text=${env.ZOEBUILD_STAGING_DB_SYSTEM_ID} FROM pg_control_system()) AS ok`;
+  const rows=await client.$queryRaw<Array<{ok:boolean}>>`SELECT current_database()='zoeskoul' AND current_schema()='public' AND inet_server_port()=5432 AND current_setting('server_version_num')::int>=170000 AND current_setting('server_version_num')::int<180000 AND NOT pg_is_in_recovery() AND (SELECT system_identifier::text=${env.ZOEBUILD_STAGING_DB_SYSTEM_ID} FROM pg_control_system()) AND current_user::text=${expectedDatabaseLogin(env)} AND session_user=current_user AS ok`;
   return rows.length===1&&rows[0]?.ok===true;
 }
 export async function assertBuilderStagingBillingDatabase(client:Parameters<typeof verifyBuilderStagingBillingDatabase>[0],env:BillingEnvironment):Promise<void> {

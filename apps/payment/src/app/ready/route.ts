@@ -1,16 +1,11 @@
-import { prisma } from "@zoeskoul/db";
-import { mode, unavailable } from "../../security";
+import { paymentWork, unavailable } from "../../security";
 export const dynamic = "force-dynamic";
 export async function GET() {
   try {
-    const rows = await prisma.paymentAuthority.findMany({ where: { environment: mode() } });
-    if (
-      process.env.PAYMENT_DELEGATION ||
-      process.env.PAYMENT_STORE_DELEGATION ||
-      !rows.some((row) => row.domain === "platform")
-    )
-      return unavailable();
-    return Response.json({ ready: true, active: rows.filter((r) => r.owner === "payment").map((r) => r.domain) });
+    for (const domain of ["platform", "merchant"] as const) {
+      await paymentWork(domain, async () => true);
+    }
+    return Response.json({ ready: true, active: ["platform", "merchant"] });
   } catch {
     return unavailable();
   }

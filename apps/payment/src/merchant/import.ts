@@ -112,6 +112,7 @@ export async function rewrap(connectionId: string) {
     });
     await tx.paymentAudit.create({
       data: { actor: "operator", subject: connectionId, action: "credential.rewrapped" },
+      select: { id: true },
     });
   });
 }

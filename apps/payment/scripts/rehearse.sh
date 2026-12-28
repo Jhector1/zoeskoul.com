@@ -41,4 +41,6 @@ psql -X -v ON_ERROR_STOP=1 "$DATABASE_URL" -f apps/payment/scripts/audit-roles.s
 python3 apps/payment/scripts/rehearse-authority.py
 PAYMENT_TEST_DATABASE=payment_v18 pnpm --filter @zoeskoul/payment test
 psql -X "$DATABASE_URL" -f apps/payment/scripts/postflight.sql
-pnpm --filter @zoeskoul/db exec node --import tsx ../../apps/payment/scripts/smoke.ts
+if [[ "${1:-}" != "--database-only" ]]; then
+  pnpm --filter @zoeskoul/db exec node --import tsx ../../apps/payment/scripts/smoke.ts
+fi

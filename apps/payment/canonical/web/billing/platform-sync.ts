@@ -23,7 +23,7 @@ function json(body:Record<string,unknown>,status=200){
   return NextResponse.json(body,{status,headers:responseHeaders});
 }
 
-export async function GET(req?: Request){
+export async function GET(_req?: Request){
   const session=await auth();
   const userId=session?.user?.id;
   if(typeof userId!=="string"||!userId.trim())return json({error:"Unauthorized"},401);

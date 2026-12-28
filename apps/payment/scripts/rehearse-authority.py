@@ -79,4 +79,9 @@ assert sql('operator','SELECT count(*) FROM "PaymentAdmission"')=='0'
 assert sql('operator','SELECT count(*) FROM "PaymentAuthorityAudit"')=='5'
 assert sql('operator',"SELECT payment_transition('merchant',0,'frozen','test')")=='1'
 assert sql('operator',"SELECT payment_transition('merchant',1,'payment','test')")=='2'
+sql('product',"SELECT * FROM payment_store_secret('missing','unknown')",'permission denied')
+sql('runtime','SELECT * FROM "BuildSecret" LIMIT 0','permission denied')
+assert sql('runtime',"SELECT count(*) FROM payment_store_secret('missing','unknown')")=='0'
+sql('import','UPDATE "PaymentCredential" SET "leaseId"=NULL WHERE false','permission denied')
+sql('import','UPDATE "PaymentCredential" SET encrypted=encrypted WHERE false','PAYMENT_WRITE_DENIED')
 print('AUTHORITY_AND_ROLES_PASS admissions=16 generation=4 merchant=2')

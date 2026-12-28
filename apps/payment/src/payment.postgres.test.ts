@@ -65,6 +65,7 @@ describe.runIf(process.env.PAYMENT_TEST_DATABASE === "payment_v18")("isolated Po
       PAYMENT_INTERNAL_ORIGIN: "https://payment.internal",
       PAYMENT_KEY_WEB: "11".repeat(32),
       PAYMENT_PUBLIC_ORIGIN: "https://payments.zoeskoul.test",
+      NEXT_PUBLIC_WEBSITE_ORIGIN: "https://zoeskoul.test",
       NEXT_PUBLIC_ZOEBUILD_ORIGIN: "https://zoebuild.test",
       PAYMENT_VAULT_ACTIVE: "blue",
       PAYMENT_VAULT_blue: "ab".repeat(32),
@@ -155,7 +156,7 @@ describe.runIf(process.env.PAYMENT_TEST_DATABASE === "payment_v18")("isolated Po
       expect(admitted("platform")).toBe(false);
       expect(await prisma.paymentAdmission.count({ where: { domain: "platform" } })).toBe(0);
     } finally {
-      vi.stubEnv("PAYMENT_DELEGATION", "fenced");
+      vi.stubEnv("PAYMENT_DELEGATION", "");
     }
   });
   test("nonce consumed once and unavailable service never falls back", async () => {
@@ -171,6 +172,24 @@ describe.runIf(process.env.PAYMENT_TEST_DATABASE === "payment_v18")("isolated Po
     await sendPayment("web", "/internal/platform/web/billing/checkout", make());
     fn.mockRejectedValueOnce(Error("outage"));
     expect((await platformRoute("web", "billing/checkout", make(), async () => new Response())).status).toBe(503);
+  });
+  test("a stale signed generation cannot consume the nonce or execute", async () => {
+    const send = vi.fn(async (url: string, options: RequestInit) => {
+      const req = new Request(url, options),
+        raw = await bounded(req);
+      vi.stubEnv("PAYMENT_PLATFORM_GENERATION", "5");
+      expect(await authorize("web", req, raw)).toBe(false);
+      vi.stubEnv("PAYMENT_PLATFORM_GENERATION", "4");
+      expect(await authorize("web", req, raw)).toBe(true);
+      return new Response(null, { status: 204 });
+    });
+    vi.stubGlobal("fetch", send);
+    await sendPayment(
+      "web",
+      "/internal/platform/web/billing/checkout",
+      new Request("https://zoeskoul.test", { method: "POST", body: "{}" }),
+    );
+    expect(send).toHaveBeenCalledOnce();
   });
   test("callback bound to verified owner, browser session and single use", async () => {
     const state = new URL((await begin(actor, "square", "ht")).url).searchParams.get("state")!;
