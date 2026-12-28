@@ -18,6 +18,8 @@ import {
 import { requiredSquareSandboxScopes } from "./merchant/square-sandbox-payment-scope";
 
 beforeEach(() => {
+  vi.stubEnv("PAYMENT_PLATFORM_GENERATION", "4");
+  vi.stubEnv("PAYMENT_MERCHANT_GENERATION", "2");
   vi.stubEnv("PAYMENT_ENVIRONMENT", "test");
   vi.stubEnv("PAYMENT_PUBLIC_ORIGIN", "https://payments.zoeskoul.test");
   vi.stubEnv("PAYMENT_INTERNAL_ORIGIN", "https://payment.internal");
@@ -52,6 +54,9 @@ test.each(["web", "zoebuild"] as const)(
       vi.stubEnv("PAYMENT_ENVIRONMENT", "live");
       expect(authentic(caller, r, body)).toBe(false);
       vi.stubEnv("PAYMENT_ENVIRONMENT", "test");
+      r.headers.set("x-payment-generation", "3");
+      expect(authentic(caller, r, body)).toBe(false);
+      r.headers.set("x-payment-generation", "4");
       r.headers.delete("cookie");
       expect(authentic(caller, r, body)).toBe(false);
       return Response.json({ code: "DENIED" }, { status: 403 });

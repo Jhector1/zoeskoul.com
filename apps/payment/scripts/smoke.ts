@@ -22,6 +22,11 @@ async function main() {
       HOSTNAME: "127.0.0.1",
       DATABASE_URL: db.href,
       PAYMENT_ENVIRONMENT: "test",
+      PAYMENT_PLATFORM_GENERATION: "4",
+      PAYMENT_MERCHANT_GENERATION: "4",
+      PAYMENT_DATABASE: "payment_v18",
+      PAYMENT_DB_SYSTEM_ID: process.env.PAYMENT_DB_SYSTEM_ID,
+      PAYMENT_PUBLIC_ORIGIN: "https://payments.zoeskoul.test",
       PAYMENT_KEY_ZOEBUILD: key,
       PAYMENT_KEY_WEB: webKey,
       ZOESKOUL_BUILD_HANDOFF_SECRET: randomBytes(32).toString("hex"),
@@ -49,6 +54,7 @@ async function main() {
     const headers = new Headers({
       "x-service": "zoebuild",
       "x-time": String(Date.now()),
+      "x-payment-generation": "4",
       "x-nonce": randomUUID(),
       origin: "https://forged.example",
       "content-type": "application/json",
@@ -66,6 +72,7 @@ async function main() {
       const h = new Headers({
         "x-service": caller,
         "x-time": String(Date.now()),
+        "x-payment-generation": "4",
         "x-nonce": randomUUID(),
         origin: "https://forged.example",
         "content-type": "application/json",

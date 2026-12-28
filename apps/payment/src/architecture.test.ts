@@ -36,6 +36,7 @@ test.each(table.map(([, method, caller, path, alias, handler]) => [caller, path,
       });
       expect(await delegateBilling(caller as "web" | "zoebuild", path, req)).toBeUndefined();
       vi.stubEnv("PAYMENT_DELEGATION", "fenced");
+      vi.stubEnv("PAYMENT_PLATFORM_GENERATION", "4");
       vi.stubEnv("PAYMENT_ENVIRONMENT", "test");
       vi.stubEnv("PAYMENT_INTERNAL_ORIGIN", "https://payment.internal");
       vi.stubEnv("PAYMENT_KEY_" + caller.toUpperCase(), "11".repeat(32));

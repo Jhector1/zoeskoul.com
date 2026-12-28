@@ -57,6 +57,8 @@ describe.runIf(process.env.PAYMENT_TEST_DATABASE === "payment_v18")("isolated Po
     expect(rows[0].name).toBe("payment_v18");
     for (const [k, v] of Object.entries({
       PAYMENT_ENVIRONMENT: "test",
+      PAYMENT_PLATFORM_GENERATION: "4",
+      PAYMENT_MERCHANT_GENERATION: "2",
       PAYMENT_DELEGATION: "fenced",
       PAYMENT_SQUARE_MODE: "test",
       PAYMENT_MONCASH_MODE: "test",

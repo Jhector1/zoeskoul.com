@@ -1,3 +1,4 @@
+import { generation, withAuthority, type Domain } from "@zoeskoul/platform-server/payment/admission";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { prisma } from "@zoeskoul/db";
 
@@ -71,7 +72,10 @@ export function authentic(caller: Caller, req: Request, raw: Uint8Array) {
 }
 export async function authorize(caller: Caller, req: Request, raw: Uint8Array) {
   const start = Date.now();
-  if (!authentic(caller, req, raw)) {
+  const revision = generation(
+    new URL(req.url).pathname.startsWith("/internal/platform/") ? "platform" : "merchant",
+  );
+  if (!revision || req.headers.get("x-payment-generation") !== revision || !authentic(caller, req, raw)) {
     console.warn(JSON.stringify({ event: "payment.denied", caller }));
     return false;
   }
@@ -88,4 +92,11 @@ export async function authorize(caller: Caller, req: Request, raw: Uint8Array) {
     }),
   );
   return result.count === 1;
+}
+
+export function paymentWork<T>(domain: Domain, work: () => Promise<T>) {
+  return withAuthority(domain, "payment", async () => {
+    await authority(domain);
+    return work();
+  });
 }
