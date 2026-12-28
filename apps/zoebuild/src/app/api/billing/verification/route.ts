@@ -1,3 +1,4 @@
+import {delegateBilling} from "@zoeskoul/platform-server/payment";
 import {NextResponse} from "next/server";
 import {FeatureKey} from "@zoeskoul/db";
 import {prisma} from "@zoeskoul/platform-server/prisma";
@@ -15,6 +16,10 @@ const json=(value:unknown,status=200)=>NextResponse.json(value,{status,headers:{
 
 /** Account-bound, read-only verification. Never returns IDs, billing secrets or third-party data. */
 export async function GET(request:Request){
+  if(process.env.PAYMENT_DELEGATION){
+    const delegated=await delegateBilling("zoebuild","billing/verification",request);
+    if(delegated)return delegated;
+  }
   let access: Awaited<ReturnType<typeof loadCurrentBuildAccessSnapshot>>;
   try { access = await loadCurrentBuildAccessSnapshot(request, {requireAuthority:true}); }
   catch { return json({code:"SESSION_AUTHORITY_UNAVAILABLE"},503); }

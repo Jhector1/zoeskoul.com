@@ -1,3 +1,4 @@
+import {delegateBilling} from "@zoeskoul/platform-server/payment";
 import { NextResponse } from "next/server";
 
 import { auth } from "@/lib/auth";
@@ -13,6 +14,10 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 export async function POST(req: Request) {
+  if(process.env.PAYMENT_DELEGATION){
+    const delegated=await delegateBilling("web","billing/subscription/resume",req);
+    if(delegated)return delegated;
+  }
   if (!enforceSameOriginPost(req)) {
     return NextResponse.json(
       { ok: false, message: "Forbidden." },

@@ -1,3 +1,4 @@
+import {delegateBilling} from "@zoeskoul/platform-server/payment";
 import {isBuilderStagingBilling} from "@zoeskoul/platform-server/billing/platformBuilderFreePolicy";
 import { NextResponse } from "next/server";
 import { loadCurrentBuildAccessSnapshot } from "@/lib/build/currentBuildAccess";
@@ -11,6 +12,10 @@ export const dynamic="force-dynamic";
 function json(body:Record<string,unknown>,status=200){return NextResponse.json(body,{status,headers:{"Cache-Control":"no-store"}});}
 /** Builder SaaS plans; this endpoint never reads merchant commerce providers. */
 export async function GET(request:Request){
+  if(process.env.PAYMENT_DELEGATION){
+    const delegated=await delegateBilling("zoebuild","billing/plans",request);
+    if(delegated)return delegated;
+  }
  let access: Awaited<ReturnType<typeof loadCurrentBuildAccessSnapshot>>;
  try { access = await loadCurrentBuildAccessSnapshot(request, {requireAuthority:true}); }
  catch { return json({code:"SESSION_AUTHORITY_UNAVAILABLE"},503); }

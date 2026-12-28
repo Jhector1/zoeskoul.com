@@ -1,3 +1,4 @@
+import {delegateBilling} from "@zoeskoul/platform-server/payment";
 import { requireAdmin } from "@/lib/admin/requireAdmin";
 import { findOverlappingBillingPromotion } from "@/lib/billing/promotion.server";
 import { BillingPromotionWriteSchema, stripeCouponEndIsAllowed } from "@/lib/billing/promotionAdmin";
@@ -22,6 +23,11 @@ async function adminDenied(req: Request) {
 }
 
 export async function PATCH(req: Request, context: Context) {
+  if(process.env.PAYMENT_DELEGATION){
+  const target=new URL(req.url); target.searchParams.set("campaign",(await context.params).id);
+    const delegated=await delegateBilling("web","admin/billing-promotions/edit",new Request(target,req));
+    if(delegated)return delegated;
+  }
   if (!isAppOriginAllowed(req)) {
     return appCorsJson(req, { error: "Forbidden." }, { status: 403 });
   }

@@ -1,3 +1,4 @@
+import {delegateBilling} from "@zoeskoul/platform-server/payment";
 import { NextResponse } from "next/server";
 
 import { auth } from "@/lib/auth";
@@ -34,6 +35,10 @@ function billingFallback(req: Request) {
 }
 
 export async function GET(req: Request) {
+  if(process.env.PAYMENT_DELEGATION){
+    const delegated=await delegateBilling("web","billing/checkout/resume",req);
+    if(delegated)return delegated;
+  }
   const session = await auth();
   const userId = (session?.user as { id?: string } | undefined)?.id ?? null;
 

@@ -1,3 +1,4 @@
+import {delegateBilling} from "@zoeskoul/platform-server/payment";
 import {NextResponse} from "next/server";
 import {loadCurrentBuildAccessSnapshot} from "@/lib/build/currentBuildAccess";
 import {cancelBuilderSubscriptionImmediately} from "@/lib/billing/platformStripeProvider";
@@ -6,6 +7,10 @@ export const runtime="nodejs";
 export const dynamic="force-dynamic";
 const json=(value:unknown,status=200)=>NextResponse.json(value,{status,headers:{"Cache-Control":"no-store"}});
 export async function POST(request:Request){
+  if(process.env.PAYMENT_DELEGATION){
+    const delegated=await delegateBilling("zoebuild","billing/subscription/cancel",request);
+    if(delegated)return delegated;
+  }
  if(!isTrustedBillingMutation(request,process.env.NEXT_PUBLIC_ZOEBUILD_ORIGIN?.trim()))return json({code:"BILLING_ORIGIN_MISMATCH"},403);
  let access:Awaited<ReturnType<typeof loadCurrentBuildAccessSnapshot>>;
  try{access=await loadCurrentBuildAccessSnapshot(request,{requireAuthority:true});}catch{return json({code:"SESSION_AUTHORITY_UNAVAILABLE"},503);}

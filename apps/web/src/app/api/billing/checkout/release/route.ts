@@ -1,3 +1,4 @@
+import {delegateBilling} from "@zoeskoul/platform-server/payment";
 
 import { NextResponse } from "next/server";
 
@@ -20,6 +21,10 @@ function asRecord(value: unknown): Record<string, unknown> | null {
 }
 
 export async function POST(req: Request) {
+  if(process.env.PAYMENT_DELEGATION){
+    const delegated=await delegateBilling("web","billing/checkout/release",req);
+    if(delegated)return delegated;
+  }
   if (!enforceSameOriginPost(req)) {
     return NextResponse.json({ ok: false, message: "Forbidden." }, { status: 403 });
   }

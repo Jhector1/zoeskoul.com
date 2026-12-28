@@ -1,3 +1,4 @@
+import {delegateBilling} from "@zoeskoul/platform-server/payment";
 import {requireAdmin} from "@/lib/admin/requireAdmin";
 import {auth} from "@/lib/auth";
 import {prisma} from "@/lib/prisma";
@@ -18,6 +19,10 @@ async function deny(req:Request){if(!isAppOriginAllowed(req))return json(req,{er
 function configured(){return process.env.NODE_ENV==="production"&&/^sk_live_[A-Za-z0-9_]+$/.test(process.env.LEARNOIR_STRIPE_SECRET_KEY??"")&&/^[a-f0-9]{64}$/.test(process.env.ZOEBUILD_V1_LIVE_REVISION_ID??"");}
 export function OPTIONS(req:Request){return appCorsPreflight(req);}
 export async function GET(req:Request){
+  if(process.env.PAYMENT_DELEGATION){
+    const delegated=await delegateBilling("web","admin/builder-plans/activation",req);
+    if(delegated)return delegated;
+  }
  const denied=await deny(req);if(denied)return denied;
  try{
   if(!configured()||!await verifyBuilderLivePlatformDatabase(prisma))return json(req,{publicationAllowed:false,selection:null,commercialRevisionId:null,activeCatalogRevisionId:null});
@@ -26,6 +31,10 @@ export async function GET(req:Request){
  }catch{return json(req,{error:"Catalog activation unavailable"},503);}
 }
 export async function POST(req:Request){
+  if(process.env.PAYMENT_DELEGATION){
+    const delegated=await delegateBilling("web","admin/builder-plans/activation",req);
+    if(delegated)return delegated;
+  }
  if(!isAppMutationOriginAllowed(req))return json(req,{error:"Forbidden"},403);
  const denied=await deny(req);if(denied)return denied;
  if(req.headers.get("Content-Type")?.split(";")[0]?.trim().toLowerCase()!=="application/json")return json(req,{error:"JSON required"},415);

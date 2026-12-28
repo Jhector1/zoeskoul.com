@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./payment": "./src/payment/transport.ts",
     "./http": "./src/http.ts",
     "./email/senderConfig": "./src/email/senderConfig.ts",
     "./email/transactionalEmail": "./src/email/transactionalEmail.ts",

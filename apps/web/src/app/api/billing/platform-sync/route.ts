@@ -1,3 +1,4 @@
+import {delegateBilling} from "@zoeskoul/platform-server/payment";
 /**
  * Authenticated Stripe-to-platform reconciliation independent of Learning plan
  * presentation. Stripe is the only billing authority; the canonical Web writer
@@ -23,7 +24,11 @@ function json(body:Record<string,unknown>,status=200){
   return NextResponse.json(body,{status,headers:responseHeaders});
 }
 
-export async function GET(){
+export async function GET(req?: Request){
+  if(process.env.PAYMENT_DELEGATION){
+    const delegated=await delegateBilling("web","billing/platform-sync",req);
+    if(delegated)return delegated;
+  }
   const session=await auth();
   const userId=session?.user?.id;
   if(typeof userId!=="string"||!userId.trim())return json({error:"Unauthorized"},401);

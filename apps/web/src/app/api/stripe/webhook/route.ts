@@ -1,3 +1,4 @@
+import {delegateBilling} from "@zoeskoul/platform-server/payment";
 import {assertBuilderStripeEnvironment,isBuilderStagingBilling,verifyBuilderStagingBillingDatabase} from "@zoeskoul/platform-server/billing/platformBuilderFreePolicy";
 import { NextResponse } from "next/server";
 import type Stripe from "stripe";
@@ -21,11 +22,12 @@ import { getStripe } from "@/lib/stripe";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-function errorMessage(error: unknown, fallback: string): string {
-  return error instanceof Error && error.message ? error.message : fallback;
-}
 
 export async function POST(req: Request) {
+  if(process.env.PAYMENT_DELEGATION){
+    const delegated=await delegateBilling("web","stripe/webhook",req);
+    if(delegated)return delegated;
+  }
   const secret = process.env.STRIPE_WEBHOOK_SECRET;
   if (!secret) {
     return NextResponse.json(
@@ -44,9 +46,9 @@ export async function POST(req: Request) {
   let event: Stripe.Event;
   try {
     event = getStripe().webhooks.constructEvent(rawBody, signature, secret);
-  } catch (error: unknown) {
+  } catch {
     return NextResponse.json(
-      { message: `Webhook error: ${errorMessage(error, "Invalid signature")}` },
+      { message: "Webhook error: Invalid signature" },
       { status: 400 },
     );
   }

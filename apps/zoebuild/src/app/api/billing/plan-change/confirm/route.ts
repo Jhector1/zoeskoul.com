@@ -1,3 +1,4 @@
+import {delegateBilling} from "@zoeskoul/platform-server/payment";
 import {NextResponse} from "next/server";
 import {loadCurrentBuildAccessSnapshot} from "@/lib/build/currentBuildAccess";
 import {confirmBuilderV1Upgrade} from "@/lib/billing/platformStripeProvider";
@@ -9,6 +10,10 @@ const json=(value:unknown,status=200)=>NextResponse.json(value,{status,headers:{
 /** The server recomputes the quote and reserves the immutable command before
  * dispatch. This endpoint never settles an invoice and never retries a charge. */
 export async function POST(request:Request){
+  if(process.env.PAYMENT_DELEGATION){
+    const delegated=await delegateBilling("zoebuild","billing/plan-change/confirm",request);
+    if(delegated)return delegated;
+  }
  if(!isTrustedBillingMutation(request,process.env.NEXT_PUBLIC_ZOEBUILD_ORIGIN?.trim()))return json({code:"BILLING_ORIGIN_MISMATCH"},403);
  let access:Awaited<ReturnType<typeof loadCurrentBuildAccessSnapshot>>;
  try{access=await loadCurrentBuildAccessSnapshot(request,{requireAuthority:true});}catch{return json({code:"SESSION_AUTHORITY_UNAVAILABLE"},503);}

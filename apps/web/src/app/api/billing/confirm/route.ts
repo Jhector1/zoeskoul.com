@@ -1,3 +1,4 @@
+import {delegateBilling} from "@zoeskoul/platform-server/payment";
 
 import { NextResponse } from "next/server";
 import type Stripe from "stripe";
@@ -28,6 +29,10 @@ function expandableId(value: unknown): string | null {
 }
 
 export async function POST(req: Request) {
+  if(process.env.PAYMENT_DELEGATION){
+    const delegated=await delegateBilling("web","billing/confirm",req);
+    if(delegated)return delegated;
+  }
   if (!enforceSameOriginPost(req)) {
     return NextResponse.json(
       { ok: false, message: "Forbidden." },

@@ -1,3 +1,4 @@
+import {delegateBilling} from "@zoeskoul/platform-server/payment";
 import { randomUUID } from "node:crypto";
 import { requireAdmin } from "@/lib/admin/requireAdmin";
 import { findOverlappingBillingPromotion } from "@/lib/billing/promotion.server";
@@ -21,6 +22,10 @@ async function adminDenied(req: Request) {
 }
 
 export async function GET(req: Request) {
+  if(process.env.PAYMENT_DELEGATION){
+    const delegated=await delegateBilling("web","admin/billing-promotions",req);
+    if(delegated)return delegated;
+  }
   if (!isAppOriginAllowed(req)) {
     return appCorsJson(req, { error: "Forbidden." }, { status: 403 });
   }
@@ -36,6 +41,10 @@ export async function GET(req: Request) {
 }
 
 export async function POST(req: Request) {
+  if(process.env.PAYMENT_DELEGATION){
+    const delegated=await delegateBilling("web","admin/billing-promotions",req);
+    if(delegated)return delegated;
+  }
   if (!isAppOriginAllowed(req)) {
     return appCorsJson(req, { error: "Forbidden." }, { status: 403 });
   }

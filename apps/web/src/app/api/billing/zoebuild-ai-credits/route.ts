@@ -1,3 +1,4 @@
+import {delegateBilling} from "@zoeskoul/platform-server/payment";
 import {reportCheckoutRecoveryFailure} from "@/lib/billing/zoeBuildAiCreditCheckoutDiagnostics";
 import {verifyCustomCreditCheckoutForAuthenticatedUser,verifyFixedCreditCheckoutForAuthenticatedUser} from "@/lib/billing/zoeBuildAiCreditCheckoutRecovery.server";
 import {isServiceAuthorized, handoffBuilderOrigin, isSha256} from "@/lib/auth/buildHandoffProtocol";
@@ -18,6 +19,10 @@ function json(body:Record<string,unknown>,status=200) {return Response.json(body
  * approved prices, Stripe Checkout and credit grants. Nothing supplied by a
  * browser can choose a user, a currency, a Stripe mode, or an app origin. */
 export async function POST(request:Request) {
+  if(process.env.PAYMENT_DELEGATION){
+    const delegated=await delegateBilling("web","billing/zoebuild-ai-credits",request);
+    if(delegated)return delegated;
+  }
   let recoveryRequest=false;
   try {
     if(!isServiceAuthorized(request.headers.get("authorization")))

@@ -1,3 +1,4 @@
+import {delegateBilling} from "@zoeskoul/platform-server/payment";
 import {NextResponse} from "next/server";
 import {loadCurrentBuildAccessSnapshot} from "@/lib/build/currentBuildAccess";
 import {readBuilderV1ScheduleStatus,scheduleBuilderV1Downgrade} from "@/lib/billing/platformStripeProvider";
@@ -15,12 +16,20 @@ async function authority(request:Request){
  }catch{return {ok:false,error:json({code:"SESSION_AUTHORITY_UNAVAILABLE"},503)} as const;}
 }
 export async function GET(request:Request){
+  if(process.env.PAYMENT_DELEGATION){
+    const delegated=await delegateBilling("zoebuild","billing/plan-change/schedule",request);
+    if(delegated)return delegated;
+  }
  const a=await authority(request);if(!a.ok)return a.error;
  if(new URL(request.url).search)return json({code:"BUILDER_DOWNGRADE_REQUEST_INVALID"},400);
  try{return json(await readBuilderV1ScheduleStatus(a.userId));}
  catch{return json({code:"BUILDER_DOWNGRADE_STATUS_UNAVAILABLE"},409);}
 }
 export async function POST(request:Request){
+  if(process.env.PAYMENT_DELEGATION){
+    const delegated=await delegateBilling("zoebuild","billing/plan-change/schedule",request);
+    if(delegated)return delegated;
+  }
  if(!isTrustedBillingMutation(request,process.env.NEXT_PUBLIC_ZOEBUILD_ORIGIN?.trim()))return json({code:"BILLING_ORIGIN_MISMATCH"},403);
  const a=await authority(request);if(!a.ok)return a.error;
  if(!builderDowngradeConfirmationAllowed(a.userId,process.env))return json({code:"BUILDER_DOWNGRADE_UNAVAILABLE"},503);

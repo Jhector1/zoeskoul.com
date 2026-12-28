@@ -1,3 +1,4 @@
+import {delegateBilling} from "@zoeskoul/platform-server/payment";
 import { NextResponse } from "next/server";
 import { loadCurrentBuildAccessSnapshot } from "@/lib/build/currentBuildAccess";
 import { createBuilderPlatformBillingPortal } from "@/lib/billing/platformStripeProvider";
@@ -7,6 +8,10 @@ export const dynamic="force-dynamic";
 function json(body:Record<string,unknown>,status=200){return NextResponse.json(body,{status,headers:{"Cache-Control":"no-store"}});}
 /** Platform subscription portal only; generated-store merchants use their own payment settings. */
 export async function POST(request:Request){
+  if(process.env.PAYMENT_DELEGATION){
+    const delegated=await delegateBilling("zoebuild","billing/portal",request);
+    if(delegated)return delegated;
+  }
  const configuredOrigin = process.env.NEXT_PUBLIC_ZOEBUILD_ORIGIN?.trim();
  if (!isTrustedBillingMutation(request, configuredOrigin))
   return json({error:"ZoeBuild billing request origin does not match the app URL. Check your browser URL and NEXT_PUBLIC_ZOEBUILD_ORIGIN.",

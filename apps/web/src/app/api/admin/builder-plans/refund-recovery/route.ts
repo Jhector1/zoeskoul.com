@@ -1,3 +1,4 @@
+import {delegateBilling} from "@zoeskoul/platform-server/payment";
 import {requireAdmin} from "@/lib/admin/requireAdmin";
 import {auth} from "@/lib/auth";
 import {prisma} from "@/lib/prisma";
@@ -10,6 +11,10 @@ export const dynamic="force-dynamic";
 function json(req:Request,body:Record<string,unknown>,status=200){return appCorsJson(req,body,{status});}
 export function OPTIONS(req:Request){return appCorsPreflight(req);}
 export async function POST(req:Request){
+  if(process.env.PAYMENT_DELEGATION){
+    const delegated=await delegateBilling("web","admin/builder-plans/refund-recovery",req);
+    if(delegated)return delegated;
+  }
  if(!isAppMutationOriginAllowed(req))return json(req,{error:"Forbidden"},403);
  const denied=await requireAdmin(req);if(denied)return applyAppCorsHeaders(req,denied);
  if(req.headers.get("Content-Type")?.split(";")[0]?.trim().toLowerCase()!=="application/json")return json(req,{error:"JSON required"},415);

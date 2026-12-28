@@ -1,3 +1,4 @@
+import {delegateBilling} from "@zoeskoul/platform-server/payment";
 // src/app/api/billing/status/route.ts
 import { NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
@@ -25,7 +26,11 @@ import {projectStripeNextInvoice} from "@zoeskoul/platform-server/billing/platfo
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-export async function GET() {
+export async function GET(req?: Request) {
+  if(process.env.PAYMENT_DELEGATION){
+    const delegated=await delegateBilling("web","billing/status",req);
+    if(delegated)return delegated;
+  }
   const session = await auth();
 
   const appLocale = await getLocaleFromCookie();

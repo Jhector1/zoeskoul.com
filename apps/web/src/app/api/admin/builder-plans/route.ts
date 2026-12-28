@@ -1,3 +1,4 @@
+import {delegateBilling} from "@zoeskoul/platform-server/payment";
 import { createHash } from "node:crypto";
 import { requireAdmin } from "@/lib/admin/requireAdmin";
 import { appCorsJson, appCorsPreflight, applyAppCorsHeaders, isAppOriginAllowed } from "@/lib/http/appCors";
@@ -16,6 +17,10 @@ async function deny(req: Request) {
 }
 export function OPTIONS(req:Request) { return appCorsPreflight(req); }
 export async function GET(req:Request) {
+  if(process.env.PAYMENT_DELEGATION){
+    const delegated=await delegateBilling("web","admin/builder-plans",req);
+    if(delegated)return delegated;
+  }
   const denied=await deny(req); if(denied)return denied;
   const revisions=await prisma.platformBuilderCatalogRevision.findMany({orderBy:[{createdAt:"desc"},{id:"desc"}],take:20});
   const priceIds=resolvePlatformBillingCatalog(process.env).filter(p=>p.product==="builder_ai").map(p=>p.priceId);
@@ -23,6 +28,10 @@ export async function GET(req:Request) {
 }
 /** Review and persist only. Never create Stripe products, checkout or grants. */
 export async function POST(req:Request) {
+  if(process.env.PAYMENT_DELEGATION){
+    const delegated=await delegateBilling("web","admin/builder-plans",req);
+    if(delegated)return delegated;
+  }
   const denied=await deny(req); if(denied)return denied;
   let drafts:ReturnType<typeof parseBuilderPackageDrafts>;
   try { drafts=parseBuilderPackageDrafts(await req.json()); }
