@@ -188,6 +188,17 @@ MANIFEST = {
     '20261216150000_zoebuild_native_seo_settings/migration.sql': '3a2fccded8d4d230a83974ccc86875dda940686d59d4db88fc9ebceb5c73abb2',
     '20261218110000_reviewed_legacy_subscription_history/migration.sql': '4d5f976af8218ef0132c2a9eea4d191371ec9d775e4483c067dfbe471914d359',
     '20261218233000_product_billing_identity/migration.sql': '13179eae627ccdec3d7814422867f3aeefcc64f48c4baf52b6a7c365022e7180',
+    '20261220130000_zoebuild_domain_redirects/migration.sql': 'a80e09f93e339d3d876b874f3070e9300f97c652886cb6816faa42d14195c7d5',
+    '20261221133000_zoebuild_admin_support_sessions/migration.sql': '28fe24855bef534231eb3424addb6daa29bf4f3a4245ff456fb11b2d9acf1957',
+    '20261221210000_zoebuild_admin_support_cost/migration.sql': 'eaa8902c1045feaa68dd58ef367c39ed45fd2e457b0130742b93e1d92ca3f9d6',
+    '20261222120000_align_managed_binary_size_policy/migration.sql': '93e972f5579e52f86a713244f442cd6da2531c387f06e406cf86fafb823c11e5',
+    '20261223233000_zoebuild_hosted_bundle_identity/migration.sql': '194d2a3cba5a0a8cdcb955228d19b0f639bdd6be10730c59bb96304a7ac3e350',
+    '20261225190000_zoebuild_generation_email/migration.sql': 'fa683b6d877a8f317a27d15ac9e472d7ac7edf9e0df8b32724f6c4b791c449e4',
+    '20261225200000_zoebuild_source_linked_trash/migration.sql': 'b484fbcd7d26459e87d42276c9eab0dd2d0465619667636a185b9df78f1a5c47',
+    '20261225210000_platform_welcome_delivery/migration.sql': '6cb09c363b1049f98ffde02dfbdd74438ebce150c2405e0f58dd7054707b78a7',
+    '20261226140000_zoebuild_account_storage_measurements/migration.sql': 'dd32ee654f2cd92807366c4bd1f6e4d8d7441b17d1fea3221bef9119697fbe1e',
+    '20261228090000_payment_authority/migration.sql': '8147d508f38c52825866ee13d6140f0cb5d0e3293f73237e3491798798892a25',
+    '20261229090000_payment_fence/migration.sql': '1480c0b833d41caf3a45fe152f0bf64062acd672764aa3a7589ad4a89b86265e',
     'migration_lock.toml': '99836963713b4f5b269ad49af0ed3d7b0b2e336115c2f92dc9ac683d139d0900',
 }
 FAILED='20260724045456_production_hardeing'
@@ -216,7 +227,7 @@ def migrations(root):
         if p.is_file(): files[p.relative_to(root/'prisma/migrations').as_posix()]=p.read_bytes()
     need({k:digest(v) for k,v in files.items()}==MANIFEST,'Migration manifest mismatch; review and rehearse new history')
     names=sorted(P(k).parent.name for k in files if k.endswith('/migration.sql'))
-    need(len(names)==180 and len(set(names))==180 and names[44:47]==[FAILED,NEXT,FIX],'Unexpected historical sequence')
+    need(len(names)==191 and len(set(names))==191 and names[44:47]==[FAILED,NEXT,FIX],'Unexpected historical sequence')
     need('\n'.join(x for x in files[FAILED+'/migration.sql'].decode().splitlines() if not x.strip().startswith('--')).strip()==SQL,'Historical statement changed')
     return files,names
 
@@ -285,7 +296,7 @@ def bootstrap(root,db,url,psql,expected_system_id):
         need(query(db,index_sql)=='1','Final unique index invalid')
         prisma('migration-status','migrate','status');prisma('schema-diff','migrate','diff','--from-config-datasource','--to-schema',str(cfgdir/'schema.prisma'),'--exit-code');prisma('repeat-deploy','migrate','deploy');ledger(names)
         migrations(root)
-        print('MIGRATION_CHECKSUMS=PASS (180/180)\nCANONICAL_MIGRATION_NAMES=PASS\nFRESH_BOOTSTRAP=PASS',flush=True)
+        print('MIGRATION_CHECKSUMS=PASS (191/191)\nCANONICAL_MIGRATION_NAMES=PASS\nFRESH_BOOTSTRAP=PASS',flush=True)
 
 def selftest():
     parse('postgresql://tester:password@127.0.0.1:55433/postgres','zoe_fresh_test1234')
@@ -294,7 +305,7 @@ def selftest():
         try:parse(u,d)
         except (RuntimeError,ValueError):pass
         else:raise RuntimeError('Unsafe target accepted')
-    need(len([p for p in MANIFEST if p.endswith('/migration.sql')])==180,'Manifest missing entries')
+    need(len([p for p in MANIFEST if p.endswith('/migration.sql')])==191,'Manifest missing entries')
     migrations(P(__file__).resolve().parents[1])
     print('BOOTSTRAP_SELF_TEST=PASS (URL and name guards, migration manifest; no database access)')
 

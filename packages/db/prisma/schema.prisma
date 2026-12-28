@@ -332,7 +332,7 @@ model BuildMediaOriginalPurge {
   uploadId String @db.VarChar(2048)
   trashedAt DateTime
   createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  updatedAt DateTime @default(now()) @updatedAt
   completedAt DateTime?
   buildProject BuildProject @relation(fields:[buildProjectId],references:[id],onDelete:Cascade)
   @@index([buildProjectId,completedAt],map:"BuildMediaOriginalPurge_project_completed_idx")
@@ -818,7 +818,7 @@ model BuildCustomDomain {
   errorCode          String?       @db.VarChar(64)
   removedAt          DateTime?
   createdAt          DateTime      @default(now())
-  updatedAt          DateTime      @updatedAt
+  updatedAt          DateTime      @default(now()) @updatedAt
   buildProject       BuildProject? @relation(fields: [buildProjectId], references: [id], onDelete: SetNull)
 
   @@index([buildProjectId])
@@ -2855,7 +2855,7 @@ model AiCreditReservation {
   @@unique([id, userId], map: "AiCreditReservation_id_userId_key")
 
   @@index([userId, status, createdAt])
-  @@index([adminSupportByUserId, createdAt])
+  @@index([adminSupportByUserId])
 }
 
 // V12J.10A: encrypted, time-bounded provider RESULT journal. Its contents are
@@ -3477,6 +3477,7 @@ model ZoeBuildSupportAudit {
 
 /// No authority row grants permission by default. Operators fence writes before switching.
 model PaymentAuthority {
+  generation Int @default(1)
   domain String @id
   owner String
   environment CommerceProviderEnvironment
@@ -3636,4 +3637,37 @@ model PaymentAudit {
   action String
   createdAt DateTime @default(now())
   @@index([subject,createdAt])
+}
+
+model PaymentAdmission {
+  id String @id @db.Uuid
+  domain String
+  generation Int
+  actor String
+  startedAt DateTime @default(now())
+  reviewAfter DateTime
+  @@index([domain,reviewAfter])
+}
+
+model PaymentAuthorityAudit {
+  id BigInt @id @default(autoincrement())
+  domain String
+  generation Int
+  actor String
+  action String
+  createdAt DateTime @default(now())
+}
+
+model PaymentArchive {
+  source String
+  kind String
+  reference String
+  organizationId String
+  ownerId String
+  environment CommerceProviderEnvironment
+  digest String
+  payload Json
+  createdAt DateTime @default(now())
+  @@id([source,kind,reference])
+  @@index([ownerId,environment])
 }
