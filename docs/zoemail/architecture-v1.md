@@ -49,3 +49,6 @@ Local verification covered the contact SDK, mailbox, reviewed AI proposals, visu
 ## V1H · Verify isolated mail integrations and harden delivery boundaries
 
 Local evidence covers the generated inquiry page, native mailbox fixtures, passive Listmonk, restricted PostgreSQL, Redis exchange, Studio and real ClamAV. Production remains blocked. See [authority and boundaries](v1h-review.md).
+## V1I · Prepare reproducible mail artifacts and operator release checks
+
+Release preparation is local and non-deploying. The reproducible source inputs and operator procedures are available. No application image, live Postal service or production authorization exists from this work. See [authority and boundaries](v1i-review.md).
