@@ -1,6 +1,6 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { readBoundedRequestBody } from "@zoeskoul/platform-server/server/readBoundedRequestBody";
-import { projectContact } from "@zoeskoul/platform-server/mail/operations";
+import { suppressReceipt } from "@zoeskoul/platform-server/mail/operations";
 import { contactEmail } from "@zoeskoul/platform-server/mail/contracts";
 import { db, lock, until, local } from "./store";
 import { digest, need } from "./provider";
@@ -135,23 +135,12 @@ export async function webhook(tenantId: string, raw: string, time: string, signa
         ["accepted", "temporary", "held", "uncertain"].includes(row.status))
     )
       await tx.mailDelivery.updateMany({ where: { tenantId, id: row.id }, data: { status: kind } });
-    if (hard) {
-      const marketing = row.channel === "marketing";
-      await projectContact(
-        tx,
-        { tenantId, projectId },
-        actorId,
-        "integration",
-        {
-          version: 1,
-          requestKey: "block-" + key.requestKey,
-          operation: marketing ? "mail.subscriptions.unsubscribe" : "mail.suppressions.blockTransactional",
-          purpose: marketing ? "marketing" : "transactional",
-          email,
-        },
-        marketing ? "mail.marketing" : "mail.open",
-        row.id,
-      );
+    if (hard) await suppressReceipt(tx, tenantId, row.id, "failure");
+    if (row.channel === "marketing") {
+      const campaigns = await tx.mailCampaign.findMany({
+        where: { tenantId, eventId: row.eventId, status: { notIn: ["paused", "cancelled"] } },
+      });
+      await (await import("./campaign")).reconcileRows(tx, tenantId, campaigns);
     }
     return { duplicate: false };
   });

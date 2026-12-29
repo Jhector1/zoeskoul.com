@@ -16,6 +16,14 @@ for (const signal of ["SIGTERM", "SIGINT"])
 try {
   while (!stopping) {
     try {
+      if (process.env.ZOEMAIL_LANE === "marketing") {
+        const { schedule, reconcile } = await import("./campaign");
+        await reconcile(tenantId);
+        await schedule(tenantId).catch(() => console.warn("Campaign registration deferred"));
+        if (!stopping && process.env.ZOEMAIL_POSTAL) await deliver(tenantId, "marketing", postal);
+        await sleep(1000);
+        continue;
+      }
       if (process.env.ZOEMAIL_LANE === "dns") {
         await recheck(tenantId);
         await sleep(5000);

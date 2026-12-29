@@ -1,3 +1,5 @@
+import { campaign, schedule, withdraw, reconcile, type Campaign } from "../src/campaign";
+import { proof, webhook } from "../src/engines";
 import { marketing } from "../src/marketing";
 import { verifySender } from "../src/senders";
 import { digest } from "../src/provider";
@@ -289,6 +291,81 @@ describe.skipIf(!dir)("TLS IMAP and SMTP", () => {
       })) as { id: string };
       await verifySender(actor.tenantId, sender.id, async (_, value) => [value]);
       const senderId = sender.id;
+      vi.stubEnv("ZOEMAIL_UNSUBSCRIBE_SECRET", "x".repeat(50));
+      vi.stubEnv("ZOEMAIL_HOOK_SECRET", "y".repeat(50));
+      const act = async (action: string, extra: Record<string, unknown> = {}) =>
+        campaign(actor, { projectId, action: "campaign." + action, ...extra }) as Promise<Campaign>;
+      const create = async () => {
+        let c = await act("create", {
+          senderId,
+          designId: doc.id,
+          audienceId,
+          filter: "",
+          budget: 5,
+          timezone: "UTC",
+          scheduledAt: new Date().toISOString(),
+        });
+        const campaignId = c.id;
+        c = await act("validate", { campaignId });
+        await expect(act("approve", { campaignId, confirm: true, artifact: "changed" })).rejects.toThrow(
+          "STALE_MESSAGE",
+        );
+        c = await act("approve", { campaignId, confirm: true, artifact: doc.hash });
+        await expect(act("schedule", { campaignId, approval: "bad" })).rejects.toThrow();
+        return act("schedule", { campaignId, approval: c.approval });
+      };
+      const firstCampaign = await create();
+      const campaignId = firstCampaign.id;
+      await act("pause", { campaignId });
+      expect(await schedule(actor.tenantId)).toBeUndefined();
+      await act("resume", { campaignId, approval: firstCampaign.approval });
+      await db().$disconnect();
+      const [one, two] = await Promise.all([schedule(actor.tenantId), schedule(actor.tenantId)]);
+      expect([one, two].filter(Boolean)).toHaveLength(1);
+      const eventId = one ?? two!;
+      const queued = await db().mailDelivery.findMany({ where: { eventId } });
+      expect(queued).toHaveLength(2);
+      const revoked = queued[0];
+      const token = proof("x".repeat(50), actor.tenantId + "." + revoked.id);
+      await expect(withdraw(actor.tenantId, revoked.id, "bad")).rejects.toThrow();
+      await withdraw(actor.tenantId, revoked.id, token);
+      await withdraw(actor.tenantId, revoked.id, token);
+      const received: Outgoing[] = [];
+      await deliver(actor.tenantId, "marketing", async (msg) => {
+        received.push(msg);
+        return { status: "accepted", externalId: "mail-1" };
+      });
+      expect(received).toHaveLength(1);
+      expect(received[0].recipient).not.toBe(revoked.recipient);
+      expect(received[0].html).toContain("api/unsubscribe");
+      const raw = JSON.stringify({
+        uuid: "e1",
+        event: "MessageSent",
+        payload: { message: { message_id: "mail-1", to: received[0].recipient } },
+      });
+      const time = String(Date.now()),
+        signature = proof("y".repeat(50), actor.tenantId + "." + time + "." + raw);
+      await expect(webhook(actor.tenantId, raw + " ", time, signature)).rejects.toThrow();
+      expect(await webhook(actor.tenantId, raw, time, signature)).toEqual({ duplicate: false });
+      expect(await webhook(actor.tenantId, raw, time, signature)).toEqual({ duplicate: true });
+      await reconcile(actor.tenantId);
+      const stats = await act("analytics", { campaignId });
+      expect(stats).toMatchObject({ accepted: 1, counts: { delivered: 1, suppressed: 1 }, withdrawals: 1 });
+      const secondCampaign = await create();
+      expect(secondCampaign.selected).toHaveLength(1);
+      await schedule(actor.tenantId);
+      const lost = async () => {
+        throw Error("timeout");
+      };
+      expect(await deliver(actor.tenantId, "marketing", lost)).toBe("uncertain");
+      await reconcile(actor.tenantId);
+      expect(await deliver(actor.tenantId, "marketing", lost)).toBeUndefined();
+      await expect(
+        campaign(
+          { ...actor, tenantId: "tenant-b" },
+          { action: "campaign.analytics", projectId, campaignId },
+        ),
+      ).rejects.toThrow();
       const reads = server.state.reads;
       await call("seen", { id, value: true });
       expect(server.state.seen).toBe(true);

@@ -35,3 +35,6 @@ The Studio uses one immutable MJML revision and derives its HTML and text. A del
 ## [V1E · Add consent administration, verified senders and passive delivery adapters](v1e-review.md)
 
 Marketing uses existing contact evidence, explicit suppression and controlled delivery projections. DNS and provider execution are disabled unless the local operator configures them.
+## [V1F · Bind approval to immutable campaign inputs and checkpoint dispatch](v1f-review.md)
+
+Local campaign creation, validation, approval, scheduling, pause, resume, cancellation, per-recipient execution and outcome reporting are wired to the mail worker. Revised drafts require a separate approval. Existing schedules remain visible until explicitly cancelled.

@@ -96,6 +96,8 @@ async function block(tx: Tx, tenantId: string, contactId: string, channel: "tran
   const where = { ...contact, channel };
   if (!await tx.mailSuppression.findFirst({ where }))
     await tx.mailSuppression.create({ data: where });
+  await tx.mailDelivery.updateMany({where:{tenantId,channel,status:{in:["queued","paused"]},
+    recipient:(await tx.mailContact.findFirstOrThrow({where:{tenantId,id:contactId}})).email},data:{status:"suppressed"}});
   if (channel === "marketing") {
     await tx.mailMembership.deleteMany({ where: contact });
     await tx.mailConsent.create({ data: { ...contact, eventId, purpose: channel,
@@ -190,4 +192,20 @@ export async function projectContact(tx:Tx,scope:MailScope,owner:string,source:M
     verifiedOptIn={...scope,audienceId:command.audienceId,email:command.email,purpose:command.purpose,evidenceRef:identifier(evidence)};
   }
   return mutate(tx,{...scope,source,operation:command.operation,approvalRef:identifier(approvalRef),identity:{userId:owner},limits:ctx.limits,verifiedOptIn},command);
+}
+
+// Only called after authentication of a feedback event or a signed withdrawal.
+// These capabilities survive a change of staff. Scope and address come from the journal.
+export async function suppressReceipt(tx:Tx,tenantId:string,id:string,reason:"withdraw"|"failure") {
+  requireMail(process.env.NODE_ENV==="test"||process.env.NODE_ENV==="development","MAIL_DISABLED");
+  await mailLock(tx,tenantId);
+  const row=await tx.mailDelivery.findFirstOrThrow({where:{tenantId,id},include:{event:true}});
+  const {actorId,projectId}=row.event;
+  const marketing=row.channel==="marketing";
+  requireMail(marketing||reason==="failure"&&row.channel==="transactional");
+  const command=parseMailCommand({version:1,requestKey:reason+"-"+id,email:row.recipient,
+    operation:marketing?"mail.subscriptions.unsubscribe":"mail.suppressions.blockTransactional",
+    purpose:marketing?"marketing":"transactional"});
+  return mutate(tx,{tenantId,projectId,source:"integration",operation:command.operation,
+    approvalRef:id,limits:null,identity:{userId:actorId}},command);
 }

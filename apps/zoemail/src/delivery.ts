@@ -62,7 +62,11 @@ async function prepareDelivery(tx: Tx, tenantId: string, channel: Channel, lease
   });
   const base = { tenantId, id, recipient, channel, projectId };
   let mail: Outgoing;
-  if (inquiry) {
+  if (channel === "marketing") {
+    const result = await (await import("./campaign")).marketingMail(tx, ctx, event.id, id, recipient);
+    if (!result) return stop("suppressed");
+    mail = { ...base, ...result };
+  } else if (inquiry) {
     permit(ctx, "mail.forms");
     permit(ctx, "mail.read", inquiry.form.boxId);
     const { form, message } = inquiry;

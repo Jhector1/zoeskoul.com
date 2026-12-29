@@ -4062,3 +4062,31 @@ model MailProjection {
  updatedAt DateTime @updatedAt
  @@id([tenantId,kind,localId])
 }
+
+model MailCampaign {
+ tenantId String
+ projectId String
+ id String @db.Uuid @default(uuid())
+ owner String
+ designId String @db.Uuid
+ audienceId String @db.Uuid
+ senderId String @db.Uuid
+ filter String
+ budget Int
+ scheduledAt DateTime
+ timezone String
+ status String
+ artifact String
+ policy String
+ approval String?
+ approvedBy String?
+ approvedAt DateTime?
+ selected String[]
+ excluded Int @default(0)
+ eventId String? @db.Uuid
+ createdAt DateTime @default(now())
+ updatedAt DateTime @updatedAt
+ @@id([tenantId,id])
+ @@unique([tenantId,eventId])
+ @@index([tenantId,status,scheduledAt])
+}

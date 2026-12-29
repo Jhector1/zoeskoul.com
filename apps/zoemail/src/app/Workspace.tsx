@@ -6,7 +6,8 @@ import type { website } from "../applications";
 
 import { Studio } from "./Studio";
 import { Marketing, Domains } from "./Marketing";
-export const sections = ["Website", "Email Studio", "Subscribers", "Domains"] as const;
+import { Campaigns } from "./Campaigns";
+export const sections = ["Campaigns", "Website", "Email Studio", "Subscribers", "Domains"] as const;
 export type Section = (typeof sections)[number];
 export type Tools = {
   call: Call;
@@ -73,6 +74,7 @@ export function Workspace({
           <h3>
             {projectId} / {section}
           </h3>
+          {section === "Campaigns" && <Campaigns {...tools} />}
           {section === "Subscribers" && <Marketing {...tools} />}
           {section === "Domains" && <Domains {...tools} />}
           {section === "Email Studio" && <Studio {...tools} />}

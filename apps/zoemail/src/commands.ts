@@ -364,6 +364,16 @@ async function send(actor: Actor, input: Input) {
 
 export async function execute(actor: Actor, input: Input) {
   switch (input.action) {
+    case "campaign.create":
+    case "campaign.list":
+    case "campaign.analytics":
+    case "campaign.validate":
+    case "campaign.approve":
+    case "campaign.schedule":
+    case "campaign.pause":
+    case "campaign.resume":
+    case "campaign.cancel":
+      return (await import("./campaign")).campaign(actor, input);
     case "sender.add":
     case "sender.list":
     case "sender.check":
