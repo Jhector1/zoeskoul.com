@@ -141,6 +141,15 @@ def authority_index(state, require_drained=True):
 def credential(raw, role):
     value = raw.decode().removesuffix('\n')
     u = urlsplit(value)
+    # Preserve the canonical migration descriptor exactly. V20E18 rehearsed
+    # sslmode=prefer/disable on the existing private PostgreSQL endpoint.
+    # Neither new Payment login may supply connection options.
+    options = u.query.split('&') if u.query else []
+    allowed = (
+        role == authority.LOGIN_ROLE
+        and all(x in ('schema=public', 'sslmode=prefer', 'sslmode=disable') for x in options)
+        and len({x.split('=', 1)[0] for x in options}) == len(options)
+    )
     need(
         not re.search(r'[\s\\]', value)
         and u.scheme == 'postgresql'
@@ -150,7 +159,7 @@ def credential(raw, role):
         and u.path == '/zoeskoul'
         and u.password
         and not u.fragment
-        and (not u.query or role == authority.LOGIN_ROLE and u.query == 'schema=public'),
+        and (not options or allowed),
         'LOGIN_DESCRIPTOR',
     )
     if role != authority.LOGIN_ROLE:

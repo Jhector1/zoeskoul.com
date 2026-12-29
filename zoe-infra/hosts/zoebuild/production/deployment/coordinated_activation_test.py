@@ -362,6 +362,24 @@ class TestGates(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 db.credential(url, db.RUNTIME)
 
+    def test_canonical_migration_sslmode(self):
+        prefix = 'postgresql://zoeskoul_migrate:fixture@zoeskoul-postgres17:5432/zoeskoul'
+        for suffix in ('', '?schema=public', '?sslmode=prefer', '?sslmode=disable',
+                       '?schema=public&sslmode=disable', '?sslmode=prefer&schema=public'):
+            with self.subTest(suffix=suffix):
+                url = prefix + suffix
+                self.assertEqual(db.credential((url + '\n').encode(), db.authority.LOGIN_ROLE), url)
+        for suffix in ('?sslmode=require', '?sslmode=invalid', '?sslmode=',
+                       '?sslmode=disable&sslmode=prefer', '?schema=public&schema=public',
+                       '?sslmode=disable&host=other', '?sslmode=disable&options=-crole=other',
+                       '?sslmode=disable&', '?schema=other', '?sslmode=disable#fragment'):
+            with self.subTest(suffix=suffix), self.assertRaisesRegex(RuntimeError, 'LOGIN_DESCRIPTOR'):
+                db.credential((prefix + suffix).encode(), db.authority.LOGIN_ROLE)
+        for role in (db.RUNTIME, db.OPERATOR):
+            url = f'postgresql://{role}:' + 'a' * 48 + '@zoeskoul-postgres17:5432/zoeskoul?sslmode=disable'
+            with self.assertRaisesRegex(RuntimeError, 'LOGIN_DESCRIPTOR'):
+                db.credential(url.encode(), role)
+
     def test_cron_preserves_other_jobs(self):
         raw = b'@daily /other\n0 3 * * 0 ' + fence.WEEKLY.encode() + b'\n'
         original, held = fence.cron(raw)
