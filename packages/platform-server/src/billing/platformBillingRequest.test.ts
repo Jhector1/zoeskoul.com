@@ -1,5 +1,5 @@
 import {describe,expect,it} from "vitest";
-import {isTrustedBillingMutation,billingLocale} from "./platformBillingRequest";
+import {isTrustedBillingMutation,billingLocale,verifiedHostedStripeInvoiceUrl} from "./platformBillingRequest";
 describe("platform billing mutation requests",()=>{
  it("requires exact origin, including in development",()=>{
   const url="http://localhost:3004/api/billing/portal";
@@ -40,4 +40,10 @@ describe("platform billing mutation requests",()=>{
  it("limits billing return paths to known locales",()=>{
   expect(billingLocale("es")).toBe("es");expect(billingLocale("../../admin")).toBe("en");
  });
+});
+
+it("accepts only HTTPS Stripe hosted invoice links, not arbitrary redirects",()=>{
+ const good="https://invoice.stripe.com/i/acct_fixture/invoice_fixture?s=ap";
+ expect(verifiedHostedStripeInvoiceUrl(good)).toBe(good);
+ for(const bad of [null,"",{},"javascript:alert(1)","https://checkout.stripe.com/i/fixture","https://invoice.stripe.com.evil.test/i/fixture","https://invoice.stripe.com@evil.test/i/fixture","https://evil.test@invoice.stripe.com/i/fixture","https://invoice.stripe.com:444/i/fixture","http://invoice.stripe.com/i/fixture","https://invoice.stripe.com/","https://invoice.stripe.com/redirect"])expect(verifiedHostedStripeInvoiceUrl(bad)).toBeNull();
 });

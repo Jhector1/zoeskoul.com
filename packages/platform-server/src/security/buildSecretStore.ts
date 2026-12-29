@@ -497,7 +497,7 @@ export function createBuildSecretStore(
           request.secretRef,
         );
 
-      const stored =
+      const readProductSecret = async () =>
         await input.prisma
           .buildSecret
           .findFirst({
@@ -522,6 +522,10 @@ export function createBuildSecretStore(
                 true,
             },
           });
+
+      const stored=process.env.PAYMENT_RUNTIME==="canonical"
+        ? (await (input.prisma as PrismaClient).$queryRaw<Awaited<ReturnType<typeof readProductSecret>>[]>`SELECT * FROM public.payment_store_secret(${buildProjectId},${id})`)[0]
+        : await readProductSecret();
 
       if (!stored) {
         throw new BuildSecretStoreError(

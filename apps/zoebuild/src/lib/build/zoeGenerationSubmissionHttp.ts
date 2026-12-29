@@ -55,6 +55,10 @@ export async function submitZoeGenerationCommand(req:Request,ctx:{params:Promise
     if(!limited.ok){const r=response(429,{ok:false,code:"BUILD_RATE_LIMITED"});r.headers.set("Retry-After",String(Math.max(1,Math.ceil((limited.resetMs-Date.now())/1000))));return r;}
     const editCommand=body.command==="reauthorize"||body.command==="recover_provider"||body.command==="retry_verification"||body.command==="resume_saved"||(body.command==="submit"&&record(body.body)&&body.body.savedRepair!==undefined);
     const funding=access.entitlements.length===0?"free_generation" as const:"paid" as const;
+    if(body.command==="resume_saved"&&body.approvalOnly!==true){
+      const wallet=await prisma.aiCreditWallet.findUnique({where:{userId},select:{riskFrozenAt:true}});
+      if(wallet?.riskFrozenAt)return response(403,{ok:false,code:"AI_CREDIT_WALLET_RISK_FROZEN"});
+    }
     if(editCommand&&funding==="free_generation"){
       const permission=await authorizeV1FreeTextOperation(access,"edit");
       if(permission.kind==="denied")return response(permission.status,{ok:false,code:permission.code});

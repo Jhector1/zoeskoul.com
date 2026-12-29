@@ -14,6 +14,7 @@ export default defineConfig({
     },
   },
   test: {
+    setupFiles: [resolve(appRoot,"../payment/scripts/product-fixture.ts")],
     include: [
       "apps/zoebuild/src/**/*.test.ts",
       "apps/zoebuild/src/**/*.test.tsx",

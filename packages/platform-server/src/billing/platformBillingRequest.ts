@@ -29,3 +29,14 @@ export function isTrustedBillingMutation(request: Request, configuredOrigin?: st
 export function billingLocale(value: unknown): "en" | "fr" | "es" | "ht" {
   return value === "fr" || value === "es" || value === "ht" ? value : "en";
 }
+
+/** Provider-issued invoice links are bearer-like. Never accept arbitrary redirects. */
+export function verifiedHostedStripeInvoiceUrl(value: unknown): string | null {
+  if (typeof value !== "string" || !value || value.length > 4096) return null;
+  try {
+    const url = new URL(value);
+    if (url.origin !== "https://invoice.stripe.com" || url.username || url.password ||
+        !url.pathname.startsWith("/i/") || url.pathname.length <= 3) return null;
+    return url.href;
+  } catch { return null; }
+}

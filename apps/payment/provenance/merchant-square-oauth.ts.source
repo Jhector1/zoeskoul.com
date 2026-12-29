@@ -1,0 +1,186 @@
+import { createHash, randomUUID } from "node:crypto";
+import { prisma } from "@acme/core/lib/prisma";
+import { requireMerchantAccess, TenantAccessError } from "./tenancy";
+import { createSquareAuthorizationState } from "./square-merchant-security";
+import { encryptProviderToken, providerTokenContext, requireProviderVaultKey } from "./merchant-provider-vault";
+import { assertSquareSandboxPaymentReadScopes, SquareSandboxPaymentScopeError, requiredSquareSandboxScopes } from "./square-sandbox-payment-scope";
+
+const base = "https://connect.squareupsandbox.com";
+// The Square-managed storefront needs ITEMS_READ. Opt-in per deployment;
+// existing payment-only authorizations remain unchanged until re-consent.
+const scopes = [...requiredSquareSandboxScopes,
+  ...(process.env.ZILECOMMERCE_SQUARE_CATALOG_OAUTH_ENABLED === "true" ? ["ITEMS_READ", "INVENTORY_READ"] : []),
+];
+const ttlMs = 5 * 60 * 1000;
+const apiVersion = "2026-09-16";
+
+export class SquareOnboardingError extends Error {
+  constructor(public readonly status: 400|403|409|503, public readonly code: string) {
+    super("Square account connection could not be completed");
+    this.name = "SquareOnboardingError";
+  }
+}
+function config() {
+  if (process.env.ZILECOMMERCE_SQUARE_SANDBOX_OAUTH_ENABLED !== "true")
+    throw new SquareOnboardingError(503, "SQUARE_SANDBOX_DISABLED");
+  const clientId = process.env.ZILECOMMERCE_SQUARE_SANDBOX_APP_ID;
+  const clientSecret = process.env.ZILECOMMERCE_SQUARE_SANDBOX_APP_SECRET;
+  const callback = process.env.ZILECOMMERCE_SQUARE_SANDBOX_REDIRECT_URI;
+  if (!clientId?.startsWith("sandbox-") || !clientSecret?.startsWith("sandbox-") || !callback)
+    throw new SquareOnboardingError(503, "SQUARE_CONFIG_MISSING");
+  let u: URL;
+  try { u = new URL(callback); } catch { throw new SquareOnboardingError(503,"SQUARE_REDIRECT_INVALID"); }
+  const local = ["localhost", "127.0.0.1"].includes(u.hostname);
+  if (u.username || u.password || u.hash || u.search ||
+      (u.protocol !== "https:" && !(local && u.protocol === "http:")) ||
+      u.pathname !== "/api/merchant/integrations/square/callback") {
+    throw new SquareOnboardingError(503, "SQUARE_REDIRECT_INVALID");
+  }
+  const publicAdmin = process.env.NEXTAUTH_URL;
+  if (!publicAdmin) throw new SquareOnboardingError(503, "SQUARE_ADMIN_ORIGIN_MISSING");
+  let expectedOrigin: string;
+  try { expectedOrigin = new URL(publicAdmin).origin; }
+  catch { throw new SquareOnboardingError(503, "SQUARE_ADMIN_ORIGIN_MISSING"); }
+  if (u.origin !== expectedOrigin) {
+    throw new SquareOnboardingError(503, "SQUARE_REDIRECT_ORIGIN_MISMATCH");
+  }
+  requireProviderVaultKey();
+  return { clientId, clientSecret, callback };
+}
+export function squareSandboxOnboardingEnabled():boolean {
+  if (process.env.ZILECOMMERCE_SQUARE_SANDBOX_OAUTH_ENABLED !== "true") return false;
+  try { config(); return true; } catch { return false; }
+}
+function sessionHash(sessionId:string):string {
+  if (!sessionId || sessionId.length > 512) throw new SquareOnboardingError(400,"SQUARE_INVALID_SESSION");
+  return createHash("sha256").update("merchant-square-session:"+sessionId).digest("hex");
+}
+export async function beginMerchantSquareSandboxOAuth(args:{userId:string;sessionId:string;organizationId:string;storeId:string}) {
+  const c = config();
+  const scope = await requireMerchantAccess({...args, capability:"manage"});
+  if (scope.role === "MEMBER") throw new TenantAccessError(404);
+  // Rate limit successful starts per merchant/store without relying on process memory.
+  const recent = await prisma.squareOAuthAttempt.count({where:{organizationId:scope.organizationId,
+    actorUserId:args.userId,createdAt:{gte:new Date(Date.now()-10*60*1000)}}});
+  if (recent >= 5) throw new SquareOnboardingError(409,"SQUARE_TOO_MANY_ATTEMPTS");
+  const state = createSquareAuthorizationState();
+  const expiresAt = new Date(Date.now()+ttlMs);
+  await prisma.squareOAuthAttempt.create({data:{
+    organizationId:scope.organizationId,storeId:scope.storeId!,actorUserId:args.userId,
+    stateHash:state.hash,sessionHash:sessionHash(args.sessionId),expiresAt,
+  }});
+  const url = new URL(base+"/oauth2/authorize");
+  url.searchParams.set("client_id",c.clientId);
+  url.searchParams.set("scope",scopes.join(" "));
+  url.searchParams.set("state",state.state);
+  url.searchParams.set("redirect_uri",c.callback);
+  return {authorizationUrl:url.toString(),expiresAt};
+}
+
+type SquareTokenResponse = {
+  access_token?:unknown; refresh_token?:unknown; merchant_id?:unknown;
+  expires_at?:unknown; token_type?:unknown;
+};
+async function squareJson(url:string, init:RequestInit) {
+  let response:Response;
+  try { response = await fetch(url,{...init,redirect:"error",signal:AbortSignal.timeout(10000)}); }
+  catch { throw new SquareOnboardingError(503,"SQUARE_NETWORK_ERROR"); }
+  if (!response.ok) throw new SquareOnboardingError(503,"SQUARE_PROVIDER_REJECTED");
+  return response.json() as Promise<unknown>;
+}
+export async function finishMerchantSquareSandboxOAuth(args:{userId:string;sessionId:string;state:string;code?:string;error?:string}) {
+  const c = config();
+  if (!/^[A-Za-z0-9_-]{43}$/.test(args.state))
+    throw new SquareOnboardingError(400,"SQUARE_INVALID_STATE");
+  const stateHash = createHash("sha256").update(args.state,"utf8").digest("hex");
+  const attempt = await prisma.squareOAuthAttempt.findUnique({where:{stateHash}});
+  if (!attempt || attempt.actorUserId !== args.userId ||
+      attempt.sessionHash !== sessionHash(args.sessionId) || attempt.consumedAt ||
+      attempt.expiresAt <= new Date()) throw new SquareOnboardingError(400,"SQUARE_STATE_EXPIRED");
+  const scope = await requireMerchantAccess({userId:args.userId,organizationId:attempt.organizationId,
+    storeId:attempt.storeId,capability:"manage"});
+  if (scope.role === "MEMBER") throw new TenantAccessError(404);
+  // One-time state is consumed before any Square network request; concurrent callbacks cannot reuse it.
+  const claimed = await prisma.squareOAuthAttempt.updateMany({where:{id:attempt.id,
+    consumedAt:null,expiresAt:{gt:new Date()}},data:{consumedAt:new Date()}});
+  if (claimed.count !== 1) throw new SquareOnboardingError(409,"SQUARE_STATE_ALREADY_USED");
+  if (args.error) throw new SquareOnboardingError(400,"SQUARE_AUTHORIZATION_DECLINED");
+  if (!args.code || !/^[A-Za-z0-9_-]{8,1024}$/.test(args.code))
+    throw new SquareOnboardingError(400,"SQUARE_INVALID_CODE");
+  const token = await squareJson(base+"/oauth2/token", {method:"POST",headers:{
+    "Content-Type":"application/json","Square-Version":apiVersion},body:JSON.stringify({
+      client_id:c.clientId,client_secret:c.clientSecret,code:args.code,
+      grant_type:"authorization_code",redirect_uri:c.callback,
+    })}) as SquareTokenResponse;
+  const access = token.access_token, refresh = token.refresh_token, merchantId=token.merchant_id;
+  const expiry = new Date(String(token.expires_at));
+  if (typeof access !== "string" || access.length < 8 ||
+      typeof refresh !== "string" || refresh.length < 8 ||
+      typeof merchantId !== "string" || !/^[A-Za-z0-9_-]{8,191}$/.test(merchantId) ||
+      !(expiry.getTime()>Date.now()) || expiry.getTime()>Date.now()+40*86400000 ||
+      token.token_type !== "bearer") {
+    throw new SquareOnboardingError(503,"SQUARE_INVALID_TOKEN_RESPONSE");
+  }
+  // Only the authenticated Square token-status endpoint can attest the granted
+  // scopes, seller and application. A requested OAuth scope alone is not proof.
+  const tokenStatus = await squareJson(base+"/oauth2/token/status", {
+    method:"POST",headers:{"Authorization":`Bearer ${access}`,
+      "Square-Version":apiVersion,"Content-Type":"application/json"},
+  });
+  try {
+    assertSquareSandboxPaymentReadScopes(tokenStatus, {merchantId,clientId:c.clientId});
+  } catch(error) {
+    if (error instanceof SquareSandboxPaymentScopeError)
+      throw new SquareOnboardingError(409,error.code);
+    throw error;
+  }
+  const locations = await squareJson(base+"/v2/locations", {headers:{
+    "Authorization":`Bearer ${access}`,"Square-Version":apiVersion}}) as {locations?:unknown};
+  if (!Array.isArray(locations?.locations) ||
+      !locations.locations.some((location: unknown) =>
+        !!location && typeof location === "object" &&
+        "status" in location && location.status === "ACTIVE" &&
+        "id" in location && typeof location.id === "string" && location.id.length > 0)) {
+    throw new SquareOnboardingError(503,"SQUARE_LOCATIONS_UNAVAILABLE");
+  }
+  // No provider tokens stored in the connection row or returned from these functions.
+  await prisma.$transaction(async tx=>{
+    const connectionKey = {
+      organizationId:scope.organizationId,provider:"square",accountRef:merchantId,
+    };
+    const existing = await tx.integrationConnection.findUnique({where:{
+      organizationId_provider_accountRef:connectionKey},select:{paymentEnvironment:true},
+    });
+    if (existing?.paymentEnvironment === "LIVE")
+      throw new SquareOnboardingError(409,"SQUARE_LIVE_CONNECTION_NOT_REPLACED");
+    const connection = await tx.integrationConnection.upsert({where:{
+      organizationId_provider_accountRef:{organizationId:scope.organizationId,provider:"square",accountRef:merchantId},
+    },create:{organizationId:scope.organizationId,provider:"square",accountRef:merchantId,
+      secretRef:"vault:pending",paymentEnvironment:"SANDBOX",status:"VERIFIED",verifiedAt:new Date(),
+      capabilities:["payments","locations"]},update:{secretRef:"vault:pending",
+      paymentEnvironment:"SANDBOX",status:"VERIFIED",verifiedAt:new Date(),
+      capabilities:["payments","locations"]}});
+    const context = {organizationId:scope.organizationId,provider:"square",accountRef:merchantId};
+    const vaultId = randomUUID();
+    const vault = await tx.merchantProviderCredential.upsert({where:{
+      organizationId_connectionId:{organizationId:scope.organizationId,connectionId:connection.id},
+    },create:{id:vaultId,organizationId:scope.organizationId,connectionId:connection.id,
+      encryptedAccess:encryptProviderToken(access,providerTokenContext({...context,kind:"access"})),
+      encryptedRefresh:encryptProviderToken(refresh,providerTokenContext({...context,kind:"refresh"})),
+      expiresAt:expiry,lastRefreshedAt:new Date()},update:{
+      encryptedAccess:encryptProviderToken(access,providerTokenContext({...context,kind:"access"})),
+      encryptedRefresh:encryptProviderToken(refresh,providerTokenContext({...context,kind:"refresh"})),
+      expiresAt:expiry,lastRefreshedAt:new Date(),
+      // Reauthorization atomically invalidates any in-flight renewal lease.
+      refreshLeaseId:null,refreshLeaseUntil:null,refreshRetryAfter:null,
+      refreshFailureCount:0,refreshLastErrorCode:null,lastRefreshFailureAt:null,
+    }});
+    await tx.integrationConnection.update({where:{id:connection.id},
+      data:{secretRef:`vault:square:${vault.id}`}});
+    await tx.merchantAuditLog.create({data:{organizationId:scope.organizationId,
+      actorUserId:args.userId,action:"payment.square.sandbox.connected",
+      targetType:"IntegrationConnection",targetId:connection.id,
+      metadata:{provider:"square",environment:"SANDBOX"}}});
+  },{isolationLevel:"Serializable",timeout:10000});
+  return {storeId:attempt.storeId,organizationId:attempt.organizationId,connected:true};
+}

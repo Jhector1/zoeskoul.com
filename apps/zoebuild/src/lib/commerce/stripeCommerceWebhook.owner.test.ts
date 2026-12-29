@@ -36,7 +36,7 @@ describe(
   () => {
     const route =
       source(
-        "apps/zoebuild/src/app/api/build/projects/[buildProjectId]/commerce/providers/stripe/webhook/[environment]/route.ts",
+        "apps/payment/canonical/zoebuild/store/webhook.ts",
       );
 
     const webhook =

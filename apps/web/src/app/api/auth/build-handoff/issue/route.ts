@@ -15,6 +15,7 @@ export async function GET(request: NextRequest) {
   try {
     handoffServiceSecret(); // fail closed when service authentication is not configured
     let expectedGenerationEpoch:string|undefined;
+    let binding: string | undefined;
     if(accountsExchangeRequested()){
       const {accountsExchangeConfig,accountsAuthHostConfigured,accountsTokenSecureCookie}=await import("@zoeskoul/platform-server/auth/accountsExchangeProtocol");
       const config=accountsExchangeConfig();
@@ -24,8 +25,10 @@ export async function GET(request: NextRequest) {
       const identity=await readActiveAccountsIdentity(await getToken({req:request,secret:process.env.AUTH_SECRET??process.env.NEXTAUTH_SECRET,secureCookie:accountsTokenSecureCookie(config)}),"website");
       if(!identity || identity.userId!==access.user.id)return new Response("Unauthorized",{status:401,headers:{"Cache-Control":"no-store"}});
       expectedGenerationEpoch=identity.authority.epoch;
+      const {logoutBinding} = await import("@zoeskoul/platform-server/auth/globalLogout");
+      binding = logoutBinding(identity);
     }
-    const ticket = await issueBuildHandoff({ userId: access.user.id, state, ...(expectedGenerationEpoch?{expectedGenerationEpoch}:{}) });
+    const ticket = await issueBuildHandoff({ userId: access.user.id, state, ...(expectedGenerationEpoch?{expectedGenerationEpoch, logoutBinding: binding}:{}) });
     const callback = new URL("/api/auth/handoff/callback", handoffBuilderOrigin());
     callback.searchParams.set("ticket", ticket);
     callback.searchParams.set("state", state);

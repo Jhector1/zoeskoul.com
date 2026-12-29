@@ -1,5 +1,5 @@
 import {selectedLiveBuilderRevision} from "./productionBuilderCheckoutPolicy";
-import {isBuilderV1LocalTestDatabase} from "@zoeskoul/platform-server/billing/platformBuilderFreePolicy";
+import {isBuilderV1LocalTestDatabase,isBuilderStagingBilling,isBuilderStagingBillingConfigured} from "@zoeskoul/platform-server/billing/platformBuilderFreePolicy";
 import type { ReviewedBuilderPackage } from "@zoeskoul/platform-server/billing/platformBuilderPlans";
 
 import type {V1UpgradeProration} from "./v1UpgradeProration";
@@ -21,6 +21,7 @@ export function localPlanChangeAcceptanceAllowed(userId:string, env:Readonly<Rec
  * Live authorization still requires the full catalog and operational checks. */
 export function builderPlanChangeRevision(userId:string,env:Readonly<Record<string,string|undefined>>):string|null {
  if(!userId.trim())return null;
+ if(isBuilderStagingBilling(env))return isBuilderStagingBillingConfigured(env)?env.ZOEBUILD_V1_TEST_REVISION_ID!:null;
  return env.NODE_ENV==="production"?selectedLiveBuilderRevision(env):localPlanChangeAcceptanceAllowed(userId,env)?env.ZOEBUILD_V1_TEST_REVISION_ID!:null;
 }
 export function builderUpgradeConfirmationAllowed(userId:string,env:Readonly<Record<string,string|undefined>>):boolean {
@@ -73,7 +74,21 @@ export function projectV1UpgradeConfirmation(review:PlanChangeReview,executable:
 }
 
 export type ScheduledPlanChange = Readonly<{kind:"scheduled";current:ReviewedBuilderPackage["key"];target:ReviewedBuilderPackage["key"];effectiveAt:string;nextAmountMinor:number;currency:string}>;
-export type ScheduleStatus = ScheduledPlanChange | Readonly<{kind:"none"}>;
+export type PendingUpgradePayment = Readonly<{kind:"pending_payment";current:ReviewedBuilderPackage["key"];target:ReviewedBuilderPackage["key"];amountMinor:number;currency:string;expiresAt:string;paymentUrl:string}>;
+export type ScheduledCancellation = Readonly<{kind:"cancellation_scheduled";current:ReviewedBuilderPackage["key"];effectiveAt:string}>;
+export type ScheduleStatus = ScheduledPlanChange | ScheduledCancellation | PendingUpgradePayment | Readonly<{kind:"none"}>;
+
+/** Only after current paid-period, provider identity and catalog verification.
+ * A detached schedule alone proves nothing: require exact period-end cancellation. */
+export function projectVerifiedPeriodEndCancellation(input:{current:ReviewedBuilderPackage["key"];periodEnd:number;remote:{cancelAt:string|null;cancelAtPeriodEnd:boolean};subscription:{cancel_at:number|null;cancel_at_period_end:boolean;schedule:unknown;pending_update:unknown}}):ScheduledCancellation|null {
+ const {current,periodEnd,remote,subscription:s}=input;
+ if(!remote.cancelAt&&!remote.cancelAtPeriodEnd&&s.cancel_at===null&&!s.cancel_at_period_end)return null;
+ const effectiveAt=new Date(periodEnd*1000).toISOString();
+ if(s.schedule!==null||s.pending_update!==null||remote.cancelAtPeriodEnd!==s.cancel_at_period_end||
+    remote.cancelAt!==(s.cancel_at===null?null:new Date(s.cancel_at*1000).toISOString())||
+    (s.cancel_at!==null&&s.cancel_at!==periodEnd)||(!s.cancel_at_period_end&&s.cancel_at!==periodEnd))throw Error("BUILDER_PLAN_CHANGE_CANCELLATION_UNVERIFIED");
+ return {kind:"cancellation_scheduled",current,effectiveAt};
+}
 export function paidDowngradeTarget(current:unknown,target:unknown):boolean {
  const ranks=["basic","intermediate","advanced"];
  return typeof current==="string"&&typeof target==="string"&&ranks.indexOf(target)>=0&&ranks.indexOf(current)>ranks.indexOf(target);

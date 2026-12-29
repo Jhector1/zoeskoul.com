@@ -39,7 +39,7 @@ describe(
 
     const stripe =
       read(
-        "src/lib/commerce/stripeCommerceReconciliation.ts",
+        "../payment/canonical/zoebuild/store/stripeCommerceReconciliation.ts",
       );
 
     const webhook =

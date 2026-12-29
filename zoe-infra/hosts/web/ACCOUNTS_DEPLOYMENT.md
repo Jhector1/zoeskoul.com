@@ -243,3 +243,40 @@ rejection. Inspect real edge/application logs using synthetic tokens only.
 No real OAuth, PostgreSQL, Redis, Docker or Caddy acceptance has been run in
 this patch's offline harness. ZoeMail and ZoeCommerce direct session consumers
 remain outside this implementation.
+
+## V17F4B global logout configuration
+
+The two Keycloak JSON files are **client attribute fragments** for separate
+Accounts clients. Merge only the indicated attribute into the corresponding
+client configuration during a separately approved configuration change.
+Preserve all other attributes, login redirect URIs, client credentials and
+the legacy Web client. Keep the production candidate and its edge gate closed.
+
+| Environment | Client fragment | Exact Valid Post Logout Redirect URI |
+| --- | --- | --- |
+| Isolated staging, zoe-staging realm | [staging](keycloak-logout.staging.json) | `https://accounts.zoeskoul.test/api/auth/central/logout/complete` |
+| Production candidate, inactive | [production](keycloak-logout.production.json) | `https://accounts.zoeskoul.com/api/auth/central/logout/complete` |
+
+No wildcard, product URL, locale, query or trailing slash belongs in that
+registration. Keep Keycloak logout confirmation disabled for automatic
+return with a valid ID token hint. The Accounts client ID and issuer must
+match those used at login. Preserve the existing provider login callback.
+Keycloak must return the opaque state to the exact callback. Only the
+one-use server record and host-only browser cookie select the public home.
+
+At the private TLS ingress preserve the exact public Host and overwrite
+X-Forwarded-Host with that host, X-Forwarded-Proto with https and
+X-Forwarded-Port with 443. Strip Forwarded. Apply the same policy on the
+isolated staging routes for zoeskoul.test, accounts.zoeskoul.test and
+zoebuild.test and on the /idp/ Keycloak upstream behind zoeskoul.test.
+For Keycloak behind the TLS terminator use xforwarded proxy headers only
+from the trusted private proxy. Keep application listeners private and
+exclude /idp/* and /api/auth/* from request and response logging, including
+Location headers. Keep ZoeBuild behind its authenticated signer.
+
+Rehearse Web and Builder logout separately in a test profile. Verify the
+same-origin POST, one opaque Accounts ticket, removal of Accounts cookies,
+Keycloak end-session, one-use callback and public home. Check that both
+products reject the old sessions and a subsequent login survives replay.
+A 503 or an interrupted provider redirect requires checking the provider
+session separately. The durable rotation may already have committed.

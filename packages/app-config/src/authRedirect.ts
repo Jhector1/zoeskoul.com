@@ -5,6 +5,8 @@ import {
   normalizeSupportedLocale,
 } from "./index";
 
+import {accountsStagingRequested, accountsStagingOrigins, accountsStagingCallbackAllowed} from "./accounts";
+
 import {
   isConfiguredBrowserOrigin,
 } from "./configuredBrowserOrigins";
@@ -61,11 +63,12 @@ export function resolveRequestedAuthCallback(args: {
 }): string {
   const locale =
     normalizeSupportedLocale(args.locale);
-  const baseUrl = args.includeLocalApps
+  const staging=accountsStagingRequested();
+  const baseUrl = staging ? accountsStagingOrigins.website : args.includeLocalApps
     ? getLocalAppOrigin("website")
     : getProductionAppOrigin("website");
 
-  return resolveAuthRedirect({
+  const resolved=resolveAuthRedirect({
     url: String(
       args.rawCallbackUrl ?? "",
     ).trim(),
@@ -74,4 +77,5 @@ export function resolveRequestedAuthCallback(args: {
       args.includeLocalApps,
     fallbackPath: `/${locale}`,
   });
+  return staging && !accountsStagingCallbackAllowed(new URL(resolved)) ? new URL(`/${locale}`,baseUrl).toString() : resolved;
 }

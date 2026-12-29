@@ -10,6 +10,7 @@ import {
   buildAuthenticateUrl,
   buildOnboardingUrl,
   buildLogoutUrl,
+  submitLogout,
   createAuthClient,
 } from "./index";
 
@@ -396,4 +397,18 @@ describe("buildLogoutUrl", () => {
       logoutUrl.searchParams.get("locale"),
     ).toBe("en");
   });
+});
+
+it("submits the explicit logout as a same-origin top-level POST only", () => {
+  const form = {action: "", method: "", submit: vi.fn(), remove: vi.fn()};
+  vi.stubGlobal("window", {location: {origin: "https://zoebuild.test"}});
+  vi.stubGlobal("document", {createElement: () => form, body: {appendChild: vi.fn()}});
+  try {
+    expect(() => submitLogout("https://zoeskoul.test/api/auth/logout")).toThrow();
+    submitLogout("/api/auth/handoff/logout?locale=fr");
+    expect(form.submit).toHaveBeenCalledOnce();
+    expect(form.method).toBe("post");
+    expect(form.action).toBe("https://zoebuild.test/api/auth/handoff/logout?locale=fr");
+    expect(form.remove).toHaveBeenCalledOnce();
+  } finally { vi.unstubAllGlobals(); }
 });

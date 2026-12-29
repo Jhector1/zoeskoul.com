@@ -28,11 +28,13 @@
 
     # Auth requests can contain OAuth codes, state and single-use exchange
     # tickets. Never emit their access logs (including response Location).
-    @identity_sensitive path /api/auth /api/auth/* /authenticate /authenticate/* /*/authenticate /*/authenticate/*
+    @identity_sensitive path /idp/* /api/auth /api/auth/* /authenticate /authenticate/* /*/authenticate /*/authenticate/*
     log_skip @identity_sensitive
 
     reverse_proxy web:3000 {
-        header_up X-Forwarded-Proto {scheme}
+        header_up -Forwarded
+        header_up X-Forwarded-Proto https
+        header_up X-Forwarded-Port 443
         header_up X-Forwarded-Host {host}
         header_up X-Real-IP {remote_host}
     }

@@ -1,10 +1,11 @@
+import {expectedDatabaseLogin} from "@zoeskoul/app-config/accounts";
 import type {PrismaClient} from "@zoeskoul/db";
 
 /** Verify the exact live platform identity, not a copied or application DB. */
 export async function verifyBuilderLivePlatformDatabase(client:Pick<PrismaClient,"$queryRaw">,env:Readonly<Record<string,string|undefined>>=process.env):Promise<boolean>{
  const systemId=env.ZOEBUILD_APP_DB_PLATFORM_SYSTEM_ID;
  if(!systemId||!/^[1-9][0-9]{0,19}$/.test(systemId))return false;
- const rows=await client.$queryRaw<Array<{ok:boolean}>>`SELECT current_database()='zoeskoul' AND current_schema()='public' AND inet_server_port()=5432 AND current_user='zoeskoul_app' AND session_user='zoeskoul_app' AND current_setting('server_version_num')::int>=170000 AND current_setting('server_version_num')::int<180000 AND NOT pg_is_in_recovery() AND (SELECT system_identifier::text=${systemId} FROM pg_control_system()) AS ok`;
+ const rows=await client.$queryRaw<Array<{ok:boolean}>>`SELECT current_database()='zoeskoul' AND current_schema()='public' AND inet_server_port()=5432 AND current_setting('server_version_num')::int>=170000 AND current_setting('server_version_num')::int<180000 AND NOT pg_is_in_recovery() AND (SELECT system_identifier::text=${systemId} FROM pg_control_system()) AND current_user::text=${expectedDatabaseLogin(env)} AND session_user=current_user AS ok`;
  return rows.length===1&&rows[0]?.ok===true;
 }
 

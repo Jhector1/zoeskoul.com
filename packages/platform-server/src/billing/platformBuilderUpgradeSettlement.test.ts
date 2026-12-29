@@ -1,5 +1,5 @@
 import {describe,it,expect} from "vitest";
-import {verifyBuilderInvoiceEvidence,verifyBuilderUpgradeInvoiceEvidence} from "./platformBuilderInvoiceEvidence";
+import {verifyBuilderInvoiceEvidence,verifyBuilderUpgradeInvoiceEvidence,verifyBuilderPendingUpgradeRecovery} from "./platformBuilderInvoiceEvidence";
 import {projectBuilderUpgradeSettlement} from "./platformBuilderUpgradeSettlement";
 import type {ReviewedBuilderPackage} from "./platformBuilderPlans";
 const start=1796083200,end=start+30*86400,at=start+15*86400;
@@ -62,4 +62,50 @@ it("verifies a live paid upgrade using the same strict settlement",async()=>{
 it.each(["invoice","line","payment","charge","intent","subscription","price"] as const)("rejects mixed mode live upgrade %s",async field=>{
  const f=liveUpgrade();const rows={invoice:f.invoice,line:f.lines.data[0]!,payment:f.payment,charge:f.charge,intent:f.intent,subscription:f.sub,price:f.item.price};rows[field].livemode=false;
  await expect(verifyBuilderUpgradeInvoiceEvidence(f.input)).rejects.toThrow("BUILDER_INVOICE_EVIDENCE_INVALID");
+});
+
+function recoveryFixture(live=false){
+ const f=live?liveUpgrade():fixture();
+ f.invoice.status="open";f.invoice.amount_paid=0;f.invoice.amount_remaining=1000;
+ f.item.price.id=f.expected.current.priceId;f.item.price.unit_amount=f.expected.current.unitAmountMinor;
+ const pending={expires_at:at+3600,subscription_items:[{id:f.item.id,quantity:1,price:{id:f.expected.target.priceId}}]};
+ const sub={...f.sub,latest_invoice:f.invoice.id,pending_update:pending};
+ const invoice={...f.invoice,hosted_invoice_url:"https://invoice.stripe.com/i/acct_fixture/invoice_fixture?s=ap"};
+ const reader={retrieveInvoice:async()=>invoice,listInvoiceLines:async()=>f.lines};
+ const recovery={...f.input,reader,subscription:sub,now:new Date((at+1)*1000)};
+ return {...f,recovery,invoice,sub,pending};
+}
+type RecoveryFixture=ReturnType<typeof recoveryFixture>;
+describe("owner-bound pending upgrade recovery (never a payment proof)",()=>{
+ it.each([false,true])("recovers the same unpaid invoice without any mutation (live=%s)",async live=>{
+  const f=recoveryFixture(live);
+  const first=await verifyBuilderPendingUpgradeRecovery(f.recovery);
+  expect(first).toEqual({kind:"pending_payment",current:"basic",target:"intermediate",amountMinor:1000,currency:"usd",expiresAt:new Date((at+3600)*1000).toISOString(),paymentUrl:f.invoice.hosted_invoice_url});
+  expect(await verifyBuilderPendingUpgradeRecovery(f.recovery)).toEqual(first);
+  await expect(verifyBuilderUpgradeInvoiceEvidence({...f.input,reader:{...f.input.reader,...f.recovery.reader}})).rejects.toThrow("BUILDER_INVOICE_EVIDENCE_INVALID");
+ });
+ const invalid:[string,(f:RecoveryFixture)=>void][]=[
+  ["foreign invoice customer",f=>{f.invoice.customer="cus_other";}],
+  ["foreign subscription customer",f=>{f.sub.customer="cus_other";}],
+  ["foreign owner",f=>{f.sub.metadata.userId="user_other";}],
+  ["foreign subscription",f=>{f.invoice.parent.subscription_details.subscription="sub_other";}],
+  ["different latest invoice",f=>{f.sub.latest_invoice="in_other";}],
+  ["different pending target",f=>{f.pending.subscription_items[0]!.price.id="price_other";}],
+  ["different pending item",f=>{f.pending.subscription_items[0]!.id="si_other";}],
+  ["extra pending item",f=>{f.pending.subscription_items.push({...f.pending.subscription_items[0]!});}],
+  ["expired update",f=>{f.pending.expires_at=at;}],
+  ["expired period",f=>{f.recovery.now=new Date(end*1000);}],
+  ["partial payment",f=>{f.invoice.amount_paid=1;f.invoice.amount_remaining=999;}],
+  ["paid invoice",f=>{f.invoice.status="paid";f.invoice.amount_paid=1000;f.invoice.amount_remaining=0;}],
+  ["void invoice",f=>{f.invoice.status="void";}],
+  ["wrong amount",f=>{f.invoice.amount_due=999;}],
+  ["wrong original credit",f=>{f.lines.data[0]!.parent.subscription_item_details.proration_details.credited_items.invoice="in_other";}],
+  ["extra line",f=>{f.lines.data.push(f.lines.data[1]!);}],
+  ["foreign environment",f=>{f.invoice.livemode=true;}],
+  ["schedule attached",f=>{f.sub.schedule="sub_sched_other";}],
+  ["cancellation",f=>{f.sub.cancel_at_period_end=true;}],
+  ["unsafe payment URL",f=>{f.invoice.hosted_invoice_url="https://invoice.stripe.com.evil.invalid/i/fixture";}],
+ ];
+ it.each(invalid)("rejects %s",async(_name,mutate)=>{const f=recoveryFixture();mutate(f);await expect(verifyBuilderPendingUpgradeRecovery(f.recovery)).rejects.toThrow("BUILDER_INVOICE_EVIDENCE_INVALID");});
+ it("fails closed on provider read failure",async()=>{const f=recoveryFixture();const reader={...f.recovery.reader,retrieveInvoice:async()=>{throw Error("provider unavailable");}};await expect(verifyBuilderPendingUpgradeRecovery({...f.recovery,reader})).rejects.toThrow("provider unavailable");});
 });

@@ -332,7 +332,7 @@ model BuildMediaOriginalPurge {
   uploadId String @db.VarChar(2048)
   trashedAt DateTime
   createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  updatedAt DateTime @default(now()) @updatedAt
   completedAt DateTime?
   buildProject BuildProject @relation(fields:[buildProjectId],references:[id],onDelete:Cascade)
   @@index([buildProjectId,completedAt],map:"BuildMediaOriginalPurge_project_completed_idx")
@@ -818,7 +818,7 @@ model BuildCustomDomain {
   errorCode          String?       @db.VarChar(64)
   removedAt          DateTime?
   createdAt          DateTime      @default(now())
-  updatedAt          DateTime      @updatedAt
+  updatedAt          DateTime      @default(now()) @updatedAt
   buildProject       BuildProject? @relation(fields: [buildProjectId], references: [id], onDelete: SetNull)
 
   @@index([buildProjectId])
@@ -2855,7 +2855,7 @@ model AiCreditReservation {
   @@unique([id, userId], map: "AiCreditReservation_id_userId_key")
 
   @@index([userId, status, createdAt])
-  @@index([adminSupportByUserId, createdAt])
+  @@index([adminSupportByUserId])
 }
 
 // V12J.10A: encrypted, time-bounded provider RESULT journal. Its contents are
@@ -3473,4 +3473,201 @@ model ZoeBuildSupportAudit {
   createdAt DateTime @default(now())
   @@index([actorId, createdAt])
   @@index([targetId, createdAt])
+}
+
+/// No authority row grants permission by default. Operators fence writes before switching.
+model PaymentAuthority {
+  generation Int @default(1)
+  domain String @id
+  owner String
+  environment CommerceProviderEnvironment
+  updatedAt DateTime @updatedAt
+}
+
+model PaymentNonce {
+  id String @id
+  expiresAt DateTime
+  @@index([expiresAt])
+}
+
+model PaymentThrottle {
+  bucket String @id
+  count Int
+  expiresAt DateTime
+  @@index([expiresAt])
+}
+
+model PaymentConnection {
+  id String @id @default(uuid())
+  ownerId String
+  organizationId String?
+  provider String
+  environment CommerceProviderEnvironment
+  accountRef String
+  status String
+  capabilities String[]
+  locations String[]
+  verifiedAt DateTime?
+  revokedAt DateTime?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  vault PaymentCredential?
+  bindings PaymentBinding[]
+  payments MerchantPayment[]
+  @@unique([provider,environment,accountRef])
+  @@index([ownerId,environment,status])
+}
+
+model PaymentCredential {
+  connectionId String @id
+  connection PaymentConnection @relation(fields:[connectionId],references:[id],onDelete:Restrict)
+  keyId String
+  encrypted String
+  expiresAt DateTime?
+  leaseId String?
+  leaseUntil DateTime?
+  updatedAt DateTime @updatedAt
+  @@index([expiresAt])
+}
+
+model PaymentBinding {
+  connectionId String
+  connection PaymentConnection @relation(fields:[connectionId],references:[id],onDelete:Restrict)
+  storeId String
+  projectId String
+  deploymentId String
+  locationId String?
+  grantedAt DateTime @default(now())
+  revokedAt DateTime?
+  @@id([connectionId,storeId,projectId,deploymentId])
+  @@index([storeId,projectId,deploymentId])
+}
+
+model PaymentAuthorization {
+  stateHash String @id
+  ownerId String
+  sessionHash String
+  provider String
+  environment CommerceProviderEnvironment
+  redirectUri String
+  returnTo String
+  verifier String?
+  expiresAt DateTime
+  consumedAt DateTime?
+  @@index([expiresAt])
+}
+
+/// Immutable order snapshot. One claim per commerce order, even across provider switches.
+model MerchantPayment {
+  id String @id @default(uuid())
+  connectionId String
+  connection PaymentConnection @relation(fields:[connectionId],references:[id],onDelete:Restrict)
+  storeId String
+  projectId String
+  deploymentId String
+  orderId String
+  environment CommerceProviderEnvironment
+  locationId String?
+  amountMinor Int
+  currency String @db.VarChar(3)
+  state String
+  sessionRef String?
+  chargeRef String?
+  checkoutUrl String?
+  version Int @default(0)
+  retries Int @default(0)
+  dueAt DateTime?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  refunds MerchantRefund[]
+  @@unique([storeId,orderId])
+  @@unique([connectionId,sessionRef])
+  @@unique([connectionId,chargeRef])
+  @@index([dueAt])
+  @@index([connectionId,createdAt])
+}
+
+model MerchantRefund {
+  id String @id @default(uuid())
+  paymentId String
+  payment MerchantPayment @relation(fields:[paymentId],references:[id],onDelete:Restrict)
+  requestId String
+  amountMinor Int
+  status String
+  providerRef String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  @@unique([paymentId,requestId])
+  @@unique([paymentId,providerRef])
+  @@index([status,updatedAt])
+}
+
+model PaymentReceipt {
+  id String @id
+  provider String
+  environment CommerceProviderEnvironment
+  accountRef String
+  kind String
+  objectRef String
+  status String
+  attempts Int @default(0)
+  dueAt DateTime @default(now())
+  createdAt DateTime @default(now())
+  @@index([status,dueAt])
+}
+
+model PaymentOutbox {
+  id String @id
+  connectionId String
+  orderId String
+  storeId String
+  state String
+  amountMinor Int
+  currency String
+  version Int
+  createdAt DateTime @default(now())
+  acknowledgedAt DateTime?
+  @@index([connectionId,acknowledgedAt,createdAt])
+}
+
+model PaymentAudit {
+  id String @id @default(uuid())
+  actor String
+  subject String
+  action String
+  createdAt DateTime @default(now())
+  @@index([subject,createdAt])
+}
+
+model PaymentAdmission {
+  id String @id @db.Uuid
+  domain String
+  generation Int
+  actor String
+  startedAt DateTime @default(now())
+  reviewAfter DateTime
+  @@index([domain,reviewAfter])
+}
+
+model PaymentAuthorityAudit {
+  id BigInt @id @default(autoincrement())
+  domain String
+  generation Int
+  actor String
+  action String
+  createdAt DateTime @default(now())
+}
+
+model PaymentArchive {
+  source String
+  kind String
+  reference String
+  organizationId String
+  ownerId String
+  environment CommerceProviderEnvironment
+  digest String
+  payload Json
+  createdAt DateTime @default(now())
+  @@id([source,kind,reference])
+  @@index([ownerId,environment])
 }

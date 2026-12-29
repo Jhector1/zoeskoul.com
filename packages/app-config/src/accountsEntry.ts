@@ -1,10 +1,11 @@
-import { websiteRoutingLocale, getProductionAppOrigin, normalizeSupportedLocale, normalizeConfiguredAppOrigin, resolveAppOrigin, type ZoeSkoulDeploymentEnvironment } from "./index";
-import { resolveAccountsOrigin } from "./accounts";
+import { websiteRoutingLocale, getProductionAppOrigin, normalizeSupportedLocale, normalizeConfiguredAppOrigin, resolveAppOrigin } from "./index";
+import { resolveAccountsOrigin, accountsStagingRequested, accountsStagingConfigured, accountsStagingOrigins, accountsStagingCallbackAllowed, type AccountsEnvironment } from "./accounts";
 import { resolveAuthRedirect } from "./authRedirect";
 
 type Query = Record<string, string | string[] | undefined>;
 const single = (value: Query[string]) => typeof value === "string" ? value : undefined;
-export function accountsEnvironment(): ZoeSkoulDeploymentEnvironment {
+export function accountsEnvironment(): AccountsEnvironment {
+  if (accountsStagingRequested()) return "staging";
   if (process.env.VERCEL_ENV === "preview") return "preview";
   if (process.env.NODE_ENV === "production") return "production";
   return process.env.NODE_ENV === "test" ? "test" : "development";
@@ -12,7 +13,7 @@ export function accountsEnvironment(): ZoeSkoulDeploymentEnvironment {
 /** Compatibility phase: Web still issues the actual OAuth and product sessions.
  * Do not set cookies or copy JWTs here. The next phase replaces this bridge. */
 export function resolveAccountsEntry(args: {
-  locale: string; query: Query; environment: ZoeSkoulDeploymentEnvironment;
+  locale: string; query: Query; environment: AccountsEnvironment;
   websiteOrigin?: string; accountsOrigin?: string;
 }): { locale: string; href: string | null } {
   const locale = normalizeSupportedLocale(args.locale);
@@ -22,7 +23,8 @@ export function resolveAccountsEntry(args: {
   if (!own) return result(null);
   const configured = normalizeConfiguredAppOrigin(args.websiteOrigin);
   if (args.websiteOrigin?.trim() && !configured) return result(null);
-  const website = resolveAppOrigin({ appId: "website", configuredOrigin: configured, deploymentEnvironment: args.environment });
+  if(args.environment==="staging" && args.websiteOrigin!==accountsStagingOrigins.website)return result(null);
+  const website = resolveAppOrigin({ appId: "website", configuredOrigin: configured, deploymentEnvironment: args.environment==="staging"?"production":args.environment });
   if (!website || website === own || (args.environment === "production" && website !== getProductionAppOrigin("website"))) return result(null);
   const local = args.environment === "development" || args.environment === "test";
   const u = new URL(website);
@@ -35,7 +37,8 @@ export function resolveAccountsEntry(args: {
   let decodedPath: string;
   try { decodedPath = decodeURIComponent(destination.pathname); } catch { decodedPath = "/authenticate"; }
   const path = decodedPath.replace(/^\/(en|es|fr|ht)(?=\/|$)/, "");
-  if ((args.environment === "production" && destination.protocol !== "https:") ||
+  if ((args.environment === "staging" && !accountsStagingCallbackAllowed(destination)) ||
+      (args.environment === "production" && destination.protocol !== "https:") ||
       isAccountsEntryOrigin(destination.origin, args.environment, args.accountsOrigin) || /^\/(authenticate|auth\/(signin|error)|logout)(?:\/|$)/i.test(path) ||
       (/^\/api\/auth(?:\/|$)/.test(path) && !(destination.origin === website && destination.pathname === "/api/auth/build-handoff/issue"))) {
     callbackUrl = new URL(`/${websiteLocale}`, website).toString();
@@ -50,12 +53,13 @@ export function resolveAccountsEntry(args: {
 }
 
 /** Public bridge remains disabled in deployed environments until explicitly configured. */
-export function accountsEntryEnabled(environment: ZoeSkoulDeploymentEnvironment): boolean {
+export function accountsEntryEnabled(environment: AccountsEnvironment): boolean {
+  if(environment==="staging")return accountsStagingConfigured();
   return environment === "development" || environment === "test" || process.env.ZOESKOUL_ACCOUNTS_ENTRY_ENABLED === "true";
 }
 
 /** Require the exact Accounts origin, never wildcard subdomains or arbitrary loopback ports. */
-export function isAccountsEntryOrigin(origin: string | null, environment: ZoeSkoulDeploymentEnvironment, configured?: string): boolean {
+export function isAccountsEntryOrigin(origin: string | null, environment: AccountsEnvironment, configured?: string): boolean {
   const expected = resolveAccountsOrigin(environment, configured);
   if (!expected || !origin) return false;
   if (origin === expected) return true;

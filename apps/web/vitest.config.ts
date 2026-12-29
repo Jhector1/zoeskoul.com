@@ -16,6 +16,7 @@ export default defineConfig({
         },
     },
     test: {
+        setupFiles: [resolve(rootDir, "../payment/scripts/product-fixture.ts")],
         environment: "node",
         include: ["src/**/*.test.ts", "src/**/*.test.tsx"],
         exclude: ["node_modules", ".next", "tests/e2e/**"],

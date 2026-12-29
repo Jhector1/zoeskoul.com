@@ -1,8 +1,8 @@
 import {beforeEach,describe,expect,it,vi} from "vitest";
-const m=vi.hoisted(()=>({access:vi.fn(),user:vi.fn(),subs:vi.fn(),grants:vi.fn(),event:vi.fn(),checkout:vi.fn(),live:vi.fn(),recover:vi.fn(),paidAccess:vi.fn()}));
+const m=vi.hoisted(()=>({access:vi.fn(),user:vi.fn(),subs:vi.fn(),grants:vi.fn(),event:vi.fn(),checkout:vi.fn(),live:vi.fn(),recover:vi.fn(),paidAccess:vi.fn(),binding:vi.fn()}));
 vi.mock("@/lib/build/currentBuildAccess",()=>({loadCurrentBuildAccessSnapshot:m.access}));
 vi.mock("@zoeskoul/platform-server/prisma",()=>({prisma:{
-  user:{findUnique:m.user},subscription:{findMany:m.subs},featureGrant:{findMany:m.grants},stripeEvent:{findFirst:m.event},
+  user:{findUnique:m.user},subscription:{findMany:m.subs},featureGrant:{findMany:m.grants},stripeEvent:{findFirst:m.event},platformBuilderCatalogPriceBinding:{findUnique:m.binding},
 }}));
 vi.mock("@/lib/billing/platformStripeProvider",()=>({verifyBuilderPlatformCheckoutReturn:m.checkout,readBuilderStripeLifecycle:m.live,recoverVerifiedBuilderCheckoutForSubscription:m.recover}));
 vi.mock("@zoeskoul/platform-server/billing/platformBuilderPaidAccess",()=>({readBuilderPaidAccess:m.paidAccess}));
@@ -20,7 +20,7 @@ beforeEach(()=>{
   m.grants.mockResolvedValue([grant("build_ai_generate"),grant("build_ai_edit")]);
   m.event.mockResolvedValue({processedAt:new Date("2026-10-21")});m.checkout.mockResolvedValue({state:"verified",subscriptionId:"sub_builder"});
   m.recover.mockResolvedValue(false);
-  m.paidAccess.mockReset();m.paidAccess.mockResolvedValue(null);
+  m.paidAccess.mockReset();m.paidAccess.mockResolvedValue(null);m.binding.mockReset();m.binding.mockResolvedValue(null);
   m.live.mockResolvedValue({subscriptionId:"sub_builder",status:"active",periodEnd:"2100-01-01T00:00:00Z",
     cancelAt:null,cancelAtPeriodEnd:false,nextBillingDate:null,nextBillingAmountMinor:null,nextBillingCurrency:null});
 });
@@ -38,6 +38,22 @@ describe("authenticated Builder billing acceptance evidence",()=>{
     m.paidAccess.mockClear();m.live.mockResolvedValue(null);
     expect((await (await GET(req())).json()).currentPackageKey).toBeNull();
     expect(m.paidAccess).not.toHaveBeenCalled();
+  });
+  it("identifies a reviewed active subscription without claiming funded paid access",async()=>{
+    m.live.mockResolvedValue({subscriptionId:"sub_builder",status:"active",priceId:"price_builder",periodEnd:"2100-01-01T00:00:00Z",cancelAt:null,cancelAtPeriodEnd:false});
+    m.binding.mockResolvedValue({packageKey:"intermediate"});
+    expect((await (await GET(req())).json())).toMatchObject({subscriptionActive:true,subscriptionPackageKey:"intermediate",currentPackageKey:null});
+    expect(m.binding).toHaveBeenCalledWith({where:{priceId:"price_builder"},select:{packageKey:true}});
+    m.live.mockResolvedValue({subscriptionId:"sub_builder",status:"active",priceId:"price_other"});
+    expect((await (await GET(req())).json()).subscriptionPackageKey).toBeNull();
+  });
+  it("exposes an immediate cancellation review only for a matching owned subscription, never delegated support",async()=>{
+    m.live.mockResolvedValue({subscriptionId:"sub_builder",status:"active",priceId:"price_builder",immediateCancellationBinding:"a".repeat(64)});
+    expect((await (await GET(req())).json()).immediateCancellationBinding).toBe("a".repeat(64));
+    m.access.mockResolvedValueOnce({userId:"self",supportActor:{userId:"admin"},entitlements:[]});
+    expect((await (await GET(req())).json()).immediateCancellationBinding).toBeNull();
+    m.subs.mockResolvedValue([sub("cus_other")]);
+    expect((await (await GET(req())).json()).immediateCancellationBinding).toBeNull();
   });
   it("requires signed Builder identity",async()=>{
     m.access.mockResolvedValue({userId:null,entitlements:[]});

@@ -8,6 +8,8 @@ const mocks = vi.hoisted(() => ({
   userFindUnique: vi.fn(),
   userUpdate: vi.fn(),
   subscriptionUpsert: vi.fn(),
+  retireEnded: vi.fn(),
+  fundFree: vi.fn(),
   customerRetrieve: vi.fn(),
   customerCreate: vi.fn(),
   checkoutList: vi.fn(),
@@ -18,6 +20,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("server-only", () => ({}));
+vi.mock("@zoeskoul/platform-server/ai-credits/ledger",()=>({reconcileEndedBuilderFunding:mocks.retireEnded,fundBuilderFreeMonth:mocks.fundFree}));
 vi.mock("@/lib/billing/billingCheckoutReservation", () => ({
   releaseVerifiedProductCheckout:mocks.releaseBillingCheckoutReservation,
   confirmLearningBillingIdentity:vi.fn(async()=>{}),confirmBuilderBillingIdentity:vi.fn(async()=>{}),
@@ -241,6 +244,28 @@ describe("createCheckoutSession", () => {
         delete process.env.ZOEBUILD_AI_STRIPE_PRODUCT_IDS;
       else
         process.env.ZOEBUILD_AI_STRIPE_PRODUCT_IDS = previousProducts;
+    }
+  });
+
+  it("activates Free only on verified terminal Builder cancellation, not a schedule or its reversal",async()=>{
+    const prices=process.env.ZOEBUILD_AI_STRIPE_PRICE_IDS,products=process.env.ZOEBUILD_AI_STRIPE_PRODUCT_IDS;
+    try{
+      process.env.ZOEBUILD_AI_STRIPE_PRICE_IDS="price_builder";
+      process.env.ZOEBUILD_AI_STRIPE_PRODUCT_IDS="prod_builder";
+      mocks.userFindUnique.mockResolvedValue({id:"user_1",trialUsedAt:null,stripeCustomerId:"cus_1"});
+      const remote={id:"sub_builder_cancel",status:"active",customer:"cus_1",cancel_at_period_end:true,trial_end:null,
+        metadata:{userId:"user_1",billingProduct:"builder_ai"},items:{data:[{price:{id:"price_builder",product:"prod_builder"},current_period_end:1800000000}]}} as unknown as Stripe.Subscription;
+      await upsertFromStripeSubscription(remote,"user_1");
+      await upsertFromStripeSubscription({...remote,cancel_at_period_end:false},"user_1");
+      expect(mocks.retireEnded).not.toHaveBeenCalled();expect(mocks.fundFree).not.toHaveBeenCalled();
+      await upsertFromStripeSubscription({...remote,status:"canceled"},"user_1");
+      expect(mocks.subscriptionUpsert).toHaveBeenLastCalledWith(expect.objectContaining({update:expect.objectContaining({status:"canceled",cancelAtPeriodEnd:false})}));
+      expect(mocks.retireEnded).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({userId:"user_1"}));
+      expect(mocks.fundFree).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({userId:"user_1"}));
+      expect(mocks.retireEnded.mock.invocationCallOrder[0]).toBeGreaterThan(mocks.subscriptionUpsert.mock.invocationCallOrder[2]!);
+    }finally{
+      if(prices===undefined)delete process.env.ZOEBUILD_AI_STRIPE_PRICE_IDS;else process.env.ZOEBUILD_AI_STRIPE_PRICE_IDS=prices;
+      if(products===undefined)delete process.env.ZOEBUILD_AI_STRIPE_PRODUCT_IDS;else process.env.ZOEBUILD_AI_STRIPE_PRODUCT_IDS=products;
     }
   });
 

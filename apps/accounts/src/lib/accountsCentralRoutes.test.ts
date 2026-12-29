@@ -32,7 +32,7 @@ beforeEach(()=>{
   m.token.mockResolvedValue({accounts_flow:flowId});m.identity.mockResolvedValue(identity);
   m.read.mockResolvedValue({provider:"google",locale:"en",callbackUrl:m.config.website+"/en/profile"});
   m.issue.mockResolvedValue(ticket);m.signIn.mockResolvedValue("https://accounts.google.com/o/oauth2/v2/auth");
-  m.signOut.mockResolvedValue(undefined);m.revoke.mockResolvedValue(undefined);
+  m.signOut.mockResolvedValue(undefined);m.revoke.mockResolvedValue(true);
 });
 afterEach(()=>vi.unstubAllEnvs());
 describe("persistent central session routes",()=>{
@@ -100,7 +100,7 @@ describe("persistent central session routes",()=>{
   });
   it("revokes the authenticated account before clearing the local cookie",async()=>{
     const r=await logout(logoutRequest());expect(r.status).toBe(303);
-    expect(m.revoke).toHaveBeenCalledWith({},"owner",expect.any(Function));
+    expect(m.revoke).toHaveBeenCalledWith({},"owner",expect.any(Function),proof.epoch);
     expect(m.revoke.mock.invocationCallOrder[0]!).toBeLessThan(m.signOut.mock.invocationCallOrder[0]!);
     expect(r.headers.get("location")).toBe(m.config.website+"/en");
   });

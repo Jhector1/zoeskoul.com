@@ -559,6 +559,56 @@ export async function readOwnedZoeAgentCheckpoint(input:Readonly<{
   return {sourceVersion:row.sourceVersion,contentSha256:row.contentSha256,draft};
 }
 
+/** Explicit resume after an upgrade, limited to an unsubmitted initial media
+ * intent. Completed text ordinals retain their original ledger identities.
+ * This does not authorize another dispatch of an existing reservation or job. */
+export function mayRebindUnsubmittedInitialMediaFunding(checkpoint: {sourceVersion:number;draft:ZoeAgentCheckpointDraft}, funding:ZoeAgentCheckpointDraft["funding"]):boolean {
+  const {draft}=checkpoint, state=draft.state;
+  return checkpoint.sourceVersion===0 && draft.funding==="free_generation" && funding==="paid" &&
+    state.phase==="media-pending" && !!state.pendingImage && state.nextStep>0 && state.nextStep<=4096 &&
+    state.mediaGeneration===true && !state.sourceScope && !state.shopifyDiscoveryBinding && !state.databaseSchemaBinding &&
+    !state.verifiedCandidate && !draft.placementReceipt && !draft.savedRepair && !state.mediaOptimization;
+}
+
+/** Called ONLY in retained execution admission, after exclusive project
+ * ownership, the current source, terminal prior epoch and exact digest have
+ * been checked. The new grant and resealed checkpoint commit atomically. */
+export async function rebindUnsubmittedInitialMediaFunding(tx:Prisma.TransactionClient,input:{
+  userId:string;buildProjectId:string;operationId:string;
+  checkpoint:NonNullable<Awaited<ReturnType<typeof readOwnedZoeAgentCheckpoint>>>;
+  funding:"paid"|"free_generation";keyring?:AiCreditResultKeyring;
+}) {
+  const {checkpoint,userId,buildProjectId,operationId,funding}=input;
+  const conflict=()=>new ZoeAgentCheckpointError("AGENT_CHECKPOINT_CONFLICT");
+  if(!mayRebindUnsubmittedInitialMediaFunding(checkpoint,funding))throw conflict();
+  const {draft}=checkpoint, state=draft.state, sourceVersion=checkpoint.sourceVersion;
+  // The wallet lock also serializes the existing media claim/reservation path.
+  // Recheck freeze under that lock, without creating or changing a wallet.
+  const wallets=await tx.$queryRaw<Array<{riskFrozenAt:Date|null}>>`SELECT "riskFrozenAt" FROM "AiCreditWallet" WHERE "userId"=${userId} FOR UPDATE`;
+  if(wallets.length!==1||wallets[0]!.riskFrozenAt!==null)throw conflict();
+  const mediaId=state.pendingImage!.requestId;
+  const operations=[`zb:media:${mediaId}`,`${operationId}:edit:step:${state.nextStep}`];
+  const keys=operations.flatMap(key=>[key,generationReservationKey(userId,key,"free_generation")]);
+  if(await tx.buildMediaGenerationJob.findUnique({where:{id:mediaId},select:{id:true}})||
+    await tx.aiCreditReservation.findFirst({where:{idempotencyKey:{in:keys}},select:{id:true}}))throw conflict();
+  const freeKeys=[`${operationId}:edit`,`${operationId}:intent`,`${operationId}:answer`,
+    ...Array.from({length:state.nextStep+1},(_,i)=>`${operationId}:edit:step:${i}`)].map(key=>generationReservationKey(userId,key,"free_generation"));
+  if(await tx.aiCreditReservation.count({where:{userId,status:"reserved",OR:[
+    {idempotencyKey:{startsWith:`${operationId}:`}},{idempotencyKey:{in:freeKeys}}]}}))throw conflict();
+  const requestSha256=sha256(JSON.stringify(checkpointRequestParts(draft)));
+  const sealed=sealZoeAgentCheckpoint({userId,buildProjectId,operationId,sourceVersion,requestSha256},
+    {...draft,funding},input.keyring??checkpointKeyring());
+  const changed=await tx.$executeRaw`UPDATE "ZoeBuildAgentCheckpoint" SET
+    "keyId"=${sealed.keyId},nonce=${sealed.nonce},tag=${sealed.tag},ciphertext=${sealed.ciphertext},
+    "contentSha256"=${sealed.contentSha256},"updatedAt"=(clock_timestamp() AT TIME ZONE 'UTC')
+    WHERE "buildProjectId"=${buildProjectId} AND "userId"=${userId} AND "operationId"=${operationId}
+      AND "sourceVersion"=${sourceVersion} AND "requestSha256"=${requestSha256}
+      AND phase='media-pending' AND "nextStep"=${state.nextStep} AND "commitOutcome" IS NULL
+      AND "keyId"<>'discarded' AND "contentSha256"=${checkpoint.contentSha256}`;
+  if(changed!==1)throw conflict();
+  return sealed.contentSha256;
+}
+
 /** Called only inside verification-only admission, with ownership, current
  * head and exact pending checkpoint locked. Reseal changed AAD and discard
  * the old Runner correlation in the same transaction as the new claim. */

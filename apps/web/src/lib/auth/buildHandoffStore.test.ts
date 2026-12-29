@@ -53,12 +53,13 @@ const mocks = vi.hoisted(() => {
 vi.mock("server-only", () => ({}));
 vi.mock("@zoeskoul/db/zoe-generation-authority",()=>mocks.authority);
 vi.mock("./buildHandoffRedis", () => ({ getBuildHandoffRedisReady: async () => mocks.redis }));
-vi.mock("@/lib/prisma", () => ({ prisma: { user: { findUnique: mocks.findUnique } } }));
+vi.mock("@/lib/prisma", () => ({ prisma: { user: { findUnique: mocks.findUnique },
+  zoeBuildGenerationSessionAuthority: {findUnique: ({where}:{where:{sessionHash:string}}) => mocks.authorities.get(where.sessionHash)} } }));
 vi.mock("@/lib/access/roleCapabilities", () => ({
   resolveRoleCapabilities: (roles: string[]) => ({ appRoles: roles, capabilities: ["student:access"] }),
 }));
 import {
-  exchangeBuildHandoff, issueBuildHandoff, readBuildHandoffSession,
+  builderLogoutAuthority, exchangeBuildHandoff, issueBuildHandoff, readBuildHandoffSession,
   renewBuildHandoffSession, revokeBuildHandoffSession, revokeUserBuildSessions,
 } from "./buildHandoffStore";
 import { BUILD_SESSION_SECONDS, randomOpaque, sha256 } from "./buildHandoffProtocol";
@@ -84,6 +85,16 @@ describe("one-use website handoff and revocable builder session", () => {
       expect(session.user.id).toBe("user-1");
       expect(session.onboarding).toEqual({ status: "not_started", version: 1, learnerDepartments: [], teacherDepartments: [] });
     }
+  });
+  it("keeps the logout binding and immutable originating epoch private across exchange and renewal", async () => {
+    const state = sha256(randomOpaque()), sessionHash = sha256(randomOpaque()), binding = sha256(randomOpaque());
+    const epoch = await mocks.authority.ensureGenerationAuthorityEpoch(null,"user-1");
+    const ticket = await issueBuildHandoff({userId:"user-1", state, expectedGenerationEpoch:epoch, logoutBinding:binding});
+    expect(await exchangeBuildHandoff({ticket, state, sessionHash})).toBe(true);
+    expect(JSON.stringify(await renewBuildHandoffSession(sessionHash))).not.toContain(binding);
+    expect(await builderLogoutAuthority(sessionHash)).toEqual({userId:"user-1", epoch, binding});
+    await mocks.authority.revokeUserGenerationAuthority(null, "user-1");
+    expect(await builderLogoutAuthority(sessionHash)).toBeNull();
   });
   it("projects live onboarding for the Redis-authorized identity on read and renewal", async () => {
     const state = sha256(randomOpaque());

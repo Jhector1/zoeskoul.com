@@ -10,7 +10,7 @@
     "@zoeskoul/provider-platform": "workspace:*"
   },
   "scripts": {
-    "test": "vitest run src",
+    "test": "vitest run --root ../.. packages/provider-contracts/src",
     "typecheck": "tsc -p tsconfig.json --noEmit"
   }
 }

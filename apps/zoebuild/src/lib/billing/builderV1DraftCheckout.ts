@@ -1,4 +1,4 @@
-import {isBuilderV1LocalTestDatabase} from "@zoeskoul/platform-server/billing/platformBuilderFreePolicy";
+import {isBuilderV1LocalTestDatabase,isBuilderStagingBilling,isBuilderStagingBillingConfigured} from "@zoeskoul/platform-server/billing/platformBuilderFreePolicy";
 
 /** Environment guard for the destructive Stripe test-checkout acceptance
  * harness. This is not Free chat or product eligibility. */
@@ -30,12 +30,16 @@ export function authorizeBuilderV1TestCheckout(input: Readonly<{
   binding: Readonly<{priceId:string; revisionId:string; packageKey:string}> | null;
   plan: Readonly<{priceId:string; key:string; currency:string; unitAmountMinor:number; interval:string; intervalCount:number}> | null;
   env: Readonly<Record<string,string|undefined>>;
+  stagingDatabaseVerified?: boolean;
 }>): void {
   const {userId,price,binding,plan,env}=input;
+  const staging=isBuilderStagingBilling(env);
+  const testDatabase=staging?isBuilderStagingBillingConfigured(env)&&input.stagingDatabaseVerified===true:
+    env.NODE_ENV==="development"&&isBuilderV1LocalTestDatabase(env);
   const marked=Boolean(price.lookup_key?.startsWith("zoebuild_v1_test_draft_") || price.metadata?.zoebuild_release === "v1-test-draft");
   // No unbound or unmarked live Builder sale may bypass the V1 release stop.
   // The verified monthly invoice bridge is not checkout publication authority.
-  if (!marked && !binding && env.NODE_ENV!=="production" && price.livemode===false) return;
+  if (!staging && !marked && !binding && env.NODE_ENV!=="production" && price.livemode===false) return;
   const deny=(checks: Record<string, boolean>)=>{
     if (env.NODE_ENV === "development") {
       console.warn("[v1-checkout-denied]", JSON.stringify(checks));
@@ -43,8 +47,7 @@ export function authorizeBuilderV1TestCheckout(input: Readonly<{
     throw Error("BUILDER_V1_DRAFT_CHECKOUT_DISABLED");
   };
   if (!marked || env.ZOEBUILD_V1_TEST_CHECKOUT!=="1" || env.ZOEBUILD_V1_TEST_FULFILLMENT!=="1" ||
-      env.NODE_ENV!=="development" || !env.LEARNOIR_STRIPE_SECRET_KEY?.startsWith("sk_test_") || price.livemode!==false ||
-      !isBuilderV1LocalTestDatabase(env) ||
+      !testDatabase || !env.LEARNOIR_STRIPE_SECRET_KEY?.startsWith("sk_test_") || price.livemode!==false ||
       !userId.trim() || !/^[a-f0-9]{64}$/.test(env.ZOEBUILD_V1_TEST_REVISION_ID??"") ||
       !binding || binding.revisionId!==env.ZOEBUILD_V1_TEST_REVISION_ID || binding.priceId!==price.id || !plan ||
       plan.priceId!==price.id || plan.key!==binding.packageKey || plan.currency!==price.currency ||
@@ -56,7 +59,7 @@ export function authorizeBuilderV1TestCheckout(input: Readonly<{
     development:env.NODE_ENV==="development",
     testKey:Boolean(env.LEARNOIR_STRIPE_SECRET_KEY?.startsWith("sk_test_")),
     testPrice:price.livemode===false,
-    localDatabase:isBuilderV1LocalTestDatabase(env),
+    testDatabase,
     authenticatedUserPresent:Boolean(userId.trim()),
     revisionConfigured:/^[a-f0-9]{64}$/.test(env.ZOEBUILD_V1_TEST_REVISION_ID??""),
     bindingPresent:Boolean(binding),

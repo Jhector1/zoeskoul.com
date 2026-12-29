@@ -223,3 +223,16 @@ export function createAuthClient(options: AuthClientOptions) {
 }
 
 export type AuthClient = ReturnType<typeof createAuthClient>;
+
+/** A top-level navigation lets the browser send host-only Lax cookies on
+ * subsequent 303 redirects without exposing provider responses to scripts. */
+export function submitLogout(href: string) {
+  const url = new URL(href, window.location.origin);
+  if (url.origin !== window.location.origin) throw Error("Invalid logout origin");
+  const form = document.createElement("form");
+  form.method = "post";
+  form.action = url.href;
+  document.body.appendChild(form);
+  form.submit();
+  form.remove();
+}

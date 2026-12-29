@@ -1255,6 +1255,9 @@ export default function ProjectBuilderShell(props: {
       if(response?.status===401)setAssistantAuthNeeded(true);
       if(accepted)acknowledgeDurableCommand(projectId,executionId,"generation");
       else if(response?.status===402&&isAiCreditShortageCode(payload?.code))setSavedTaskNotice(aiCreditShortageMessage(task.stagedFileCount));
+      else if(response?.status===403&&payload?.code==="AI_CREDIT_WALLET_RISK_FROZEN")setSavedTaskNotice("Credit spending is restricted. Resolve your payment status in Billing before resuming. Your draft is preserved.");
+      else if(response?.status===403)setSavedTaskNotice("Current plan or account authorization could not be confirmed. Check Billing, then resume this saved task. Your draft is preserved.");
+      else if(response?.status===409&&payload?.code==="GENERATION_SUBMISSION_CONFLICT")setSavedTaskNotice("The saved task or its funding could not be reconciled. Refresh Saved generation work before retrying. Your draft is preserved.");
       else setSavedTaskNotice("Resume receipt not confirmed. Your draft is preserved. Review the current task status before retrying.");
     }catch(error){
       if(currentChatProjectRef.current===projectId&&!control.signal.aborted)

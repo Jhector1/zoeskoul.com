@@ -1,5 +1,7 @@
 "use client";
 
+import { submitLogout } from "@zoeskoul/auth-client";
+
 import {
   buildWebLogoutUrl,
 } from "@/lib/auth/logout";
@@ -16,7 +18,7 @@ export default function InvitationAccountActions({
         .filter(Boolean)[0] ??
       "en";
 
-    window.location.assign(
+    submitLogout(
       buildWebLogoutUrl({
         websiteOrigin:
           window.location.origin,

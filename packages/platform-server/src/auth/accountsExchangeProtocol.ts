@@ -3,7 +3,7 @@ import {createHash, randomBytes, timingSafeEqual} from "node:crypto";
 import {resolveAccountsEntry} from "@zoeskoul/app-config/accounts-entry";
 import type {AccountsSessionProof} from "@zoeskoul/platform-auth";
 import {activeAccountsSessionProof} from "./accountsSessionProof";
-import {accountsApplication, accountsExchangeRequested, accountsProductionRequested, WEB_EXCHANGE_PATH} from "@zoeskoul/app-config/accounts";
+import {accountsApplication, accountsExchangeRequested, accountsProductionRequested, accountsStagingRequested, accountsStagingConfigured, accountsStagingOrigins, accountsStagingCallbackAllowed, WEB_EXCHANGE_PATH} from "@zoeskoul/app-config/accounts";
 import {getProductionAppOrigin} from "@zoeskoul/app-config";
 export {WEB_EXCHANGE_PATH,accountsExchangeRequested};
 
@@ -25,15 +25,16 @@ export type AccountsExchangeRedis = Readonly<{
 
 /** Exact transport policy for both the local pilot and future HTTPS deployment.
  * Validating production origins does NOT grant permission to activate OAuth. */
-export function accountsExchangeEnvironment(config:AccountsExchangeConfig):"development"|"production"|null {
+export function accountsExchangeEnvironment(config:AccountsExchangeConfig):"development"|"production"|"staging"|null {
   if(config.website==="http://localhost:3000" && config.accounts==="http://127.0.0.1:3005")return "development";
+  if(config.website===accountsStagingOrigins.website && config.accounts===accountsStagingOrigins.accounts)return "staging";
   if(config.website===getProductionAppOrigin("website") && config.accounts===accountsApplication.productionOrigin)return "production";
   return null;
 }
 export function accountsExchangeCookieOptions(config:AccountsExchangeConfig) {
   const environment=accountsExchangeEnvironment(config);
   if(!environment)throw Error("ACCOUNTS_TRANSPORT_INVALID");
-  return {httpOnly:true,sameSite:"lax" as const,secure:environment==="production",path:WEB_EXCHANGE_PATH};
+  return {httpOnly:true,sameSite:"lax" as const,secure:environment!=="development",path:WEB_EXCHANGE_PATH};
 }
 export function accountsTokenSecureCookie(config:AccountsExchangeConfig):boolean {
   return accountsExchangeCookieOptions(config).secure;
@@ -44,6 +45,7 @@ export function accountsTokenSecureCookie(config:AccountsExchangeConfig):boolean
 export function accountsExchangeConfig(env: Readonly<Record<string,string|undefined>> = process.env): AccountsExchangeConfig | null {
   if (!accountsExchangeRequested(env) || env.VERCEL_ENV === "preview") return null;
   const config={website:env.ZOESKOUL_ACCOUNTS_WEBSITE_ORIGIN??"",accounts:env.ZOESKOUL_ACCOUNTS_ORIGIN??""};
+  if(accountsStagingRequested(env))return accountsStagingConfigured(env) && accountsExchangeEnvironment(config)==="staging" ? config:null;
   if(accountsProductionRequested(env)){
     return env.ZOESKOUL_ACCOUNTS_CENTRAL_PROD==="true" &&
       env.ZOESKOUL_ACCOUNTS_CENTRAL_DEV!=="true" &&
@@ -54,13 +56,44 @@ export function accountsExchangeConfig(env: Readonly<Record<string,string|undefi
   return accountsExchangeEnvironment(config)==="development" ? config : null;
 }
 /** Never infer a production browser authority from forwarded-host alone. */
-export function accountsWebsiteRequestAllowed(request:Request,config:AccountsExchangeConfig):boolean {
+/** Canonicalize only the known Next.js staging bind origin, after verifying
+ * the exact browser-facing Host and trusted staging ingress headers.
+ * Production and development retain their existing origin policies.
+ * The staging ingress must overwrite forwarded headers and stay private. */
+export function accountsCanonicalRequestUrl(request:Request,config:AccountsExchangeConfig,audience:"website"|"accounts"):URL|null {
   try {
     const environment=accountsExchangeEnvironment(config);
-    const url=new URL(request.url);
-    return !!environment && url.origin===config.website && !url.username && !url.password &&
-      (environment==="development" || request.headers.get("host")===new URL(config.website).host);
-  }catch{return false;}
+    if(!environment)return null;
+    const expected=new URL(config[audience]);
+    const actual=new URL(request.url);
+    if(actual.username || actual.password || actual.hash)return null;
+    if((audience==="accounts" || environment!=="development") && request.headers.get("host")!==expected.host)return null;
+    if(actual.origin===expected.origin)return actual;
+    if(environment==="development" && audience==="accounts") {
+      const normalized=new URL(expected);
+      normalized.hostname="localhost";
+      if(actual.origin!==normalized.origin)return null;
+    } else if(environment==="staging") {
+      // Next 16 may construct Request.url from its listen hostname and port,
+      // even when Caddy preserves the exact external Host. Never accept an
+      // arbitrary internal hostname, HTTP transport, or another app's port.
+      const port=audience==="website"?"3000":String(accountsApplication.localPort);
+      if(actual.protocol!=="https:" || actual.port!==port ||
+        !["0.0.0.0","127.0.0.1","localhost","[::]","[::1]"].includes(actual.hostname) ||
+        request.headers.get("x-forwarded-host")!==expected.host ||
+        request.headers.get("x-forwarded-proto")!=="https")return null;
+      const forwardedPort=request.headers.get("x-forwarded-port");
+      if(forwardedPort!==null && forwardedPort!=="443")return null;
+    } else return null;
+    // Mutate authority, not pathname resolution (including // paths).
+    actual.hostname=expected.hostname;
+    actual.port=expected.port;
+    return actual.origin===expected.origin?actual:null;
+  }catch{return null;}
+}
+
+export function accountsWebsiteRequestAllowed(request:Request,config:AccountsExchangeConfig):boolean {
+  return accountsCanonicalRequestUrl(request,config,"website")!==null;
 }
 export function accountsAuthHostConfigured(config:AccountsExchangeConfig, host:"website"|"accounts", env:Readonly<Record<string,string|undefined>> = process.env):boolean {
   const secret = env.AUTH_SECRET ?? env.NEXTAUTH_SECRET;
@@ -84,6 +117,9 @@ function flowRecord(value:Record<string,unknown>|null, config:AccountsExchangeCo
   if(!environment)return null;
   // The configured browser-origin list can contain development HTTP origins.
   // They must never enter an HTTPS production exchange.
+  if(environment==="staging") {
+    try {if(value.provider!=="keycloak" || !accountsStagingCallbackAllowed(new URL(value.callbackUrl)))return null;} catch {return null;}
+  }
   if(environment==="production") {
     try {if(new URL(value.callbackUrl).protocol!=="https:")return null;} catch {return null;}
   }

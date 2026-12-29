@@ -1,0 +1,42 @@
+# Isolated candidate. No published host ports, no startup migrations.
+services:
+  payment:
+    profiles: [payment]
+    image: ${PAYMENT_REPOSITORY:?reviewed repository required}@sha256:${PAYMENT_DIGEST:?immutable digest required}
+    env_file:
+      - ${PAYMENT_RUNTIME_FILE:?private service configuration required}
+    environment:
+      NODE_ENV: production
+      PAYMENT_RUNTIME: canonical
+      PAYMENT_ENVIRONMENT: ${PAYMENT_ENVIRONMENT:?test or live}
+      PAYMENT_PUBLIC_ORIGIN: ${PAYMENT_PUBLIC_ORIGIN:?registered origin}
+      PAYMENT_DELEGATION: ""
+      PAYMENT_STORE_DELEGATION: ""
+    expose: ["3010"]
+    networks: [payment_private, database_private, build_handoff_private]
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 90s
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    pids_limit: 256
+    mem_limit: 1g
+    cpus: 1
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "5"}
+    healthcheck:
+      test: ["CMD","node","-e","fetch('http://127.0.0.1:3010/health',{signal:AbortSignal.timeout(4000)}).then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"]
+      interval: 20s
+      timeout: 6s
+      retries: 4
+networks:
+  payment_private:
+    external: true
+    name: ${PAYMENT_NETWORK:?isolated network required}
+  database_private:
+    external: true
+    name: ${PAYMENT_DATABASE_NETWORK:?canonical database network required}
+  build_handoff_private:
+    external: true
+    name: ${PAYMENT_HANDOFF_NETWORK:?Accounts handoff network required}

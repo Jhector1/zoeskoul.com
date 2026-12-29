@@ -1,3 +1,4 @@
+import {accountsStagingRequested,accountsStagingOrigins} from "@zoeskoul/app-config/accounts";
 import { resolveWebsiteOriginForRuntime } from "@/lib/http/websiteOrigin";
 
 export function resolveLogoutWebsiteOrigin(args: {
@@ -5,5 +6,6 @@ export function resolveLogoutWebsiteOrigin(args: {
   nodeEnv?: string;
   vercelEnv?: string;
 }): string {
+  if(accountsStagingRequested())return accountsStagingOrigins.website;
   return resolveWebsiteOriginForRuntime(args);
 }

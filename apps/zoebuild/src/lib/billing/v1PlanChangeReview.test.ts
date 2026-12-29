@@ -1,5 +1,5 @@
 import {describe,expect,it} from "vitest";
-import {isPlanChangeTarget,projectV1PlanChangeReview,projectV1UpgradeConfirmation,projectV1DowngradeConfirmation,v1DowngradeConfirmationAllowed,localPlanChangeAcceptanceAllowed,builderPlanChangeRevision,builderUpgradeConfirmationAllowed,builderDowngradeConfirmationAllowed} from "./v1PlanChangeReview";
+import {isPlanChangeTarget,projectV1PlanChangeReview,projectV1UpgradeConfirmation,projectV1DowngradeConfirmation,v1DowngradeConfirmationAllowed,localPlanChangeAcceptanceAllowed,builderPlanChangeRevision,builderUpgradeConfirmationAllowed,builderDowngradeConfirmationAllowed,projectVerifiedPeriodEndCancellation} from "./v1PlanChangeReview";
 import type {ReviewedBuilderPackage} from "@zoeskoul/platform-server/billing/platformBuilderPlans";
 const plans:ReviewedBuilderPackage[]=[
   {key:"basic",label:"Basic",priceId:"price_basic",unitAmountMinor:1500,monthlyCredits:"500",monthlyCreditUnits:"500000",nativeStorageBytes:"10737418240",features:[],state:"draft",currency:"usd",interval:"month",intervalCount:1},
@@ -67,4 +67,45 @@ it("refuses a cross-revision target whose allowances or price reverse the reques
  expect(projectV1PlanChangeReview({current,target:"intermediate",plans:[current,target,plans[2]!],now,periodEnd}).direction).toBe("upgrade");
  for(const change of [{unitAmountMinor:1000},{monthlyCreditUnits:"400000"},{nativeStorageBytes:current.nativeStorageBytes}])
   expect(()=>projectV1PlanChangeReview({current,target:"intermediate",plans:[current,{...target,...change},plans[2]!],now,periodEnd})).toThrow("BUILDER_PLAN_CHANGE_INVALID");
+});
+
+
+const stagingRevision="c".repeat(64);
+const stagingEnv={NODE_ENV:"production",ZOEBUILD_BILLING_ENVIRONMENT:"staging",DATABASE_URL:"postgresql://zoeskoul_app:fixture@zoeskoul-postgres17:5432/zoeskoul?schema=public",ZOEBUILD_APP_DB_PLATFORM_SYSTEM_ID:"123",ZOEBUILD_STAGING_DB_SYSTEM_ID:"123",LEARNOIR_STRIPE_SECRET_KEY:"sk_test_fixture",ZOEBUILD_V1_TEST_REVISION_ID:stagingRevision,ZOEBUILD_V1_TEST_CHECKOUT:"1",ZOEBUILD_V1_TEST_FULFILLMENT:"1"};
+it("admits both plan-change directions in explicit staging without admitting the local acceptance harness",()=>{
+ expect(builderPlanChangeRevision("tester",stagingEnv)).toBe(stagingRevision);
+ expect(builderUpgradeConfirmationAllowed("tester",stagingEnv)).toBe(true);
+ expect(builderDowngradeConfirmationAllowed("tester",stagingEnv)).toBe(true);
+ expect(localPlanChangeAcceptanceAllowed("tester",stagingEnv)).toBe(false);
+ expect(builderPlanChangeRevision("",stagingEnv)).toBeNull();
+});
+it.each([{ZOEBUILD_BILLING_ENVIRONMENT:undefined},{ZOEBUILD_BILLING_ENVIRONMENT:"other"},{NODE_ENV:"development"},{LEARNOIR_STRIPE_SECRET_KEY:"sk_live_fixture"},{ZOEBUILD_V1_LIVE_REVISION_ID:"a".repeat(64)},{ZOEBUILD_STAGING_DB_SYSTEM_ID:"999"},{ZOEBUILD_V1_TEST_CHECKOUT:"0"},{ZOEBUILD_V1_TEST_FULFILLMENT:"0"},{ZOEBUILD_V1_TEST_REVISION_ID:"bad"},{DATABASE_URL:"postgresql://zoeskoul_app:fixture@remote:5432/zoeskoul"}])("rejects unsafe staging plan change configuration %j",override=>{
+ const env={...stagingEnv,...override};
+ expect(builderPlanChangeRevision("tester",env)).toBeNull();
+ expect(builderUpgradeConfirmationAllowed("tester",env)).toBe(false);
+ expect(builderDowngradeConfirmationAllowed("tester",env)).toBe(false);
+});
+
+describe("verified cancellation supersedes a detached downgrade schedule",()=>{
+ const end=Date.parse("2027-01-28T14:33:17.000Z")/1000;
+ const fixture=()=>({current:"advanced" as const,periodEnd:end,remote:{cancelAt:null as string|null,cancelAtPeriodEnd:false},subscription:{cancel_at:null as number|null,cancel_at_period_end:false,schedule:null as unknown,pending_update:null as unknown}});
+ it("recognizes explicit Stripe cancel_at at the verified period end",()=>{
+  const f=fixture();f.remote.cancelAt=new Date(end*1000).toISOString();f.subscription.cancel_at=end;
+  expect(projectVerifiedPeriodEndCancellation(f)).toEqual({kind:"cancellation_scheduled",current:"advanced",effectiveAt:f.remote.cancelAt});
+ });
+ it("recognizes the alternate cancel_at_period_end flag",()=>{
+  const f=fixture();f.remote.cancelAtPeriodEnd=true;f.subscription.cancel_at_period_end=true;
+  expect(projectVerifiedPeriodEndCancellation(f)).toEqual({kind:"cancellation_scheduled",current:"advanced",effectiveAt:new Date(end*1000).toISOString()});
+ });
+ it("does not infer cancellation from the absence of a schedule",()=>expect(projectVerifiedPeriodEndCancellation(fixture())).toBeNull());
+ it("does not hide an existing schedule or pending upgrade when cancellation conflicts",()=>{
+  const f=fixture();f.remote.cancelAt=new Date(end*1000).toISOString();f.subscription.cancel_at=end;f.subscription.schedule="sub_sched_1";
+  expect(()=>projectVerifiedPeriodEndCancellation(f)).toThrow();f.subscription.schedule=null;f.subscription.pending_update={};
+  expect(()=>projectVerifiedPeriodEndCancellation(f)).toThrow();
+ });
+ it("does not accept inconsistent or non-period-end cancellation evidence",()=>{
+  const f=fixture();f.remote.cancelAt=new Date(end*1000).toISOString();f.subscription.cancel_at=end-1;
+  expect(()=>projectVerifiedPeriodEndCancellation(f)).toThrow();f.remote.cancelAt=new Date((end-1)*1000).toISOString();
+  expect(()=>projectVerifiedPeriodEndCancellation(f)).toThrow();
+ });
 });

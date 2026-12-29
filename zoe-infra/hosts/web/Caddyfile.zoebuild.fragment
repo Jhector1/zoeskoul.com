@@ -18,7 +18,9 @@
         # This credential is different from the HMAC key, which Caddy NEVER sees.
         header_up X-ZoeBuild-Edge-Auth {$ZOEBUILD_EDGE_SHARED_SECRET}
         header_up X-ZoeBuild-Edge-IP {client_ip}
-        header_up X-Forwarded-Proto {scheme}
+        header_up -Forwarded
+        header_up X-Forwarded-Proto https
+        header_up X-Forwarded-Port 443
         header_up X-Forwarded-Host {host}
     }
 }

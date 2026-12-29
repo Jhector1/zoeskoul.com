@@ -1,0 +1,60 @@
+/**
+ * Pure eligibility policy for persisting ONLY a Square Sandbox payment ID.
+ * The evidence must be produced by the server's authenticated GetPayment path;
+ * this policy does not accept browser, redirect or webhook assertions as proof.
+ * This is not paid settlement and never grants merchandise.
+ */
+import {
+  assertSquareSandboxBoundPaymentRead,
+  SquareSandboxBoundPaymentError,
+  type BoundSquareCheckout,
+  type BoundPaymentReadScope,
+} from "./square-sandbox-bound-payment-policy";
+
+export class SquareSandboxPaymentClaimError extends Error {
+  constructor(public readonly code: string) {
+    super("Square Sandbox payment identity cannot be persisted");
+    this.name = "SquareSandboxPaymentClaimError";
+  }
+}
+function reject(code: string): never { throw new SquareSandboxPaymentClaimError(code); }
+export type SquareSandboxClaimSelection = Readonly<{
+  mode: string; previewLocked: boolean; selectedProvider: string | null;
+  selectedConnectionId: string | null; squareLocationId: string | null;
+}>;
+export type VerifiedSquareSandboxClaimEvidence = Readonly<{
+  provider: "square"; environment: "SANDBOX"; checkoutEnabled: false;
+  checkoutAttemptId: string; orderId: string; paymentId: string;
+  status: "COMPLETED"; amountMinor: number; currency: string;
+}>;
+/** Every transaction retry re-reads these rows and re-runs this validation. */
+export function decideSquareSandboxVerifiedPaymentClaim(
+  binding: BoundSquareCheckout | null,
+  selection: SquareSandboxClaimSelection | null,
+  scope: BoundPaymentReadScope,
+  evidence: VerifiedSquareSandboxClaimEvidence,
+): "CLAIM" | "REPLAY" {
+  if (!binding || !selection || !evidence || !scope)
+    reject("SQUARE_PAYMENT_CLAIM_CONTEXT_MISSING");
+  if (selection.mode !== "DISABLED" || selection.previewLocked !== true ||
+      selection.selectedProvider !== "square" ||
+      selection.selectedConnectionId !== binding.connectionId ||
+      selection.squareLocationId !== binding.locationId)
+    reject("SQUARE_PAYMENT_CLAIM_STORE_CHANGED");
+  try {
+    const expected = assertSquareSandboxBoundPaymentRead(binding, scope, evidence.paymentId);
+    if (evidence.provider !== "square" || evidence.environment !== "SANDBOX" ||
+        evidence.checkoutEnabled !== false || evidence.status !== "COMPLETED" ||
+        evidence.checkoutAttemptId !== binding.checkoutAttemptId ||
+        evidence.orderId !== binding.orderId ||
+        evidence.paymentId !== expected.paymentId ||
+        evidence.amountMinor !== expected.amountMinor ||
+        evidence.currency !== expected.currency)
+      reject("SQUARE_PAYMENT_CLAIM_EVIDENCE_MISMATCH");
+  } catch (error) {
+    if (error instanceof SquareSandboxBoundPaymentError)
+      reject("SQUARE_PAYMENT_CLAIM_BINDING_CHANGED");
+    throw error;
+  }
+  return binding.verifiedPaymentId === evidence.paymentId ? "REPLAY" : "CLAIM";
+}

@@ -26,3 +26,27 @@ it("uses the canonical live catalog for downgrade admission, never stale local f
  vi.stubEnv("ZOEBUILD_V1_LIVE_REVISION_ID","b".repeat(64));
  expect((await GET(new Request(url))).status).toBe(200);expect(m.read).toHaveBeenCalledWith("tester");
 });
+
+
+it("admits explicit staging only with the existing production-built review boundary",async()=>{
+ for(const [k,v] of Object.entries({NODE_ENV:"production",ZOEBUILD_BILLING_ENVIRONMENT:"staging",DATABASE_URL:"postgresql://zoeskoul_app:fixture@zoeskoul-postgres17:5432/zoeskoul?schema=public",ZOEBUILD_APP_DB_PLATFORM_SYSTEM_ID:"123",ZOEBUILD_STAGING_DB_SYSTEM_ID:"123",LEARNOIR_STRIPE_SECRET_KEY:"sk_test_fixture",ZOEBUILD_V1_TEST_REVISION_ID:"a".repeat(64),ZOEBUILD_V1_TEST_CHECKOUT:"1",ZOEBUILD_V1_TEST_FULFILLMENT:"1"}))vi.stubEnv(k,v);
+ expect((await POST(req())).status).toBe(400);
+ expect((await POST(req({...payload,reviewBinding:"c".repeat(64)}))).status).toBe(202);
+ expect(m.schedule).toHaveBeenCalledOnce();
+ vi.stubEnv("ZOEBUILD_STAGING_DB_SYSTEM_ID","456");
+ expect((await POST(req({...payload,reviewBinding:"c".repeat(64)}))).status).toBe(503);
+ expect(m.schedule).toHaveBeenCalledOnce();
+});
+
+it("returns an authenticated recovery link repeatedly without dispatching a mutation",async()=>{
+ const pending={kind:"pending_payment",current:"basic",target:"intermediate",amountMinor:1000,currency:"usd",expiresAt:payload.periodEnd,paymentUrl:"https://invoice.stripe.com/i/acct_fixture/invoice_fixture"};
+ m.read.mockResolvedValue(pending);
+ for(let i=0;i<2;i++){
+  const r=await GET(new Request(url));expect(r.status).toBe(200);expect(r.headers.get("cache-control")).toBe("no-store");expect(await r.json()).toEqual(pending);
+ }
+ expect(m.read).toHaveBeenCalledTimes(2);expect(m.read).toHaveBeenCalledWith("tester");expect(m.schedule).not.toHaveBeenCalled();
+});
+it("returns verified cancellation instead of a stale paid downgrade",async()=>{
+ const cancellation={kind:"cancellation_scheduled",current:"advanced",effectiveAt:payload.periodEnd};m.read.mockResolvedValue(cancellation);
+ const r=await GET(new Request(url));expect(r.status).toBe(200);expect(await r.json()).toEqual(cancellation);expect(m.schedule).not.toHaveBeenCalled();
+});

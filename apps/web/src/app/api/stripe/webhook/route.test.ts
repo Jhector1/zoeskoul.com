@@ -1,8 +1,9 @@
 import type Stripe from "stripe";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   constructEvent: vi.fn(),
+  databaseIdentity: vi.fn(),
   claimStripeEvent: vi.fn(),
   markStripeEventFailed: vi.fn(),
   markStripeEventIgnored: vi.fn(),
@@ -18,6 +19,8 @@ const mocks = vi.hoisted(() => ({
   isRelevant: vi.fn(() => true),
   reconcile: vi.fn(),
 }));
+
+vi.mock("@/lib/prisma",()=>({prisma:{$queryRaw:mocks.databaseIdentity}}));
 
 vi.mock("@/lib/stripe", () => ({
   getStripe: () => ({
@@ -166,4 +169,13 @@ describe("Stripe webhook route", () => {
       failure,
     );
   });
+});
+
+
+afterEach(()=>vi.unstubAllEnvs());
+it("rejects a staging webhook before claiming the event when the connected DB is wrong",async()=>{
+  for(const [key,value] of Object.entries({NODE_ENV:"production",ZOEBUILD_BILLING_ENVIRONMENT:"staging",LEARNOIR_STRIPE_SECRET_KEY:"sk_test_sample",STRIPE_WEBHOOK_SECRET:"whsec_test",ZOEBUILD_V1_TEST_CHECKOUT:"1",ZOEBUILD_V1_TEST_FULFILLMENT:"1",ZOEBUILD_V1_TEST_REVISION_ID:"a".repeat(64),ZOEBUILD_STAGING_DB_SYSTEM_ID:"123456789",ZOEBUILD_APP_DB_PLATFORM_SYSTEM_ID:"123456789",DATABASE_URL:"postgresql://zoeskoul_app:fixture@zoeskoul-postgres17:5432/zoeskoul"}))vi.stubEnv(key,value);
+  vi.stubEnv("ZOEBUILD_V1_LIVE_REVISION_ID",undefined);
+  vi.clearAllMocks();mocks.constructEvent.mockReturnValue(stripeEvent());mocks.databaseIdentity.mockResolvedValue([{ok:false}]);
+  expect((await POST(request())).status).toBe(503);expect(mocks.claimStripeEvent).not.toHaveBeenCalled();expect(mocks.reconcile).not.toHaveBeenCalled();
 });
