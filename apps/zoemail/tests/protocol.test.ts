@@ -1,5 +1,6 @@
 import { submit } from "../src/applications";
 import { deliver, type Outgoing } from "../src/delivery";
+import { studio, type Saved } from "../src/studio";
 import { randomUUID } from "node:crypto";
 import { beforeAll, afterAll, expect, describe, it, vi } from "vitest";
 import { fixture } from "./fixture";
@@ -186,6 +187,45 @@ describe.skipIf(!dir)("TLS IMAP and SMTP", () => {
       expect(rich.html).toContain("<p>Hello there</p>");
       expect(rich.html).not.toMatch(/script|tracker/);
       expect(rich).not.toHaveProperty("mime");
+      const draftDesign = {
+        action: "design.save",
+        projectId,
+        subject: "A new collection",
+        preheader: "See the latest",
+        source:
+          '<mjml><mj-body background-color="#eff5f2"><mj-section background-color="#103931"><mj-column><mj-text color="#ffffff" font-size="22px">Your brand</mj-text></mj-column></mj-section><mj-section background-color="#ffffff"><mj-column><mj-text font-size="30px" font-weight="bold">A new collection</mj-text><mj-text font-size="16px">Hello {{email}}, discover our latest work.</mj-text><mj-button href="https://example.org" background-color="#04694f">Explore the collection</mj-button></mj-column></mj-section><mj-section><mj-column><mj-text>Our newsletter · {{unsubscribe}}</mj-text></mj-column></mj-section></mj-body></mjml>',
+      };
+      const doc = (await studio(actor, draftDesign)) as Saved;
+      const again = (await studio(actor, { ...draftDesign, action: "design.preview" })) as Saved;
+      expect(again.hash).toBe(doc.hash);
+      expect(doc.html).toContain("Explore the collection");
+      await expect(
+        studio(actor, { ...draftDesign, source: '<mjml><mj-include path="x"/></mjml>' }),
+      ).rejects.toThrow();
+      await expect(
+        studio({ ...actor, tenantId: "tenant-b" }, { projectId, action: "design.get", designId: doc.id }),
+      ).rejects.toThrow();
+      const edited = (await studio(actor, {
+        ...draftDesign,
+        series: doc.series,
+        parent: doc.id,
+        subject: "Brand update",
+      })) as Saved;
+      expect(edited.revision).toBe(2);
+      expect(edited.hash).not.toBe(doc.hash);
+      await studio(actor, {
+        action: "design.test",
+        designId: doc.id,
+        projectId,
+        requestId: randomUUID(),
+        hash: doc.hash,
+        recipient: request.email,
+      });
+      await deliver(actor.tenantId, "transactional", async (mail) => {
+        acceptedMail.push(mail);
+        return { status: "accepted" };
+      });
+      expect(acceptedMail.at(-1)?.html).toBe(doc.html);
       const reads = server.state.reads;
       await call("seen", { id, value: true });
       expect(server.state.seen).toBe(true);

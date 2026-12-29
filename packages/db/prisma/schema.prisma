@@ -3708,6 +3708,7 @@ model MailProject {
   tenant    MailTenant @relation(fields: [tenantId], references: [id], onDelete: Restrict, onUpdate: Restrict)
   events    MailEvent[]
   forms MailForm[]
+  designs MailDesign[]
 
   @@id([tenantId, projectId])
 }
@@ -4012,4 +4013,25 @@ model MailDelivery {
   @@id([tenantId,id])
   @@unique([tenantId,eventId,recipient,purpose])
   @@index([tenantId,channel,status,due])
+}
+
+model MailDesign {
+ tenantId String
+ projectId String
+ id String @default(uuid()) @db.Uuid
+ series String @db.Uuid
+ revision Int
+ actor String
+ subject String
+ preheader String
+ source String
+ html String
+ text String
+ hash String
+ bytes Int
+ createdAt DateTime @default(now())
+ project MailProject @relation(fields:[tenantId,projectId],references:[tenantId,projectId],onDelete:Restrict)
+ @@id([tenantId,id])
+ @@unique([tenantId,series,revision])
+ @@index([tenantId,projectId,createdAt])
 }

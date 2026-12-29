@@ -25,7 +25,7 @@ test.skipIf(!socket)("owners, grants, revocation and audited business scope",asy
     await change({op:"revoke",userId:other.userId});
     expect(await db.platformBusinessPermission.count()).toBe(0);
     expect(await db.platformBusinessAudit.count()).toBe(6);
-    for(const permission of ["mail.contacts","mail.connect","mail.open","mail.forms","mail.applications"])
+    for(const permission of ["mail.contacts","mail.connect","mail.open","mail.forms","mail.applications","mail.studio"])
       await change({...workspace,op:"grant",userId:actor.userId,permission});
     const units={contacts:100,subscribers:5,audiences:10,mailboxes:3,syncMessages:8,historyMessages:25,
       storageBytes:20_000_000,attachmentBytes:500_000,businessSends:10,transactionalSends:30,marketingSends:0,

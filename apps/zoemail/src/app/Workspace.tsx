@@ -4,7 +4,8 @@ import type { Box, Call } from "./page";
 import type { Composition } from "./dialogs";
 import type { website } from "../applications";
 
-export const sections = ["Website"] as const;
+import { Studio } from "./Studio";
+export const sections = ["Website", "Email Studio"] as const;
 export type Section = (typeof sections)[number];
 export type Tools = {
   call: Call;
@@ -71,6 +72,7 @@ export function Workspace({
           <h3>
             {projectId} / {section}
           </h3>
+          {section === "Email Studio" && <Studio {...tools} />}
           {section === "Website" && <Site {...tools} boxes={boxes} compose={compose} />}
         </section>
       )}

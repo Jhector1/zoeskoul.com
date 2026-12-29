@@ -364,6 +364,14 @@ async function send(actor: Actor, input: Input) {
 
 export async function execute(actor: Actor, input: Input) {
   switch (input.action) {
+    case "design.media":
+    case "design.ai":
+    case "design.save":
+    case "design.preview":
+    case "design.test":
+    case "design.get":
+    case "design.list":
+      return (await import("./studio")).studio(actor, input);
     case "form.save":
     case "form.list":
     case "form.disable":

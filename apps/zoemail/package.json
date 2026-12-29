@@ -10,6 +10,9 @@
     "worker": "node --import tsx src/worker.ts"
   },
   "dependencies": {
+      "mjml": "4.18.0",
+      "grapesjs": "0.23.9",
+      "grapesjs-mjml": "1.0.8",
       "sanitize-html": "2.19.0",
     "@zoeskoul/app-config": "workspace:*",
     "@zoeskoul/platform-auth": "workspace:*",
@@ -26,6 +29,7 @@
     "html-to-text": "10.0.1"
   },
   "devDependencies": {
+      "@types/mjml": "4.18.2",
       "@types/sanitize-html": "2.16.2",
     "@types/node": "25.6.0",
     "@types/react": "19.2.14",

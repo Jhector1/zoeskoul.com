@@ -78,6 +78,14 @@ async function prepareDelivery(tx: Tx, tenantId: string, channel: Channel, lease
           : template(form.template, { email, message, title: form.title }),
       replyTo: row.purpose === "inquiry" && form.reply ? email : undefined,
     };
+  } else if (event.operation === "mail.design.test") {
+    permit(ctx, "mail.studio");
+    const design = await tx.mailDesign.findFirstOrThrow({
+      where: { tenantId, projectId, id: event.approvalRef },
+    });
+    const { artifact } = await import("./studio");
+    need(design.hash === event.fingerprint && artifact(design) === design.hash);
+    mail = { ...base, subject: design.subject, html: design.html, text: design.text };
   } else return stop("failed");
   growth(
     ctx,

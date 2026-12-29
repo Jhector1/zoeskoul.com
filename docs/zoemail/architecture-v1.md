@@ -34,3 +34,6 @@ Keep V1C inquiry capture behind project-specific capabilities. V1D uses canonica
 ## V1C · Extend native mail and project inquiries
 
 Website submissions use a bound project and verified mailbox, with a committed inquiry and a transactional delivery checkpoint in one V1A transaction. The provider remains independent of persistence. See [authority and boundaries](v1c-review.md).
+## V1D · Add versioned Email Studio and metered design generation
+
+The Studio uses one immutable MJML revision and derives its HTML and text. A delivery worker rechecks the artifact digest before handing off a test. See [authority and boundaries](v1d-review.md).

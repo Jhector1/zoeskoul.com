@@ -1,6 +1,6 @@
 import type { NextConfig } from "next";
 const config: NextConfig = {
-  serverExternalPackages: ["imapflow", "mailparser", "nodemailer"],
+  serverExternalPackages: ["imapflow", "mailparser", "nodemailer","mjml"],
   devIndicators: false,
   logging: { incomingRequests: false },
   async headers() {

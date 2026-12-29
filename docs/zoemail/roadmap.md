@@ -29,3 +29,6 @@ The [native business mailbox](v1b-review.md) is verified locally with controlled
 ## [V1C · Extend native mail and project inquiries](v1c-review.md)
 
 Website submissions use a bound project and verified mailbox, with a committed inquiry and a transactional delivery checkpoint in one V1A transaction. The provider remains independent of persistence.
+## [V1D · Add versioned Email Studio and metered design generation](v1d-review.md)
+
+The Studio uses one immutable MJML revision and derives its HTML and text. A delivery worker rechecks the artifact digest before handing off a test.

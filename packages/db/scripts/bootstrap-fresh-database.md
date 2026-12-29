@@ -1,4 +1,4 @@
-# Fresh local PostgreSQL initialization (195-migration checkpoint)
+# Fresh local PostgreSQL initialization (196-migration checkpoint)
 
 Use only for a newly created disposable/local database. The tool requires an
 explicit maintenance URL to `127.0.0.1:<port>/postgres`, password authentication,
@@ -26,7 +26,7 @@ migrations. No migration is marked applied without execution. It verifies the co
 ledger, final unique index, schema comparison and repeat deployment. It does
 not seed or configure any app. It never drops a database. On failure, keep the
 new database for inspection; do not rerun against it. Use a different new name
-only after diagnosing the failure. The manifest is pinned to the reviewed 195
+only after diagnosing the failure. The manifest is pinned to the reviewed 196
 migrations; future migration changes require a deliberate update and rehearsal.
 
 Existing environments retain their normal reviewed migration-deploy workflow.

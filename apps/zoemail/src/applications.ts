@@ -210,6 +210,7 @@ export async function submit(
 export async function storageUsed(tx: Tx, tenantId: string) {
   const sum = { where: { tenantId }, _sum: { bytes: true } } as const;
   return (
+    ((await tx.mailDesign.aggregate(sum))._sum.bytes ?? 0) +
     ((await tx.mailLetter.aggregate(sum))._sum.bytes ?? 0) +
     ((await tx.mailInquiry.aggregate(sum))._sum.bytes ?? 0)
   );
