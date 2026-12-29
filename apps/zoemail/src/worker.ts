@@ -1,4 +1,7 @@
 import { db, local } from "./store";
+import { deliver } from "./delivery";
+import { postal } from "./engines";
+import { recheck } from "./senders";
 import { sync } from "./sync";
 import { setTimeout as sleep } from "node:timers/promises";
 
@@ -13,6 +16,16 @@ for (const signal of ["SIGTERM", "SIGINT"])
 try {
   while (!stopping) {
     try {
+      if (process.env.ZOEMAIL_LANE === "dns") {
+        await recheck(tenantId);
+        await sleep(5000);
+        continue;
+      }
+      if (process.env.ZOEMAIL_LANE === "transactional") {
+        if (process.env.ZOEMAIL_POSTAL) await deliver(tenantId, "transactional", postal);
+        await sleep(1000);
+        continue;
+      }
       const due = await db().mailBox.findMany({
         where: {
           tenantId,

@@ -5,7 +5,8 @@ import type { Composition } from "./dialogs";
 import type { website } from "../applications";
 
 import { Studio } from "./Studio";
-export const sections = ["Website", "Email Studio"] as const;
+import { Marketing, Domains } from "./Marketing";
+export const sections = ["Website", "Email Studio", "Subscribers", "Domains"] as const;
 export type Section = (typeof sections)[number];
 export type Tools = {
   call: Call;
@@ -72,6 +73,8 @@ export function Workspace({
           <h3>
             {projectId} / {section}
           </h3>
+          {section === "Subscribers" && <Marketing {...tools} />}
+          {section === "Domains" && <Domains {...tools} />}
           {section === "Email Studio" && <Studio {...tools} />}
           {section === "Website" && <Site {...tools} boxes={boxes} compose={compose} />}
         </section>

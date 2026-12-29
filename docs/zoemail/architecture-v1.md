@@ -37,3 +37,6 @@ Website submissions use a bound project and verified mailbox, with a committed i
 ## V1D · Add versioned Email Studio and metered design generation
 
 The Studio uses one immutable MJML revision and derives its HTML and text. A delivery worker rechecks the artifact digest before handing off a test. See [authority and boundaries](v1d-review.md).
+## V1E · Add consent administration, verified senders and passive delivery adapters
+
+Marketing uses existing contact evidence, explicit suppression and controlled delivery projections. DNS and provider execution are disabled unless the local operator configures them. See [authority and boundaries](v1e-review.md).

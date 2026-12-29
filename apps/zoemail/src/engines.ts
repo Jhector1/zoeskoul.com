@@ -1,0 +1,158 @@
+import { createHmac, timingSafeEqual } from "node:crypto";
+import { readBoundedRequestBody } from "@zoeskoul/platform-server/server/readBoundedRequestBody";
+import { projectContact } from "@zoeskoul/platform-server/mail/operations";
+import { contactEmail } from "@zoeskoul/platform-server/mail/contracts";
+import { db, lock, until, local } from "./store";
+import { digest, need } from "./provider";
+import type { Submit } from "./delivery";
+
+export async function internal(
+  base: string,
+  path: string,
+  headers: Record<string, string>,
+  data?: unknown,
+  method = data ? "POST" : "GET",
+) {
+  local();
+  need(/^http:\/\/127\.0\.0\.1:[1-9][0-9]{3,4}$/.test(base) && /^\/api\//.test(path), "HOST_DENIED");
+  const res = await fetch(base + path, {
+    method,
+    headers: { ...headers, "Content-Type": "application/json" },
+    redirect: "error",
+    signal: AbortSignal.timeout(8000),
+    body: data ? JSON.stringify(data) : undefined,
+  });
+  const bytes = await readBoundedRequestBody(res, 1000000);
+  need(res.ok && bytes);
+  return JSON.parse(Buffer.from(bytes).toString());
+}
+// Local adapter endpoints only. The host must bind one tenant and a non-relaying test server.
+export const postal: Submit = async (mail) => {
+  const cfg = JSON.parse(process.env.ZOEMAIL_POSTAL ?? "{}")[mail.tenantId]?.[mail.channel];
+  const sender = mail.sender ?? cfg?.sender;
+  if (!cfg?.key || !sender || !process.env.ZOEMAIL_APPROVED_RECIPIENTS?.split(",").includes(mail.recipient))
+    return { status: "failed" };
+  const verified = await db().mailSender.findFirst({
+    where: {
+      tenantId: mail.tenantId,
+      projectId: mail.projectId,
+      email: sender,
+      verifiedAt: { gt: until(-7200) },
+    },
+  });
+  if (!verified) return { status: "failed" };
+  const response = await internal(
+    cfg.url,
+    "/api/v1/send/message",
+    { "X-Server-API-Key": cfg.key },
+    {
+      to: [mail.recipient],
+      from: sender,
+      subject: mail.subject,
+      plain_body: mail.text,
+      html_body: mail.html,
+      tag: mail.id,
+      headers: {
+        ...(mail.replyTo ? { "Reply-To": mail.replyTo } : {}),
+        ...(mail.unsubscribe
+          ? {
+              "List-Unsubscribe": "<" + mail.unsubscribe + ">",
+              "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
+            }
+          : {}),
+      },
+    },
+  );
+  if (response.status === "success" && response.data?.message_id)
+    return { status: "accepted", externalId: String(response.data.message_id) };
+  return { status: response.status === "error" ? "failed" : "uncertain" };
+};
+export function proof(secret: string, body: string) {
+  need(secret.length >= 40, "MAIL_DISABLED");
+  return createHmac("sha256", secret).update(body).digest("hex");
+}
+export function matches(secret: string, body: string, sig: string) {
+  return (
+    /^[a-f0-9]{64}$/.test(sig) &&
+    timingSafeEqual(Buffer.from(proof(secret, body), "hex"), Buffer.from(sig, "hex"))
+  );
+}
+const statuses: Record<string, string> = {
+  MessageSent: "delivered",
+  MessageDelayed: "temporary",
+  MessageDeliveryFailed: "permanent",
+  MessageBounced: "bounced",
+  MessageHeld: "held",
+  MessageLoaded: "opened",
+  MessageLinkClicked: "clicked",
+  Complaint: "complaint",
+};
+// Trusted local webhook ingress signs a timestamp, tenant and the original event body.
+export async function webhook(tenantId: string, raw: string, time: string, signature: string) {
+  local();
+  need(
+    /^\d{13}$/.test(time) &&
+      Math.abs(Date.now() - Number(time)) <= 300000 &&
+      matches(process.env.ZOEMAIL_HOOK_SECRET ?? "", tenantId + "." + time + "." + raw, signature),
+  );
+  const data = JSON.parse(raw);
+  need(Object.hasOwn(statuses, data.event));
+  const kind = statuses[data.event],
+    msg = data.payload?.original_message ?? data.payload?.message;
+  need(msg && typeof msg.message_id === "string" && msg.message_id.length > 0);
+  const email = contactEmail(msg.to);
+  if (kind === "clicked" || kind === "opened") need(process.env.ZOEMAIL_TRACKING === "1");
+  return db().$transaction(async (tx) => {
+    await lock(tx, tenantId);
+    const row = await tx.mailDelivery.findFirstOrThrow({
+      where: { tenantId, recipient: email, externalId: msg.message_id },
+      include: { event: true },
+    });
+    const { actorId, projectId } = row.event;
+    const key = {
+      tenantId,
+      projectId,
+      source: "postal",
+      requestKey: digest(
+        JSON.stringify([tenantId, row.id, data.event, data.uuid ?? data.payload.timestamp]),
+      ),
+    };
+    if (await tx.mailEvent.findFirst({ where: key })) return { duplicate: true };
+    await tx.mailEvent.create({
+      data: {
+        ...key,
+        operation: "mail.delivery." + kind,
+        purpose: kind,
+        actorId,
+        approvalRef: row.id,
+        fingerprint: digest(raw),
+      },
+    });
+    const hard = ["permanent", "bounced", "complaint"].includes(kind);
+    if (
+      hard ||
+      (!["clicked", "opened"].includes(kind) &&
+        ["accepted", "temporary", "held", "uncertain"].includes(row.status))
+    )
+      await tx.mailDelivery.updateMany({ where: { tenantId, id: row.id }, data: { status: kind } });
+    if (hard) {
+      const marketing = row.channel === "marketing";
+      await projectContact(
+        tx,
+        { tenantId, projectId },
+        actorId,
+        "integration",
+        {
+          version: 1,
+          requestKey: "block-" + key.requestKey,
+          operation: marketing ? "mail.subscriptions.unsubscribe" : "mail.suppressions.blockTransactional",
+          purpose: marketing ? "marketing" : "transactional",
+          email,
+        },
+        marketing ? "mail.marketing" : "mail.open",
+        row.id,
+      );
+    }
+    return { duplicate: false };
+  });
+}

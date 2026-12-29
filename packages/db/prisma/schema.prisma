@@ -4008,6 +4008,7 @@ model MailDelivery {
   lease String?
   leaseUntil DateTime?
   externalId String?
+  submittedAt DateTime?
   createdAt DateTime @default(now())
   event MailEvent @relation(fields:[tenantId,eventId],references:[tenantId,id],onDelete:Restrict)
   @@id([tenantId,id])
@@ -4034,4 +4035,30 @@ model MailDesign {
  @@id([tenantId,id])
  @@unique([tenantId,series,revision])
  @@index([tenantId,projectId,createdAt])
+}
+
+model MailSender {
+ tenantId String
+ projectId String
+ id String @default(uuid()) @db.Uuid
+ owner String
+ email String
+ domain String
+ challenge String
+ verifiedAt DateTime?
+ nextCheck DateTime @default(now())
+ checks Json
+ @@id([tenantId,id])
+ @@unique([tenantId,domain,email])
+ @@index([tenantId,nextCheck])
+}
+model MailProjection {
+ tenantId String
+ localId String
+ kind String
+ externalId Int?
+ status String
+ stamp String
+ updatedAt DateTime @updatedAt
+ @@id([tenantId,kind,localId])
 }

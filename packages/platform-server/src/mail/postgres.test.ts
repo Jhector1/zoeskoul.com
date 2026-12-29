@@ -179,7 +179,9 @@ describe.skipIf(!socket)("isolated mail database", () => {
     const {businessContext,allowance,permit}=await import("./policy");
     const ctx=await db.$transaction(tx=>businessContext(tx,tenantId,identity));
     expect(allowance(ctx,"mailboxes")).toBe(3);
-    expect(()=>allowance(ctx,"marketingSends")).toThrow();
+    expect(allowance(ctx,"marketingSends")).toBe(40);
+    expect(()=>allowance(ctx,"automations")).toThrow();
+    expect(()=>allowance({...ctx,limits:{...ctx.limits,marketingSends:undefined}},"marketingSends")).toThrow();
     expect(()=>permit(ctx,"mail.read","any")).toThrow();
     await expect(db.$transaction(tx=>businessContext(tx,"tenant-b",identity))).rejects.toThrow();
     await expect(db.$transaction(tx=>businessContext(tx,tenantId,{...identity,userId:"owner-b"}))).rejects.toThrow();

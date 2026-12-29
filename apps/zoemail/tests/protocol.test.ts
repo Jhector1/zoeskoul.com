@@ -1,3 +1,6 @@
+import { marketing } from "../src/marketing";
+import { verifySender } from "../src/senders";
+import { digest } from "../src/provider";
 import { submit } from "../src/applications";
 import { deliver, type Outgoing } from "../src/delivery";
 import { studio, type Saved } from "../src/studio";
@@ -226,6 +229,66 @@ describe.skipIf(!dir)("TLS IMAP and SMTP", () => {
         return { status: "accepted" };
       });
       expect(acceptedMail.at(-1)?.html).toBe(doc.html);
+      const owner = actor.identity.userId;
+      const audience = (await marketing(actor, {
+        action: "audience.create",
+        projectId,
+        name: "My audience",
+        purpose: "offers",
+        requestKey: randomUUID(),
+      })) as { audienceId: string };
+      const audienceId = audience.audienceId;
+      vi.stubEnv(
+        "ZOEMAIL_OPT_INS",
+        ["visitor@example.org", "second@example.org"]
+          .map((email, i) =>
+            digest(
+              JSON.stringify([
+                actor.tenantId,
+                projectId,
+                audienceId,
+                "offers",
+                email,
+                ["first-proof", "second-proof"][i],
+              ]),
+            ),
+          )
+          .join(","),
+      );
+      vi.stubEnv(
+        "ZOEMAIL_SENDER_PROFILES",
+        JSON.stringify({
+          "tenant-a": {
+            [address]: {
+              spf: "v=spf1 -all",
+              dkim: "v=DKIM1; p=ABCDEFGHIJKLMNO",
+              dmarc: "v=DMARC1; p=none",
+              returnPath: "return.example.org",
+            },
+          },
+        }),
+      );
+      const importCmd = {
+        action: "subscribers.import",
+        projectId,
+        audienceId,
+        csv: "email,evidence\nvisitor@example.org,first-proof\nsecond@example.org,second-proof",
+      };
+      await marketing(actor, importCmd);
+      await marketing(actor, importCmd);
+      const records = (await marketing(actor, { action: "subscribers.list", projectId, audienceId })) as {
+        people: unknown[];
+      };
+      expect(records.people).toHaveLength(2);
+      await expect(marketing({ ...actor, tenantId: "tenant-b" }, importCmd)).rejects.toThrow();
+      const sender = (await marketing(actor, {
+        action: "sender.add",
+        email: address,
+        domain: "https://EXAMPLE.org/contact",
+        projectId,
+      })) as { id: string };
+      await verifySender(actor.tenantId, sender.id, async (_, value) => [value]);
+      const senderId = sender.id;
       const reads = server.state.reads;
       await call("seen", { id, value: true });
       expect(server.state.seen).toBe(true);

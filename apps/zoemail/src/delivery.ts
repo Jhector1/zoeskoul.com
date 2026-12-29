@@ -58,7 +58,7 @@ async function prepareDelivery(tx: Tx, tenantId: string, channel: Channel, lease
   });
   if (denied) return stop("suppressed");
   const used = await tx.mailDelivery.count({
-    where: { tenantId, channel, createdAt: { gte: until(-86400) }, attempts: { gt: 0 } },
+    where: { tenantId, channel, submittedAt: { gte: until(-86400) }, attempts: { gt: 0 } },
   });
   const base = { tenantId, id, recipient, channel, projectId };
   let mail: Outgoing;
@@ -95,7 +95,13 @@ async function prepareDelivery(tx: Tx, tenantId: string, channel: Channel, lease
   );
   await tx.mailDelivery.updateMany({
     where: key,
-    data: { attempts: { increment: 1 }, lease, leaseUntil: until(90), status: "submitting" },
+    data: {
+      attempts: { increment: 1 },
+      submittedAt: new Date(),
+      lease,
+      leaseUntil: until(90),
+      status: "submitting",
+    },
   });
   return { mail, attempt: row.attempts + 1 };
 }

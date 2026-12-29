@@ -8,6 +8,7 @@
     ".": "./src/index.ts",
     "./configured-browser-origins": "./src/configuredBrowserOrigins.ts",
     "./auth-redirect": "./src/authRedirect.ts",
+    "./customer-hostname": "./src/customerHostname.ts",
     "./accounts": "./src/accounts.ts",
     "./accounts-entry": "./src/accountsEntry.ts",
     "./signup-product": "./src/signupProduct.ts",

@@ -364,6 +364,16 @@ async function send(actor: Actor, input: Input) {
 
 export async function execute(actor: Actor, input: Input) {
   switch (input.action) {
+    case "sender.add":
+    case "sender.list":
+    case "sender.check":
+    case "audience.create":
+    case "subscribers.import":
+    case "subscribers.list":
+    case "subscribers.export":
+    case "subscribers.unsubscribe":
+    case "subscribers.block":
+      return (await import("./marketing")).marketing(actor, input);
     case "design.media":
     case "design.ai":
     case "design.save":
