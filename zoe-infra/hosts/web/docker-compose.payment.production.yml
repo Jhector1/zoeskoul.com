@@ -1,0 +1,78 @@
+# Explicit coordinated-cutover overlay for docker-compose.payment.yml.
+# No public host ports. Payment cannot join an Internet-facing network.
+# Only the separately reviewed Stripe TLS relay joins the egress network.
+services:
+  payment:
+    environment:
+      PAYMENT_ENVIRONMENT: live
+      PAYMENT_PUBLIC_ORIGIN: https://payments.zoeskoul.com
+      NEXT_PUBLIC_WEBSITE_ORIGIN: https://zoeskoul.com
+      NEXT_PUBLIC_ZOEBUILD_ORIGIN: https://build.zoeskoul.com
+      PAYMENT_INTERNAL_ORIGIN: https://payment-internal.zoeskoul.com:8443
+      NODE_EXTRA_CA_CERTS: /run/zoe-payment/combined-ca.pem
+      PAYMENT_RUN_WORKER: "0"
+      PAYMENT_STRIPE_MODE: ""
+      PAYMENT_SQUARE_MODE: ""
+      PAYMENT_MONCASH_MODE: ""
+    networks: !override
+      - payment_private
+      - database_private
+      - build_handoff_private
+      - payment_auth_private
+      - payment_stripe_private
+    extra_hosts:
+      - "api.stripe.com=${PAYMENT_STRIPE_RELAY_IP:?reviewed fixed private relay IP required}"
+    volumes:
+      - type: bind
+        source: ${PAYMENT_COMBINED_CA_FILE:?reviewed combined CA bundle required}
+        target: /run/zoe-payment/combined-ca.pem
+        read_only: true
+        bind:
+          create_host_path: false
+  payment-private-edge:
+    profiles: [payment]
+    image: ${PAYMENT_PRIVATE_EDGE_IMAGE:?reviewed immutable Caddy image required}
+    restart: unless-stopped
+    command: [caddy, run, --config, /etc/caddy/Caddyfile, --adapter, caddyfile]
+    environment:
+      PAYMENT_INTERNAL_ORIGIN: https://payment-internal.zoeskoul.com:8443
+    expose: ["8443"]
+    networks:
+      payment_private: {}
+      payment_clients_private:
+        aliases: [payment-internal.zoeskoul.com]
+    volumes:
+      - type: bind
+        source: ${PAYMENT_PRIVATE_EDGE_CADDYFILE:?reviewed private Caddyfile required}
+        target: /etc/caddy/Caddyfile
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${PAYMENT_PRIVATE_EDGE_DATA_DIR:?persistent private CA directory required}
+        target: /data
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${PAYMENT_PRIVATE_EDGE_CONFIG_DIR:?protected Caddy configuration directory required}
+        target: /config
+        bind:
+          create_host_path: false
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    pids_limit: 128
+    mem_limit: 128m
+    cpus: 0.5
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}
+networks:
+  payment_auth_private:
+    external: true
+    name: zoeskoul-payment-auth-private
+  payment_stripe_private:
+    external: true
+    name: zoeskoul-stripe-relay-private
+  payment_clients_private:
+    external: true
+    name: zoeskoul-payment-clients-private

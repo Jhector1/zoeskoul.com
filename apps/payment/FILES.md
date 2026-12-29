@@ -186,7 +186,9 @@ The [authority matrix](V18-REPORT.md) groups the callers of these SDK and ledger
 - `packages/platform-server/src/payment/transport.ts`
 - `packages/provider-contracts/src/payment.test.ts`
 - `packages/provider-contracts/src/payment.ts`
-- `zoe-infra/hosts/web/Caddyfile.payment.fragment`
+- `zoe-infra/hosts/web/Caddyfile.payment.fragment` (public only)
+- `zoe-infra/hosts/web/Caddyfile.payment-private.fragment` (standalone private edge)
+- `zoe-infra/hosts/web/docker-compose.payment.production.yml` (coordinated production overlay)
 - `zoe-infra/hosts/web/docker-compose.payment.yml`
 - `zoe-infra/hosts/web/payment.production.example`
 - `zoe-infra/hosts/web/payment.staging.example`

@@ -333,3 +333,47 @@ cannot be consumed by ordinary activation. Review the real production network
 and role topology, exact migration source, backup/restore evidence, provider
 settings, writer drain, and approved immutable candidate separately. Do not
 replace a secret, open a route, or apply either migration based on this receipt.
+
+## Coordinated production network contract (not activation authorization)
+
+Keep the existing Accounts and Payment candidate Compose files inactive by
+default. The explicit `docker-compose.accounts.production.yml` and
+`docker-compose.payment.production.yml` overlays are reserved for the
+coordinated executor. They require Compose support for `!override` (2.24.4
+or newer). Render and review the merged configuration on the real host before
+starting either service. Runtime files and CA paths are supplied by the
+protected operator configuration, never by source or CI.
+
+Production uses existing `zoeskoul_db_private` and
+`zoeskoul-build-handoff-private` internal networks. The following additional
+networks require exact membership and internal/egress validation:
+
+| Network | Required type | Intended members |
+| --- | --- | --- |
+| `zoeskoul-accounts-ingress-private` | internal bridge | Accounts, public Caddy |
+| `zoeskoul-accounts-egress` | non-internal bridge | Accounts only, reviewed provider egress |
+| `zoeskoul-payment-private` | internal bridge | Payment, private Payment edge, public Caddy |
+| `zoeskoul-payment-clients-private` | internal bridge | private Payment edge, approved product callers |
+| `zoeskoul-payment-auth-private` | internal bridge | Payment, public Caddy with `zoeskoul.com` network alias |
+| `zoeskoul-stripe-relay-private` | internal bridge | Payment, reviewed Stripe relay |
+| `zoeskoul-stripe-relay-outbound` | non-internal bridge | reviewed Stripe relay only |
+
+The public Caddy must not join the private Payment client network. The private
+edge has no published ports, a persistent CA, disabled admin listener and the
+exact HTTPS alias `payment-internal.zoeskoul.com:8443`. Use the existing
+public-only `Caddyfile.payment.fragment` on public ingress and the standalone
+`Caddyfile.payment-private.fragment` on the private edge. Keep all `/internal/*`
+paths unreachable through public ingress. Persist the auth network attachment
+and alias in the reviewed edge Compose configuration, not a one-off connection.
+Persist approved caller attachments and CA trust through container replacement.
+Payment's Stripe DNS override is restricted to the reviewed relay IP; validate
+TLS peer identity, relay allowlist, denied direct egress and correct network
+membership before enabling any provider. No merchant provider or Payment worker
+is enabled by this overlay. The protected runtime file must leave merchant
+provider modes unset until separately authorized.
+
+These overlays are configuration contracts, not provisioning or activation
+commands. They do not create networks, provision the relay or credentials,
+modify the public edge, enroll database authority, or change live product
+configuration. The Accounts public auth gate remains closed until the coordinated
+executor validates provider registration, identity/session exchange and rollback.

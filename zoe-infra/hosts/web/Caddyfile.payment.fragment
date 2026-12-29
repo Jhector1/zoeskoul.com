@@ -38,18 +38,3 @@
         respond 404
     }
 }
-# Mount this listener on the private service edge only. Clients trust its CA.
-{$PAYMENT_INTERNAL_ORIGIN} {
-    tls internal
-    @private path /internal/* /ready /health
-    handle @private {
-        reverse_proxy payment:3010 {
-            header_up -Forwarded
-            header_up X-Forwarded-Proto https
-            header_up X-Forwarded-Host {host}
-        }
-    }
-    handle {
-        respond 404
-    }
-}
