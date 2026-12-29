@@ -632,6 +632,15 @@ def probes(ip):
     db.command(checks.D + ['exec', PAYMENT, 'node', '-e', TLS, ip])
 
 
+def render_historical_compose(spec, files):
+    # V20E14R3 captured the entire Compose project with every profile enabled.
+    # Use exactly the same scope; do not discard inactive service definitions.
+    return json.loads(db.command(
+        ops.compose_command(checks, dict(spec, compose_files=files))
+        + ['--env-file', spec['env_file'], '--profile', '*', 'config', '--format', 'json']
+    ))
+
+
 def baseline(docs, live, networks_now, services, edge):
     v9, inputs, render, plan = [docs[t] for t in ('V20E9', 'V20E11', 'V20E13R', 'V20E14R3')]
     need(
@@ -686,12 +695,7 @@ def baseline(docs, live, networks_now, services, edge):
             set(files) == set(meta['compose_file_sha256']) and spec['compose_files'][: len(files)] == files,
             'COMPOSE_SOURCE_DRIFT',
         )
-        original = json.loads(
-            db.command(
-                ops.compose_command(checks, dict(spec, compose_files=files))
-                + ['--env-file', spec['env_file'], 'config', '--format', 'json']
-            )
-        )
+        original = render_historical_compose(spec, files)
         recorded = read(Path(docs['V20E15R']['cutover_plan']) / (name + '.baseline.private.json'))
         need(recorded == original or recorded == original['services'][spec['service']], 'BASELINE_RENDER_DRIFT')
     for key, item in v9['images'].items():

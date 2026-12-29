@@ -229,6 +229,16 @@ class TestJournal(unittest.TestCase):
 
 
 class TestGates(unittest.TestCase):
+    def test_historical_compose_all_profiles(self):
+        spec = dict(project='p', working_directory='/work', compose_files=['/old', '/pending'], env_file='/private/env', service='app')
+        expected = {'services': {'app': {}, 'profiled_worker': {}}}
+        with patch.object(svc.db, 'command', return_value=json.dumps(expected).encode()) as command:
+            self.assertEqual(svc.render_historical_compose(spec, ['/old']), expected)
+            args = command.call_args.args[0]
+            self.assertEqual(args[-7:], ['--env-file', '/private/env', '--profile', '*', 'config', '--format', 'json'])
+            self.assertIn('/old', args)
+            self.assertNotIn('/pending', args)
+
     def test_immutable_artifact(self):
         candidate.verify_artifact(C, C['run_id'], 1)
         for key in C['images']:
