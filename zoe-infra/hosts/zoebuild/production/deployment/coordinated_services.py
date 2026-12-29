@@ -25,10 +25,19 @@ from deploy import require as need
 
 WEB, APP, WORKER, AUTH, SIGNER, RENEWAL, SOCIAL, PG, EDGE, _, REDIS = review.REQUIRED
 ACCOUNTS, PAYMENT = 'zoeskoul-accounts', 'zoeskoul-payment'
-PRIVATE, RELAY = 'zoeskoul-payment-private-edge', 'zoeskoul-stripe-relay'
+PRIVATE, RELAY = 'zoeskoul-payment-payment-private-edge-1', 'zoeskoul-stripe-relay'
+ADOPTED = (RELAY, PRIVATE)
+AUXILIARY_REFS = {
+    RELAY: 'ghcr.io/jhector1/zoeskoul-payment@sha256:92b39ac60736864f91b4d0c2df30c9b6933799dd54633e2dceb651c2a860413b',
+    PRIVATE: 'caddy@sha256:844f60b64e4724a5aa8245e019dace0d3f199f7433ce6c57676cb30a920dbad9',
+}
+AUXILIARY_IDENTITIES = {
+    RELAY: ('zoeskoul-stripe-egress', 'relay', '/var/lib/zoebuild-deploy/v20e3-stripe-relay', 'compose.json'),
+    PRIVATE: ('zoeskoul-payment', 'payment-private-edge', '/var/lib/zoebuild-deploy/v20d7-private-edge', 'edge.capability.compose.json'),
+}
 OLD = (SOCIAL, WEB, APP, WORKER, AUTH, SIGNER)
-NEW = (RELAY, PRIVATE, PAYMENT, ACCOUNTS)
-ORDER = (*NEW, AUTH, SIGNER, WORKER, APP, WEB, SOCIAL)
+NEW = (PAYMENT, ACCOUNTS)
+ORDER = (*ADOPTED, *NEW, AUTH, SIGNER, WORKER, APP, WEB, SOCIAL)
 KEYS = {
     WEB: 'web_image',
     SOCIAL: 'web_image',
@@ -271,7 +280,11 @@ class Services:
         self.refs = {n: images[k] for n, k in KEYS.items()}
         for n in (RELAY, PRIVATE):
             ref = cfg['auxiliary'][n]
-            need(re.fullmatch(r'[a-z0-9./_-]+@sha256:[a-f0-9]{64}', ref), 'AUXILIARY_PIN')
+            need(ref == AUXILIARY_REFS[n], 'AUXILIARY_PIN')
+            project, service, work, file = AUXILIARY_IDENTITIES[n]
+            spec = self.specs[n]
+            need((spec['project'], spec['service'], spec['working_directory'], spec['compose_files'])
+                 == (project, service, work, [str(Path(work) / file)]), 'AUXILIARY_SOURCE')
             self.refs[n] = ref
         identities = set()
         for n, s in self.specs.items():
@@ -289,16 +302,19 @@ class Services:
         return ops.compose_command(checks, s) + ['--env-file', s['env_file'], '--profile', '*']
 
     def overlay(self, n, gens):
-        if n in NEW:
-            if n == PAYMENT:
-                return json.dumps(generation_overlay(self.specs[n]['service'], gens)).encode()
+        if n in (*ADOPTED, ACCOUNTS):
             return b''
-        raw = protected_bytes(PREP / (n + '.PENDING.override.yml'))
-        if n in CALLERS:
+        path = PREP / ('payment.generations.PENDING.override.yml' if n == PAYMENT else n + '.PENDING.override.yml')
+        raw = protected_bytes(path)
+        if n in (*CALLERS, PAYMENT):
+            generation_overlay(self.specs[n]['service'], gens)  # validate exact domains and positive ints
             for domain in db.DOMAINS:
-                token = self.cfg['markers'][domain].encode()
-                need(len(token) >= 6 and token in raw, 'GENERATION_MARKER')
+                marker = self.cfg['markers'][domain]
+                need(marker == 'V20_' + domain.upper() + '_GENERATION', 'GENERATION_MARKER')
+                token = ('${' + marker + ':?operator must select live generation after drain}').encode()
+                need(raw.count(token) == 1, 'GENERATION_MARKER')
                 raw = raw.replace(token, str(gens[domain]).encode())
+            need(not any(v.encode() in raw for v in self.cfg['markers'].values()), 'UNRESOLVED_GENERATION')
         return raw
 
     def render(self, n, generations):
@@ -344,7 +360,7 @@ class Services:
                 service.get('healthcheck', {}).get('test') and not service['healthcheck'].get('disable'),
                 'MISSING_HEALTHCHECK',
             )
-        if n in NEW:
+        if n in (*NEW, *ADOPTED):
             need(set(nets) <= NETS.keys(), 'EXTRA_NETWORK')
         if n == PRIVATE:
             need('payment-internal.zoeskoul.com' in nets[CHANNEL]['aliases'], 'PRIVATE_ALIAS')
@@ -369,8 +385,8 @@ class Services:
 
     def preflight(self, live):
         need(
-            set(review.REQUIRED) <= live.keys()
-            and all(healthy(live[n]) for n in review.REQUIRED)
+            set((*review.REQUIRED, *ADOPTED)) <= live.keys()
+            and all(healthy(live[n]) for n in (*review.REQUIRED, *ADOPTED))
             and not set(NEW) & live.keys(),
             'BASELINE_HEALTH',
         )
@@ -379,7 +395,7 @@ class Services:
         for n in (*ORDER, EDGE):
             svc, nets = self.render(n, {d: g for d, g, _ in db.TRANSITIONS})
             rendered[n] = digest([svc, nets])
-            if n not in NEW:
+            if n not in (*NEW, *ADOPTED):
                 row = live[n]
                 need(
                     ops.service_labels(row, self.specs[n])
@@ -393,14 +409,7 @@ class Services:
                     'COMPOSE_BASELINE_DRIFT',
                 )
                 if n == EDGE:
-                    original = json.loads(db.command(self.compose(n) + ['config', '--format', 'json']))[
-                        'services'
-                    ][self.specs[n]['service']]
-                    need(
-                        {k: v for k, v in original.items() if k != 'networks'}
-                        == {k: v for k, v in svc.items() if k != 'networks'},
-                        'EDGE_COMPOSE_UNRELATED_CHANGE',
-                    )
+                    self.check_edge_merge(svc, nets)
                     continue
                 old = checks.inspect(checks.D, 'image', row['Image'])
                 pins = [i for i in old['RepoDigests'] if retention.repo_of(i) == retention.repo_of(self.refs[n])]
@@ -420,8 +429,11 @@ class Services:
             if n in KEYS:
                 retention.registry_digest_proof(checks.D, ref)
             images[n] = image['Id']
+            if n in ADOPTED:
+                self.verify_adopted(n, live[n], svc, nets, image['Id'])
         check_env(envs, self.urls, review.env_map(live[WEB]))
-        return dict(rendered=rendered, rollback=rollback, images=images)
+        return dict(rendered=rendered, rollback=rollback, images=images,
+                    adopted={n: live[n]['Id'] for n in ADOPTED})
 
     def edge_path(self):
         base = Path('/opt/edge-proxy/docker-compose.yml')
@@ -432,20 +444,98 @@ class Services:
         )
         return base.with_name('docker-compose.override.yml')
 
-    def edge_installed(self):
-        import os
+    def edge_baseline(self):
+        path = Path(self.cfg['edge']['compose_baseline'])
+        need(str(path) in self.cfg['files'] and path != self.edge_path(), 'EDGE_OVERRIDE_BASELINE')
+        need(str(self.edge_path()) not in self.cfg['files'] and str(self.edge_path()) not in self.cfg['dependencies'],
+             'MUTABLE_EDGE_OVERRIDE_PIN')
+        return path
 
+    def check_edge_merge(self, svc, nets):
+        baseline = json.loads(db.command(self.compose(EDGE) + ['-f', str(self.edge_baseline()), 'config', '--format', 'json']))
+        original = baseline['services'][self.specs[EDGE]['service']]
+        need(set(baseline['services']) == {self.specs[EDGE]['service']}, 'EDGE_OTHER_SERVICES')
+        need({k: v for k, v in original.items() if k != 'networks'} ==
+             {k: v for k, v in svc.items() if k != 'networks'}, 'EDGE_COMPOSE_UNRELATED_CHANGE')
+        old_nets = {baseline['networks'][k]['name']: v or {} for k, v in original['networks'].items()}
+        planned = json.loads(db.command(self.compose(EDGE) + ['-f', '-', 'config', '--format', 'json'], self.overlay(EDGE, {})))
+        need(set(planned['services']) == set(baseline['services'])
+             and {k: v for k, v in planned.items() if k not in ('services', 'networks')}
+             == {k: v for k, v in baseline.items() if k not in ('services', 'networks')}, 'EDGE_COMPOSE_SCOPE')
+        old_defs = {v['name']: v for v in baseline['networks'].values()}
+        new_defs = {v['name']: v for v in planned['networks'].values()}
+        need(all(new_defs.get(k) == v for k, v in old_defs.items()), 'EDGE_NETWORK_DEFINITION_DRIFT')
+        need(set(old_nets) == {'public', 'zoebuild-editor-ingress'}
+             and all(nets.get(k) == v for k, v in old_nets.items()), 'EDGE_EXISTING_NETWORK_DRIFT')
+
+    def edge_installed(self):
         path = self.edge_path()
-        if not os.path.lexists(path):
-            return False
-        need(protected_bytes(path) == self.overlay(EDGE, {}), 'EDGE_OVERRIDE_CONFLICT')
-        return True
+        current = protected_bytes(path, protected=False)
+        if current == self.overlay(EDGE, {}):
+            return True
+        need(current == protected_bytes(self.edge_baseline()), 'EDGE_OVERRIDE_CONFLICT')
+        return False
 
     def install_edge(self):
+        import os
+        import tempfile
+
         need(not self.edge_installed(), 'EDGE_OVERRIDE_CONFLICT')
-        persist(self.edge_path(), self.overlay(EDGE, {}))
+        path = self.edge_path()
+        data = self.overlay(EDGE, {})
+        fd, tmp = tempfile.mkstemp(prefix='.v20e21-edge-', dir=path.parent)
+        try:
+            with os.fdopen(fd, 'wb') as f:
+                f.write(data)
+                os.fchmod(f.fileno(), 0o644)
+                f.flush()
+                os.fsync(f.fileno())
+            need(not self.edge_installed(), 'EDGE_OVERRIDE_CONFLICT')
+            os.replace(tmp, path)
+            parent = os.open(path.parent, os.O_DIRECTORY)
+            try:
+                os.fsync(parent)
+            finally:
+                os.close(parent)
+            need(self.edge_installed(), 'EDGE_OVERRIDE_INSTALL')
+        finally:
+            if os.path.lexists(tmp):
+                os.unlink(tmp)
+
+    def verify_adopted(self, n, row, svc, nets, image_id):
+        spec = self.specs[n]
+        labels = row['Config'].get('Labels') or {}
+        need(n in ADOPTED and healthy(row)
+             and ops.service_labels(row, spec)
+             and labels.get('com.docker.compose.project.config_files') == ','.join(spec['compose_files'])
+             and row['Image'] == image_id and row['Config']['Image'] == self.refs[n]
+             and set(row['NetworkSettings']['Networks']) == set(nets)
+             and not row['HostConfig']['Privileged']
+             and not any((row['NetworkSettings']['Ports'] or {}).values()), 'ADOPTED_AUXILIARY_DRIFT')
+        need(row['HostConfig']['RestartPolicy']['Name'] == 'unless-stopped', 'AUXILIARY_RESTART_POLICY')
+        need(all(review.env_map(row).get(k) == v for k, v in svc.get('environment', {}).items() if v is not None),
+             'AUXILIARY_ENV_DRIFT')
+        for k, live_key in (('command', 'Cmd'), ('entrypoint', 'Entrypoint')):
+            if svc.get(k) is not None:
+                need(svc[k] == row['Config'][live_key], 'AUXILIARY_COMMAND_DRIFT')
+        expected = {(v['source'], v['target'], not bool(v.get('read_only'))) for v in svc.get('volumes', []) if v['type'] == 'bind'}
+        actual = {(m['Source'], m['Destination'], m['RW']) for m in row['Mounts'] if m['Type'] == 'bind'}
+        work = Path(spec['working_directory'])
+        required = {(str(work / 'relay.cjs'), '/run/stripe-relay.cjs', False)} if n == RELAY else {
+            (str(work / 'Caddyfile'), '/etc/caddy/Caddyfile', False),
+            (str(work / 'data'), '/data', True), (str(work / 'config'), '/config', True)}
+        need(expected == actual == required and len(row['Mounts']) == len(required), 'AUXILIARY_MOUNT_DRIFT')
+        for source, target, rw in actual:
+            if target in ('/run/stripe-relay.cjs', '/etc/caddy/Caddyfile'):
+                need(not rw and source in self.cfg['files'].keys() | self.cfg['dependencies'].keys(), 'AUXILIARY_FILE_PIN')
+        if n == RELAY:
+            need(row['NetworkSettings']['Networks'][STRIPE]['IPAddress'] == self.cfg['relay_ip'] == '192.168.64.254', 'RELAY_ADDRESS')
+        else:
+            need('payment-internal.zoeskoul.com' in row['NetworkSettings']['Networks'][CHANNEL]['Aliases'], 'PRIVATE_DNS')
+        return row['Id']
 
     def start(self, n, generations):
+        need(n not in ADOPTED, 'ADOPTED_AUXILIARY_MUST_NOT_RECREATE')
         s = self.specs[n]
         cmd = self.compose(n)
         data = self.overlay(n, generations)
@@ -457,6 +547,9 @@ class Services:
 
     def verify(self, n, row, plan, gens):
         svc, nets = self.render(n, gens)
+        if n in ADOPTED:
+            need(row['Id'] == plan['adopted'][n] and plan['rendered'][n] == digest([svc, nets]), 'ADOPTED_AUXILIARY_DRIFT')
+            return self.verify_adopted(n, row, svc, nets, plan['images'][n])
         need(
             plan['rendered'][n] == digest([svc, nets])
             and ops.service_labels(row, self.specs[n])

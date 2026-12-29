@@ -412,6 +412,131 @@ class TestGates(unittest.TestCase):
             )
         )
 
+    def test_payment_template_contract(self):
+        path = ev.PREP / 'payment.generations.PENDING.override.yml'
+        pin = 'a' * 64
+        meta = dict(path=str(path), sha256=pin, service='payment', requires_generations=True)
+        prep = {'templates': {'web': {}, 'payment_generations': meta}}
+        cfg = {'services': {svc.PAYMENT: {'service': 'payment'}}}
+        with patch.object(ev, 'checked', return_value=pin) as checked:
+            self.assertEqual(ev.payment_template(prep, {'web'}, cfg), {str(path): pin})
+            checked.assert_called_once_with(path, pin)
+            for bad in (dict(meta, path='/wrong'), dict(meta, service='wrong'), dict(meta, requires_generations=False)):
+                with self.assertRaises(RuntimeError):
+                    ev.payment_template({'templates': {'web': {}, 'payment_generations': bad}}, {'web'}, cfg)
+            with self.assertRaises(RuntimeError):
+                ev.payment_template({'templates': {'web': {}}}, {'web'}, cfg)
+
+    def test_full_generation_interpolation(self):
+        service = svc.Services.__new__(svc.Services)
+        service.specs = {svc.PAYMENT: {'service': 'payment'}, svc.WEB: {'service': 'web'}}
+        service.cfg = {'markers': {'merchant': 'V20_MERCHANT_GENERATION', 'platform': 'V20_PLATFORM_GENERATION'}}
+        raw = b'services:\n  payment:\n    environment: {"PAYMENT_PLATFORM_GENERATION":"${V20_PLATFORM_GENERATION:?operator must select live generation after drain}","PAYMENT_MERCHANT_GENERATION":"${V20_MERCHANT_GENERATION:?operator must select live generation after drain}"}\n'
+        gens = {'platform': 2, 'merchant': 3}
+        with patch.object(svc, 'protected_bytes', return_value=raw) as source:
+            rendered = service.overlay(svc.PAYMENT, gens)
+            self.assertIn(b'"PAYMENT_PLATFORM_GENERATION":"2"', rendered)
+            self.assertIn(b'"PAYMENT_MERCHANT_GENERATION":"3"', rendered)
+            self.assertNotIn(b'${', rendered)
+            source.assert_called_once_with(ev.PREP / 'payment.generations.PENDING.override.yml')
+        with patch.object(svc, 'protected_bytes', return_value=raw + raw), self.assertRaises(RuntimeError):
+            service.overlay(svc.WEB, gens)
+        with patch.object(svc, 'protected_bytes', return_value=b'V20_PLATFORM_GENERATION'), self.assertRaises(RuntimeError):
+            service.overlay(svc.PAYMENT, gens)
+        self.assertEqual(service.overlay(svc.PRIVATE, gens), b'')
+
+    def test_certificate_scope(self):
+        with tempfile.TemporaryDirectory() as folder:
+            p = Path(folder).resolve() / 'combined-ca.pem'
+            p.write_bytes(b'certificate fixture')
+            p.chmod(0o444)
+            pin = deploy.sha(p.read_bytes())
+            with patch.object(ev, 'CA_PATH', p):
+                if os.geteuid() == 0:
+                    self.assertEqual(ev.checked(p, pin), pin)
+                else:
+                    with self.assertRaises(RuntimeError):
+                        ev.checked(p, pin)
+                with self.assertRaises(RuntimeError):
+                    ev.protected_bytes(p)
+                with self.assertRaises(RuntimeError):
+                    ev.protected_bytes(p.with_name('secret'), public_certificate=True)
+                p.chmod(0o666)
+                with self.assertRaises(RuntimeError):
+                    ev.checked(p, pin)
+
+    def test_existing_edge_override_atomic_install(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(ev.pwd, 'getpwnam', return_value=Mock(pw_uid=os.geteuid())):
+            root = Path(folder).resolve()
+            current, baseline = root / 'override.yml', root / 'baseline.yml'
+            current.write_bytes(b'old network override')
+            current.chmod(0o644)
+            baseline.write_bytes(current.read_bytes())
+            baseline.chmod(0o600)
+            service = svc.Services.__new__(svc.Services)
+            service.edge_path = lambda: current
+            service.cfg = {'edge': {'compose_baseline': str(baseline)}, 'files': {str(baseline): 'pin'}, 'dependencies': {}}
+            service.overlay = lambda *args: b'new network override'
+            self.assertFalse(service.edge_installed())
+            service.install_edge()
+            self.assertTrue(service.edge_installed())
+            self.assertEqual(baseline.read_bytes(), b'old network override')
+            self.assertEqual(current.stat().st_mode & 0o777, 0o644)
+            with self.assertRaises(RuntimeError):
+                service.install_edge()
+            current.write_bytes(b'foreign content')
+            with self.assertRaises(RuntimeError):
+                service.edge_installed()
+
+    def test_edge_merge_preserves_original_networks(self):
+        service = svc.Services.__new__(svc.Services)
+        service.specs = {svc.EDGE: {'service': 'caddy'}}
+        service.compose = lambda n: []
+        service.edge_baseline = lambda: Path('/baseline')
+        service.overlay = lambda *args: b'new network override'
+        old = {'services': {'caddy': {'image': 'caddy:2', 'networks': {'public': None, 'editor': {}}}},
+               'networks': {'public': {'name': 'public', 'external': True}, 'editor': {'name': 'zoebuild-editor-ingress', 'external': True}}}
+        new = copy.deepcopy(old)
+        new['services']['caddy']['networks']['private'] = {}
+        new['networks']['private'] = {'name': 'private', 'external': True}
+        nets = {'public': {}, 'zoebuild-editor-ingress': {}, 'private': {}}
+        with patch.object(db, 'command', side_effect=[json.dumps(old), json.dumps(new)]):
+            service.check_edge_merge(new['services']['caddy'], nets)
+        for bad in (dict(nets, public={'aliases': ['bad']}), {'public': {}, 'private': {}}):
+            with patch.object(db, 'command', return_value=json.dumps(old)), self.assertRaises(RuntimeError):
+                service.check_edge_merge(new['services']['caddy'], bad)
+        changed = copy.deepcopy(new)
+        changed['networks']['editor']['external'] = False
+        with patch.object(db, 'command', side_effect=[json.dumps(old), json.dumps(changed)]), self.assertRaises(RuntimeError):
+            service.check_edge_merge(new['services']['caddy'], nets)
+
+    def test_auxiliary_adoption_identity_and_no_recreation(self):
+        service = svc.Services.__new__(svc.Services)
+        service.specs = {svc.RELAY: {'project': 'zoeskoul-stripe-egress', 'service': 'relay', 'working_directory': '/var/lib/zoebuild-deploy/v20e3-stripe-relay', 'compose_files': ['/var/lib/zoebuild-deploy/v20e3-stripe-relay/compose.json']}}
+        service.refs = svc.AUXILIARY_REFS
+        spec = service.specs[svc.RELAY]
+        source = spec['working_directory'] + '/relay.cjs'
+        service.cfg = {'relay_ip': '192.168.64.254', 'files': {}, 'dependencies': {source: 'pin'}}
+        networks = {svc.STRIPE: {'IPAddress': '192.168.64.254'}, 'zoeskoul-stripe-relay-outbound': {'IPAddress': '192.168.80.2'}}
+        row = {'Id': 'adopted', 'Image': 'image-id', 'Config': {'Image': service.refs[svc.RELAY], 'Env': ['KEY=value'], 'Cmd': ['node','/run/stripe-relay.cjs'], 'Labels': {'com.docker.compose.project': spec['project'], 'com.docker.compose.service': spec['service'], 'com.docker.compose.project.working_dir': spec['working_directory'], 'com.docker.compose.project.config_files': ','.join(spec['compose_files'])}}, 'State': {'Running': True, 'Restarting': False, 'OOMKilled': False}, 'HostConfig': {'Privileged': False, 'RestartPolicy': {'Name': 'unless-stopped'}}, 'NetworkSettings': {'Networks': networks, 'Ports': {}}, 'Mounts': [{'Type': 'bind', 'Source': source, 'Destination': '/run/stripe-relay.cjs', 'RW': False}]}
+        rendered = {'environment': {'KEY': 'value'}, 'command': ['node','/run/stripe-relay.cjs'], 'volumes': [{'type': 'bind', 'source': source, 'target': '/run/stripe-relay.cjs', 'read_only': True}]}
+        self.assertEqual(service.verify_adopted(svc.RELAY, row, rendered, networks, 'image-id'), 'adopted')
+        for field in ('image', 'address', 'mount', 'label', 'privileged', 'unpinned'):
+            altered = copy.deepcopy(row)
+            cfg = copy.deepcopy(service.cfg)
+            if field == 'image': altered['Image'] = 'different'
+            if field == 'address': altered['NetworkSettings']['Networks'][svc.STRIPE]['IPAddress'] = '192.168.64.253'
+            if field == 'mount': altered['Mounts'][0]['RW'] = True
+            if field == 'label': altered['Config']['Labels']['com.docker.compose.service'] = 'wrong'
+            if field == 'privileged': altered['HostConfig']['Privileged'] = True
+            if field == 'unpinned': service.cfg['dependencies'] = {}
+            with self.assertRaises(RuntimeError):
+                service.verify_adopted(svc.RELAY, altered, rendered, networks, 'image-id')
+            service.cfg = cfg
+        with patch.object(db, 'command') as command, self.assertRaises(RuntimeError):
+            service.start(svc.RELAY, {'platform': 2, 'merchant': 2})
+        command.assert_not_called()
+
     def test_protect_retention(self):
         repo = 'ghcr.io/example/app'
         ids = ['sha256:' + x * 64 for x in 'abcde']
@@ -521,7 +646,7 @@ class Integration(unittest.TestCase):
                     'HostConfig': {'RestartPolicy': {'Name': 'always'}},
                 }
 
-            live = {n: row(n) for n in (*svc.OLD, svc.EDGE, svc.RENEWAL)}
+            live = {n: row(n) for n in (*svc.OLD, *svc.ADOPTED, svc.EDGE, svc.RENEWAL)}
             host.services = Mock(webnet='private')
             host.services.overlay = lambda *args: b'test'
             host.services.edge_installed.return_value = False
@@ -532,6 +657,7 @@ class Integration(unittest.TestCase):
             host.services.verify = lambda n, row, *args: row['Id']
 
             def start(n, g):
+                self.assertNotIn(n, svc.ADOPTED)
                 self.assertEqual(state, [2, True, 4])
                 self.assertEqual(g, {'merchant': 2, 'platform': 2})
                 live[n] = row(n + '-new')
@@ -566,7 +692,8 @@ class Integration(unittest.TestCase):
                 jobs=jobs,
                 originals={n: dict(id=n, policy={'Name': 'always'}, image=live[n]['Image']) for n in svc.OLD},
                 networks={},
-                images={n: row(n + '-new')['Image'] for n in svc.ORDER},
+                images={n: (live[n]['Image'] if n in svc.ADOPTED else row(n + '-new')['Image']) for n in svc.ORDER},
+                adopted={n: live[n]['Id'] for n in svc.ADOPTED},
                 rendered=dict.fromkeys(svc.ORDER, digest([{}, {}])),
                 rollback={'app': 'pin'},
             )

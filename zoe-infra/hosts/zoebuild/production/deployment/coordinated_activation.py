@@ -121,7 +121,7 @@ def untouched(live):
                 sorted(r['NetworkSettings']['Networks']) if n != services.EDGE else [],
             ]
             for n, r in live.items()
-            if n not in services.ORDER
+            if n not in services.ORDER or n in services.ADOPTED
         }
     )
 
@@ -346,6 +346,10 @@ class Host:
             need(self.jobs.idle(), 'ACTIVE_JOB')
         sessions(live, 'drain' in done and mode == 'fenced' and current != 'open')
         for n in services.ORDER:
+            if n in services.ADOPTED:
+                need(n in live and live[n]['Id'] == p['adopted'][n] and live[n]['Image'] == p['images'][n]
+                     and services.healthy(live[n]), 'ADOPTED_AUXILIARY_DRIFT')
+                self.services.verify(n, live[n], p, {d: g for d, g, _ in db.TRANSITIONS})
             if current in ('start-' + n, 'stop-' + n):
                 continue
             if 'start-' + n in done:
@@ -355,6 +359,8 @@ class Host:
                     and digest(live[n]['Id']) == self.proofs['start-' + n],
                     'CANDIDATE_SERVICE_DRIFT',
                 )
+            elif n in services.ADOPTED:
+                continue
             elif n in services.OLD:
                 row = live[n]
                 need(
@@ -366,8 +372,8 @@ class Host:
                 need(n not in live, 'UNEXPECTED_CANDIDATE')
         if 'network' in done:
             need(digest(self.network(nets)) == self.proofs['network'], 'PRIVATE_NETWORK_DRIFT')
-        if 'edge-compose' in done:
-            need(self.services.edge_installed(), 'EDGE_COMPOSE_LOST')
+        if current != 'edge-compose':
+            need(self.services.edge_installed() is ('edge-compose' in done), 'EDGE_COMPOSE_DRIFT')
         for phase in CONNECT:
             if phase in done:
                 need(self.connected(phase, live), 'EDGE_ATTACHMENT_DRIFT')
@@ -484,6 +490,10 @@ class Host:
         if phase.startswith(('stop-', 'restart-', 'start-')):
             verb, n = phase.split('-', 1)
             row = services.rows().get(n)
+            if verb == 'start' and n in services.ADOPTED:
+                need(row and row['Id'] == self.plan_data['adopted'][n] and services.healthy(row)
+                     and row['Image'] == self.plan_data['images'][n], 'ADOPTED_AUXILIARY_DRIFT')
+                return 'after'
             if verb == 'start' and row and row['Image'] == self.plan_data['images'][n]:
                 return 'after' if row['State']['Running'] else 'before'
             if verb == 'start' and (n in services.NEW or row is None):
@@ -766,7 +776,7 @@ def skeleton(kind):
     dependencies = {fence.MONITOR: None, fence.WEEKLY: None}
     for n in (*services.ORDER, services.EDGE):
         spec = dict(project=None, working_directory=None, compose_files=[], env_file=None, service=None)
-        if n in cutover['services']:
+        if n in cutover['services'] or n in services.ADOPTED:
             row = checks.inspect(checks.D, 'container', n)
             labels = row['Config']['Labels']
             spec.update(
@@ -775,7 +785,10 @@ def skeleton(kind):
                 compose_files=labels['com.docker.compose.project.config_files'].split(','),
                 service=labels['com.docker.compose.service'],
             )
-            dependencies.update(cutover['services'][n]['compose_file_sha256'])
+            if n in cutover['services']:
+                dependencies.update(cutover['services'][n]['compose_file_sha256'])
+            else:
+                dependencies.update({p: None for p in spec['compose_files']})
         specs[n] = spec
     files = {str(INPUT / (r + '.url')): None for r in (db.RUNTIME, db.OPERATOR, db.authority.LOGIN_ROLE)}
     ca = str(Path(cutover['source_render']) / 'combined-ca.pem')
@@ -790,11 +803,11 @@ def skeleton(kind):
         protected_images=None,
         ca=ca,
         recipient=None,
-        edge=dict(original=None, fenced=None, open=None),
-        markers=dict(platform=None, merchant=None),
+        edge=dict(original=None, fenced=None, open=None, compose_baseline=None),
+        markers=dict(platform='V20_PLATFORM_GENERATION', merchant='V20_MERCHANT_GENERATION'),
         stripe=dict(id=None, url=evidence.WEBHOOK, events=None),
-        relay_ip=None,
-        auxiliary={services.RELAY: None, services.PRIVATE: None},
+        relay_ip='192.168.64.254',
+        auxiliary=dict(services.AUXILIARY_REFS),
     )
 
 

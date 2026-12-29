@@ -28,6 +28,7 @@ from deploy import require as need
 
 REVISION = '43257ab4e83634aa64b54c17fed819cbf3ffa6aa'
 PREP = deploy.BASE / 'v20e15r-final-preparation.r7_2we_r'
+CA_PATH = Path(RECEIPT_PATHS['V20E13R']).parent / 'combined-ca.pem'
 READY = deploy.BASE / 'v20e19a-readiness.yddc6xks'
 RESTORE = deploy.BASE / 'v20e20r2-role-rehearsal.P452Saj4'
 DUMP = '7b600085df1312f7208563dd3a3e863a28c37dbb66ebf835c527147861366b92'
@@ -45,7 +46,8 @@ def unique(items):
     return dict(items)
 
 
-def protected_bytes(path, limit=4194304, protected=True):
+def protected_bytes(path, limit=4194304, protected=True, *, public_certificate=False):
+    need(not public_certificate or (protected and path == CA_PATH), 'CERTIFICATE_SCOPE')
     need(path.is_absolute() and '..' not in path.parts, 'UNSAFE_PATH')
     trusted = {0, os.geteuid()}
     if not protected and os.geteuid() == 0:
@@ -76,7 +78,8 @@ def protected_bytes(path, limit=4194304, protected=True):
                 and s.st_nlink == 1
                 and 0 < s.st_size <= limit
                 and (
-                    s.st_uid == os.geteuid() and stat.S_IMODE(s.st_mode) == 0o600
+                    s.st_uid == (0 if public_certificate else os.geteuid())
+                    and stat.S_IMODE(s.st_mode) == (0o444 if public_certificate else 0o600)
                     if protected
                     else s.st_uid in trusted and not s.st_mode & 0o022
                 ),
@@ -95,7 +98,9 @@ def read(path):
 
 
 def checked(path, pin, protected=True):
-    need(HEX.fullmatch(pin) and deploy.sha(protected_bytes(path, 1073741824, protected)) == pin, 'FILE_DRIFT')
+    need(HEX.fullmatch(pin) and deploy.sha(protected_bytes(
+        path, 1073741824, protected, public_certificate=protected and path == CA_PATH
+    )) == pin, 'FILE_DRIFT')
     return pin
 
 
@@ -328,6 +333,16 @@ def local_backup(directory):
     }
 
 
+def payment_template(prep, names, config):
+    need(set(prep['templates']) == set(names) | {'payment_generations'}, 'TEMPLATE_SCOPE')
+    path = PREP / 'payment.generations.PENDING.override.yml'
+    t = prep['templates']['payment_generations']
+    need(t == {'path': str(path), 'sha256': t.get('sha256'),
+               'service': config['services']['zoeskoul-payment']['service'], 'requires_generations': True}
+         and t['service'] == 'payment', 'PAYMENT_TEMPLATE_IDENTITY')
+    return {str(path): checked(path, t['sha256'])}
+
+
 def historical(config, manifest):
     docs, pins = {}, {}
     for tag, value in RECEIPT_PATHS.items():
@@ -352,7 +367,8 @@ def historical(config, manifest):
         checked(PREP / name, pin)
     folder = Path(prep['cutover_plan'])
     names = {*host.REQUIRED[:5], host.REQUIRED[6], 'edge-caddy'}
-    need(set(prep['templates']) == set(plan['services']) == names, 'TEMPLATE_SCOPE')
+    need(set(plan['services']) == names, 'TEMPLATE_SCOPE')
+    pins.update(payment_template(prep, names, config))
     for name, s in plan['services'].items():
         t = prep['templates'][name]
         path = PREP / (name + '.PENDING.override.yml')
