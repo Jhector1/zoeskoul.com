@@ -55,11 +55,11 @@ export function accountsExchangeConfig(env: Readonly<Record<string,string|undefi
   }
   return accountsExchangeEnvironment(config)==="development" ? config : null;
 }
-/** Never infer a production browser authority from forwarded-host alone. */
-/** Canonicalize only the known Next.js staging bind origin, after verifying
- * the exact browser-facing Host and trusted staging ingress headers.
- * Production and development retain their existing origin policies.
- * The staging ingress must overwrite forwarded headers and stay private. */
+/** Canonicalize the known Next.js HTTPS bind origin only after verifying
+ * the exact configured browser-facing Host and ingress headers. Never infer
+ * browser authority from forwarded-host alone. Both HTTPS deployments must
+ * keep listeners private and overwrite forwarding headers at trusted ingress.
+ * Production additionally requires explicit port 443 and no Forwarded header. */
 export function accountsCanonicalRequestUrl(request:Request,config:AccountsExchangeConfig,audience:"website"|"accounts"):URL|null {
   try {
     const environment=accountsExchangeEnvironment(config);
@@ -73,7 +73,7 @@ export function accountsCanonicalRequestUrl(request:Request,config:AccountsExcha
       const normalized=new URL(expected);
       normalized.hostname="localhost";
       if(actual.origin!==normalized.origin)return null;
-    } else if(environment==="staging") {
+    } else if(environment==="staging" || environment==="production") {
       // Next 16 may construct Request.url from its listen hostname and port,
       // even when Caddy preserves the exact external Host. Never accept an
       // arbitrary internal hostname, HTTP transport, or another app's port.
@@ -83,7 +83,9 @@ export function accountsCanonicalRequestUrl(request:Request,config:AccountsExcha
         request.headers.get("x-forwarded-host")!==expected.host ||
         request.headers.get("x-forwarded-proto")!=="https")return null;
       const forwardedPort=request.headers.get("x-forwarded-port");
-      if(forwardedPort!==null && forwardedPort!=="443")return null;
+      if(environment==="production") {
+        if(forwardedPort!=="443" || request.headers.has("forwarded"))return null;
+      } else if(forwardedPort!==null && forwardedPort!=="443")return null;
     } else return null;
     // Mutate authority, not pathname resolution (including // paths).
     actual.hostname=expected.hostname;
