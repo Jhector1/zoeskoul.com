@@ -78,3 +78,21 @@ it("blocks dangerous downloads and requires a scan", async () => {
 });
 it("does not guess a server for an unknown organization", () =>
   expect(profile("other.example.org")).toBeNull());
+
+import { bounded } from "../src/provider";
+it("sheds excess work independently and returns slots on failure", async () => {
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => (release = resolve));
+  const scan = bounded(1, async (wait: boolean) => {
+    if (wait) await pending;
+    else throw Error("rejected");
+  });
+  const other = bounded(1, async () => 42);
+  const first = scan(true);
+  await expect(scan(true)).rejects.toThrow("BUSY");
+  expect(await other()).toBe(42);
+  release();
+  await first;
+  await expect(scan(false)).rejects.toThrow("rejected");
+  await scan(true);
+});

@@ -1,3 +1,4 @@
+import { bounded } from "./provider";
 import { randomUUID } from "node:crypto";
 import { allowance, growth, permit } from "@zoeskoul/platform-server/mail/policy";
 import { audit, access, connectMailbox, db, disconnect, lock, until, withBox, type Actor } from "./store";
@@ -17,6 +18,8 @@ import { renderMessage } from "./render";
 import { sync } from "./sync";
 
 import { id, str, header, type Input } from "./input";
+import { contactUsage } from "@zoeskoul/platform-server/mail/operations";
+import { deliveryUsage, mailboxUsage, correspondenceUsage } from "./store";
 import { website, storageUsed } from "./applications";
 const drafts = "$local/drafts";
 export function snapshot(actor: Actor, input: Input) {
@@ -254,7 +257,8 @@ async function draft(actor: Actor, input: Input) {
     return { draftId };
   });
 }
-async function send(actor: Actor, input: Input) {
+const send = bounded(3, performSend);
+async function performSend(actor: Actor, input: Input) {
   const tenantId = actor.tenantId,
     boxId = id(input.boxId),
     key = id(input.requestId);
@@ -302,9 +306,7 @@ async function send(actor: Actor, input: Input) {
     // Committed before SMTP. A crash after this point cannot automatically re-enter sending.
     await db().$transaction(async (tx) => {
       const ctx = await w.fence(tx);
-      const used = await tx.mailAction.count({
-        where: { tenantId, kind: "send", createdAt: { gte: until(-86400) } },
-      });
+      const used = await correspondenceUsage(tx, tenantId);
       growth(ctx, "businessSends", used, 1);
       need(
         !(await tx.mailSuppression.findFirst({
@@ -364,6 +366,30 @@ async function send(actor: Actor, input: Input) {
 
 export async function execute(actor: Actor, input: Input) {
   switch (input.action) {
+    case "administration":
+      return db().$transaction(async (tx) => {
+        const ctx = await access(tx, actor);
+        permit(ctx, "mail.contacts");
+        const tenantId = ctx.businessId;
+        const usage: Record<string, number> = {
+          storageBytes: await storageUsed(tx, tenantId),
+          contacts: await contactUsage(tx, tenantId, "contacts"),
+          subscribers: await contactUsage(tx, tenantId, "subscribers"),
+          audiences: await contactUsage(tx, tenantId, "audiences"),
+          mailboxes: await mailboxUsage(tx, tenantId),
+          businessSends: await correspondenceUsage(tx, tenantId),
+          transactionalSends: await deliveryUsage(tx, tenantId, "transactional"),
+          marketingSends: await deliveryUsage(tx, tenantId, "marketing"),
+        };
+        return {
+          usage,
+          limits: Object.entries(ctx.limits).map(([key, value]) => ({ key, limit: String(value) })),
+          rights: ctx.rights
+            .filter(([type, , p]) => type === "workspace" && p.startsWith("mail."))
+            .map(([, , p]) => p),
+          scannerConfigured: !!process.env.ZOEMAIL_CLAMD_SOCKET,
+        };
+      });
     case "campaign.create":
     case "campaign.list":
     case "campaign.analytics":
@@ -385,6 +411,7 @@ export async function execute(actor: Actor, input: Input) {
     case "subscribers.block":
       return (await import("./marketing")).marketing(actor, input);
     case "design.media":
+    case "assistant.plan":
     case "design.ai":
     case "design.save":
     case "design.preview":

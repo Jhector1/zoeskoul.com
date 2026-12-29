@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { growth, permit, projectAuthority } from "@zoeskoul/platform-server/mail/policy";
-import { db, local, lock, until, type Tx } from "./store";
+import { db, deliveryUsage, local, lock, until, type Tx } from "./store";
 import { template } from "./applications";
 import { need } from "./provider";
 
@@ -52,62 +52,77 @@ async function prepareDelivery(tx: Tx, tenantId: string, channel: Channel, lease
     await tx.mailDelivery.updateMany({ where: key, data: { status } });
     return undefined;
   };
-  const ctx = await projectAuthority(tx, tenantId, projectId, actorId);
-  const denied = await tx.mailSuppression.findFirst({
-    where: { tenantId, channel, contact: { email: recipient } },
-  });
-  if (denied) return stop("suppressed");
-  const used = await tx.mailDelivery.count({
-    where: { tenantId, channel, submittedAt: { gte: until(-86400) }, attempts: { gt: 0 } },
-  });
-  const base = { tenantId, id, recipient, channel, projectId };
-  let mail: Outgoing;
-  if (channel === "marketing") {
-    const result = await (await import("./campaign")).marketingMail(tx, ctx, event.id, id, recipient);
-    if (!result) return stop("suppressed");
-    mail = { ...base, ...result };
-  } else if (inquiry) {
-    permit(ctx, "mail.forms");
-    permit(ctx, "mail.read", inquiry.form.boxId);
-    const { form, message } = inquiry;
-    if (form.kind !== "inquiry" || form.acknowledge) permit(ctx, "mail.applications");
-    if (!form.active || form.box.health === "disconnected") return stop("cancelled");
-    const email = event.contact!.email;
-    mail = {
-      ...base,
-      subject: form.title,
-      text:
-        row.purpose === "acknowledgment"
-          ? "We received your inquiry."
-          : template(form.template, { email, message, title: form.title }),
-      replyTo: row.purpose === "inquiry" && form.reply ? email : undefined,
-    };
-  } else if (event.operation === "mail.design.test") {
-    permit(ctx, "mail.studio");
-    const design = await tx.mailDesign.findFirstOrThrow({
-      where: { tenantId, projectId, id: event.approvalRef },
+  try {
+    const ctx = await projectAuthority(tx, tenantId, projectId, actorId);
+    const denied = await tx.mailSuppression.findFirst({
+      where: { tenantId, channel, contact: { email: recipient } },
     });
-    const { artifact } = await import("./studio");
-    need(design.hash === event.fingerprint && artifact(design) === design.hash);
-    mail = { ...base, subject: design.subject, html: design.html, text: design.text };
-  } else return stop("failed");
-  growth(
-    ctx,
-    channel === "marketing" ? "marketingSends" : "transactionalSends",
-    used,
-    row.attempts ? 0 : 1,
-  );
-  await tx.mailDelivery.updateMany({
-    where: key,
-    data: {
-      attempts: { increment: 1 },
-      submittedAt: new Date(),
-      lease,
-      leaseUntil: until(90),
-      status: "submitting",
-    },
-  });
-  return { mail, attempt: row.attempts + 1 };
+    if (denied) return stop("suppressed");
+    const used = await deliveryUsage(tx, tenantId, channel);
+    const base = { tenantId, id, recipient, channel, projectId };
+    let mail: Outgoing;
+    if (channel === "marketing") {
+      const result = await (await import("./campaign")).marketingMail(tx, ctx, event.id, id, recipient);
+      if (!result) return stop("suppressed");
+      mail = { ...base, ...result };
+    } else if (inquiry) {
+      permit(ctx, "mail.forms");
+      permit(ctx, "mail.read", inquiry.form.boxId);
+      const { form, message } = inquiry;
+      if (form.kind !== "inquiry" || form.acknowledge) permit(ctx, "mail.applications");
+      if (!form.active || form.box.health === "disconnected") return stop("cancelled");
+      const email = event.contact!.email;
+      mail = {
+        ...base,
+        subject: form.title,
+        text:
+          row.purpose === "acknowledgment"
+            ? "We received your inquiry."
+            : template(form.template, { email, message, title: form.title }),
+        replyTo: row.purpose === "inquiry" && form.reply ? email : undefined,
+      };
+    } else if (event.operation === "mail.design.test") {
+      permit(ctx, "mail.studio");
+      const design = await tx.mailDesign.findFirstOrThrow({
+        where: { tenantId, projectId, id: event.approvalRef },
+      });
+      const { artifact } = await import("./studio");
+      need(design.hash === event.fingerprint && artifact(design) === design.hash);
+      mail = { ...base, subject: design.subject, html: design.html, text: design.text };
+    } else return stop("failed");
+    growth(
+      ctx,
+      channel === "marketing" ? "marketingSends" : "transactionalSends",
+      used,
+      row.attempts ? 0 : 1,
+    );
+    await tx.mailDelivery.updateMany({
+      where: key,
+      data: {
+        attempts: { increment: 1 },
+        submittedAt: new Date(),
+        lease,
+        leaseUntil: until(90),
+        status: "submitting",
+      },
+    });
+    return { mail, attempt: row.attempts + 1 };
+  } catch (error) {
+    // A suspended sender cannot block unrelated authorized work behind it.
+    if (
+      error instanceof Error &&
+      ([
+        "MAIL_DENIED",
+        "MAIL_POLICY_UNAVAILABLE",
+        "INVALID_REQUEST",
+        "STALE_MESSAGE",
+        "MAIL_DISABLED",
+      ].includes(error.message) ||
+        (error as { code?: string }).code === "P2025")
+    )
+      return stop("held");
+    throw error;
+  }
 }
 // Only a definitive refusal before acceptance is retryable. A lost response is terminal until reconciled.
 export async function deliver(tenantId: string, channel: Channel, transport: Submit) {

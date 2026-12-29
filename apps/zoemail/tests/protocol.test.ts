@@ -1,4 +1,8 @@
 import { campaign, schedule, withdraw, reconcile, type Campaign } from "../src/campaign";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { once } from "node:events";
+import { spawn } from "node:child_process";
 import { proof, webhook } from "../src/engines";
 import { marketing } from "../src/marketing";
 import { verifySender } from "../src/senders";
@@ -15,6 +19,8 @@ import { execute, snapshot } from "../src/commands";
 import { db, withBox } from "../src/store";
 import { sync, waitForChange } from "../src/sync";
 
+vi.mock("server-only", () => ({}));
+vi.mock("../src/session", () => ({ scope: () => "tenant-a", headers: { "Cache-Control": "no-store" } }));
 const dir = process.env.ZOEMAIL_TEST_SOCKET;
 let server: Awaited<ReturnType<typeof fixture>>;
 vi.mock("../src/network", async (importOriginal) => {
@@ -144,6 +150,49 @@ describe.skipIf(!dir)("TLS IMAP and SMTP", () => {
       server.state.scanOk = false;
       await expect(call("download", file)).rejects.toThrow("UNSAFE_ATTACHMENT");
       server.state.scanOk = true;
+      await call("history", { folder: "INBOX" });
+      expect((await db().mailFolder.findFirstOrThrow({ where: { boxId, path: "INBOX" } })).history).toBe(
+        50,
+      );
+      await expect(call("history", { folder: "INBOX" })).rejects.toThrow("MAIL_CAPACITY_REACHED");
+      const { renderMessage } = await import("../src/render");
+      const multipart = Buffer.from(
+        [
+          "From: sender@example.org",
+          "MIME-Version: 1.0",
+          "Content-Type: multipart/related; boundary=one",
+          "",
+          "--one",
+          "Content-Type: multipart/alternative; boundary=two",
+          "",
+          "--two",
+          "Content-Type: text/plain",
+          "",
+          "Fallback",
+          "--two",
+          "Content-Type: text/html",
+          "",
+          "<table><tr><td>Illustration</td></tr></table><img src='cid:logo'><img src='https://tracker.invalid/image'>",
+          "--two--",
+          "--one",
+          "Content-Type: image/png; name=logo.png",
+          "Content-ID: <logo>",
+          "Content-Disposition: inline",
+          "Content-Transfer-Encoding: base64",
+          "",
+          "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+          "--one--",
+          "",
+        ].join("\r\n"),
+      );
+      expect((await (await import("../src/provider")).parse(multipart)).fields.body).toBe("Fallback");
+      const embedded = await renderMessage(multipart, false, 500000);
+      expect(embedded.html).toContain("data:image/png;base64,");
+      expect(embedded.html).not.toContain("tracker.invalid");
+      expect(embedded.blocked).toBe(true);
+      server.state.scanOk = false;
+      expect((await renderMessage(multipart, false, 500000)).html).not.toContain("data:image");
+      server.state.scanOk = true;
       const projectId = "build-a";
       const form = (await execute(actor, {
         action: "form.save",
@@ -164,6 +213,7 @@ describe.skipIf(!dir)("TLS IMAP and SMTP", () => {
       const submitForm = (input: typeof request) =>
         submit(actor.tenantId, projectId, actor.identity.userId, input);
       const receipt = await submitForm(request);
+      if (!("eventId" in receipt && receipt.eventId)) throw Error("Missing durable inquiry receipt");
       expect(await submitForm(request)).toEqual(receipt);
       await expect(submitForm({ ...request, message: "Different" })).rejects.toThrow("DUPLICATE");
       await expect(submit("tenant-b", projectId, actor.identity.userId, request)).rejects.toThrow();
@@ -184,6 +234,67 @@ describe.skipIf(!dir)("TLS IMAP and SMTP", () => {
         replyTo: request.email,
         text: "visitor@example.org wrote Need a quote",
       });
+      const { applicationMail, applicationMailPath } = await import("@zoeskoul/platform-server/mail/sdk");
+      const { previewMail, forwardApplicationMail } =
+        await import("../../zoebuild/src/lib/build/applicationMail");
+      const { POST } = await import("../src/app/api/application/route");
+      const gateway = vi.spyOn(globalThis, "fetch").mockImplementation(async (url, options) => {
+        expect(String(url)).toBe("http://127.0.0.1:3006/api/application");
+        const req = new Request(String(url), options);
+        req.headers.set("host", "127.0.0.1:3006");
+        return POST(req);
+      });
+      const checkGrant = vi.fn(async () => {});
+      const sdk = applicationMail(async (fields) => {
+        const req = new Request("https://site.example.org" + applicationMailPath, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(fields),
+        });
+        const response = await previewMail(req, projectId, actor.identity.userId, checkGrant);
+        if (!response.ok) throw Error("Not admitted");
+        return response.json();
+      });
+      vi.stubEnv("ZOEMAIL_GATEWAY_SECRET", "z".repeat(50));
+      try {
+        expect(await sdk.submit(request)).toEqual(receipt);
+        expect(await sdk.status(form.id, receipt.eventId)).toMatchObject({
+          deliveries: [{ status: "accepted" }],
+        });
+        checkGrant.mockRejectedValueOnce(Error("revoked"));
+        await expect(sdk.submit(request)).rejects.toThrow("Not admitted");
+        expect(gateway).toHaveBeenCalledTimes(2);
+        for (const kind of ["booking", "appointment", "receipt", "registration", "notification"]) {
+          const notice = (await execute(actor, {
+            action: "form.save",
+            projectId,
+            boxId,
+            kind,
+            title: kind,
+            template: "{{title}} for {{email}} · {{message}}",
+          })) as { id: string };
+          const input = { ...request, formId: notice.id, requestKey: randomUUID() };
+          await expect(sdk.notify(input)).rejects.toThrow("Not admitted");
+          const trusted = applicationMail(async (data) =>
+            (await forwardApplicationMail(projectId, actor.identity.userId, data, true)).json(),
+          );
+          expect(await trusted.render(input)).toEqual({
+            text: kind + " for visitor@example.org · Need a quote",
+          });
+          const result = (await trusted.notify(input)) as { eventId: string };
+          expect(await trusted.notify(input)).toEqual(result);
+          await deliver(actor.tenantId, "transactional", async (mail) => {
+            expect(mail.recipient).toBe(input.email);
+            return { status: "accepted" };
+          });
+          expect(await trusted.status(notice.id, result.eventId)).toMatchObject({
+            deliveries: [{ status: "accepted" }],
+          });
+        }
+      } finally {
+        gateway.mockRestore();
+        vi.stubEnv("ZOEMAIL_GATEWAY_SECRET", "");
+      }
       const history = await execute(actor, { action: "form.list", projectId });
       expect(JSON.stringify(history)).toContain("Need a quote");
       await execute(actor, { action: "form.disable", projectId, formId: form.id });
@@ -200,6 +311,36 @@ describe.skipIf(!dir)("TLS IMAP and SMTP", () => {
         source:
           '<mjml><mj-body background-color="#eff5f2"><mj-section background-color="#103931"><mj-column><mj-text color="#ffffff" font-size="22px">Your brand</mj-text></mj-column></mj-section><mj-section background-color="#ffffff"><mj-column><mj-text font-size="30px" font-weight="bold">A new collection</mj-text><mj-text font-size="16px">Hello {{email}}, discover our latest work.</mj-text><mj-button href="https://example.org" background-color="#04694f">Explore the collection</mj-button></mj-column></mj-section><mj-section><mj-column><mj-text>Our newsletter · {{unsubscribe}}</mj-text></mj-column></mj-section></mj-body></mjml>',
       };
+      const generator = vi.spyOn(globalThis, "fetch").mockImplementationOnce(async (url, options) => {
+        expect(url).toBe("http://127.0.0.1:3004/api/zoemail");
+        const body = JSON.parse(String(options?.body));
+        expect(body.projectId).toBe(projectId);
+        expect(body).not.toHaveProperty("password");
+        return Response.json({
+          subject: "Spring",
+          preheader: "Studio collection",
+          source: body.source.replace("Your brand", "Juniper Studio"),
+        });
+      });
+      vi.stubEnv("ZOEMAIL_AI_SECRET", "a".repeat(46));
+      vi.stubEnv("ZOEMAIL_AI_ENABLED", "1");
+      try {
+        const proposed = (await studio(actor, {
+          action: "design.ai",
+          projectId,
+          source: draftDesign.source,
+          requestId: randomUUID(),
+          prompt: "Use Juniper Studio branding",
+        })) as Saved;
+        expect(proposed.html).toContain("Juniper Studio");
+        draftDesign.source = proposed.source;
+        draftDesign.subject = proposed.subject;
+        draftDesign.preheader = proposed.preheader;
+      } finally {
+        generator.mockRestore();
+        vi.stubEnv("ZOEMAIL_AI_ENABLED", "");
+        vi.stubEnv("ZOEMAIL_AI_SECRET", "");
+      }
       const doc = (await studio(actor, draftDesign)) as Saved;
       const again = (await studio(actor, { ...draftDesign, action: "design.preview" })) as Saved;
       expect(again.hash).toBe(doc.hash);
@@ -295,7 +436,7 @@ describe.skipIf(!dir)("TLS IMAP and SMTP", () => {
       vi.stubEnv("ZOEMAIL_HOOK_SECRET", "y".repeat(50));
       const act = async (action: string, extra: Record<string, unknown> = {}) =>
         campaign(actor, { projectId, action: "campaign." + action, ...extra }) as Promise<Campaign>;
-      const create = async () => {
+      const create = async (stop = "scheduled") => {
         let c = await act("create", {
           senderId,
           designId: doc.id,
@@ -310,11 +451,87 @@ describe.skipIf(!dir)("TLS IMAP and SMTP", () => {
         await expect(act("approve", { campaignId, confirm: true, artifact: "changed" })).rejects.toThrow(
           "STALE_MESSAGE",
         );
+        if (stop === "validated") return c;
         c = await act("approve", { campaignId, confirm: true, artifact: doc.hash });
+        if (stop === "approved") return c;
         await expect(act("schedule", { campaignId, approval: "bad" })).rejects.toThrow();
         return act("schedule", { campaignId, approval: c.approval });
       };
+      const pre = await create("validated"),
+        post = await create("approved");
+      const mixed = await create();
+      const outage = vi
+        .spyOn(db(), "$transaction")
+        .mockRejectedValueOnce(Error("database temporarily unavailable"));
+      try {
+        await expect(schedule(actor.tenantId)).rejects.toThrow("database temporarily unavailable");
+      } finally {
+        outage.mockRestore();
+      }
+      expect((await db().mailCampaign.findFirstOrThrow({ where: { id: mixed.id } })).status).toBe(
+        "scheduled",
+      );
+      await schedule(actor.tenantId);
+      await deliver(actor.tenantId, "marketing", async () => ({
+        status: "accepted",
+        externalId: "first-accepted",
+      }));
+      await act("pause", { campaignId: mixed.id });
+      expect(
+        await deliver(actor.tenantId, "marketing", async () => ({ status: "failed" })),
+      ).toBeUndefined();
+      await act("resume", { campaignId: mixed.id, approval: mixed.approval });
+      await deliver(actor.tenantId, "marketing", async () => ({ status: "failed" }));
+      await reconcile(actor.tenantId);
+      expect((await db().mailCampaign.findFirstOrThrow({ where: { id: mixed.id } })).status).toBe(
+        "partial",
+      );
       const firstCampaign = await create();
+      const fixturePath = process.env.ZOEMAIL_PASSIVE_FIXTURE;
+      const sendRequest = globalThis.fetch;
+      const listSpy = vi.spyOn(globalThis, "fetch");
+      const calls: string[] = [];
+      try {
+        vi.stubEnv(
+          "ZOEMAIL_LIST_ENGINES",
+          JSON.stringify({
+            "tenant-a": {
+              tenant: "tenant-a",
+              user: "fixture",
+              token: "fixture",
+              database: "a",
+              url: "http://127.0.0.1:15001",
+              passive: true,
+            },
+          }),
+        );
+        if (fixturePath) {
+          expect(fixturePath).toMatch(/^\/tmp\/zoemail-list\.[A-Za-z0-9]{8}\/fixture15541$/);
+          const config = JSON.parse((await import("node:fs")).readFileSync(fixturePath, "utf8"));
+          expect(config.url).toBe("http://127.0.0.1:15541");
+          vi.stubEnv("ZOEMAIL_LIST_ENGINES", JSON.stringify({ "tenant-a": config }));
+        }
+        listSpy.mockImplementation(async (url, opts) => {
+          expect(opts?.method).toBe("POST");
+          calls.push(new URL(String(url)).pathname);
+          if (fixturePath) return sendRequest(url, opts);
+          return Response.json({ data: { id: calls.length } });
+        });
+        const { projectCampaign, listEngine } = await import("../src/projection");
+        const projected = await projectCampaign(actor.tenantId, firstCampaign.id);
+        await projectCampaign(actor.tenantId, firstCampaign.id);
+        expect(calls).toEqual(["/api/lists", "/api/subscribers", "/api/subscribers", "/api/campaigns"]);
+        if (fixturePath) {
+          listSpy.mockRestore();
+          const review = (await listEngine(actor.tenantId)("campaigns/" + projected)).data;
+          expect(review.name).toBe("Review " + firstCampaign.id);
+          expect(review.status).toBe("draft");
+          expect(review.body).not.toContain("{{");
+        }
+      } finally {
+        listSpy.mockRestore();
+        if (!fixturePath) vi.stubEnv("ZOEMAIL_LIST_ENGINES", "{}");
+      }
       const campaignId = firstCampaign.id;
       await act("pause", { campaignId });
       expect(await schedule(actor.tenantId)).toBeUndefined();
@@ -325,16 +542,26 @@ describe.skipIf(!dir)("TLS IMAP and SMTP", () => {
       const eventId = one ?? two!;
       const queued = await db().mailDelivery.findMany({ where: { eventId } });
       expect(queued).toHaveLength(2);
-      const revoked = queued[0];
-      const token = proof("x".repeat(50), actor.tenantId + "." + revoked.id);
-      await expect(withdraw(actor.tenantId, revoked.id, "bad")).rejects.toThrow();
-      await withdraw(actor.tenantId, revoked.id, token);
-      await withdraw(actor.tenantId, revoked.id, token);
       const received: Outgoing[] = [];
       await deliver(actor.tenantId, "marketing", async (msg) => {
         received.push(msg);
+        const pending = queued.find((q) => q.id !== msg.id)!;
+        const token = proof("x".repeat(50), actor.tenantId + "." + pending.id);
+        await expect(withdraw(actor.tenantId, pending.id, "bad")).rejects.toThrow();
+        await withdraw(actor.tenantId, pending.id, token);
+        await withdraw(actor.tenantId, pending.id, token);
         return { status: "accepted", externalId: "mail-1" };
       });
+      const revoked = queued.find((q) => q.recipient !== received[0].recipient)!;
+      expect(
+        await deliver(actor.tenantId, "marketing", async () => ({ status: "failed" })),
+      ).toBeUndefined();
+      await expect(
+        act("approve", { campaignId: pre.id, artifact: doc.hash, confirm: true }),
+      ).rejects.toThrow("STALE_MESSAGE");
+      await act("cancel", { campaignId: pre.id });
+      await act("schedule", { campaignId: post.id, approval: post.approval });
+      await act("cancel", { campaignId: post.id });
       expect(received).toHaveLength(1);
       expect(received[0].recipient).not.toBe(revoked.recipient);
       expect(received[0].html).toContain("api/unsubscribe");
@@ -351,6 +578,15 @@ describe.skipIf(!dir)("TLS IMAP and SMTP", () => {
       await reconcile(actor.tenantId);
       const stats = await act("analytics", { campaignId });
       expect(stats).toMatchObject({ accepted: 1, counts: { delivered: 1, suppressed: 1 }, withdrawals: 1 });
+      if (fixturePath) {
+        const { projectWithdrawal } = await import("../src/projection");
+        expect(await projectWithdrawal(actor.tenantId)).toBe(true);
+        expect(await projectWithdrawal(actor.tenantId)).toBe(false);
+        expect(await db().mailProjection.count({ where: { kind: "subscribers", status: "blocked" } })).toBe(
+          1,
+        );
+        vi.stubEnv("ZOEMAIL_LIST_ENGINES", "{}");
+      }
       const secondCampaign = await create();
       expect(secondCampaign.selected).toHaveLength(1);
       await schedule(actor.tenantId);
@@ -360,12 +596,119 @@ describe.skipIf(!dir)("TLS IMAP and SMTP", () => {
       expect(await deliver(actor.tenantId, "marketing", lost)).toBe("uncertain");
       await reconcile(actor.tenantId);
       expect(await deliver(actor.tenantId, "marketing", lost)).toBeUndefined();
+      const unknown = await db().mailDelivery.findFirstOrThrow({
+        where: { status: "uncertain", channel: "marketing" },
+      });
+      const late = JSON.stringify({
+          uuid: "late",
+          event: "MessageSent",
+          payload: { message: { message_id: "late1", tag: unknown.id, to: unknown.recipient } },
+        }),
+        lateTime = String(Date.now());
+      await webhook(
+        actor.tenantId,
+        late,
+        lateTime,
+        proof("y".repeat(50), actor.tenantId + "." + lateTime + "." + late),
+      );
+      expect(await act("analytics", { campaignId: secondCampaign.id })).toMatchObject({
+        accepted: 1,
+        attempts: 1,
+        counts: { delivered: 1 },
+      });
       await expect(
         campaign(
           { ...actor, tenantId: "tenant-b" },
           { action: "campaign.analytics", projectId, campaignId },
         ),
       ).rejects.toThrow();
+      // Terminate a worker after durable registration, then resume from an independent process.
+      const durable = await create();
+      const envelopes: Record<string, unknown>[] = [];
+      const sink = createServer(async (req, res) => {
+        const bytes: Buffer[] = [];
+        for await (const chunk of req) bytes.push(chunk);
+        if (req.url !== "/api/v1/send/message" || req.headers["x-server-api-key"] !== "fixture") {
+          res.writeHead(403);
+          res.end();
+          return;
+        }
+        envelopes.push(JSON.parse(Buffer.concat(bytes).toString()));
+        res.setHeader("Content-Type", "application/json");
+        res.end(JSON.stringify({ status: "success", data: { message_id: "sink-01" } }));
+      });
+      sink.listen(0, "127.0.0.1");
+      await once(sink, "listening");
+      const port = (sink.address() as AddressInfo).port;
+      const runWorker = async (send: boolean, until: () => Promise<boolean>) => {
+        const child = spawn(process.execPath, ["--import", "tsx", "src/worker.ts"], {
+          env: {
+            ...process.env,
+            NODE_ENV: "test",
+            ZOEMAIL_LANE: "marketing",
+            ZOEMAIL_BUSINESS: actor.tenantId,
+            ZOEMAIL_APPROVED_RECIPIENTS: "visitor@example.org,second@example.org",
+            ZOEMAIL_POSTAL: send
+              ? JSON.stringify({
+                  "tenant-a": { marketing: { key: "fixture", url: "http://127.0.0.1:" + port } },
+                })
+              : "",
+          },
+          stdio: "inherit",
+        });
+        const closed = once(child, "close");
+        try {
+          await vi.waitFor(
+            async () => {
+              expect(child.exitCode).toBeNull();
+              expect(await until()).toBe(true);
+            },
+            { timeout: 14000, interval: 150 },
+          );
+        } finally {
+          child.kill(send ? "SIGTERM" : "SIGKILL");
+          const guard = setTimeout(() => child.kill("SIGKILL"), 18000);
+          try {
+            const exit = await closed;
+            if (send) expect(exit[0]).toBe(0);
+            else expect(exit[1]).toBe("SIGKILL");
+          } finally {
+            clearTimeout(guard);
+          }
+        }
+      };
+      const hasStatus = async (status: string) =>
+        !!(await db().mailCampaign.findFirst({ where: { id: durable.id, status } }));
+      try {
+        await runWorker(false, () => hasStatus("queued"));
+        expect(envelopes).toHaveLength(0);
+        await runWorker(true, () => hasStatus("completed"));
+        expect(envelopes).toHaveLength(1);
+        expect(envelopes[0]).toMatchObject({
+          from: address,
+          to: [received[0].recipient],
+          subject: doc.subject,
+        });
+        expect(String(envelopes[0].html_body)).toContain("api/unsubscribe");
+        const bounce = JSON.stringify({
+          uuid: "e2",
+          event: "MessageBounced",
+          payload: { original_message: { message_id: "sink-01", to: received[0].recipient } },
+        });
+        const at = String(Date.now());
+        await webhook(
+          actor.tenantId,
+          bounce,
+          at,
+          proof("y".repeat(50), actor.tenantId + "." + at + "." + bounce),
+        );
+        expect(await hasStatus("failed")).toBe(true);
+        expect(await db().mailMembership.count({ where: { audienceId } })).toBe(0);
+        await expect(create()).rejects.toThrow("MAIL_CAPACITY_REACHED");
+      } finally {
+        sink.closeAllConnections();
+        sink.close();
+      }
       const reads = server.state.reads;
       await call("seen", { id, value: true });
       expect(server.state.seen).toBe(true);
@@ -389,7 +732,16 @@ describe.skipIf(!dir)("TLS IMAP and SMTP", () => {
       await call("sync");
       expect((await snapshot(actor, {})).letters[0].id).not.toBe(id);
       expect(await db().mailLetter.count()).toBe(1);
-      await call("draft", { ...send, action: "draft" });
+      const { draftId } = (await call("draft", { ...send, action: "draft" })) as { draftId: string };
+      await expect(call("mirror", { id: draftId })).rejects.toThrow();
+      await call("draft", { ...send, bcc: "", draftId, action: "draft" });
+      await call("mirror", { id: draftId });
+      await call("mirror", { id: draftId });
+      expect(server.state.appends).toBe(1);
+      expect(server.state.draft).toContain("Subject: A response");
+      await call("draft", { ...send, bcc: "", draftId, action: "draft", subject: "Changed" });
+      await expect(call("mirror", { id: draftId })).rejects.toThrow("DUPLICATE");
+      expect(server.state.appends).toBe(1);
       expect((await snapshot(actor, { folder: "$local/drafts" })).letters).toHaveLength(1);
       await expect(call("send", { ...send, from: "forged@example.org" })).rejects.toThrow();
       const accepted = server.state.accepted;
@@ -440,6 +792,6 @@ describe.skipIf(!dir)("TLS IMAP and SMTP", () => {
       expect(await db().mailLetter.count({ where: { uid: { not: null } } })).toBe(0);
       expect(server.state.seen).toBe(true);
     },
-    40000,
+    85000,
   );
 });

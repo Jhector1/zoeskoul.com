@@ -6,8 +6,17 @@ import type { website } from "../applications";
 
 import { Studio } from "./Studio";
 import { Marketing, Domains } from "./Marketing";
+import { reviewProposal } from "@zoeskoul/platform-server/mail/sdk";
 import { Campaigns } from "./Campaigns";
-export const sections = ["Campaigns", "Website", "Email Studio", "Subscribers", "Domains"] as const;
+export const sections = [
+  "Campaigns",
+  "Website",
+  "Email Studio",
+  "Subscribers",
+  "Domains",
+  "Assistant",
+  "Administration",
+] as const;
 export type Section = (typeof sections)[number];
 export type Tools = {
   call: Call;
@@ -48,32 +57,37 @@ export function Workspace({
   const tools = { call, projectId, busy, run };
   return (
     <div className="settings modules">
-      <form
-        className="tools"
-        onSubmit={(e) => {
-          e.preventDefault();
-          show("");
-          open(project.trim());
-        }}
-      >
-        <input
-          aria-label="Project ID"
-          placeholder="ZoeBuild project ID"
-          required
-          maxLength={128}
-          value={project}
-          onChange={(e) => set(e.target.value)}
-        />
-        <button className="primary" disabled={busy}>
-          Open project
-        </button>
-      </form>
+      {section === "Administration" ? (
+        <Administration {...tools} />
+      ) : (
+        <form
+          className="tools"
+          onSubmit={(e) => {
+            e.preventDefault();
+            show("");
+            open(project.trim());
+          }}
+        >
+          <input
+            aria-label="Project ID"
+            placeholder="ZoeBuild project ID"
+            required
+            maxLength={128}
+            value={project}
+            onChange={(e) => set(e.target.value)}
+          />
+          <button className="primary" disabled={busy}>
+            Open project
+          </button>
+        </form>
+      )}
       <p role="status">{busy ? "Working…" : message}</p>
       {projectId && (
         <section key={projectId + section}>
           <h3>
             {projectId} / {section}
           </h3>
+          {section === "Assistant" && <Assistant {...tools} boxes={boxes} />}
           {section === "Campaigns" && <Campaigns {...tools} />}
           {section === "Subscribers" && <Marketing {...tools} />}
           {section === "Domains" && <Domains {...tools} />}
@@ -233,4 +247,154 @@ export function download(blob: Blob, name: string) {
   link.download = name;
   link.click();
   setTimeout(() => URL.revokeObjectURL(link.href), 5000);
+}
+
+function Administration({ busy, run, call }: Tools) {
+  type Report = {
+    usage: Record<string, number>;
+    rights: string[];
+    limits: { key: string; limit: string }[];
+    scannerConfigured: boolean;
+  };
+  const [report, show] = useState<Report>();
+  return (
+    <>
+      <h2>Business usage and security</h2>
+      <button disabled={busy} onClick={() => run(async () => show(await call<Report>("administration")))}>
+        Refresh usage
+      </button>
+      {report && (
+        <>
+          <p>
+            Submission counts cover the last 24 hours. A dash indicates that no usage measurement is
+            available here.
+          </p>
+          <table>
+            <thead>
+              <tr>
+                <th>Resource</th>
+                <th>Used</th>
+                <th>Allowance</th>
+              </tr>
+            </thead>
+            <tbody>
+              {report.limits.map(({ key, limit }) => (
+                <tr key={key}>
+                  <td>{key}</td>
+                  <td>{report.usage[key] ?? "—"}</td>
+                  <td>{limit}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <h3>Your workspace permissions</h3>
+          <p>{report.rights.join(" · ")}</p>
+          <p>
+            {report.scannerConfigured
+              ? "Scanner configured. Each transfer needs a fresh clean result."
+              : "Scanner unconfigured. Transfers blocked."}
+          </p>
+          <p>
+            Local testing only. Review mailbox access in Connections. Sign out everywhere to revoke the
+            current account session.
+          </p>
+        </>
+      )}
+    </>
+  );
+}
+function Assistant({ projectId, call, run, busy, boxes }: Tools & { boxes: Box[] }) {
+  const [proposal, edit] = useState(""),
+    [prompt, ask] = useState(""),
+    [boxId, choose] = useState(""),
+    [result, show] = useState("");
+  const apply = async () => {
+    const raw = JSON.parse(proposal);
+    const { action, fields } = reviewProposal(raw.action, raw.fields);
+    const payload: Record<string, unknown> = {
+      ...fields,
+      projectId,
+      requestId: crypto.randomUUID(),
+      requestKey: crypto.randomUUID(),
+    };
+    let detail = JSON.stringify(fields, null, 2);
+    if (action === "form.save") {
+      const box = boxes.find((b) => b.id === boxId);
+      if (!box) throw Error("Select a verified mailbox.");
+      payload.boxId = boxId;
+      detail += "\nTo " + box.email;
+    }
+    if (action === "campaign.schedule") {
+      const { campaigns } = await call<{ campaigns: import("../campaign").Campaign[] }>("campaign.list", {
+        projectId,
+      });
+      const c = campaigns.find((i) => i.id === fields.campaignId && i.status === "approved");
+      if (!c) throw Error("Review and approve the campaign first in Campaigns.");
+      detail +=
+        "\n" + c.selected.length + " selected · " + c.scheduledAt + " · " + c.timezone + " · " + c.artifact;
+      payload.approval = c.approval;
+    }
+    if (!confirm("Apply " + action + " to " + projectId + "?\n" + detail)) return;
+    const response = await call(action, payload);
+    show(JSON.stringify(response, null, 2));
+    edit("");
+  };
+  return (
+    <>
+      <h2>Review a Zoé proposal</h2>
+      <p>
+        Keep passwords and private customer content out of prompts. Approval stays in Campaigns. Connect
+        accounts directly in Connections.
+      </p>
+      <fieldset disabled={busy}>
+        <label>
+          Describe one action
+          <textarea value={prompt} onChange={(e) => ask(e.target.value)} />
+        </label>
+        <button
+          disabled={!prompt.trim()}
+          onClick={() =>
+            run(async () => {
+              show("");
+              edit(
+                JSON.stringify(
+                  await call("assistant.plan", { projectId, prompt, requestId: crypto.randomUUID() }),
+                  null,
+                  2,
+                ),
+              );
+            })
+          }
+        >
+          Prepare with Zoé
+        </button>
+        <label>
+          Review or paste a ZoeBuild proposal
+          <textarea rows={8} value={proposal} onChange={(e) => edit(e.target.value)} />
+        </label>
+        <label>
+          Form inbox
+          <select value={boxId} onChange={(e) => choose(e.target.value)}>
+            <option value="">Choose for new forms</option>
+            {boxes
+              .filter((b) => b.permissions.includes("mail.manage"))
+              .map((b) => (
+                <option key={b.id} value={b.id}>
+                  {b.email}
+                </option>
+              ))}
+          </select>
+        </label>
+        <button disabled={!proposal} onClick={() => run(apply)}>
+          Review action
+        </button>
+      </fieldset>
+      {result && (
+        <>
+          <h3>Result</h3>
+          <pre>{result}</pre>
+        </>
+      )}
+    </>
+  );
 }

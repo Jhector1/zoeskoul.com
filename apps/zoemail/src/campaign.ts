@@ -397,3 +397,5 @@ export async function reconcileRows(tx: Tx, tenantId: string, rows: Campaign[]) 
     }
   }
 }
+
+export { scope as campaignScope };

@@ -14,8 +14,18 @@ for (const signal of ["SIGTERM", "SIGINT"])
     stopping = true;
   });
 try {
+  if (process.env.ZOEMAIL_LANE === "projection" && process.env.ZOEMAIL_REVIEW_ID) {
+    const { projectCampaign } = await import("./projection");
+    await projectCampaign(tenantId, process.env.ZOEMAIL_REVIEW_ID ?? "");
+    stopping = true;
+  }
   while (!stopping) {
     try {
+      if (process.env.ZOEMAIL_LANE === "projection") {
+        const { projectWithdrawal } = await import("./projection");
+        await sleep((await projectWithdrawal(tenantId)) ? 1000 : 5000);
+        continue;
+      }
       if (process.env.ZOEMAIL_LANE === "marketing") {
         const { schedule, reconcile } = await import("./campaign");
         await reconcile(tenantId);
@@ -58,7 +68,7 @@ try {
         });
       }
     } catch {
-      console.warn("Mailbox scan unavailable");
+      console.warn("Mail worker cycle deferred");
     }
     if (!stopping) await sleep(3000);
   }

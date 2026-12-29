@@ -37,7 +37,7 @@ export async function POST(req: NextRequest) {
             ? 401
             : error === "MAIL_DENIED"
               ? 403
-              : error === "RATE_LIMIT"
+              : error === "RATE_LIMIT" || error === "BUSY"
                 ? 429
                 : 400,
       },

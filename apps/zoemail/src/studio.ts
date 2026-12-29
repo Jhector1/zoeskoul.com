@@ -1,3 +1,5 @@
+import { bounded } from "./provider";
+import { reviewProposal } from "@zoeskoul/platform-server/mail/sdk";
 import { randomUUID } from "node:crypto";
 import mjml from "mjml";
 import { convert } from "html-to-text";
@@ -56,13 +58,15 @@ export function compile(input: Input) {
   const doc = { subject, preheader, source, html, text };
   return { ...doc, hash: artifact(doc), bytes: Buffer.byteLength(JSON.stringify(doc)) };
 }
-export async function studio(actor: Actor, input: Input) {
+export const studio = bounded(2, performStudio);
+async function performStudio(actor: Actor, input: Input) {
   const tenantId = actor.tenantId,
     projectId = identifier(input.projectId),
     scope = { tenantId, projectId };
   const access = () => db().$transaction((tx) => projectAccess(tx, actor, projectId, "mail.studio"));
   const ctx = await access();
-  if (input.action === "design.ai") {
+  if (input.action === "design.ai" || input.action === "assistant.plan") {
+    const plan = input.action === "assistant.plan";
     const secret = process.env.ZOEMAIL_AI_SECRET;
     need(
       secret &&
@@ -81,29 +85,24 @@ export async function studio(actor: Actor, input: Input) {
         identity: actor.identity,
         requestId: id(input.requestId),
         prompt: str(input.prompt, 4000),
-        source: str(input.source, 30000),
+        plan,
+        source: plan ? undefined : str(input.source, 30000),
+        media: plan
+          ? undefined
+          : await db().$transaction((tx) => publishedMedia(tx, tenantId, projectId, ctx.userId)),
       }),
     });
     need(r.ok, "MAIL_POLICY_UNAVAILABLE");
     const proposed = await r.json();
     await access();
-    return compile(proposed);
+    return plan ? reviewProposal(proposed.action, proposed.fields) : compile(proposed);
   }
   const doc = input.action === "design.save" || input.action === "design.preview" ? compile(input) : null;
   if (doc && input.action === "design.preview") return doc;
   return db().$transaction(async (tx) => {
     const auth = await projectAccess(tx, actor, projectId, "mail.studio");
     if (input.action === "design.media") {
-      const assets = await tx.$queryRaw<
-        { id: string; name: string; sha: string }[]
-      >`SELECT * FROM public.mail_media(${tenantId},${projectId},${ctx.userId})`;
-      const catalog = JSON.parse(process.env.ZOEMAIL_PUBLISHED_MEDIA ?? "{}");
-      return assets.flatMap((a) => {
-        const url = catalog[projectId]?.[a.sha];
-        return typeof url === "string" && url.startsWith("https://")
-          ? [{ id: a.id, name: a.name, url }]
-          : [];
-      });
+      return publishedMedia(tx, tenantId, projectId, ctx.userId);
     }
     if (input.action === "design.list")
       return tx.mailDesign.findMany({
@@ -151,3 +150,19 @@ export async function studio(actor: Actor, input: Input) {
 }
 
 export type Saved = import("@zoeskoul/db").Prisma.MailDesignGetPayload<{}>;
+
+async function publishedMedia(
+  tx: import("./store").Tx,
+  tenantId: string,
+  projectId: string,
+  owner: string,
+) {
+  const assets = await tx.$queryRaw<
+    { id: string; name: string; sha: string }[]
+  >`SELECT * FROM public.mail_media(${tenantId},${projectId},${owner})`;
+  const catalog = JSON.parse(process.env.ZOEMAIL_PUBLISHED_MEDIA ?? "{}");
+  return assets.slice(0, 24).flatMap((a) => {
+    const url = catalog[projectId]?.[a.sha];
+    return typeof url === "string" && url.startsWith("https://") ? [{ id: a.id, name: a.name, url }] : [];
+  });
+}

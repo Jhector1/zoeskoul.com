@@ -31,6 +31,8 @@ export async function fixture(dir: string) {
   const state = {
     folder: "INBOX",
     sent: "",
+    draft: "",
+    appends: 0,
     idle: true,
     upgraded: 0,
     plainAuth: 0,
@@ -56,6 +58,7 @@ export async function fixture(dir: string) {
         const caps = "IMAP4rev1 UIDPLUS MOVE" + (state.idle ? " IDLE" : "");
         let selectedSource = source;
         write(protocol === "imap" ? "* OK [CAPABILITY " + caps + "] Ready" : "220 mail.example.org ready");
+        let pending: { tag: string; size: number } | null = null;
         let buffer = "",
           data = false,
           letter = "",
@@ -64,6 +67,15 @@ export async function fixture(dir: string) {
         socket.on("data", (chunk) => {
           buffer += chunk;
           while (buffer.includes("\r\n")) {
+            if (pending) {
+              if (buffer.length < pending.size + 2) break;
+              state.draft = buffer.slice(0, pending.size);
+              state.appends++;
+              buffer = buffer.slice(pending.size + 2);
+              write(pending.tag + " OK [APPENDUID " + state.validity + " 6] appended");
+              pending = null;
+              continue;
+            }
             const index = buffer.indexOf("\r\n"),
               line = buffer.slice(0, index);
             buffer = buffer.slice(index + 2);
@@ -108,14 +120,17 @@ export async function fixture(dir: string) {
             } else if (command.startsWith("LIST")) {
               write('* LIST (\\HasNoChildren) "/" "INBOX"');
               write('* LIST (\\Sent) "/" "Sent"');
+              write('* LIST (\\Drafts) "/" "Drafts"');
               write('* LIST (\\Trash) "/" "Trash"');
             } else if (/^(EXAMINE|SELECT)/.test(command)) {
               write("* FLAGS (\\Seen \\Flagged)");
-              selectedSource = command.includes("SENT")
-                ? state.sent
-                : command.includes(state.folder)
-                  ? source
-                  : "";
+              selectedSource = command.includes("DRAFTS")
+                ? state.draft
+                : command.includes("SENT")
+                  ? state.sent
+                  : command.includes(state.folder)
+                    ? source
+                    : "";
               write("* " + (selectedSource ? "1" : "0") + " EXISTS");
               write("* OK [UIDVALIDITY " + state.validity + "] validity");
               write("* OK [UIDNEXT 7] next");
@@ -144,8 +159,14 @@ export async function fixture(dir: string) {
               idle = tag;
               write("+ idling");
               continue;
-            } else if (command.includes("SEARCH")) write("* SEARCH");
-            else if (command === "LOGOUT") {
+            } else if (command.startsWith("APPEND")) {
+              pending = { tag, size: Number(command.match(/\{(\d+)\+?\}$/)?.[1]) };
+              write("+ ready for literal");
+              continue;
+            } else if (command.includes("SEARCH")) {
+              const messageId = selectedSource.match(/^Message-ID:\s*(<[^>]+>)/im)?.[1];
+              write(messageId && command.includes(messageId.toUpperCase()) ? "* SEARCH 6" : "* SEARCH");
+            } else if (command === "LOGOUT") {
               socket.end("* BYE\r\n" + tag + " OK logout\r\n");
               continue;
             }

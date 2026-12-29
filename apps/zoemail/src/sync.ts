@@ -1,3 +1,4 @@
+import { bounded } from "./provider";
 import { storageUsed } from "./applications";
 import type { ImapFlow } from "imapflow";
 import { allowance, growth } from "@zoeskoul/platform-server/mail/policy";
@@ -201,7 +202,8 @@ export async function synchronize(w: Work, client: ImapFlow, idle = false) {
   return { partial };
 }
 
-export function sync(tenantId: string, id: string, actor: Actor | null) {
+export const sync = bounded(4, performSync);
+function performSync(tenantId: string, id: string, actor: Actor | null) {
   return withBox(tenantId, id, actor, "mail.sync", async (w) => {
     try {
       return await imap(w.box, (c) => synchronize(w, c, !actor));

@@ -195,7 +195,8 @@ export function attachment(name: string, content: Buffer, limit: number) {
   return { filename: name, content };
 }
 // ClamAV INSTREAM over a private Unix socket. No file is released on timeout or scan failure.
-export async function scan(content: Buffer) {
+export const scan = bounded(3, performScan);
+async function performScan(content: Buffer) {
   const path = process.env.ZOEMAIL_CLAMD_SOCKET;
   need(path?.startsWith("/"), "SCANNER_UNAVAILABLE");
   await new Promise<void>((resolve, reject) => {
@@ -278,4 +279,19 @@ export async function draftSource(
     messageId,
   });
   return Buffer.from(message as Buffer);
+}
+
+// Per-process protection for independent local workloads. This is not account
+// admission. Durable ownership, quotas and consent remain database checks.
+export function bounded<A extends unknown[], T>(max: number, task: (...args: A) => Promise<T>) {
+  let active = 0;
+  return async (...args: A) => {
+    need(active < max, "BUSY");
+    active++;
+    try {
+      return await task(...args);
+    } finally {
+      active--;
+    }
+  };
 }

@@ -127,12 +127,14 @@ export async function passiveCampaign(
 ) {
   return projectRecord(tenantId, "campaigns", id, {
     name: "Review " + id,
-    subject,
+    // Render placeholders literally in passive reviews. Never evaluate an author's
+    // text as an external engine template, including unknown directives.
+    subject: subject.replaceAll("{{", "{ {"),
     from_email: from,
     lists: [list],
     type: "regular",
     content_type: "html",
-    body: html,
+    body: html.replaceAll("{", "&#123;"),
     messenger: "email",
     tags: ["zoemail"],
   });
@@ -158,4 +160,72 @@ export async function reconcileProjection(
     where: { tenantId, kind, localId, status: "pending" },
     data: { status: "ready", externalId, stamp: "reconciled" },
   });
+}
+
+// Explicit single-campaign passive projection. A scheduler must never call an engine start endpoint.
+export async function projectCampaign(tenantId: string, id: string) {
+  local();
+  const load = () =>
+    db().$transaction(async (tx) => {
+      const c = await tx.mailCampaign.findFirstOrThrow({
+        where: {
+          tenantId,
+          id,
+          approval: { not: null },
+          status: { in: ["approved", "scheduled", "queued", "sending", "completed", "partial"] },
+        },
+      });
+      const ctx = await projectAuthority(tx, tenantId, c.projectId, c.owner);
+      const { design, sender } = await (await import("./campaign")).campaignScope(tx, c, ctx);
+      return { c, design, sender };
+    });
+  const { c } = await load();
+  const list = await syncAudience(tenantId, c.projectId, c.owner, c.audienceId);
+  const { design, sender } = await load();
+  return passiveCampaign(tenantId, id, list, design.subject, design.html, sender.email);
+}
+
+// Project one canonical withdrawal per tick. A crash after the PUT is harmless.
+// Re-read the provider identity and status before checkpointing or retrying.
+export async function projectWithdrawal(tenantId: string) {
+  local();
+  const [row] = await db().$queryRaw<
+    { localId: string; externalId: number; stamp: string; email: string }[]
+  >`SELECT p."localId",p."externalId",p.stamp,c.email FROM "MailProjection" p
+ JOIN "MailSuppression" s ON s."tenantId"=p."tenantId" AND s."contactId"::text=p."localId" AND s.channel='marketing'
+ JOIN "MailContact" c ON c."tenantId"=s."tenantId" AND c.id=s."contactId"
+ WHERE p."tenantId"=${tenantId} AND p.kind='subscribers' AND p.status='ready' AND p."externalId" IS NOT NULL
+ ORDER BY p."updatedAt" ASC LIMIT 1`;
+  if (!row) return false;
+  const api = listEngine(tenantId),
+    path = "subscribers/" + row.externalId;
+  const where = {
+    tenantId,
+    kind: "subscribers",
+    localId: row.localId,
+    externalId: row.externalId,
+    stamp: row.stamp,
+    status: "ready",
+  };
+  const read = async () => {
+    const result = (await api(path)).data;
+    need(
+      result?.id === row.externalId &&
+        result?.attribs?.zoemail_id === row.localId &&
+        result.email === row.email,
+      "MAIL_DENIED",
+    );
+    return result.status;
+  };
+  try {
+    if ((await read()) !== "blocklisted") {
+      await api(path + "/blocklist", undefined, "PUT");
+      need((await read()) === "blocklisted");
+    }
+    await db().mailProjection.updateMany({ where, data: { status: "blocked" } });
+    return true;
+  } catch (e) {
+    await db().mailProjection.updateMany({ where, data: { updatedAt: new Date() } });
+    throw e;
+  }
 }

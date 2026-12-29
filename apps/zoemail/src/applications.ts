@@ -71,7 +71,9 @@ export async function website(actor: Actor, input: Input) {
           acknowledge: input.acknowledge === true,
           ...scope,
         };
-        const form = await tx.mailForm.create({ data });
+        const form = await tx.mailForm.create({
+          data: { ...data, id: input.formId ? id(input.formId) : undefined },
+        });
         return { id: form.id };
       }
       const where = { ...scope, owner, boxId: { in: boxes } };

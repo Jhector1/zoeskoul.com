@@ -43,3 +43,6 @@ Marketing uses existing contact evidence, explicit suppression and controlled de
 ## V1F · Bind approval to immutable campaign inputs and checkpoint dispatch
 
 Local campaign creation, validation, approval, scheduling, pause, resume, cancellation, per-recipient execution and outcome reporting are wired to the mail worker. Revised drafts require a separate approval. Existing schedules remain visible until explicitly cancelled. See [authority and boundaries](v1f-review.md).
+## V1G · Verify recovery, passive projections and reviewed agent actions
+
+Local verification covered the contact SDK, mailbox, reviewed AI proposals, visual editing, passive Listmonk, worker restart, controlled HTTP delivery, feedback, isolation and restore. Operator acceptance is open. The implementation is development-only. See [authority and boundaries](v1g-review.md).

@@ -55,10 +55,10 @@ export function Studio({ projectId, call, busy, run }: Tools) {
     }
   }
   useEffect(() => {
-    if (!dirty || busy) return;
+    if (!dirty || busy || writing.current) return;
     const timer = setTimeout(() => void run(() => save(), "Revision saved."), 4000);
     return () => clearTimeout(timer);
-  }, [doc, dirty]);
+  }, [doc, dirty, busy && !writing.current]);
   useEffect(() => {
     if (!visual) return;
     let active = true;
@@ -70,20 +70,20 @@ export function Studio({ projectId, call, busy, run }: Tools) {
         storageManager: false,
         height: "640px",
         fromElement: false,
-        plugins: [m.default],
-        pluginsOpts: {
-          "grapesjs-mjml": {
-            blocks: [
-              "mj-section",
-              "mj-column",
-              "mj-text",
-              "mj-button",
-              "mj-image",
-              "mj-divider",
-              "mj-spacer",
-            ],
-          },
-        },
+        plugins: [
+          (editor) =>
+            m.default(editor, {
+              blocks: [
+                "mj-section",
+                "mj-column",
+                "mj-text",
+                "mj-button",
+                "mj-image",
+                "mj-divider",
+                "mj-spacer",
+              ],
+            }),
+        ],
         assetManager: {
           upload: false,
           assets: assets.map((a) => ({ src: a.url, name: a.name, type: "image" })),

@@ -59,6 +59,59 @@ it.skipIf(!process.env.ZOEMAIL_SSO_FIXTURE)(
       expect(returned).toBe(true);
       await page.reload();
       await button("Connect your first mailbox").waitFor();
+      await button("Email Studio").click();
+      await page.getByLabel("Project ID").fill("build-a");
+      await button("Open project").click();
+      await button("Desktop preview").click();
+      const preview = page.frameLocator('iframe[title="Email preview"]');
+      await preview.getByText("Explore the collection").first().waitFor({ timeout: 16000 });
+      await button("Mobile preview").click();
+      await page.locator('iframe[title="Email preview"][style*="390px"]').waitFor();
+      await button("Visual editor").click();
+      await page.locator(".gjs-editor").first().waitFor({ timeout: 23000 });
+      await page
+        .frameLocator(".gjs-frame")
+        .first()
+        .getByText("Your brand")
+        .first()
+        .waitFor({ timeout: 15000 });
+      const frame = page.frameLocator(".gjs-frame").first();
+      await frame.getByText("Your brand").first().dblclick({ timeout: 6000 });
+      const editable = frame.locator('[contenteditable="true"]').first();
+      await editable.fill("Juniper Studio", { timeout: 6000 });
+      await page.getByLabel("Preheader", { exact: true }).click();
+      await button("Edit MJML").click();
+      expect(await page.getByLabel("MJML source").inputValue()).toContain("Juniper Studio");
+      await button("Save revision").click();
+      await page.getByText("Saved.", { exact: true }).waitFor({ timeout: 10000 });
+      await button("Campaigns").click();
+      await button("Load campaigns and choices").click();
+      await page.getByRole("button", { name: "analytics", exact: true }).first().click();
+      await page
+        .getByText(/accepted by transport/)
+        .first()
+        .waitFor();
+      await button("Website").click();
+      await button("Refresh forms and inquiries").click();
+      await page.getByText("Need a quote", { exact: false }).first().waitFor({ timeout: 11000 });
+      await button("Assistant").click();
+      await page
+        .getByLabel("Review or paste a ZoeBuild proposal")
+        .fill(
+          JSON.stringify({
+            action: "audience.create",
+            fields: { name: "Reviewed segment", purpose: "offers" },
+          }),
+        );
+      page.once("dialog", (dialog) => dialog.accept());
+      await button("Review action").click();
+      await page
+        .getByText(/audienceId/)
+        .first()
+        .waitFor({ timeout: 9000 });
+      await button("Administration").click();
+      await button("Refresh usage").click();
+      await page.getByText("marketingSends", { exact: true }).waitFor({ timeout: 9000 });
       const stale = await browser.newContext({ storageState: await page.context().storageState() });
       const logout = page.waitForResponse((r) => r.url() === origin + "/api/auth/logout");
       await button("Sign out everywhere").click({ noWaitAfter: true });

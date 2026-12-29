@@ -1,3 +1,4 @@
+import { bounded } from "./provider";
 import { resolveTxt, resolveCname } from "node:dns/promises";
 import { db, until, local } from "./store";
 import { need } from "./provider";
@@ -14,7 +15,8 @@ export function instructions(s: Sender) {
   ];
 }
 export type Lookup = (host: string, expected: string, type: string) => Promise<string[]>;
-export async function verifySender(tenantId: string, id: string, fixture?: Lookup) {
+export const verifySender = bounded(2, performVerifySender);
+async function performVerifySender(tenantId: string, id: string, fixture?: Lookup) {
   local();
   need(!fixture || process.env.NODE_ENV === "test");
   const sender = await db().mailSender.findFirstOrThrow({ where: { tenantId, id } });

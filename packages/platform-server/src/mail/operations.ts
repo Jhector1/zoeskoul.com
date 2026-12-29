@@ -52,16 +52,19 @@ async function lockAndAuthorize(tx: Tx, grant: MailAuthorization) {
   requireMail(valid && grant.expiresAt > Date.now() && grant.identity.authority.expiresAt > Date.now());
 }
 
+export async function contactUsage(tx:Tx,tenantId:string,key:"audiences"|"contacts"|"subscribers"){
+  const where = { tenantId };
+  return key === "audiences" ? await tx.mailAudience.count({ where })
+    : key === "contacts" ? await tx.mailContact.count({ where })
+    : await tx.mailContact.count({ where: { ...where, consents: { some: { memberships: { some: {} } } } } });
+}
 async function checkCapacity(tx: Tx, grant: Mutation,
   key: "contacts" | "subscribers" | "audiences", growth: boolean) {
   const included = grant.limits?.[key];
   requireMail(typeof included === "bigint" && included >= 0n && included <= 9223372036854775807n,
     "MAIL_POLICY_UNAVAILABLE");
   if (!growth) return;
-  const where = { tenantId: grant.tenantId };
-  const used = key === "audiences" ? await tx.mailAudience.count({ where })
-    : key === "contacts" ? await tx.mailContact.count({ where })
-    : await tx.mailContact.count({ where: { ...where, consents: { some: { memberships: { some: {} } } } } });
+  const used=await contactUsage(tx,grant.tenantId,key);
   requireMail(evaluateResourceGrowth({ included, used: BigInt(used), purchased: 0n, reserved: 0n }, 1n).allowed,
     "MAIL_CAPACITY_REACHED");
 }

@@ -55,7 +55,8 @@ const errors: Record<string, string> = {
   SEND_DISABLED: "Delivery is limited to approved test recipients.",
   SCANNER_UNAVAILABLE: "The attachment scanner is unavailable. File transfer is blocked.",
   UNSAFE_ATTACHMENT: "This file cannot be transferred safely.",
-  STALE_MESSAGE: "The provider changed this message. Refresh the folder.",
+  STALE_MESSAGE: "The item changed. Refresh and review the current version.",
+  MAIL_DISABLED: "This feature is disabled in the current environment.",
   BUSY: "This mailbox is syncing. Try again shortly.",
   INVALID_REQUEST: "Check your entries and try again.",
   DUPLICATE: "This request or mailbox already exists. Check the connection settings.",
@@ -719,23 +720,18 @@ export default function MailApp() {
                     </p>
                     <Body key={selected.id + current.id} letter={selected} call={call} />
                     {selected.attachments.map((a) => (
-                      <button
-                        key={a.index}
-                        onClick={() =>
-                          run(async () => {
-                            const blob = await call<Blob>("download", {
-                              boxId: current.id,
-                              id: selected.id,
-                              index: a.index,
-                              hash: a.hash,
-                            });
-                            download(blob, a.name);
+                      <ScannedFile
+                        key={selected.id + a.hash + a.index}
+                        file={a}
+                        load={() =>
+                          call<Blob>("download", {
+                            boxId: current.id,
+                            id: selected.id,
+                            index: a.index,
+                            hash: a.hash,
                           })
                         }
-                      >
-                        <Paperclip />
-                        {a.name} · {a.size} B
-                      </button>
+                      />
                     ))}
                     {current.permissions.includes("mail.send") && (
                       <div className="tools">
@@ -799,5 +795,27 @@ export default function MailApp() {
       )}
       {toast}
     </main>
+  );
+}
+
+function ScannedFile({ file, load }: { file: FileMeta; load: () => Promise<Blob> }) {
+  const [status, show] = useState("Scan before download");
+  return (
+    <button
+      disabled={status === "Scanning…"}
+      onClick={async () => {
+        show("Scanning…");
+        try {
+          const data = await load();
+          download(data, file.name);
+          show("Clean at download");
+        } catch (e) {
+          show(e instanceof Error ? e.message : "Scanner unavailable. Download blocked.");
+        }
+      }}
+    >
+      <Paperclip />
+      {file.name} · {file.size} B · {status}
+    </button>
   );
 }

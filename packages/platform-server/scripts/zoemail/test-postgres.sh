@@ -38,6 +38,18 @@ openssl req -x509 -newkey rsa:2048 -nodes -keyout "$scratch/key.pem" -out "$scra
 (unset PGUSER PGDATABASE PGHOST PGPORT
  NODE_EXTRA_CA_CERTS="$scratch/mail.pem" pnpm --filter @zoeskoul/zoemail exec vitest run)
 sql <<'SQL'
+SET SESSION AUTHORIZATION mail_b;
+DO $$ DECLARE target text; exposed boolean;
+BEGIN
+  FOREACH target IN ARRAY ARRAY['MailBox','MailLetter','MailAction','MailContact','MailDesign','MailProjection',
+    'MailInquiry','MailForm','MailCampaign','MailDelivery','MailSender','MailConsent','MailMembership','MailSuppression']
+  LOOP
+    EXECUTE format('SELECT EXISTS(SELECT 1 FROM %I WHERE "tenantId" <> ''tenant-b'')',target)
+      INTO exposed;
+    IF exposed THEN RAISE EXCEPTION 'Cross-tenant visibility for %', target; END IF;
+  END LOOP;
+END $$;
+RESET SESSION AUTHORIZATION;
 SET SESSION AUTHORIZATION mail_events_a;
 DO $$ BEGIN
   IF NOT EXISTS (SELECT id FROM "MailEvent" WHERE "tenantId"='tenant-a')
@@ -74,6 +86,16 @@ DO $$ BEGIN
 END $$;
 SQL
 echo "OUTBOX_ISOLATION_AND_REVOCATION=PASS"
+# Exercise full restore with the same disposable roles, never the operator database.
+pg_dump -Fc -f "$scratch/acceptance.dump" "$PGDATABASE"
+createdb zoe_mail_restore_test
+pg_restore --exit-on-error -d zoe_mail_restore_test "$scratch/acceptance.dump"
+journal='SELECT "tenantId",id,status,attempts,"externalId" FROM "MailDelivery" ORDER BY 1,2'
+sql -Atc "$journal" > "$scratch/journal"
+sql -d zoe_mail_restore_test -Atc "$journal" > "$scratch/restored"
+test -s "$scratch/restored"
+diff -u "$scratch/journal" "$scratch/restored"
+echo JOURNAL_RESTORE=PASS
 if [[ "${ZOEMAIL_BROWSER:-}" == 1 ]]; then
   # Restore only the disposable identity after the direct SQL revocation checks.
   sql <<'SQL'

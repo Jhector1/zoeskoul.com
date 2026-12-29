@@ -1,3 +1,4 @@
+import { bounded } from "./provider";
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { readBoundedRequestBody } from "@zoeskoul/platform-server/server/readBoundedRequestBody";
 import { suppressReceipt } from "@zoeskoul/platform-server/mail/operations";
@@ -88,7 +89,8 @@ const statuses: Record<string, string> = {
   Complaint: "complaint",
 };
 // Trusted local webhook ingress signs a timestamp, tenant and the original event body.
-export async function webhook(tenantId: string, raw: string, time: string, signature: string) {
+export const webhook = bounded(8, performWebhook);
+async function performWebhook(tenantId: string, raw: string, time: string, signature: string) {
   local();
   need(
     /^\d{13}$/.test(time) &&
@@ -104,10 +106,31 @@ export async function webhook(tenantId: string, raw: string, time: string, signa
   if (kind === "clicked" || kind === "opened") need(process.env.ZOEMAIL_TRACKING === "1");
   return db().$transaction(async (tx) => {
     await lock(tx, tenantId);
-    const row = await tx.mailDelivery.findFirstOrThrow({
-      where: { tenantId, recipient: email, externalId: msg.message_id },
+    const matchesTag = typeof msg.tag === "string" && /^[0-9a-f-]{36}$/.test(msg.tag);
+    const rows = await tx.mailDelivery.findMany({
+      where: {
+        tenantId,
+        recipient: email,
+        OR: [
+          { externalId: msg.message_id },
+          ...(matchesTag
+            ? [{ id: msg.tag, status: "uncertain", externalId: null, attempts: { gt: 0 } }]
+            : []),
+        ],
+      },
       include: { event: true },
+      take: 2,
     });
+    need(rows.length === 1);
+    const row = rows[0];
+    if (matchesTag) need(row.id === msg.tag);
+    if (row.externalId === null) {
+      need(row.status === "uncertain" && matchesTag && kind !== "clicked" && kind !== "opened");
+      await tx.mailDelivery.updateMany({
+        where: { tenantId, id: row.id, status: "uncertain" },
+        data: { externalId: msg.message_id, lease: null, leaseUntil: null },
+      });
+    }
     const { actorId, projectId } = row.event;
     const key = {
       tenantId,

@@ -85,7 +85,7 @@ export async function connectMailbox(actor: Actor, input: Record<string, unknown
     });
     need(recent < 6, "RATE_LIMIT");
     await slots(tx, ctx);
-    growth(ctx, "mailboxes", await tx.mailBox.count({ where: { tenantId, secret: { not: null } } }), 1);
+    growth(ctx, "mailboxes", await mailboxUsage(tx, tenantId), 1);
     const attempt = await audit(tx, ctx, id, "connect", "checking");
     return { id, attempt, old: !!old };
   });
@@ -115,7 +115,7 @@ export async function connectMailbox(actor: Actor, input: Record<string, unknown
       await lock(tx, tenantId);
       const ctx = await access(tx, actor);
       permit(ctx, "mail.connect");
-      growth(ctx, "mailboxes", await tx.mailBox.count({ where: { tenantId, secret: { not: null } } }), 1);
+      growth(ctx, "mailboxes", await mailboxUsage(tx, tenantId), 1);
       if (old) {
         permit(ctx, "mail.manage", id);
         need(
@@ -224,4 +224,16 @@ export async function disconnect(actor: Actor, id: string) {
       }),
     true,
   );
+}
+
+export function mailboxUsage(tx: Tx, tenantId: string) {
+  return tx.mailBox.count({ where: { tenantId, secret: { not: null } } });
+}
+export function deliveryUsage(tx: Tx, tenantId: string, channel: "transactional" | "marketing") {
+  return tx.mailDelivery.count({
+    where: { tenantId, channel, submittedAt: { gte: until(-86400) }, attempts: { gt: 0 } },
+  });
+}
+export function correspondenceUsage(tx: Tx, tenantId: string) {
+  return tx.mailAction.count({ where: { tenantId, kind: "send", createdAt: { gte: until(-86400) } } });
 }

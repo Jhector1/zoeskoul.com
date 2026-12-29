@@ -11,3 +11,28 @@ export function applicationMail(invoke:(data:Record<string,unknown>)=>Promise<un
  render:(form:FormRequest)=>invoke({...form,action:"render"})
  };
 }
+
+// Shared, data-only proposal language. It has no authority to execute.
+export const mailProposals = {
+  "profile":["domain"],
+  "form.save":["title","template","reply","acknowledge","kind","formId"],
+  "design.ai":["prompt","source"],
+  "design.preview":["subject","preheader","source"],
+  "design.save":["subject","preheader","source","series","parent"],
+  "design.test":["designId","recipient","hash"],
+  "audience.create":["name","purpose"],
+  "subscribers.list":["audienceId","q"],
+  "campaign.create":["designId","senderId","audienceId","filter","budget","scheduledAt","timezone"],
+  "campaign.validate":["campaignId"],
+  "campaign.schedule":["campaignId"],
+  "campaign.pause":["campaignId"],
+  "campaign.cancel":["campaignId"],
+  "campaign.analytics":["campaignId"],
+} as const;
+export function reviewProposal(action:string,fields:unknown){
+ if(!Object.hasOwn(mailProposals,action)||!fields||typeof fields!=="object"||Array.isArray(fields))throw Error("INVALID_REQUEST");
+ const allowed:readonly string[]=mailProposals[action as keyof typeof mailProposals];
+ const entries=Object.entries(fields);
+ if(entries.some(([key,v])=>!allowed.includes(key)||!["boolean","number","string"].includes(typeof v)||String(v).length>30000))throw Error("INVALID_REQUEST");
+ return {action,fields:Object.fromEntries(entries) as Record<string,string|number|boolean>};
+}

@@ -13,7 +13,9 @@ export async function POST(req: Request) {
         req.headers.get("x-mail-signature") ?? "",
       ),
     );
-  } catch {
+  } catch (e) {
+    if (e instanceof Error && e.message === "BUSY")
+      return new Response(null, { status: 503, headers: { "Retry-After": "5" } });
     return new Response(null, { status: 403 });
   }
 }

@@ -29,3 +29,18 @@ it("refuses a shared engine or database", () => {
     vi.unstubAllEnvs();
   }
 });
+
+import { reviewProposal } from "@zoeskoul/platform-server/mail/sdk";
+it("allows scoped suggestions but excludes staff authorization, credentials and approval", () => {
+  expect(reviewProposal("form.save", { title: "Homepage", reply: true }).fields.title).toBe("Homepage");
+  for (const [key, args] of [
+    ["campaign.approve", {}],
+    ["campaign.schedule", { approval: "forged" }],
+    ["form.save", { boxId: "private" }],
+    ["profile", { password: "secret" }],
+    ["design.test", { projectId: "another" }],
+    ["send", {}],
+    ["__proto__", {}],
+  ] as const)
+    expect(() => reviewProposal(key, args)).toThrow();
+});
