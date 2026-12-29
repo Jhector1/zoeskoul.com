@@ -76,3 +76,6 @@ No provider SDK was added. Neither mock-provider nor live Network Solutions, IMA
 Before integration, compare this base with the operator's latest accepted main and review any new Accounts, Payment, schema and manifest changes together. Rehearse the upgrade and restore with representative data on the supported PostgreSQL major. Run full acceptance, load and security tests. Only a verified clean main commit can produce release images. Bind immutable digests and protect current and previous rollback artifacts and in-flight dependencies. Production activation requires independent operator authorization.
 
 For rollback keep entry points closed, drain work, revoke scoped access, disable bindings and retain the additive tables. Preserve contact and consent history, event IDs and backups. Never restore an older subscription state over later withdrawals. Use a reviewed forward repair and reconcile retained evidence before re-enabling any operation. The existing products have no dependency on mail.
+## Follow-up
+
+The original evidence above is historical. [V1A.1](v1a1-review.md) extends central product exchange, membership and bounded resources. The V1A test authorizer now rejects non-test use.

@@ -4,6 +4,10 @@ import { getLocalAppOrigin, getProductionAppOrigin, normalizeSupportedLocale, we
 export const ACCOUNTS_ENTRY_PATH = "/api/auth/accounts-entry";
 export const WEB_EXCHANGE_PATH = "/api/auth/accounts-session/exchange";
 
+export const mailApplication = {
+  id:"zoemail", localOrigin:"http://mail.localhost:3006", productionOrigin:"https://mail.zoeskoul.com",
+} as const;
+
 export const accountsApplication = {
   id: "accounts", localPort: 3005, productionOrigin: "https://accounts.zoeskoul.com",
 } as const;

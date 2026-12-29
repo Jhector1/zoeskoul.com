@@ -27,7 +27,7 @@ export async function GET(request:NextRequest) {
     if(identity && identity.provider===flow.provider){
       const ticket=await store.issue(id,identity);
       if(!ticket)throw Error("INVALID_TICKET");
-      return NextResponse.redirect(exchangeReturnUrl(config,id,ticket),{status:303,headers});
+      return NextResponse.redirect(exchangeReturnUrl(config,id,ticket,flow.audience),{status:303,headers});
     }
     const result:unknown=await (await centralAuth(config)).signIn(flow.provider,{redirect:false,redirectTo:flowUrl(config,ACCOUNTS_ISSUE_PATH,id).toString()});
     if(typeof result!=="string")throw Error("INVALID_PROVIDER_URL");

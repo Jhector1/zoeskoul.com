@@ -4,6 +4,8 @@ import {resolveAccountsEntry} from "@zoeskoul/app-config/accounts-entry";
 import type {AccountsSessionProof} from "@zoeskoul/platform-auth";
 import {activeAccountsSessionProof} from "./accountsSessionProof";
 import {accountsApplication, accountsExchangeRequested, accountsProductionRequested, accountsStagingRequested, accountsStagingConfigured, accountsStagingOrigins, accountsStagingCallbackAllowed, WEB_EXCHANGE_PATH} from "@zoeskoul/app-config/accounts";
+import { mailApplication } from "@zoeskoul/app-config/accounts";
+import { signupProductOrigin } from "@zoeskoul/app-config/signup-product";
 import {getProductionAppOrigin} from "@zoeskoul/app-config";
 export {WEB_EXCHANGE_PATH,accountsExchangeRequested};
 
@@ -14,7 +16,7 @@ export const ACCOUNTS_FLOW_SECONDS = 600;
 export const ACCOUNTS_TICKET_SECONDS = 60;
 export type AccountsProvider = "google" | "keycloak";
 export type AccountsExchangeConfig = Readonly<{website: string; accounts: string}>;
-export type AccountsFlow = Readonly<{website:string; accounts:string; callbackUrl:string; locale:string; provider:AccountsProvider; stateHash:string}>;
+export type AccountsFlow = Readonly<{website:string; accounts:string; callbackUrl:string; locale:string; provider:AccountsProvider; stateHash:string; audience?:"zoemail"}>;
 export type AccountsIdentity = Readonly<{userId:string; provider:AccountsProvider; keycloakIdToken?:string; authority:AccountsSessionProof}>;
 export type AccountsTicket = AccountsFlow & AccountsIdentity & Readonly<{flowId:string}>;
 export type AccountsExchangeRedis = Readonly<{
@@ -125,7 +127,10 @@ function flowRecord(value:Record<string,unknown>|null, config:AccountsExchangeCo
   }
   const entry = resolveAccountsEntry({locale:value.locale,query:{callbackUrl:value.callbackUrl},environment,websiteOrigin:config.website,accountsOrigin:config.accounts});
   if (!entry.href || new URL(entry.href).searchParams.get("callbackUrl") !== value.callbackUrl || entry.locale !== value.locale) return null;
-  return {website:config.website,accounts:config.accounts,callbackUrl:value.callbackUrl,locale:value.locale,provider:value.provider,stateHash:value.stateHash};
+  if (value.audience!==undefined && (value.audience!=="zoemail" || environment!=="development" ||
+      signupProductOrigin("zoemail")!==mailApplication.localOrigin ||
+      value.callbackUrl!==mailApplication.localOrigin+"/")) return null;
+  return {...(value.audience==="zoemail" ? {audience:"zoemail" as const} : {}),website:config.website,accounts:config.accounts,callbackUrl:value.callbackUrl,locale:value.locale,provider:value.provider,stateHash:value.stateHash};
 }
 function identityRecord(value:Record<string,unknown>|null):AccountsIdentity|null {
   if (!value || typeof value.userId!=="string" || !value.userId.trim() || value.userId.length>128 || !isAccountsProvider(value.provider)) return null;
@@ -140,8 +145,10 @@ export function parseFlowUrl(raw:string, config:AccountsExchangeConfig, path:typ
   if (/[\\\u0000-\u001f\u007f]/.test(raw)) return null;
   try {const u=new URL(raw,config.accounts);const flow=u.searchParams.get("flow");return u.origin===config.accounts && !u.username && !u.password && u.pathname===path && !u.hash && [...u.searchParams.keys()].length===1 && isExchangeOpaque(flow) ? flow : null;} catch {return null;}
 }
-export function exchangeReturnUrl(config:AccountsExchangeConfig, flowId:string, ticket:string):URL {
-  const url=new URL(WEB_EXCHANGE_PATH,config.website);url.searchParams.set("flow",flowId);url.searchParams.set("ticket",ticket);return url;
+export function exchangeReturnUrl(config:AccountsExchangeConfig, flowId:string, ticket:string, audience?:AccountsFlow["audience"]):URL {
+  if(audience && (accountsExchangeEnvironment(config)!=="development" ||
+      signupProductOrigin("zoemail")!==mailApplication.localOrigin)) throw Error("ACCOUNTS_PRODUCT_DISABLED");
+  const url=new URL(WEB_EXCHANGE_PATH,audience ? mailApplication.localOrigin : config.website);url.searchParams.set("flow",flowId);url.searchParams.set("ticket",ticket);return url;
 }
 export function accountsRetryUrl(config:AccountsExchangeConfig, flow?:Pick<AccountsFlow,"callbackUrl"|"locale">):URL {
   const url=new URL(`/${flow?.locale ?? "en"}/authenticate`,config.accounts);if(flow)url.searchParams.set("callbackUrl",flow.callbackUrl);url.searchParams.set("error","OAuthSignin");return url;
@@ -150,7 +157,7 @@ export function accountsRetryUrl(config:AccountsExchangeConfig, flow?:Pick<Accou
 /** Reuse the dedicated identity Redis service; separate exact audience and key namespace. */
 export function createAccountsExchangeStore(redis:AccountsExchangeRedis, config:AccountsExchangeConfig) {
   return {
-    async begin(input:Pick<AccountsFlow,"provider"|"locale"|"callbackUrl">) {
+    async begin(input:Pick<AccountsFlow,"provider"|"locale"|"callbackUrl"|"audience">) {
       const flowId=exchangeOpaque(), browserState=exchangeOpaque();
       const flow=flowRecord({...input,...config,stateHash:exchangeHash(browserState)},config);
       if (!flow) throw Error("ACCOUNTS_FLOW_INVALID");
@@ -171,12 +178,12 @@ export function createAccountsExchangeStore(redis:AccountsExchangeRedis, config:
       if(await redis.set(ticketKey(ticket),JSON.stringify({...flow,...verified,flowId}),"EX",ACCOUNTS_TICKET_SECONDS,"NX")!=="OK")throw Error("ACCOUNTS_TICKET_UNAVAILABLE");
       return ticket;
     },
-    async redeem(flowId:string,ticket:string,browserState:string):Promise<AccountsTicket|null> {
+    async redeem(flowId:string,ticket:string,browserState:string,audience?:AccountsFlow["audience"]):Promise<AccountsTicket|null> {
       if(!isExchangeOpaque(flowId)||!isExchangeOpaque(ticket)||!isExchangeOpaque(browserState))return null;
       // Atomically consume the ticket even on a failed binding check.
       const raw=record(await redis.getdel(ticketKey(ticket)));
       const flow=flowRecord(raw,config),identity=identityRecord(raw);
-      if(!raw||!flow||!identity||raw.flowId!==flowId||!sameHash(flow.stateHash,exchangeHash(browserState)))return null;
+      if(!raw||!flow||flow.audience!==audience||!identity||raw.flowId!==flowId||!sameHash(flow.stateHash,exchangeHash(browserState)))return null;
       return {...flow,...identity,flowId};
     },
   };

@@ -11,3 +11,6 @@ Use a provisioned, opaque tenant identifier with an owner and an explicit set of
 ## 003 · Contact changes are durable facts
 
 Serialize changes per business initially. Couple normalized identity, purpose, consent evidence, membership, suppression and a redacted event receipt in one database transaction. A retry must match its original operation and authorized scope. Unsubscribe is durable and independent of paid growth. An outbox receipt never proves external delivery. Avoid provider-specific tables and a second scheduler.
+## 004 · Central membership and exchange
+
+Use one local app deployment per bound business login at this stage. No tenant choice in request payloads. Only authenticated members may enter. Admins may manage ordinary membership. Only the owner can grant private resource permissions. No project grant implies mailbox or campaign access. The trusted platform control plane uses changeBusiness. Product database roles cannot write that graph directly. Test callbacks remain test-only. The projected policy consumes explicitly scoped expiring grants with no automatic paid tier inference.

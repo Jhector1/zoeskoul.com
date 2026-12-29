@@ -4,6 +4,8 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./access/business": "./src/access/business.ts",
+    "./mail/policy": "./src/mail/policy.ts",
     "./mail/contracts": "./src/mail/contracts.ts",
     "./mail/operations": "./src/mail/operations.ts",
     "./payment/admission": "./src/payment/admission.ts",

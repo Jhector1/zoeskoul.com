@@ -26,6 +26,6 @@ export async function GET(request:NextRequest) {
     if(!ticket)throw Error("INVALID_TICKET");
     // Retain the host-only central cookie. The absolute lifetime and durable
     // epoch are checked on every use; never extend the proof on exchange.
-    return NextResponse.redirect(exchangeReturnUrl(config,id,ticket),{status:303,headers});
+    return NextResponse.redirect(exchangeReturnUrl(config,id,ticket,flow.audience),{status:303,headers});
   } catch {return NextResponse.redirect(accountsRetryUrl(config,flow??undefined),{status:303,headers});}
 }

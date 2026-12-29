@@ -13,7 +13,7 @@ function normalizeConfiguredOrigin(
     const isLocalHttp =
       parsed.protocol === "http:" &&
       (
-        parsed.hostname === "localhost" ||
+        parsed.origin === "http://mail.localhost:3006" || parsed.hostname === "localhost" ||
         parsed.hostname === "127.0.0.1"
       );
 

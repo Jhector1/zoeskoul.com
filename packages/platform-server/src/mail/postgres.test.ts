@@ -174,4 +174,15 @@ describe.skipIf(!socket)("isolated mail database", () => {
     expect(results.find(r => r.status === "rejected")?.reason.message).toBe("MAIL_CAPACITY_REACHED");
     expect(await db.mailContact.count()).toBe(count + 1);
   });
+
+  it("uses canonical member grants without injected decisions",async()=>{
+    const {businessContext,allowance,permit}=await import("./policy");
+    const ctx=await db.$transaction(tx=>businessContext(tx,tenantId,identity));
+    expect(allowance(ctx,"mailboxes")).toBe(3);
+    expect(()=>allowance(ctx,"marketingSends")).toThrow();
+    expect(()=>permit(ctx,"mail.read","any")).toThrow();
+    await expect(db.$transaction(tx=>businessContext(tx,"tenant-b",identity))).rejects.toThrow();
+    await expect(db.$transaction(tx=>businessContext(tx,tenantId,{...identity,userId:"owner-b"}))).rejects.toThrow();
+    await createMailOperations(db,identity)(scope,capture("central","member@example.org"));
+  });
 });

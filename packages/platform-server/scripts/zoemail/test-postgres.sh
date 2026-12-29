@@ -27,6 +27,9 @@ sql -f "$base/roles.sql"
 diff -u "$scratch/before" <(sql -f apps/payment/scripts/preflight.sql)
 echo "Verified repeatable role grants on $(postgres --version)"
 sql -f "$base/fixtures.sql"
+(unset PGUSER PGDATABASE PGHOST PGPORT
+ ZOEMAIL_ADMIN_FIXTURE="$scratch" DATABASE_URL="postgresql://fixture@localhost:55439/zoe_fresh_mail_test?host=$scratch" \
+   pnpm exec vitest run packages/platform-server/src/access/business.postgres.test.ts)
 export DATABASE_URL="postgresql://mail_a@localhost:55439/zoe_fresh_mail_test?host=$scratch"
 export ZOEMAIL_TEST_SOCKET="$scratch"
 (unset PGUSER PGDATABASE PGHOST PGPORT
@@ -52,6 +55,14 @@ DO $$ BEGIN
 END $$;
 RESET SESSION AUTHORIZATION;
 UPDATE "CodeProject" SET "ownerId"='owner-a' WHERE id='code-a';
+SET SESSION AUTHORIZATION mail_a;
+DO $$ BEGIN
+  IF NOT public.mail_revoke('tenant-a','owner-a','11111111-1111-4111-8111-111111111111')
+    OR public.mail_revoke('tenant-a','owner-a','11111111-1111-4111-8111-111111111111') IS TRUE
+    OR public.mail_revoke('tenant-b','owner-b','22222222-2222-4222-8222-222222222222') IS TRUE
+    THEN RAISE EXCEPTION 'Scoped logout failure'; END IF;
+END $$;
+RESET SESSION AUTHORIZATION;
 UPDATE "MailTenant" SET enabled=false WHERE id='tenant-a';
 SET SESSION AUTHORIZATION mail_a;
 DO $$ BEGIN

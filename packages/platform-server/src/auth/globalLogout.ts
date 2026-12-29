@@ -69,9 +69,16 @@ export async function consumeLogout(config: AccountsExchangeConfig, phase: "logo
 // unless revocation won the race. An abandoned redirect cannot undo logout.
 export async function beginLogout(config: AccountsExchangeConfig, destination: LogoutDestination,
   userId: string, epoch: string, binding: string) {
-  if (!/^[a-f0-9]{64}$/.test(binding) || !epoch) throw Error("Invalid logout session");
+  if (!epoch) throw Error("Invalid logout session");
+  return beginScopedLogout(config,destination,binding,()=>revokeAccountSessions(prisma,userId,getBuildHandoffRedisReady,epoch));
+}
+
+// Products with restricted SQL roles can rotate only their scoped member epoch.
+export async function beginScopedLogout(config:AccountsExchangeConfig,destination:LogoutDestination,
+  binding:string,rotate:()=>Promise<boolean>) {
+  if (!/^[a-f0-9]{64}$/.test(binding)) throw Error("Invalid logout session");
   const ticket = await save(config, "logout", destination, binding);
-  return await revokeAccountSessions(prisma, userId, getBuildHandoffRedisReady, epoch) ? ticket : null;
+  return await rotate() ? ticket : null;
 }
 
 export async function providerLogout(config: AccountsExchangeConfig, identity: AccountsIdentity, destination: LogoutDestination) {

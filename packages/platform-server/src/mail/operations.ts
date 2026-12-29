@@ -1,4 +1,6 @@
 import "server-only";
+import { businessContext, permit } from "./policy";
+import type { Principal } from "../access/business";
 import { createHash } from "node:crypto";
 import type { Prisma, PrismaClient } from "@zoeskoul/db";
 import { validateAccountsSessionProof } from "../auth/accountsSessionProof";
@@ -144,14 +146,24 @@ async function mutate(tx: Tx, grant: MailAuthorization, command: MailCommand) {
 /** Server composition root. The authorizer authenticates the originating principal
  * and supplies independent evidence and policy. Never bind it to an input object.
  * Opaque receipts avoid revealing whether a visitor was already in the database. */
-export function createMailOperations(client: PrismaClient, authorize: AuthorizeMail) {
+export function createMailOperations(client: PrismaClient, authorize: AuthorizeMail | Principal) {
   return async (requested: MailScope, input: unknown) => {
     requireMail(process.env.NODE_ENV === "development" || process.env.NODE_ENV === "test", "MAIL_DISABLED");
     const scope = Object.freeze({ tenantId: identifier(requested.tenantId), projectId: identifier(requested.projectId) });
     const command = Object.freeze(parseMailCommand(input));
-    const grant = structuredClone(await authorize(scope, command));
-    validateGrant(scope, command, grant);
+    const fixture = typeof authorize === "function";
+    requireMail(!fixture || process.env.NODE_ENV === "test", "MAIL_DENIED");
+    const injected = fixture ? structuredClone(await authorize(scope, command)) : null;
+    if(fixture) validateGrant(scope,command,injected);
     return client.$transaction(async tx => {
+      let grant=injected;
+      if(typeof authorize!=="function"){
+        const ctx=await businessContext(tx,scope.tenantId,authorize);
+        permit(ctx,"mail.contacts");
+        grant={...scope,operation:command.operation,source:"manual",identity:authorize,
+          approvalRef:"accounts",expiresAt:authorize.authority.expiresAt,limits:ctx.limits};
+      }
+      validateGrant(scope,command,grant);
       await lockAndAuthorize(tx, grant);
       const event = await mutate(tx, grant, command);
       const receipt = { version: 1 as const, eventId: event.id };
