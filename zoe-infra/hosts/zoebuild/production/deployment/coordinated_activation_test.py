@@ -229,6 +229,52 @@ class TestJournal(unittest.TestCase):
 
 
 class TestGates(unittest.TestCase):
+    def test_exact_private_wireguard_ports(self):
+        for n, target, published in ((svc.AUTH, 33004, '33004'), (svc.SIGNER, 8090, '33005')):
+            service = svc.Services.__new__(svc.Services)
+            service.specs = {n: {'service': 'transport'}}
+            service.refs = {n: 'pinned'}
+            service.compose = lambda n: []
+            service.overlay = lambda n, g: b''
+            service.webnet = 'web-ingress'
+            names = {k for k, (_, members) in svc.NETS.items() if n in members}
+            port = dict(host_ip='10.203.1.1', mode='ingress', protocol='tcp', published=published, target=target)
+            spec = dict(image='pinned', networks=dict.fromkeys(names), ports=[port], healthcheck={'test': ['CMD', 'true']})
+            doc = dict(services={'transport': spec}, networks={k: {'name': k} for k in names})
+            with patch.object(db, 'command', return_value=json.dumps(doc)):
+                self.assertEqual(service.render(n, {})[0]['ports'], [port])
+            for ports in ([], [dict(port, host_ip='0.0.0.0')], [dict(port, published='1')],
+                          [dict(port, protocol='udp')], [port, port], [dict(port, target=1)]):
+                bad = copy.deepcopy(doc)
+                bad['services']['transport']['ports'] = ports
+                with patch.object(db, 'command', return_value=json.dumps(bad)), self.assertRaisesRegex(RuntimeError, 'UNSAFE_COMPOSE'):
+                    service.render(n, {})
+            binds = {str(target) + '/tcp': [{'HostIp': '10.203.1.1', 'HostPort': published}]}
+            row = {'HostConfig': {'PortBindings': binds}, 'NetworkSettings': {'Ports': binds}}
+            self.assertTrue(svc.live_ports_match(n, row))
+            for section, key in (('HostConfig', 'PortBindings'), ('NetworkSettings', 'Ports')):
+                bad = copy.deepcopy(row)
+                bad[section][key] = {str(target) + '/tcp': [{'HostIp': '0.0.0.0', 'HostPort': published}]}
+                self.assertFalse(svc.live_ports_match(n, bad))
+            self.assertFalse(svc.live_ports_match(svc.PAYMENT, row))
+        link = [{'ifname': 'wg-zoebuild', 'linkinfo': {'info_kind': 'wireguard'}, 'addr_info': [{'family': 'inet', 'local': '10.203.1.1'}]}]
+        with patch.object(db, 'command', return_value=json.dumps(link)):
+            svc.check_private_interface(svc.AUTH)
+        link[0]['addr_info'][0]['local'] = '10.203.1.2'
+        with patch.object(db, 'command', return_value=json.dumps(link)), self.assertRaisesRegex(RuntimeError, 'PRIVATE_TRANSPORT_INTERFACE'):
+            svc.check_private_interface(svc.SIGNER)
+
+    def test_provider_keys_scoped_by_service(self):
+        env = dict.fromkeys(['LEARNOIR_STRIPE_SECRET_KEY', 'STRIPE_WEBHOOK_SECRET',
+                             'PAYMENT_KEY_WORKER', 'PAYMENT_KEY_COMMERCE',
+                             'PAYMENT_KEY_WEB', 'PAYMENT_KEY_ZOEBUILD'], 'synthetic')
+        self.assertEqual(svc.forbidden_provider_keys(svc.PAYMENT, env), [])
+        self.assertEqual(set(svc.forbidden_provider_keys(svc.APP, env)), set(env) - {'PAYMENT_KEY_ZOEBUILD'})
+        self.assertEqual(set(svc.forbidden_provider_keys(svc.WEB, env)), set(env) - {'PAYMENT_KEY_WEB'})
+        for n in (svc.ACCOUNTS, svc.WORKER, svc.SIGNER, svc.AUTH, svc.SOCIAL, svc.PRIVATE, svc.RELAY):
+            self.assertEqual(set(svc.forbidden_provider_keys(n, env)), set(env))
+        self.assertEqual(svc.forbidden_provider_keys(svc.WORKER, dict.fromkeys(env, '')), [])
+
     def test_historical_compose_all_profiles(self):
         spec = dict(project='p', working_directory='/work', compose_files=['/old', '/pending'], env_file='/private/env', service='app')
         expected = {'services': {'app': {}, 'profiled_worker': {}}}

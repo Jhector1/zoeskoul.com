@@ -124,6 +124,57 @@ def healthy(row):
     )
 
 
+# Only the already-reviewed WireGuard transport bindings are allowed. No
+# wildcard, loopback fallback, extra port, or new publishing is permitted.
+PRIVATE_TRANSPORT = {AUTH: (33004, '33004'), SIGNER: (8090, '33005')}
+PRIVATE_ADDRESS = '10.203.1.1'
+PRIVATE_INTERFACE = 'wg-zoebuild'
+
+
+def expected_ports(name):
+    if name not in PRIVATE_TRANSPORT:
+        return []
+    target, published = PRIVATE_TRANSPORT[name]
+    return [dict(host_ip=PRIVATE_ADDRESS, mode='ingress', protocol='tcp',
+                 published=published, target=target)]
+
+
+def expected_bindings(name):
+    if name not in PRIVATE_TRANSPORT:
+        return {}
+    target, published = PRIVATE_TRANSPORT[name]
+    return {str(target) + '/tcp': [{'HostIp': PRIVATE_ADDRESS, 'HostPort': published}]}
+
+
+def live_ports_match(name, row):
+    expected = expected_bindings(name)
+    configured = row['HostConfig'].get('PortBindings') or {}
+    observed = {k: v for k, v in (row['NetworkSettings'].get('Ports') or {}).items() if v}
+    return configured == expected and observed == expected
+
+
+def check_private_interface(name):
+    if name not in PRIVATE_TRANSPORT:
+        return
+    links = json.loads(db.command(['ip', '-j', '-d', 'address', 'show', 'dev', PRIVATE_INTERFACE]))
+    need(len(links) == 1 and links[0]['ifname'] == PRIVATE_INTERFACE
+         and links[0].get('linkinfo', {}).get('info_kind') == 'wireguard'
+         and any(a.get('family') == 'inet' and a.get('local') == PRIVATE_ADDRESS
+                 for a in links[0].get('addr_info', [])), 'PRIVATE_TRANSPORT_INTERFACE')
+
+
+def forbidden_provider_keys(name, env):
+    if name == PAYMENT:
+        return []
+    keys = ['LEARNOIR_STRIPE_SECRET_KEY', 'STRIPE_WEBHOOK_SECRET',
+            'PAYMENT_KEY_WORKER', 'PAYMENT_KEY_COMMERCE']
+    if name != APP:
+        keys.append('PAYMENT_KEY_ZOEBUILD')
+    if name != WEB:
+        keys.append('PAYMENT_KEY_WEB')
+    return sorted(k for k in keys if env.get(k))
+
+
 def check_env(envs, urls, source):
     pay = envs[PAYMENT]
     for n in (WEB, APP, WORKER, AUTH, SOCIAL, ACCOUNTS):
@@ -203,21 +254,7 @@ def check_env(envs, urls, source):
         need(re.fullmatch('[a-fA-F0-9]{64}', pay[k]) and envs[n][k] == pay[k], 'CALLER_KEY')
     need(pay['PAYMENT_KEY_WEB'] != pay['PAYMENT_KEY_ZOEBUILD'], 'KEY_REUSE')
     for n, e in envs.items():
-        if n != PAYMENT:
-            need(
-                not any(
-                    e.get(k)
-                    for k in (
-                        'LEARNOIR_STRIPE_SECRET_KEY',
-                        'STRIPE_WEBHOOK_SECRET',
-                        'PAYMENT_KEY_WORKER',
-                        'PAYMENT_KEY_COMMERCE',
-                    )
-                )
-                and (n == APP or not e.get('PAYMENT_KEY_ZOEBUILD'))
-                and (n == WEB or not e.get('PAYMENT_KEY_WEB')),
-                'OLD_PROVIDER_ACCESS',
-            )
+        need(not forbidden_provider_keys(n, e), 'OLD_PROVIDER_ACCESS')
 
 
 def inventory_check(live, allowed):
@@ -348,7 +385,7 @@ class Services:
         need(
             service['image'] == self.refs[n]
             and not service.get('privileged')
-            and not service.get('ports')
+            and (service.get('ports') or []) == expected_ports(n)
             and not service.get('network_mode')
             and not service.get('build')
             and service.get('container_name', n) == n
@@ -411,6 +448,9 @@ class Services:
                 if n == EDGE:
                     self.check_edge_merge(svc, nets)
                     continue
+                if n in PRIVATE_TRANSPORT:
+                    need(live_ports_match(n, row), 'BASELINE_PORT_DRIFT')
+                    check_private_interface(n)
                 old = checks.inspect(checks.D, 'image', row['Image'])
                 pins = [i for i in old['RepoDigests'] if retention.repo_of(i) == retention.repo_of(self.refs[n])]
                 need(len(pins) == 1 and old['Id'] == row['Image'], 'ROLLBACK_IMAGE')
@@ -556,13 +596,14 @@ class Services:
             and row['Image'] == plan['images'][n]
             and row['Config']['Image'] == self.refs[n]
             and set(row['NetworkSettings']['Networks']) == set(nets)
-            and not any((row['NetworkSettings']['Ports'] or {}).values()),
+            and live_ports_match(n, row),
             'SERVICE_DRIFT',
         )
+        check_private_interface(n)
         env = review.env_map(row)
         need(
             all(env.get(k) == v for k, v in svc.get('environment', {}).items() if v is not None)
-            and (n == PAYMENT or not (env.get('LEARNOIR_STRIPE_SECRET_KEY') or env.get('STRIPE_WEBHOOK_SECRET'))),
+            and not forbidden_provider_keys(n, env),
             'LIVE_ENV_DRIFT',
         )
         for v in svc.get('volumes', []):
