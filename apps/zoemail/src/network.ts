@@ -30,7 +30,7 @@ export function publicIP(value: string) {
 
 // Resolve once per connection, reject mixed answers and pass only a numeric
 // address to the transport. Keep the original name for SNI and certificate checks.
-export async function endpoint(name: string, port: 993 | 465 | 587) {
+export async function endpoint(name: string, port: 993 | 465 | 587 | 443) {
   const servername = hostname(name);
   const addresses = await lookup(servername, { all: true });
   if (!addresses.length || addresses.some((a) => !publicIP(a.address))) throw Error("HOST_DENIED");

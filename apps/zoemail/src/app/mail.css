@@ -542,3 +542,34 @@ summary {
     padding: 20px;
   }
 }
+
+.modules {
+  width: min(100%, 1200px);
+}
+.modules .tools input,
+.modules .tools select {
+  width: auto;
+  flex: 1;
+  min-width: 120px;
+}
+.modules [role="status"] {
+  position: sticky;
+  top: 0;
+  background: white;
+  color: var(--green);
+  z-index: 1;
+}
+.modules pre,
+.modules code {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.modules form {
+  max-width: 720px;
+}
+.modules label {
+  min-width: 0;
+}
+.modules section {
+  min-width: 0;
+}

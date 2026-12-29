@@ -1,3 +1,5 @@
+import { submit } from "../src/applications";
+import { deliver, type Outgoing } from "../src/delivery";
 import { randomUUID } from "node:crypto";
 import { beforeAll, afterAll, expect, describe, it, vi } from "vitest";
 import { fixture } from "./fixture";
@@ -136,6 +138,54 @@ describe.skipIf(!dir)("TLS IMAP and SMTP", () => {
       server.state.scanOk = false;
       await expect(call("download", file)).rejects.toThrow("UNSAFE_ATTACHMENT");
       server.state.scanOk = true;
+      const projectId = "build-a";
+      const form = (await execute(actor, {
+        action: "form.save",
+        boxId,
+        title: "Homepage",
+        projectId,
+        kind: "inquiry",
+        reply: true,
+        template: "{{email}} wrote {{message}}",
+      })) as { id: string };
+      const request = {
+        action: "submit",
+        formId: form.id,
+        email: "visitor@example.org",
+        message: "Need a quote",
+        requestKey: randomUUID(),
+      };
+      const submitForm = (input: typeof request) =>
+        submit(actor.tenantId, projectId, actor.identity.userId, input);
+      const receipt = await submitForm(request);
+      expect(await submitForm(request)).toEqual(receipt);
+      await expect(submitForm({ ...request, message: "Different" })).rejects.toThrow("DUPLICATE");
+      await expect(submit("tenant-b", projectId, actor.identity.userId, request)).rejects.toThrow();
+      expect(await deliver(actor.tenantId, "transactional", async () => ({ status: "retry" }))).toBe(
+        "queued",
+      );
+      expect(await db().mailInquiry.count()).toBe(1);
+      await db().mailDelivery.updateMany({ where: { purpose: "inquiry" }, data: { due: new Date(0) } });
+      const acceptedMail: Outgoing[] = [];
+      expect(
+        await deliver(actor.tenantId, "transactional", async (mail) => {
+          acceptedMail.push(mail);
+          return { status: "accepted" };
+        }),
+      ).toBe("accepted");
+      expect(acceptedMail[0]).toMatchObject({
+        recipient: address,
+        replyTo: request.email,
+        text: "visitor@example.org wrote Need a quote",
+      });
+      const history = await execute(actor, { action: "form.list", projectId });
+      expect(JSON.stringify(history)).toContain("Need a quote");
+      await execute(actor, { action: "form.disable", projectId, formId: form.id });
+      await expect(submitForm(request)).rejects.toThrow();
+      const rich = (await call("read", { id })) as unknown as { html: string };
+      expect(rich.html).toContain("<p>Hello there</p>");
+      expect(rich.html).not.toMatch(/script|tracker/);
+      expect(rich).not.toHaveProperty("mime");
       const reads = server.state.reads;
       await call("seen", { id, value: true });
       expect(server.state.seen).toBe(true);

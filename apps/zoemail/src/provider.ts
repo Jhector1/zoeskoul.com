@@ -141,7 +141,7 @@ export async function parse(raw: Buffer) {
     type: a.contentType,
     hash: digest(a.content),
   }));
-  // Drop HTML entirely. The plain text is always rendered as a React text node.
+  // Keep the alternative separate from the searchable text.
   const text =
     m.text?.trim() ||
     (m.html
@@ -170,6 +170,7 @@ export async function parse(raw: Buffer) {
       bytes: raw.length,
       date: m.date && Number.isFinite(m.date.getTime()) ? m.date : new Date(),
     },
+    html: typeof m.html === "string" ? m.html.slice(0, 256000) : "",
     files: m.attachments,
   };
 }
@@ -256,4 +257,25 @@ export async function prepare(box: Box, mail: SendMailOptions, to: string[]) {
       }
     },
   };
+}
+
+export async function draftSource(
+  email: string,
+  fields: { recipients: string; cc: string; subject: string; body: string },
+  messageId: string,
+) {
+  const { message } = await createTransport({
+    streamTransport: true,
+    buffer: true,
+    disableFileAccess: true,
+    disableUrlAccess: true,
+  }).sendMail({
+    from: email,
+    to: recipients(fields.recipients),
+    cc: recipients(fields.cc),
+    subject: fields.subject,
+    text: fields.body,
+    messageId,
+  });
+  return Buffer.from(message as Buffer);
 }

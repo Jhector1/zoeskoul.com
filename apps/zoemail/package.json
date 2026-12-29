@@ -10,6 +10,7 @@
     "worker": "node --import tsx src/worker.ts"
   },
   "dependencies": {
+      "sanitize-html": "2.19.0",
     "@zoeskoul/app-config": "workspace:*",
     "@zoeskoul/platform-auth": "workspace:*",
     "@zoeskoul/db": "workspace:*",
@@ -25,6 +26,7 @@
     "html-to-text": "10.0.1"
   },
   "devDependencies": {
+      "@types/sanitize-html": "2.16.2",
     "@types/node": "25.6.0",
     "@types/react": "19.2.14",
     "@types/react-dom": "19.2.3",

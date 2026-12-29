@@ -25,6 +25,8 @@ import {
   Trash2,
   X,
 } from "lucide-react";
+import { Workspace, sections, type Section, download } from "./Workspace";
+import { Body } from "./MessageFrame";
 import { Compose, Connect, type Composition } from "./dialogs";
 import type { snapshot } from "../commands";
 
@@ -86,6 +88,7 @@ const logo = (
 );
 const localDrafts = "$local/drafts";
 export default function MailApp() {
+  const [section, open] = useState<Section>();
   const [data, setData] = useState<Data>(),
     [login, setLogin] = useState(false),
     [error, setError] = useState(""),
@@ -130,7 +133,7 @@ export default function MailApp() {
       setConnect(false);
       throw Error("Sign in with Zoe Accounts to continue.");
     }
-    if (res.ok && action === "download") return (await res.blob()) as T;
+    if (res.ok && (action === "download" || action === "inquiry.file")) return (await res.blob()) as T;
     const json = await res.json();
     if (!res.ok) {
       if (action === "send" && !errors[json.error]) throw new TypeError("Check delivery.");
@@ -186,6 +189,7 @@ export default function MailApp() {
     };
   }, [boxId, folder, q, page]);
   function go(id = "", path = "INBOX") {
+    open(undefined);
     read.current++;
     setBox(id);
     setFolder(path);
@@ -360,7 +364,19 @@ export default function MailApp() {
           )}
         </button>
         <nav>
-          <button className={!boxId && !settings ? "active" : ""} onClick={() => go()}>
+          {sections.map((name) => (
+            <button
+              key={name}
+              className={name === section ? "active" : ""}
+              onClick={() => {
+                go();
+                open(name);
+              }}
+            >
+              {name}
+            </button>
+          ))}
+          <button className={!section && !boxId && !settings ? "active" : ""} onClick={() => go()}>
             <Inbox />
             Unified inbox
           </button>
@@ -400,6 +416,7 @@ export default function MailApp() {
         <button
           onClick={() => {
             select(undefined);
+            open(undefined);
             showSettings(true);
             setDrawer(false);
           }}
@@ -420,15 +437,16 @@ export default function MailApp() {
             <Menu />
           </button>
           <h2>
-            {settings
-              ? "Connections"
-              : box
-                ? folder === localDrafts
-                  ? "Local drafts"
-                  : folder
-                : "Unified inbox"}
+            {section ??
+              (settings
+                ? "Connections"
+                : box
+                  ? folder === localDrafts
+                    ? "Local drafts"
+                    : folder
+                  : "Unified inbox")}
           </h2>
-          {!settings && !!active.length && (
+          {!section && !settings && !!active.length && (
             <>
               <label className="search">
                 <Search />
@@ -457,7 +475,9 @@ export default function MailApp() {
             </>
           )}
         </header>
-        {settings ? (
+        {section ? (
+          <Workspace section={section} call={call} boxes={active} compose={setCompose} />
+        ) : settings ? (
           <div className="settings">
             <h1>Business mailboxes</h1>
             <p>Credentials stay encrypted. Disconnecting leaves the original provider mailbox intact.</p>
@@ -570,6 +590,18 @@ export default function MailApp() {
         ) : (
           <div className="panes">
             <section className="list">
+              {box?.folders.find((f) => f.path === folder)?.partial && (
+                <button
+                  disabled={busy}
+                  onClick={() =>
+                    run(async () => {
+                      await call("history", { boxId, folder });
+                    })
+                  }
+                >
+                  Load older messages
+                </button>
+              )}
               <div className="summary">
                 {box ? status[box.health] : active.length + " mailbox" + (active.length === 1 ? "" : "es")}{" "}
                 · {busy ? "Updating…" : data.letters.length + " messages"}
@@ -685,7 +717,7 @@ export default function MailApp() {
                       To {selected.recipients}
                       {selected.cc && " · Cc " + selected.cc}
                     </p>
-                    <pre>{selected.body || "No readable text."}</pre>
+                    <Body key={selected.id + current.id} letter={selected} call={call} />
                     {selected.attachments.map((a) => (
                       <button
                         key={a.index}
@@ -697,11 +729,7 @@ export default function MailApp() {
                               index: a.index,
                               hash: a.hash,
                             });
-                            const link = document.createElement("a");
-                            link.href = URL.createObjectURL(blob);
-                            link.download = a.name;
-                            link.click();
-                            setTimeout(() => URL.revokeObjectURL(link.href), 5000);
+                            download(blob, a.name);
                           })
                         }
                       >

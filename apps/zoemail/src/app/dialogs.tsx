@@ -336,6 +336,25 @@ export function Compose({
               Save draft
             </button>
             {fields.draftId && (
+              <button
+                type="button"
+                disabled={fields !== initial || !!file}
+                onClick={async () => {
+                  working(true);
+                  try {
+                    await call("mirror", { boxId: fields.boxId, id: fields.draftId });
+                    done("Provider draft verified.");
+                  } catch {
+                    warn("Keep the local draft. Check Drafts for an earlier copy or unsupported filing.");
+                  } finally {
+                    working(false);
+                  }
+                }}
+              >
+                Copy saved draft to provider
+              </button>
+            )}
+            {fields.draftId && (
               <button type="button" onClick={() => submit("discard")}>
                 Discard
               </button>

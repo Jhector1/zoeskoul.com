@@ -1,3 +1,4 @@
+import { storageUsed } from "./applications";
 import type { ImapFlow } from "imapflow";
 import { allowance, growth } from "@zoeskoul/platform-server/mail/policy";
 import { audit, db, until, withBox, type Actor, type Work } from "./store";
@@ -33,7 +34,7 @@ export async function synchronize(w: Work, client: ImapFlow, idle = false) {
   const tenantId = box.tenantId,
     boxId = box.id;
   const scope = { tenantId, boxId };
-  const limit = Math.min(500, allowance(ctx, "historyMessages"));
+  const cap = Math.min(500, allowance(ctx, "historyMessages"));
   let remaining = Math.min(50, allowance(ctx, "syncMessages"));
   const all = (await client.list()).filter((f) => !f.flags.has("\\Noselect"));
   need(all.length && all.length <= 100, "TOO_LARGE");
@@ -47,6 +48,7 @@ export async function synchronize(w: Work, client: ImapFlow, idle = false) {
     const key = { ...scope, path };
     const where = { tenantId_boxId_path: key };
     const cursor = await db().mailFolder.findUnique({ where });
+    const limit = Math.min(cap, 50 + (cursor?.history ?? 0));
     const lastUid = cursor?.validity === validity ? cursor.lastUid : 0;
     const window = folder.exists
       ? await client.fetchAll(Math.max(1, folder.exists - limit + 1) + ":" + folder.exists, {
@@ -57,7 +59,7 @@ export async function synchronize(w: Work, client: ImapFlow, idle = false) {
       : [];
     const current = await db().mailLetter.findMany({
       where: { ...key, validity },
-      select: { uid: true, seen: true, flagged: true },
+      select: { uid: true, seen: true, flagged: true, id: true },
     });
     const known = new Map(current.map((x) => [x.uid, x]));
     let incomplete = folder.exists > limit;
@@ -66,7 +68,14 @@ export async function synchronize(w: Work, client: ImapFlow, idle = false) {
       | {
           type: "new";
           data: Awaited<ReturnType<typeof parse>>["fields"] &
-            typeof key & { uid: number; id: string; validity: string; seen: boolean; flagged: boolean };
+            typeof key & {
+              mime: Uint8Array<ArrayBuffer>;
+              uid: number;
+              id: string;
+              validity: string;
+              seen: boolean;
+              flagged: boolean;
+            };
         }
     > = [];
     for (const item of window.sort((a, b) => b.uid - a.uid)) {
@@ -98,7 +107,16 @@ export async function synchronize(w: Work, client: ImapFlow, idle = false) {
         const parsed = await parse(msg.source);
         records.push({
           type: "new" as const,
-          data: { ...key, ...parsed.fields, id, uid, validity, seen, flagged },
+          data: {
+            ...key,
+            ...parsed.fields,
+            mime: new Uint8Array(msg.source),
+            id,
+            uid,
+            validity,
+            seen,
+            flagged,
+          },
         });
       } catch {
         incomplete = true;
@@ -115,8 +133,7 @@ export async function synchronize(w: Work, client: ImapFlow, idle = false) {
           ],
         },
       });
-      const used =
-        (await tx.mailLetter.aggregate({ where: { tenantId }, _sum: { bytes: true } }))._sum.bytes ?? 0;
+      const used = await storageUsed(tx, tenantId);
       growth(
         live,
         "storageBytes",

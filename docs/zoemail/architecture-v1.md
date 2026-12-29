@@ -31,3 +31,6 @@ PlatformBusiness owns the business, members, resources, scoped permissions and a
 The [mailbox implementation](v1b-review.md) uses the shared Accounts exchange, business graph, finite platform grants and dedicated database ownership locks. MailBox binds a provider account to a registered business resource. MailFolder and MailLetter represent a bounded synchronization index. MailAction records admission and reconciliation. Browser and background work reauthorize against the same policy. Customer applications have no route to the credentials or raw SMTP.
 
 Keep V1C inquiry capture behind project-specific capabilities. V1D uses canonical versioned design revisions, MJML and GrapesJS with GrapesJS MJML, shared AI credits and managed media. V1E keeps Listmonk audience projections isolated and uses Postal behind verified sender and consent controls. Durable campaign scheduling, immutable approvals, suppression at delivery, event reconciliation and recovery remain V1 responsibilities. The mailbox worker never consumes campaign jobs.
+## V1C · Extend native mail and project inquiries
+
+Website submissions use a bound project and verified mailbox, with a committed inquiry and a transactional delivery checkpoint in one V1A transaction. The provider remains independent of persistence. See [authority and boundaries](v1c-review.md).

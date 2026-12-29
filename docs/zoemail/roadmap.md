@@ -26,3 +26,6 @@ Supersedes the V1A integration hold. Starting revision 1ff9e92103fb8539ce99dde1f
 ## V1B
 
 The [native business mailbox](v1b-review.md) is verified locally with controlled transports. The [operator gate](network-solutions-acceptance.md) is still open. Require authorized external evidence for Network Solutions, real OAuth, scanner and worker recovery before accepting scenario A. V1C continues with project-scoped website communications. Studio, marketing, scheduling and release work remain mandatory V1 milestones.
+## [V1C · Extend native mail and project inquiries](v1c-review.md)
+
+Website submissions use a bound project and verified mailbox, with a committed inquiry and a transactional delivery checkpoint in one V1A transaction. The provider remains independent of persistence.

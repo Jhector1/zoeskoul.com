@@ -1,4 +1,5 @@
-import "server-only";
+import {mailLock,projectAuthority} from "./policy";
+type Mutation=Omit<MailAuthorization,"identity"|"expiresAt">&{identity:{userId:string}};
 import { businessContext, permit } from "./policy";
 import type { Principal } from "../access/business";
 import { createHash } from "node:crypto";
@@ -42,7 +43,7 @@ function validateGrant(scope: MailScope, command: MailCommand, grant: MailAuthor
 async function lockAndAuthorize(tx: Tx, grant: MailAuthorization) {
   const { tenantId, projectId, identity } = grant;
   // One short ReadCommitted section per business, including replay and quota checks.
-  await tx.$executeRaw`SELECT pg_advisory_xact_lock(21001, hashtext(${tenantId}))`;
+  await mailLock(tx,tenantId);
   const valid = await validateAccountsSessionProof(identity.userId, identity.authority, async userId => {
     const [row] = await tx.$queryRaw<{ epoch: string | null }[]>
       `SELECT public.mail_owner_epoch(${tenantId}, ${projectId}, ${userId})::text AS epoch`;
@@ -51,7 +52,7 @@ async function lockAndAuthorize(tx: Tx, grant: MailAuthorization) {
   requireMail(valid && grant.expiresAt > Date.now() && grant.identity.authority.expiresAt > Date.now());
 }
 
-async function checkCapacity(tx: Tx, grant: MailAuthorization,
+async function checkCapacity(tx: Tx, grant: Mutation,
   key: "contacts" | "subscribers" | "audiences", growth: boolean) {
   const included = grant.limits?.[key];
   requireMail(typeof included === "bigint" && included >= 0n && included <= 9223372036854775807n,
@@ -65,7 +66,7 @@ async function checkCapacity(tx: Tx, grant: MailAuthorization,
     "MAIL_CAPACITY_REACHED");
 }
 
-async function linkContact(tx: Tx, grant: MailAuthorization, contactId: string) {
+async function linkContact(tx: Tx, grant: Mutation, contactId: string) {
   if (!grant.verifiedLink) return;
   const { kind, reference } = grant.verifiedLink;
   const key = { tenantId: grant.tenantId, kind, reference };
@@ -74,7 +75,7 @@ async function linkContact(tx: Tx, grant: MailAuthorization, contactId: string) 
   if (!prior) await tx.mailContactLink.create({ data: { ...key, contactId } });
 }
 
-async function enroll(tx: Tx, grant: MailAuthorization, contactId: string, audienceId: string,
+async function enroll(tx: Tx, grant: Mutation, contactId: string, audienceId: string,
   purpose: string, eventId: string) {
   const { tenantId } = grant;
   const contact = { tenantId, contactId };
@@ -102,7 +103,7 @@ async function block(tx: Tx, tenantId: string, contactId: string, channel: "tran
   }
 }
 
-async function mutate(tx: Tx, grant: MailAuthorization, command: MailCommand) {
+async function mutate(tx: Tx, grant: Mutation, command: MailCommand) {
   const { tenantId, projectId, source, approvalRef, verifiedLink, verifiedOptIn } = grant;
   const { operation, purpose, requestKey } = command;
   const key = { tenantId, projectId, source, requestKey };
@@ -172,4 +173,21 @@ export function createMailOperations(client: PrismaClient, authorize: AuthorizeM
       return { ...receipt, audienceId: event.audienceId };
     }, { isolationLevel: "ReadCommitted" });
   };
+}
+
+// Privileged composition boundary for checked project capabilities and audited consent evidence.
+export async function projectContact(tx:Tx,scope:MailScope,owner:string,source:MailAuthorization["source"],input:unknown,
+ permission:string,approvalRef:string,evidence?:string){
+  requireMail(process.env.NODE_ENV==="test"||process.env.NODE_ENV==="development","MAIL_DISABLED");
+  const command=parseMailCommand(input);
+  requireMail((mailOperations[command.operation] as readonly string[]).includes(source));
+  await mailLock(tx,scope.tenantId);
+  const ctx=await projectAuthority(tx,scope.tenantId,scope.projectId,owner);
+  permit(ctx,permission);
+  let verifiedOptIn:MailAuthorization["verifiedOptIn"];
+  if(command.operation==="mail.contacts.capture"&&command.audienceId){
+    requireMail(source==="csv"&&evidence,"MAIL_OPT_IN_REQUIRED");
+    verifiedOptIn={...scope,audienceId:command.audienceId,email:command.email,purpose:command.purpose,evidenceRef:identifier(evidence)};
+  }
+  return mutate(tx,{...scope,source,operation:command.operation,approvalRef:identifier(approvalRef),identity:{userId:owner},limits:ctx.limits,verifiedOptIn},command);
 }

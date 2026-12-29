@@ -1,3 +1,4 @@
+import { readBoundedRequestBody } from "@zoeskoul/platform-server/server/readBoundedRequestBody";
 import type { NextRequest } from "next/server";
 import { scope, headers, session } from "../../../session";
 import { execute } from "../../../commands";
@@ -7,21 +8,9 @@ export async function POST(req: NextRequest) {
   try {
     const identity = await session(req);
     need(req.headers.get("content-type") === "application/json");
-    const reader = req.body?.getReader();
-    need(reader);
-    const chunks: Uint8Array[] = [];
-    let length = 0;
-    for (;;) {
-      const part = await reader.read();
-      if (part.done) break;
-      length += part.value.length;
-      if (length > 6000000) {
-        await reader.cancel();
-        throw Error("TOO_LARGE");
-      }
-      chunks.push(part.value);
-    }
-    const input = JSON.parse(Buffer.concat(chunks).toString());
+    const bytes = await readBoundedRequestBody(req, 6000000);
+    need(bytes, "TOO_LARGE");
+    const input = JSON.parse(Buffer.from(bytes).toString());
     need(input && typeof input === "object" && !Array.isArray(input));
     const stamp = digest(JSON.stringify([identity.userId, identity.authority, scope()]));
     need(input.action === "list" || input.stamp === stamp, "MAIL_SESSION_EXPIRED");

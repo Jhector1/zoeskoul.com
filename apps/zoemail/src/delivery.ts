@@ -1,0 +1,120 @@
+import { randomUUID } from "node:crypto";
+import { growth, permit, projectAuthority } from "@zoeskoul/platform-server/mail/policy";
+import { db, local, lock, until, type Tx } from "./store";
+import { template } from "./applications";
+import { need } from "./provider";
+
+export type Outgoing = {
+  id: string;
+  tenantId: string;
+  recipient: string;
+  channel: string;
+  projectId: string;
+  subject: string;
+  text: string;
+  html?: string;
+  replyTo?: string;
+  sender?: string;
+  unsubscribe?: string;
+};
+export type Submit = (
+  mail: Outgoing,
+) => Promise<{ status: "accepted" | "retry" | "failed" | "uncertain"; externalId?: string }>;
+type Channel = "transactional" | "marketing";
+async function prepareDelivery(tx: Tx, tenantId: string, channel: Channel, lease: string) {
+  await lock(tx, tenantId);
+  await tx.mailDelivery.updateMany({
+    where: { tenantId, channel, status: "submitting", leaseUntil: { lt: new Date() } },
+    data: { status: "uncertain" },
+  });
+  const row = await tx.mailDelivery.findFirst({
+    where: { tenantId, channel, status: "queued", due: { lte: new Date() } },
+    orderBy: { due: "asc" },
+    include: {
+      event: {
+        include: {
+          contact: true,
+          inquiry: {
+            select: {
+              message: true,
+              form: { include: { box: { select: { email: true, health: true } } } },
+            },
+          },
+        },
+      },
+    },
+  });
+  if (!row) return;
+  const { recipient, id, event } = row,
+    { projectId, actorId, inquiry } = event;
+  const key = { tenantId, id };
+  const stop = async (status: string) => {
+    await tx.mailDelivery.updateMany({ where: key, data: { status } });
+    return undefined;
+  };
+  const ctx = await projectAuthority(tx, tenantId, projectId, actorId);
+  const denied = await tx.mailSuppression.findFirst({
+    where: { tenantId, channel, contact: { email: recipient } },
+  });
+  if (denied) return stop("suppressed");
+  const used = await tx.mailDelivery.count({
+    where: { tenantId, channel, createdAt: { gte: until(-86400) }, attempts: { gt: 0 } },
+  });
+  const base = { tenantId, id, recipient, channel, projectId };
+  let mail: Outgoing;
+  if (inquiry) {
+    permit(ctx, "mail.forms");
+    permit(ctx, "mail.read", inquiry.form.boxId);
+    const { form, message } = inquiry;
+    if (form.kind !== "inquiry" || form.acknowledge) permit(ctx, "mail.applications");
+    if (!form.active || form.box.health === "disconnected") return stop("cancelled");
+    const email = event.contact!.email;
+    mail = {
+      ...base,
+      subject: form.title,
+      text:
+        row.purpose === "acknowledgment"
+          ? "We received your inquiry."
+          : template(form.template, { email, message, title: form.title }),
+      replyTo: row.purpose === "inquiry" && form.reply ? email : undefined,
+    };
+  } else return stop("failed");
+  growth(
+    ctx,
+    channel === "marketing" ? "marketingSends" : "transactionalSends",
+    used,
+    row.attempts ? 0 : 1,
+  );
+  await tx.mailDelivery.updateMany({
+    where: key,
+    data: { attempts: { increment: 1 }, lease, leaseUntil: until(90), status: "submitting" },
+  });
+  return { mail, attempt: row.attempts + 1 };
+}
+// Only a definitive refusal before acceptance is retryable. A lost response is terminal until reconciled.
+export async function deliver(tenantId: string, channel: Channel, transport: Submit) {
+  local();
+  const lease = randomUUID();
+  const work = await db().$transaction((tx) => prepareDelivery(tx, tenantId, channel, lease));
+  if (!work) return;
+  const { mail, attempt } = work;
+  let result: Awaited<ReturnType<Submit>>;
+  try {
+    result = await transport(mail);
+  } catch {
+    result = { status: "uncertain" };
+  }
+  const status = result.status === "retry" ? (attempt < 4 ? "queued" : "failed") : result.status;
+  const saved = await db().mailDelivery.updateMany({
+    where: { tenantId, id: mail.id, status: "submitting", lease, leaseUntil: { gt: new Date() } },
+    data: {
+      status,
+      externalId: result.externalId,
+      due: until(15 * 2 ** attempt),
+      lease: null,
+      leaseUntil: null,
+    },
+  });
+  need(saved.count === 1, "BUSY");
+  return status;
+}

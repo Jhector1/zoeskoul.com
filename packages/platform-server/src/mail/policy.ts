@@ -62,3 +62,15 @@ export async function syncContext(tx:Prisma.TransactionClient,businessId:string,
   permit(ctx,"mail.sync",mailbox);
   return ctx;
 }
+
+export async function mailLock(tx:Prisma.TransactionClient,tenantId:string){
+ await tx.$executeRaw`SELECT pg_advisory_xact_lock(21001, hashtext(${tenantId}))`;
+}
+// Never accept the user ID directly from an application payload. Project it from a
+// persisted authorization, checked against tenant, resource and current owner.
+export async function projectAuthority(tx:Prisma.TransactionClient,businessId:string,projectId:string,userId:string){
+ const [ok]=await tx.$queryRaw<{allowed:boolean}[]>`SELECT public.mail_owner_epoch(${businessId},${projectId},${userId}) IS NOT NULL
+ AND public.mail_bound_project(${businessId},${projectId}) AS allowed`;
+ if(!ok?.allowed)throw Error("MAIL_DENIED");
+ return context(businessId,userId,await project(tx,businessId,userId));
+}

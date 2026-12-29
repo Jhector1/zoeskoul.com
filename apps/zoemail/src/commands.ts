@@ -1,24 +1,23 @@
 import { randomUUID } from "node:crypto";
 import { allowance, growth, permit } from "@zoeskoul/platform-server/mail/policy";
 import { audit, access, connectMailbox, db, disconnect, lock, until, withBox, type Actor } from "./store";
-import { attachment, digest, imap, need, parse, prepare, profile, recipients, scan } from "./provider";
+import {
+  draftSource,
+  attachment,
+  digest,
+  imap,
+  need,
+  parse,
+  prepare,
+  profile,
+  recipients,
+  scan,
+} from "./provider";
+import { renderMessage } from "./render";
 import { sync } from "./sync";
 
-type Input = Record<string, unknown>;
-const str = (s: unknown, max: number) => {
-  need(typeof s === "string" && s.length <= max && !s.includes("\0"));
-  return s;
-};
-const header = (s: unknown, max = 512) => {
-  const v = str(s, max);
-  need(!/[\r\n]/.test(v));
-  return v;
-};
-const id = (s: unknown) => {
-  const v = str(s, 128);
-  need(/^[a-f0-9-]{36,64}$/.test(v));
-  return v;
-};
+import { id, str, header, type Input } from "./input";
+import { website, storageUsed } from "./applications";
 const drafts = "$local/drafts";
 export function snapshot(actor: Actor, input: Input) {
   return db().$transaction(async (tx) => {
@@ -134,7 +133,8 @@ async function letter(actor: Actor, input: Input) {
           select: { boxId: true, id: true, subject: true, date: true, seen: true },
         })
       : [];
-    return { ...result, related };
+    const { mime, ...safe } = result;
+    return { ...safe, related };
   });
 }
 async function providerEdit(actor: Actor, input: Input) {
@@ -233,8 +233,7 @@ async function draft(actor: Actor, input: Input) {
       need(!input.file, "INVALID_REQUEST");
       const data = fields(input);
       const bytes = Buffer.byteLength(JSON.stringify(data));
-      const used =
-        (await tx.mailLetter.aggregate({ where: { tenantId }, _sum: { bytes: true } }))._sum.bytes ?? 0;
+      const used = await storageUsed(tx, tenantId);
       growth(ctx, "storageBytes", used - (prior?.bytes ?? 0), bytes);
       const payload = { ...data, date: new Date(), bytes };
       if (prior) await tx.mailLetter.updateMany({ where: key, data: payload });
@@ -365,6 +364,11 @@ async function send(actor: Actor, input: Input) {
 
 export async function execute(actor: Actor, input: Input) {
   switch (input.action) {
+    case "form.save":
+    case "form.list":
+    case "form.disable":
+    case "inquiry.file":
+      return website(actor, input);
     case "list":
       return snapshot(actor, input);
     case "profile":
@@ -392,13 +396,53 @@ export async function execute(actor: Actor, input: Input) {
       return sync(actor.tenantId, id(input.boxId), actor);
     case "disconnect":
       return disconnect(actor, id(input.boxId));
-    case "read":
-      return letter(actor, input);
+    case "history": {
+      const boxId = id(input.boxId),
+        tenantId = actor.tenantId,
+        path = str(input.folder, 512);
+      await db().$transaction(async (tx) => {
+        await lock(tx, tenantId);
+        const ctx = await access(tx, actor);
+        permit(ctx, "mail.sync", boxId);
+        permit(ctx, "mail.read", boxId);
+        const where = { tenantId_boxId_path: { tenantId, boxId, path } };
+        const f = await tx.mailFolder.findUniqueOrThrow({ where });
+        need(f.history + 50 < Math.min(500, allowance(ctx, "historyMessages")), "MAIL_CAPACITY_REACHED");
+        await tx.mailFolder.update({ where, data: { history: { increment: 50 } } });
+      });
+      return sync(tenantId, boxId, actor);
+    }
+    case "images":
+    case "read": {
+      const row = await letter(actor, input);
+      if (!row.uid) return row;
+      const read = () =>
+        db().$transaction(async (tx) => {
+          const ctx = await access(tx, actor);
+          permit(ctx, "mail.read", row.boxId);
+          const data = await tx.mailLetter.findFirst({
+            where: { tenantId: actor.tenantId, boxId: row.boxId, id: row.id },
+            select: { mime: true },
+          });
+          need(data, "STALE_MESSAGE");
+          return { raw: data.mime, limit: Number(ctx.limits.attachmentBytes ?? 0n) };
+        });
+      const { raw, limit } = await read();
+      if (!raw) return row;
+      const render = await renderMessage(Buffer.from(raw), input.action === "images", limit).catch(() => ({
+        html: "",
+        blocked: false,
+      }));
+      await read();
+      return { ...row, ...render };
+    }
     case "seen":
     case "flag":
     case "move":
     case "download":
       return providerEdit(actor, input);
+    case "mirror":
+      return mirror(actor, input);
     case "draft":
     case "discard":
       return draft(actor, input);
@@ -407,4 +451,44 @@ export async function execute(actor: Actor, input: Input) {
     default:
       throw Error("INVALID_REQUEST");
   }
+}
+
+// Explicit provider filing. Match the previously recorded Message-ID and never
+// delete provider content. A different existing revision needs user resolution.
+async function mirror(actor: Actor, input: Input) {
+  const row = await letter(actor, input);
+  need(row.draftOwner === actor.identity.userId && !row.bcc && row.path === drafts);
+  const { tenantId, boxId } = row;
+  return withBox(tenantId, boxId, actor, "mail.send", async (w) => {
+    const folder = await db().mailFolder.findFirst({ where: { tenantId, boxId, special: "\\Drafts" } });
+    need(folder, "READ_ONLY");
+    const mark =
+      "<" +
+      digest(JSON.stringify([row.id, row.recipients, row.cc, row.subject, row.body])) +
+      "@" +
+      w.box.email.split("@")[1] +
+      ">";
+    const raw = await draftSource(w.box.email, row, mark);
+    await imap(w.box, async (c) => {
+      const state = await c.mailboxOpen(folder.path);
+      need(!state.readOnly && c.capabilities.has("UIDPLUS"), "READ_ONLY");
+      const matches = await c.search({ header: { "message-id": mark } }, { uid: true });
+      need(Array.isArray(matches) && matches.length <= 1, "DUPLICATE");
+      if (matches.length) return;
+      if (row.mirror) {
+        const previous = await c.search({ header: { "message-id": row.mirror } }, { uid: true });
+        need(Array.isArray(previous) && !previous.length, "DUPLICATE");
+      }
+      await db().$transaction(async (tx) => {
+        await w.fence(tx);
+        const changed = await tx.mailLetter.updateMany({
+          where: { tenantId, boxId, id: row.id, date: row.date },
+          data: { mirror: mark },
+        });
+        need(changed.count === 1, "STALE_MESSAGE");
+      });
+      need(await c.append(folder.path, raw, ["\\Draft"]));
+    });
+    return { mirrored: true };
+  });
 }

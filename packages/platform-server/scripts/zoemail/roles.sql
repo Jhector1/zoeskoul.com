@@ -13,7 +13,7 @@ BEGIN
       OR EXISTS (SELECT FROM pg_class c JOIN pg_namespace s ON s.oid=c.relnamespace
         WHERE s.nspname='public' AND c.relkind IN ('r','p','v','m','f')
         AND c.relname NOT IN ('MailTenant','MailProject','MailContact','MailContactLink',
-          'MailAudience','MailConsent','MailMembership','MailSuppression','MailEvent','MailBox','MailFolder','MailLetter','MailAction')
+          'MailAudience','MailConsent','MailMembership','MailSuppression','MailEvent','MailBox','MailFolder','MailLetter','MailForm','MailInquiry','MailDelivery','MailAction')
         AND (has_any_column_privilege(n,c.oid,'SELECT,INSERT,UPDATE,REFERENCES')
           OR has_table_privilege(n,c.oid,'DELETE,TRUNCATE,TRIGGER')))
       THEN RAISE EXCEPTION 'Unsafe existing role %', n;
@@ -37,4 +37,7 @@ GRANT SELECT,INSERT,UPDATE ON "MailBox" TO zoe_mail_runtime;
 GRANT SELECT,INSERT,UPDATE,DELETE ON "MailFolder","MailLetter" TO zoe_mail_runtime;
 GRANT SELECT,INSERT ON "MailAction" TO zoe_mail_runtime;
 GRANT UPDATE (status) ON "MailAction" TO zoe_mail_runtime;
+REVOKE ALL ON "MailForm","MailInquiry","MailDelivery" FROM PUBLIC,zoe_mail_runtime,zoe_mail_outbox;
+GRANT SELECT,INSERT,UPDATE ON "MailForm","MailInquiry","MailDelivery" TO zoe_mail_runtime;
+GRANT EXECUTE ON FUNCTION public.mail_bound_project(text,text) TO zoe_mail_runtime;
 COMMIT;

@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { getPrismaClient, type Prisma } from "@zoeskoul/db";
 import { acquireMailOwnership } from "@zoeskoul/db/zoe-generation-ownership";
 import {
+  mailLock,
   allowance,
   businessContext,
   growth,
@@ -26,9 +27,7 @@ export function local() {
     "MAIL_DISABLED",
   );
 }
-export async function lock(tx: Tx, tenantId: string) {
-  await tx.$executeRaw`SELECT pg_advisory_xact_lock(21001,hashtext(${tenantId}))`;
-}
+export const lock = mailLock;
 export async function access(tx: Tx, actor: Actor) {
   local();
   const ctx = await businessContext(tx, actor.tenantId, actor.identity);

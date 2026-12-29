@@ -20,3 +20,8 @@ Use one local app deployment per bound business login at this stage. No tenant c
 - The provider owns hosted mail. Cache a grant-bounded recent window, render text only and fetch scanned files on demand. Keep personal drafts separate from provider folders. Never delete provider mail on disconnect.
 - Commit a submission attempt before external SMTP. Keep BCC only in the transport envelope. Reconcile uncertain acceptance through Sent evidence and operator review. Never turn an ambiguous result into an automatic resend.
 - Use only local development grants and explicit mailbox and recipient allowlists. The [live acceptance procedure](network-solutions-acceptance.md) is a separate operator decision.
+## V1C
+
+Reused durable preview grants, private runner authorization, V1A capture and outbox, canonical membership and resource checks, V1B attachment validation, scanner, session, composer and sync. Generalized the existing commerce request reader and tenant lock and removed their duplicate loops. The new server composition checks the actual project owner and registered business resource before dispatch. Browser SDK and private bridge have no provider secrets.
+
+Applications and the SDK define the missing form contract. MailForm stores the configuration, MailInquiry the visitor content and MailDelivery a consumer checkpoint tied to MailEvent. The delivery module owns the handoff fence and explicit refusal retries. Workspace hosts project controls. Input and MessageFrame factor shared validation and preview behavior out of commands and page. Render extends the MailParser pipeline. The scanner configuration limits a dedicated Unix socket. No separate subscriber, notification identity or consent store exists.

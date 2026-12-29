@@ -3707,6 +3707,7 @@ model MailProject {
   projectId String @unique
   tenant    MailTenant @relation(fields: [tenantId], references: [id], onDelete: Restrict, onUpdate: Restrict)
   events    MailEvent[]
+  forms MailForm[]
 
   @@id([tenantId, projectId])
 }
@@ -3813,6 +3814,8 @@ model MailEvent {
   contact      MailContact? @relation(fields: [tenantId, contactId], references: [tenantId, id], onDelete: Restrict, onUpdate: Restrict)
   audience     MailAudience? @relation(fields: [tenantId, audienceId], references: [tenantId, id], onDelete: Restrict, onUpdate: Restrict)
   consent      MailConsent?
+  inquiry MailInquiry?
+  deliveries MailDelivery[]
 
   @@id([tenantId, id])
   @@unique([tenantId, projectId, source, requestKey])
@@ -3896,6 +3899,7 @@ model MailBox {
   tenant MailTenant @relation(fields:[tenantId], references:[id], onDelete:Restrict)
   folders MailFolder[]
   letters MailLetter[]
+  forms MailForm[]
   @@id([tenantId,id])
   @@unique([tenantId,email])
   @@index([tenantId,nextSync])
@@ -3908,6 +3912,7 @@ model MailFolder {
   special String?
   validity String
   lastUid Float
+  history Int @default(0)
   partial Boolean
   box MailBox @relation(fields:[tenantId,boxId],references:[tenantId,id],onDelete:Cascade)
   @@id([tenantId,boxId,path])
@@ -3927,6 +3932,8 @@ model MailLetter {
   subject String
   sender String
   draftOwner String?
+  mime Bytes?
+  mirror String?
   bcc String @default("")
   recipients String
   cc String
@@ -3953,4 +3960,56 @@ model MailAction {
   createdAt DateTime @default(now())
   @@id([tenantId,id])
   @@index([tenantId,kind,createdAt])
+}
+
+model MailForm {
+  tenantId String
+  projectId String
+  id String @default(uuid()) @db.Uuid
+  boxId String @db.Uuid
+  owner String
+  title String
+  template String
+  reply Boolean
+  acknowledge Boolean
+  active Boolean @default(true)
+  kind String
+  project MailProject @relation(fields:[tenantId,projectId], references:[tenantId,projectId], onDelete:Restrict)
+  box MailBox @relation(fields:[tenantId,boxId],references:[tenantId,id],onDelete:Restrict)
+  inquiries MailInquiry[]
+  @@id([tenantId,id])
+  @@unique([tenantId,projectId,title])
+}
+model MailInquiry {
+  tenantId String
+  eventId String @db.Uuid
+  formId String @db.Uuid
+  message String
+  file Bytes?
+  filename String?
+  bytes Int
+  createdAt DateTime @default(now())
+  form MailForm @relation(fields:[tenantId,formId],references:[tenantId,id],onDelete:Restrict)
+  event MailEvent @relation(fields:[tenantId,eventId],references:[tenantId,id],onDelete:Restrict)
+  @@id([tenantId,eventId])
+  @@index([tenantId,createdAt])
+}
+model MailDelivery {
+  tenantId String
+  id String @default(uuid()) @db.Uuid
+  eventId String @db.Uuid
+  channel String
+  recipient String
+  purpose String
+  status String @default("queued")
+  attempts Int @default(0)
+  due DateTime @default(now())
+  lease String?
+  leaseUntil DateTime?
+  externalId String?
+  createdAt DateTime @default(now())
+  event MailEvent @relation(fields:[tenantId,eventId],references:[tenantId,id],onDelete:Restrict)
+  @@id([tenantId,id])
+  @@unique([tenantId,eventId,recipient,purpose])
+  @@index([tenantId,channel,status,due])
 }

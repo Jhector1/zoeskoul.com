@@ -1,3 +1,4 @@
+import {applicationMailPath} from "@zoeskoul/platform-server/mail/sdk";
 import {isWorkingPreviewCursor} from "@zoeskoul/build-executor-contracts";
 import "server-only";
 import { isPublicMediaQuery, detachedNativeAvMime, ZOEBUILD_PREVIEW_TRANSPORT_LIMITS, ZOEBUILD_TIMING } from "@zoeskoul/build-executor-contracts";
@@ -133,6 +134,10 @@ export async function serveNativePreviewApplication(request:Request,buildProject
   const started=performance.now();
   const authorizationMs=started-gatewayStarted;
   try{
+    if(pathname===applicationMailPath&&search===""&&process.env.ZOEMAIL_GATEWAY_SECRET&&process.env.NODE_ENV!=="production"){
+      const {previewMail}=await import("./applicationMail");
+      return previewMail(request,buildProjectId,grant.userId,async()=>{await exactProject(identity);await checkDurablePreviewGrant(token,identity);budget.assert();});
+    }
     if(pathname===NATIVE_PREVIEW_COMMERCE_PATH){
       if(search!==""||!project.commerceEnabled)return new Response("Not found.",{status:404,headers:{"Cache-Control":"no-store"}});
       const {serveNativePreviewCommerce}=await import("@/lib/commerce/nativePreviewCommerce");

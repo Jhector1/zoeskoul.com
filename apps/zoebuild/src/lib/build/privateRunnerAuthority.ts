@@ -101,6 +101,15 @@ export async function handlePrivateRunnerAuthority(req: Request) {
   if (!body || typeof body !== "object" || Array.isArray(body))
     return respond(false, 400);
   const input = body as Record<string, unknown>;
+  if(process.env.NODE_ENV==="development"&&process.env.ZOEMAIL_GATEWAY_SECRET&&Object.keys(input).length===1&&"applicationMail" in input){
+    try{
+      const {token,identity,command}=input.applicationMail as {token:string;identity:import("./reactPreviewDevelopmentDurableGrant").DurablePreviewGrantIdentity;command:unknown};
+      const {checkDurablePreviewGrant}=await import("./reactPreviewDevelopmentDurableGrant");
+      await checkDurablePreviewGrant(token,identity);
+      const {forwardApplicationMail}=await import("./applicationMail");
+      return await forwardApplicationMail(identity.buildProjectId,identity.userId,command,true);
+    }catch{return respond(false,403);}
+  }
   if(Object.keys(input).length===1&&"previewStorage" in input){
     const {recordPreviewStorage}=await import("./managedBinaryResource");
     try{
