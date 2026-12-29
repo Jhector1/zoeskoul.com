@@ -486,6 +486,48 @@ class TestGates(unittest.TestCase):
             )
         )
 
+    def test_ingress_exact_host_and_log_scope(self):
+        other = {'match': [{'host': ['other.site']}], 'handle': [{'handler': 'reverse_proxy'}]}
+        origin = {'match': [{'host': ['origin-web.zoeskoul.com']}], 'handle': [{'handler': 'reverse_proxy'}]}
+        base = {'apps': {'http': {'servers': {'public': {'routes': [other, origin],
+            'logs': {'logger_names': {'other.site': ['log0'], 'origin-web.zoeskoul.com': ['log1']},
+                     'default_logger_name': 'log0'}}}}}}
+        target = copy.deepcopy(base)
+        server = target['apps']['http']['servers']['public']
+        server['routes'][1]['handle'] = [{'handler': 'static_response', 'status_code': 503}]
+        server['routes'].append({'match': [{'host': ['payments.zoeskoul.com']}]})
+        server['logs']['logger_names']['payments.zoeskoul.com'] = ['log2']
+        server['logs']['skip_hosts'] = ['accounts.zoeskoul.com']
+        self.assertEqual(fence.unrelated(base), fence.unrelated(target))
+        for key, value in [('logger_names', {'other.site': ['changed']}),
+                           ('skip_hosts', ['other.site']), ('default_logger_name', 'changed')]:
+            bad = copy.deepcopy(target)
+            bad['apps']['http']['servers']['public']['logs'][key] = value
+            self.assertNotEqual(fence.unrelated(base), fence.unrelated(bad))
+        bad = copy.deepcopy(target)
+        bad['apps']['http']['servers']['public']['routes'][0]['handle'] = []
+        self.assertNotEqual(fence.unrelated(base), fence.unrelated(bad))
+        for match in ([{'host': ['origin-web.zoeskoul.com', 'other.site']}],
+                      [{'host': ['origin-web.zoeskoul.com']}, {'path': ['/*']}]):
+            bad = copy.deepcopy(target)
+            bad['apps']['http']['servers']['public']['routes'][1]['match'] = match
+            with self.assertRaisesRegex(RuntimeError, 'MIXED_INGRESS_SCOPE'):
+                fence.unrelated(bad)
+
+    def test_origin_webhook_probe(self):
+        edge = fence.Edge.__new__(fence.Edge)
+        for mode, codes in [('fenced', [b'503', b'503', b'404', b'503']),
+                            ('open', [b'404', b'404', b'404', b'400'])]:
+            with patch.object(edge, 'state', return_value=(mode, mode)), \
+                    patch.object(fence, 'command', side_effect=codes) as run:
+                edge.probe(mode)
+                self.assertEqual(run.call_count, 4)
+                self.assertIn('https://origin-web.zoeskoul.com/api/stripe/webhook', run.call_args_list[1].args[0])
+            with patch.object(edge, 'state', return_value=(mode, mode)), \
+                    patch.object(fence, 'command', side_effect=[codes[0], b'200']), \
+                    self.assertRaisesRegex(RuntimeError, 'INGRESS_PROBE'):
+                edge.probe(mode)
+
     def test_payment_template_contract(self):
         path = ev.PREP / 'payment.generations.PENDING.override.yml'
         pin = 'a' * 64

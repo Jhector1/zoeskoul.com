@@ -17,7 +17,7 @@ from deploy import require as need, sha
 MONITOR = '/opt/zoeskoul/operations/zoebuild-billing/monitor.sh'
 WEEKLY = '/home/deploy/.local/share/zoeskoul-db17-hotfix/operations-weekly/run-cron.sh'
 MARK = b'# V20E21 held '
-HOSTS = {'zoeskoul.com', 'build.zoeskoul.com', 'accounts.zoeskoul.com', 'payments.zoeskoul.com'}
+HOSTS = {'zoeskoul.com', 'origin-web.zoeskoul.com', 'build.zoeskoul.com', 'accounts.zoeskoul.com', 'payments.zoeskoul.com'}
 EDGE_PATH = Path('/opt/edge-proxy/Caddyfile')
 
 
@@ -112,9 +112,31 @@ def unrelated(doc):
         keep = []
         for route in server['routes']:
             match = route.get('match', [])
-            if not match or not all(m.get('host') and set(m['host']) <= HOSTS for m in match):
+            hosts = {h for m in match for h in m.get('host', [])}
+            if hosts & HOSTS:
+                need(all(m.get('host') and set(m['host']) <= HOSTS for m in match),
+                     'MIXED_INGRESS_SCOPE')
+            else:
                 keep.append(route)
         server['routes'] = keep
+        # Only exact target-host log assignments can differ. Preserve all
+        # other server/app settings, unrelated log mappings, route order,
+        # generated groups, wildcard and catch-all routes verbatim.
+        logs = server.get('logs')
+        if logs is not None:
+            need(isinstance(logs, dict), 'INGRESS_LOG_SCOPE')
+            if 'logger_names' in logs:
+                names = logs['logger_names']
+                need(isinstance(names, dict), 'INGRESS_LOG_SCOPE')
+                logs['logger_names'] = {k: v for k, v in names.items() if k not in HOSTS}
+                if not logs['logger_names']:
+                    del logs['logger_names']
+            if 'skip_hosts' in logs:
+                names = logs['skip_hosts']
+                need(isinstance(names, list) and all(isinstance(k, str) for k in names), 'INGRESS_LOG_SCOPE')
+                logs['skip_hosts'] = [k for k in names if k not in HOSTS]
+                if not logs['skip_hosts']:
+                    del logs['skip_hosts']
     return result
 
 
@@ -176,6 +198,7 @@ class Edge:
             return
         for host, path, code in [
             ('zoeskoul.com', '/api/stripe/webhook', 503 if mode == 'fenced' else 404),
+            ('origin-web.zoeskoul.com', '/api/stripe/webhook', 503 if mode == 'fenced' else 404),
             ('payments.zoeskoul.com', '/internal/worker', 404),
             ('payments.zoeskoul.com', '/webhooks/platform/stripe', 503 if mode == 'fenced' else 400),
         ]:
