@@ -304,3 +304,32 @@ session configuration, private Payment HTTPS and egress, signed webhook ingress,
 provider reconciliation, and exact service/role/mount/network preservation.
 Existing AI, hosting, gateway and rollback protections remain in force. No
 production auth or billing authority is granted by this build.
+
+### V20D1 — Pre-build coordinated host observation
+
+After committing the reviewed local changes on clean `main`, use:
+
+```sh
+python3 -B zoe-infra/hosts/zoebuild/production/deployment/release_preflight.py \
+  --coordinated-host-review
+```
+
+This is a read-only mode of the canonical preflight, not a release build,
+production preparation or cutover. Local main may be ahead of origin. It uses
+the existing operator SSH transport, explicit Web Docker socket, and pinned
+platform cluster identity. It compares the live Prisma migration ledger with
+all migration bytes at the local commit, reports missing/extra/changed or
+unfinished migrations, records the running and stopped container identities,
+network memberships, mounted Caddyfile identity, and Payment role presence.
+It records whether relevant credentials exist without copying their values.
+The SQL uses a read-only session; no financial admission or readiness call is
+made. It does not verify loaded edge routes or effective SQL privileges, and
+its observation is not a quiescence or writer-fence proof. No image is pulled.
+
+The private receipt is `<revision>.coordinated-host-preflight.json` under the
+existing Git-common-directory `zoebuild-release-build` state directory. It is
+always `coordinated-host-observed` with `activation_authorized=false`. It
+cannot be consumed by ordinary activation. Review the real production network
+and role topology, exact migration source, backup/restore evidence, provider
+settings, writer drain, and approved immutable candidate separately. Do not
+replace a secret, open a route, or apply either migration based on this receipt.

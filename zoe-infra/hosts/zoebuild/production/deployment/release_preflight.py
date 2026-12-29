@@ -370,11 +370,47 @@ def review_multi_run(c,state,path,*,host_probe=collect_hosts,migrations=migratio
     return result
 
 
+def review_coordinated_host(c, state, *, host_probe=None, inventory=None):
+    """Local main may be ahead of origin: observation only, before CI or push."""
+    import coordinated_host_review as coordinated
+    revision = c.git('rev-parse','HEAD')
+    def clean():
+        return c.git('branch','--show-current')=='main' and not c.git('status','--porcelain') and c.git('rev-parse','HEAD')==revision
+    need(build.SHA.fullmatch(revision) and clean(),'COORDINATED_PREFLIGHT_CLEAN_MAIN')
+    if inventory is None:
+        from application_update import git_migration_inventory
+        inventory = git_migration_inventory
+    source = inventory(c.root,revision)
+    need(coordinated.PAYMENT_MIGRATIONS <= source.keys(),'COORDINATED_SOURCE_MIGRATIONS_MISSING')
+    if host_probe is None:
+        import deploy as engine
+        manifest = engine.manifest(HERE/'release-v1.json')
+        cmd = 'sudo /usr/bin/python3 -I -B -c '+shlex.quote((HERE/'coordinated_host_review.py').read_text())+' '+shlex.quote(manifest['HOSTS']['web'][1])+' '+shlex.quote(manifest['PLATFORM_SYSTEM_ID'])
+        def host_probe():
+            raw = engine.status_ssh(manifest,'web',cmd,capture=True)
+            need(marker(raw,'PRODUCTION_MUTATED')=='NO','COORDINATED_HOST_OBSERVATION_UNCONFIRMED')
+            return json.loads(marker(raw,'COORDINATED_HOST_OBSERVATION'))
+    host = host_probe()
+    migration = coordinated.migration_review(host['database'],source)
+    need(clean() and inventory(c.root,revision)==source,'COORDINATED_SOURCE_DRIFT')
+    result = {'schema':1,'phase':'coordinated-host-observed','revision':revision,'branch':'main',
+              'source_migrations':source,'migration_review':migration,'host':host,
+              'activation_authorized':False,'activation_blockers':coordinated.blockers(host,migration)}
+    target=state/(revision+'.coordinated-host-preflight.json')
+    build.atomic_receipt(target,result)
+    print('COORDINATED_MIGRATION_REVIEW='+json.dumps(migration,sort_keys=True))
+    print('COORDINATED_ACTIVATION_BLOCKERS='+json.dumps(result['activation_blockers']))
+    print('COORDINATED_HOST_PREFLIGHT_RECEIPT='+str(target))
+    print('COORDINATED_HOST_OBSERVATION=PASS\nPRODUCTION_MUTATED=NO\nPRODUCTION_ACTIVATION_REQUESTED=NO')
+    return result
+
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     modes=parser.add_mutually_exclusive_group()
     modes.add_argument('--multi-run-receipt',type=Path)
     modes.add_argument('--accounts-candidate-review',action='store_true',help='observe the exact six-image candidate; no staging or activation')
+    modes.add_argument('--coordinated-host-review',action='store_true',help='read-only pre-build production Accounts/Payment inventory')
     args=parser.parse_args()
     root = Path(subprocess.check_output(['git','rev-parse','--show-toplevel'],text=True).strip()).resolve()
     need(HERE.parents[4] == root,'PREFLIGHT_WRONG_REPOSITORY')
@@ -382,11 +418,14 @@ def main():
     git_dir = Path(c.git('rev-parse','--git-common-dir'))
     if not git_dir.is_absolute(): git_dir = root/git_dir
     state = git_dir.resolve()/'zoebuild-release-build'
+    if args.coordinated_host_review:
+        state.mkdir(mode=0o700,exist_ok=True)
     need(state.is_dir() and not state.is_symlink() and state.stat().st_uid == os.getuid() and not state.stat().st_mode & 0o077,
          'PREFLIGHT_BUILD_RECEIPT_DIRECTORY')
     with (state/'lock').open('a') as lock:
         fcntl.flock(lock,fcntl.LOCK_EX | fcntl.LOCK_NB)
-        if args.accounts_candidate_review: review_accounts_release(c,state)
+        if args.coordinated_host_review: review_coordinated_host(c,state)
+        elif args.accounts_candidate_review: review_accounts_release(c,state)
         elif args.multi_run_receipt is None: review_release(c,state)
         else: review_multi_run(c,state,args.multi_run_receipt)
 
