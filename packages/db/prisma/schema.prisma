@@ -3671,3 +3671,133 @@ model PaymentArchive {
   @@id([source,kind,reference])
   @@index([ownerId,environment])
 }
+
+// ZoeMail V1. Business and project bindings are provisioned outside the runtime.
+// No cascade from identity, commercial or project data into retained consent.
+model MailTenant {
+  id           String @id
+  ownerId      String
+  runtimeLogin String @unique @db.VarChar(63)
+  outboxLogin  String? @unique @db.VarChar(63)
+  enabled      Boolean @default(false)
+  projects     MailProject[]
+  contacts     MailContact[]
+  audiences    MailAudience[]
+}
+
+model MailProject {
+  tenantId  String
+  projectId String @unique
+  tenant    MailTenant @relation(fields: [tenantId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  events    MailEvent[]
+
+  @@id([tenantId, projectId])
+}
+
+model MailContact {
+  tenantId  String
+  id        String @default(uuid()) @db.Uuid
+  email     String @db.VarChar(254)
+  createdAt DateTime @default(now())
+  tenant    MailTenant @relation(fields: [tenantId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  links     MailContactLink[]
+  consents  MailConsent[]
+  blocks    MailSuppression[]
+  events    MailEvent[]
+
+  @@id([tenantId, id])
+  @@unique([tenantId, email])
+}
+
+model MailContactLink {
+  tenantId  String
+  contactId String @db.Uuid
+  kind      String
+  reference String
+  contact   MailContact @relation(fields: [tenantId, contactId], references: [tenantId, id], onDelete: Restrict, onUpdate: Restrict)
+
+  @@id([tenantId, kind, reference])
+  @@index([tenantId, contactId])
+}
+
+model MailAudience {
+  tenantId String
+  id       String @default(uuid()) @db.Uuid
+  name     String @db.VarChar(100)
+  purpose  String
+  tenant   MailTenant @relation(fields: [tenantId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  members  MailMembership[]
+  events   MailEvent[]
+
+  @@id([tenantId, id])
+  @@unique([tenantId, id, purpose])
+  @@unique([tenantId, name])
+}
+
+// Each grant is a verified opt-in. A withdrawal is also a permanent suppression
+// until a separately reviewed re-consent operation exists.
+model MailConsent {
+  tenantId    String
+  contactId   String @db.Uuid
+  purpose     String
+  eventId     String @db.Uuid
+  decision    String
+  evidenceRef String
+  createdAt   DateTime @default(now())
+  contact     MailContact @relation(fields: [tenantId, contactId], references: [tenantId, id], onDelete: Restrict, onUpdate: Restrict)
+  event       MailEvent @relation(fields: [tenantId, eventId], references: [tenantId, id], onDelete: Restrict, onUpdate: Restrict)
+  memberships MailMembership[]
+
+  @@id([tenantId, eventId])
+  @@unique([tenantId, contactId, purpose, eventId])
+  @@unique([tenantId, purpose, evidenceRef])
+}
+
+model MailMembership {
+  tenantId  String
+  contactId String @db.Uuid
+  audienceId String @db.Uuid
+  purpose   String
+  eventId   String @db.Uuid
+  audience  MailAudience @relation(fields: [tenantId, audienceId, purpose], references: [tenantId, id, purpose], onDelete: Restrict, onUpdate: Restrict)
+  consent   MailConsent @relation(fields: [tenantId, contactId, purpose, eventId], references: [tenantId, contactId, purpose, eventId], onDelete: Restrict, onUpdate: Restrict)
+
+  @@id([tenantId, contactId, audienceId])
+  @@index([tenantId, audienceId])
+}
+
+model MailSuppression {
+  tenantId  String
+  contactId String @db.Uuid
+  channel   String
+  createdAt DateTime @default(now())
+  contact   MailContact @relation(fields: [tenantId, contactId], references: [tenantId, id], onDelete: Restrict, onUpdate: Restrict)
+
+  @@id([tenantId, contactId, channel])
+}
+
+// Immutable audit and durable outbox. Consumers checkpoint by event ID.
+// No message bodies, visitor addresses, provider credentials or raw requests.
+model MailEvent {
+  tenantId     String
+  id           String @default(uuid()) @db.Uuid
+  projectId    String
+  operation    String
+  source       String
+  actorId      String
+  approvalRef  String
+  purpose      String
+  requestKey   String
+  fingerprint  String @db.Char(64)
+  contactId    String? @db.Uuid
+  audienceId   String? @db.Uuid
+  createdAt    DateTime @default(now())
+  project      MailProject @relation(fields: [tenantId, projectId], references: [tenantId, projectId], onDelete: Restrict, onUpdate: Restrict)
+  contact      MailContact? @relation(fields: [tenantId, contactId], references: [tenantId, id], onDelete: Restrict, onUpdate: Restrict)
+  audience     MailAudience? @relation(fields: [tenantId, audienceId], references: [tenantId, id], onDelete: Restrict, onUpdate: Restrict)
+  consent      MailConsent?
+
+  @@id([tenantId, id])
+  @@unique([tenantId, projectId, source, requestKey])
+  @@index([tenantId, createdAt, id])
+}
