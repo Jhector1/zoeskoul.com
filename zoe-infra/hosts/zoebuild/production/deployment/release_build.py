@@ -20,6 +20,8 @@ SIGNER_IMAGE = IMAGE+'-ingress-signer'
 WEB_IMAGE = 'ghcr.io/jhector1/zoeskoul-web'
 ACCOUNTS_IMAGE = 'ghcr.io/jhector1/zoeskoul-accounts'
 ACCOUNTS_CUTOVER_BLOCKER = 'ACCOUNTS_COORDINATED_ACTIVATION_REQUIRED'
+COORDINATED_CANDIDATE_STEP = 'Record coordinated production candidate (build only)'
+COORDINATED_CUTOVER_BLOCKER = 'ACCOUNTS_PAYMENT_COORDINATED_ACTIVATION_REQUIRED'
 ACCOUNTS_SOURCE_PATHS = (
     'apps/accounts/Dockerfile',
     '.github/workflows/build-images.yml',
@@ -299,6 +301,8 @@ def confirm_build(c, revision, branch, rid, with_signer=False, with_web=False, w
         for marker in ('REAL_NODE_IMAGE_SMOKE=PASS','CUSTOM_DOMAIN_IMAGE_SMOKE=PASS'):
             need(re.search(r'(?:^|[ \t])'+re.escape(marker)+r'[ \t]*$',logs,re.M) is not None,'RELEASE_HOSTED_RUNTIME_SMOKE_MISSING:'+marker)
     steps = {s['name']: s['conclusion'] for s in jobs['images']['steps']}
+    # A five-image candidate must never be adopted as an ordinary app release.
+    need(steps.get(COORDINATED_CANDIDATE_STEP) in (None, 'skipped'), COORDINATED_CUTOVER_BLOCKER)
     need(steps.get(APP_STEP) == 'success' and steps.get(SIGNER_STEP) == ('success' if with_signer else 'skipped'), 'RELEASE_IMAGE_SELECTION_STEPS')
     need(steps.get(WEB_STEP) == 'success' if with_web else steps.get(WEB_STEP) in (None,'skipped'), 'RELEASE_SHARED_WEB_SELECTION_STEP')
     def image_digest(repository, tag):

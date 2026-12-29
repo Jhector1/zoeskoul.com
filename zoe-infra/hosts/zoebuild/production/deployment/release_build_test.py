@@ -24,6 +24,7 @@ class Fake(rb.Commands):
         self.digest = DIGEST
         self.lose_dispatch = False
         self.bad_jobs = False
+        self.coordinated_candidate = False
         self.legacy_jobs = False
         self.selection_conclusion = 'success'
         self.extra_job = False
@@ -89,6 +90,8 @@ class Fake(rb.Commands):
                         {'name':rb.RUNNER_PUBLISH_STEP,'conclusion':'success'}]},
                     {'name':'hosted-runtime','conclusion':'skipped'} if self.legacy_jobs else
                     {'name':'selection','conclusion':self.selection_conclusion}])
+                if self.coordinated_candidate:
+                    row['jobs'][0]['steps'].append({'name':rb.COORDINATED_CANDIDATE_STEP,'conclusion':'success'})
                 if self.with_hosted_runtime:
                     row['jobs'].append({'name':rb.HOSTED_RUNTIME_JOB,
                         'conclusion':'failure' if self.hosted_bad_job else 'success',
@@ -162,6 +165,15 @@ class Tests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError,'UNREVIEWED_PATHS'): self.build(n)
         self.assertEqual(self.c.git('rev-parse','HEAD'),self.base)
         self.assertEqual(self.c.pushes,0)
+
+    def test_coordinated_candidate_cannot_be_adopted_as_ordinary_release(self):
+        self.c.rows = [self.c.row(self.base)]
+        self.c.with_signer = True
+        self.c.with_web = True
+        self.c.coordinated_candidate = True
+        with self.assertRaisesRegex(RuntimeError, rb.COORDINATED_CUTOVER_BLOCKER):
+            rb.confirm_build(self.c, self.base, BRANCH, RID, True, True)
+        self.assertFalse(any(call[0] == 'docker' for call in self.c.calls))
 
     def test_manifest_drift(self):
         n=self.prepare(); (self.root/'file.txt').write_text('changed')

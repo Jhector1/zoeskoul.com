@@ -38,6 +38,12 @@ on:
         default: false
         required: false
 
+      production_accounts_payment:
+        description: "Build the coordinated production Accounts/Payment candidate; no activation or promotion"
+        type: boolean
+        default: false
+        required: false
+
       runner_only:
         description: "Rebuild only Runner; reuse application, signer and hosted runtime"
         type: boolean
@@ -63,10 +69,29 @@ jobs:
           INCLUDE_RUNNER: ${{ inputs.include_runner }}
           INCLUDE_HOSTED_RUNTIME: ${{ inputs.include_hosted_runtime }}
           PAYMENT_NODE_IMAGE: ${{ vars.PAYMENT_NODE_IMAGE }}
+          PRODUCTION_ACCOUNTS_PAYMENT: ${{ inputs.production_accounts_payment }}
+          NATIVE_HMR: ${{ inputs.native_hmr }}
         shell: bash
         run: |
           set -Eeuo pipefail
-          if [[ "$GITHUB_REF" == refs/heads/staging/v19-accounts-payment ]]; then
+          if [[ "$PRODUCTION_ACCOUNTS_PAYMENT" == true ]]; then
+            if [[ "$GITHUB_REF" != refs/heads/main ||
+                  "$NATIVE_HMR" != true ||
+                  "$APPLICATION_ONLY" != true ||
+                  "$INCLUDE_WEB" != true ||
+                  "$INCLUDE_SIGNER" != true ||
+                  "$INCLUDE_RUNNER" == true ||
+                  "$INCLUDE_HOSTED_RUNTIME" == true ||
+                  "$RUNNER_ONLY" == true ]]; then
+              echo "::error::Coordinated production candidate requires main, native HMR and exactly Web, ZoeBuild, Accounts, Payment and signer"
+              exit 1
+            fi
+            if [[ ! "$PAYMENT_NODE_IMAGE" =~ ^[a-zA-Z0-9./:_-]+@sha256:[0-9a-f]{64}$ ]]; then
+              echo "::error::Set PAYMENT_NODE_IMAGE to a reviewed Node 22 Bookworm image digest"
+              exit 1
+            fi
+            echo "PRODUCTION_ACCOUNTS_PAYMENT_SELECTION=PASS"
+          elif [[ "$GITHUB_REF" == refs/heads/staging/v19-accounts-payment ]]; then
             if [[ "$APPLICATION_ONLY" != true ||
                   "$INCLUDE_WEB" != true ||
                   "$INCLUDE_SIGNER" != true ||
@@ -138,6 +163,9 @@ jobs:
           persist-credentials: false
       - name: Verify committed source
         run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Test coordinated production selection and receipt
+        if: ${{ inputs.production_accounts_payment }}
+        run: python3 -B scripts/ci/test-coordinated-candidate.py
       - name: Normalize registry owner
         id: owner
         run: echo "name=${GITHUB_REPOSITORY_OWNER,,}" >> "$GITHUB_OUTPUT"
@@ -157,7 +185,7 @@ jobs:
             ZOEBUILD_BUILD_NATIVE_HMR=${{ inputs.native_hmr }}
           platforms: linux/amd64
           push: true
-          tags: ghcr.io/${{ steps.owner.outputs.name }}/zoeskoul-zoebuild:${{ github.sha }}${{ inputs.native_hmr && '-native-hmr' || '' }}${{ (github.ref == 'refs/heads/staging/v16d4h-stripe' || github.ref == 'refs/heads/staging/v19-accounts-payment') && '-staging' || '' }}
+          tags: ghcr.io/${{ steps.owner.outputs.name }}/zoeskoul-zoebuild:${{ github.sha }}${{ inputs.native_hmr && '-native-hmr' || '' }}${{ (github.ref == 'refs/heads/staging/v16d4h-stripe' || github.ref == 'refs/heads/staging/v19-accounts-payment') && '-staging' || '' }}${{ inputs.production_accounts_payment && '-coordinated' || '' }}
           labels: |
             org.opencontainers.image.revision=${{ github.sha }}
       - name: Build signer (immutable SHA tag only)
@@ -169,7 +197,7 @@ jobs:
           file: zoe-infra/hosts/zoebuild/ingress-signer/Dockerfile
           platforms: linux/amd64
           push: true
-          tags: ghcr.io/${{ steps.owner.outputs.name }}/zoeskoul-zoebuild-ingress-signer:${{ github.sha }}${{ github.ref == 'refs/heads/staging/v19-accounts-payment' && '-staging' || '' }}
+          tags: ghcr.io/${{ steps.owner.outputs.name }}/zoeskoul-zoebuild-ingress-signer:${{ github.sha }}${{ github.ref == 'refs/heads/staging/v19-accounts-payment' && '-staging' || '' }}${{ inputs.production_accounts_payment && '-coordinated' || '' }}
           labels: |
             org.opencontainers.image.revision=${{ github.sha }}
       - name: Build shared Web (immutable SHA tag only)
@@ -181,40 +209,40 @@ jobs:
           file: apps/web/Dockerfile
           platforms: linux/amd64
           push: true
-          tags: ghcr.io/${{ steps.owner.outputs.name }}/zoeskoul-web:${{ github.sha }}-zoebuild${{ (github.ref == 'refs/heads/staging/v16d4h-stripe' || github.ref == 'refs/heads/staging/v19-accounts-payment') && '-staging' || '' }}
+          tags: ghcr.io/${{ steps.owner.outputs.name }}/zoeskoul-web:${{ github.sha }}-zoebuild${{ (github.ref == 'refs/heads/staging/v16d4h-stripe' || github.ref == 'refs/heads/staging/v19-accounts-payment') && '-staging' || '' }}${{ inputs.production_accounts_payment && '-coordinated' || '' }}
           labels: |
             org.opencontainers.image.revision=${{ github.sha }}
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
           cache-from: type=gha,scope=web
           cache-to: type=gha,mode=max,scope=web
-      - name: Build isolated Accounts staging candidate
-        if: ${{ (github.ref == 'refs/heads/staging/v16d4h-stripe' || github.ref == 'refs/heads/staging/v19-accounts-payment') && inputs.application_only && inputs.include_web }}
-        id: accounts_staging
+      - name: Build isolated Accounts candidate
+        if: ${{ (inputs.production_accounts_payment || github.ref == 'refs/heads/staging/v16d4h-stripe' || github.ref == 'refs/heads/staging/v19-accounts-payment') && inputs.application_only && inputs.include_web }}
+        id: accounts_candidate
         uses: docker/build-push-action@v6
         with:
           context: .
           file: apps/accounts/Dockerfile
           platforms: linux/amd64
           push: true
-          tags: ghcr.io/${{ steps.owner.outputs.name }}/zoeskoul-accounts:${{ github.sha }}-staging
+          tags: ghcr.io/${{ steps.owner.outputs.name }}/zoeskoul-accounts:${{ github.sha }}${{ inputs.production_accounts_payment && '-coordinated' || '-staging' }}
           labels: |
             org.opencontainers.image.revision=${{ github.sha }}
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
           cache-from: type=gha,scope=accounts
           cache-to: type=gha,mode=max,scope=accounts
 
-      - name: Verify isolated Accounts staging candidate
-        if: ${{ steps.accounts_staging.outcome == 'success' }}
+      - name: Verify isolated Accounts candidate
+        if: ${{ steps.accounts_candidate.outcome == 'success' }}
         env:
-          ACCOUNTS_IMAGE: ghcr.io/${{ steps.owner.outputs.name }}/zoeskoul-accounts@${{ steps.accounts_staging.outputs.digest }}
+          ACCOUNTS_IMAGE: ghcr.io/${{ steps.owner.outputs.name }}/zoeskoul-accounts@${{ steps.accounts_candidate.outputs.digest }}
         run: |
           set -Eeuo pipefail
           bash scripts/ci/smoke-accounts-candidate.sh
           printf 'Accounts: %s\n' "$ACCOUNTS_IMAGE" >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Build isolated Payment staging candidate locally
-        if: github.ref == 'refs/heads/staging/v19-accounts-payment'
-        id: payment_staging
+      - name: Build isolated Payment candidate locally
+        if: ${{ inputs.production_accounts_payment || github.ref == 'refs/heads/staging/v19-accounts-payment' }}
+        id: payment_candidate
         uses: docker/build-push-action@v6
         with:
           context: .
@@ -225,9 +253,9 @@ jobs:
           build-args: |
             NODE_IMAGE=${{ vars.PAYMENT_NODE_IMAGE }}
             VCS_REF=${{ github.sha }}
-            NEXT_PUBLIC_WEBSITE_ORIGIN=https://zoeskoul.test
-            NEXT_PUBLIC_ZOEBUILD_ORIGIN=https://zoebuild.test
-          tags: ghcr.io/${{ steps.owner.outputs.name }}/zoeskoul-payment:${{ github.sha }}-staging
+            NEXT_PUBLIC_WEBSITE_ORIGIN=${{ inputs.production_accounts_payment && 'https://zoeskoul.com' || 'https://zoeskoul.test' }}
+            NEXT_PUBLIC_ZOEBUILD_ORIGIN=${{ inputs.production_accounts_payment && 'https://build.zoeskoul.com' || 'https://zoebuild.test' }}
+          tags: ghcr.io/${{ steps.owner.outputs.name }}/zoeskoul-payment:${{ github.sha }}${{ inputs.production_accounts_payment && '-coordinated' || '-staging' }}
           labels: |
             org.opencontainers.image.revision=${{ github.sha }}
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
@@ -235,9 +263,9 @@ jobs:
           cache-to: type=gha,mode=max,scope=payment-staging
 
       - name: Verify isolated Payment image before publication
-        if: github.ref == 'refs/heads/staging/v19-accounts-payment'
+        if: ${{ inputs.production_accounts_payment || github.ref == 'refs/heads/staging/v19-accounts-payment' }}
         env:
-          PAYMENT_IMAGE: ghcr.io/${{ steps.owner.outputs.name }}/zoeskoul-payment:${{ github.sha }}-staging
+          PAYMENT_IMAGE: ghcr.io/${{ steps.owner.outputs.name }}/zoeskoul-payment:${{ github.sha }}${{ inputs.production_accounts_payment && '-coordinated' || '-staging' }}
         shell: bash
         run: |
           set -Eeuo pipefail
@@ -262,14 +290,16 @@ jobs:
           esac
           echo "PAYMENT_OFFLINE_IMAGE_SMOKE=PASS"
 
-      - name: Publish tested Payment staging candidate and record digest
-        if: github.ref == 'refs/heads/staging/v19-accounts-payment'
+      - name: Publish tested Payment candidate and record digest
+        id: payment_publish
+        if: ${{ inputs.production_accounts_payment || github.ref == 'refs/heads/staging/v19-accounts-payment' }}
         env:
           PAYMENT_REPOSITORY: ghcr.io/${{ steps.owner.outputs.name }}/zoeskoul-payment
+          CANDIDATE_SUFFIX: ${{ inputs.production_accounts_payment && '-coordinated' || '-staging' }}
         shell: bash
         run: |
           set -Eeuo pipefail
-          tag="$PAYMENT_REPOSITORY:$GITHUB_SHA-staging"
+          tag="$PAYMENT_REPOSITORY:$GITHUB_SHA$CANDIDATE_SUFFIX"
           docker push "$tag"
           digest=$(docker buildx imagetools inspect "$tag" | awk '/^Digest:/ {print $2}')
           [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
@@ -279,8 +309,14 @@ jobs:
           test "$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$pinned")" = "$GITHUB_SHA"
           test "$(docker image inspect --format '{{.Id}}' "$tag")" = "$(docker image inspect --format '{{.Id}}' "$pinned")"
           printf 'Payment: %s\n' "$pinned" >> "$GITHUB_STEP_SUMMARY"
-          printf 'PAYMENT_STAGING_IMAGE=%s\n' "$pinned"
-          echo "PAYMENT_STAGING_PUBLICATION=PASS"
+          printf 'digest=%s\n' "$digest" >> "$GITHUB_OUTPUT"
+          if [[ "$CANDIDATE_SUFFIX" == -staging ]]; then
+            printf 'PAYMENT_STAGING_IMAGE=%s\n' "$pinned"
+            echo "PAYMENT_STAGING_PUBLICATION=PASS"
+          else
+            printf 'PAYMENT_PRODUCTION_CANDIDATE_IMAGE=%s\n' "$pinned"
+            echo "PAYMENT_PRODUCTION_CANDIDATE_PUBLICATION=PASS"
+          fi
 
       - name: Verify and record image digests
         env:
@@ -321,6 +357,24 @@ jobs:
               printf 'Runner reused (not built)\n' >> "$GITHUB_STEP_SUMMARY"
             fi
           fi
+
+      - name: Record coordinated production candidate (build only)
+        if: ${{ inputs.production_accounts_payment }}
+        env:
+          APP_DIGEST: ${{ steps.app.outputs.digest }}
+          SIGNER_DIGEST: ${{ steps.signer.outputs.digest }}
+          WEB_DIGEST: ${{ steps.web.outputs.digest }}
+          ACCOUNTS_DIGEST: ${{ steps.accounts_candidate.outputs.digest }}
+          PAYMENT_DIGEST: ${{ steps.payment_publish.outputs.digest }}
+        run: python3 scripts/ci/record-coordinated-candidate.py
+
+      - name: Upload coordinated production candidate (build only)
+        if: ${{ inputs.production_accounts_payment }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: coordinated-production-${{ github.sha }}-${{ github.run_attempt }}
+          path: coordinated-production-candidate.json
+          if-no-files-found: error
 
   runner:
     needs: selection

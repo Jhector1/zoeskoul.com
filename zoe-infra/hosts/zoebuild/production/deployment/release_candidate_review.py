@@ -62,6 +62,10 @@ def workflow_evidence(c, revision, workflow, rid):
          row['conclusion'] == 'success', 'MULTI_RUN_NOT_SUCCESSFUL:'+rid)
     jobs = {j['name']: j for j in row['jobs']}
     need(len(jobs) == len(row['jobs']), 'MULTI_RUN_DUPLICATE_JOB')
+    need(all(step.get('name') != build.COORDINATED_CANDIDATE_STEP or
+             step.get('conclusion') == 'skipped'
+             for step in jobs.get('images', {}).get('steps', [])),
+         build.COORDINATED_CUTOVER_BLOCKER)
     raw = c.gh('run', 'view', rid, '--log', capture=True)
     return jobs, raw
 

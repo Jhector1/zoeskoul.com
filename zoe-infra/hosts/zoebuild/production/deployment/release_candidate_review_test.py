@@ -91,6 +91,12 @@ class ReviewTest(unittest.TestCase):
         self.assertEqual(len([x for x in self.c.calls if '--log' in x]),3)
         self.assertEqual(len([x for x in self.c.calls if x[0]=='docker']),5)
 
+    def test_reject_coordinated_accounts_payment_run(self):
+        self.c.jobs['11']['images']['steps'].append({
+            'name':build.COORDINATED_CANDIDATE_STEP,'conclusion':'success'})
+        with self.assertRaisesRegex(RuntimeError,build.COORDINATED_CUTOVER_BLOCKER):
+            self.run_review()
+
     def test_reject_shared_web_component(self):
         self.c.value['components']['web_image']={'image':build.WEB_IMAGE+'@sha256:'+'a'*64,'run_id':'11'}
         with self.assertRaisesRegex(RuntimeError,'COMPONENT_SCOPE'):self.run_review()

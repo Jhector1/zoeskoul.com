@@ -280,3 +280,27 @@ Keycloak end-session, one-use callback and public home. Check that both
 products reject the old sessions and a subsequent login survives replay.
 A 503 or an interrupted provider redirect requires checking the provider
 session separately. The durable rotation may already have committed.
+
+## Coordinated Accounts + Payment production build candidate
+
+The manual `build-zoebuild-image.yml` input `production_accounts_payment=true`
+requires clean committed `main` source, native HMR, application-only, Web and
+signer, and excludes Runner and hosted-runtime builds. Payment is built with
+`https://zoeskoul.com` and `https://build.zoeskoul.com`, never staging origins.
+The existing isolated Accounts and Payment image smoke tests are reused. The
+five registry digests are recorded together in the run-attempt-specific
+`coordinated-production-<revision>-<attempt>` artifact. Candidate tags end in
+`-coordinated` to prevent collision with routine builds; deploy by digest only.
+This does not alter the existing automatic main-push build workflow.
+
+This artifact is **build evidence only**, with `activation_authorized: false`
+and `ACCOUNTS_PAYMENT_COORDINATED_ACTIVATION_REQUIRED`. The ordinary release
+builder rejects its successful record step rather than interpreting the run
+as an application-only release. Do not rename tags or transform receipts to
+bypass admission. A separate coordinated activation/recovery implementation
+must independently verify the run and pins, live host and DB identity, both
+migration checksums, existing writers and admissions, legacy/central Accounts
+session configuration, private Payment HTTPS and egress, signed webhook ingress,
+provider reconciliation, and exact service/role/mount/network preservation.
+Existing AI, hosting, gateway and rollback protections remain in force. No
+production auth or billing authority is granted by this build.
