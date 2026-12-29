@@ -86,7 +86,8 @@ async function prepareDelivery(tx: Tx, tenantId: string, channel: Channel, lease
       const design = await tx.mailDesign.findFirstOrThrow({
         where: { tenantId, projectId, id: event.approvalRef },
       });
-      const { artifact } = await import("./studio");
+      const { artifact, requirePublishedMedia } = await import("./studio");
+      await requirePublishedMedia(tx, tenantId, projectId, ctx.userId, design.source);
       need(design.hash === event.fingerprint && artifact(design) === design.hash);
       mail = { ...base, subject: design.subject, html: design.html, text: design.text };
     } else return stop("failed");

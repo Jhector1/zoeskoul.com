@@ -19,6 +19,9 @@ it.skipIf(!process.env.ZOEMAIL_SSO_FIXTURE)(
       const config = { website: "http://localhost:3000", accounts: "http://127.0.0.1:3005" };
       const origin = "http://mail.localhost:3006";
       const page = await browser.newPage();
+      const health = await page.request.get(origin + "/api/health");
+      expect(health.status()).toBe(200);
+      expect(await health.json()).toEqual({ ok: true, service: "zoemail" });
       const store = await getAccountsExchangeStore(config);
       let returned = false;
       await page.route("**/*", async (route) => {
@@ -95,14 +98,12 @@ it.skipIf(!process.env.ZOEMAIL_SSO_FIXTURE)(
       await button("Refresh forms and inquiries").click();
       await page.getByText("Need a quote", { exact: false }).first().waitFor({ timeout: 11000 });
       await button("Assistant").click();
-      await page
-        .getByLabel("Review or paste a ZoeBuild proposal")
-        .fill(
-          JSON.stringify({
-            action: "audience.create",
-            fields: { name: "Reviewed segment", purpose: "offers" },
-          }),
-        );
+      await page.getByLabel("Review or paste a ZoeBuild proposal").fill(
+        JSON.stringify({
+          action: "audience.create",
+          fields: { name: "Reviewed segment", purpose: "offers" },
+        }),
+      );
       page.once("dialog", (dialog) => dialog.accept());
       await button("Review action").click();
       await page

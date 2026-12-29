@@ -4,7 +4,21 @@ import { listEngine } from "../src/projection";
 import { proof, matches } from "../src/engines";
 it("preserves IDNA and strips paths without changing the builder host policy", () => {
   expect(normalizeSendingDomain("https://BÜCHER.org/shop")).toBe("xn--bcher-kva.org");
-  for (const v of ["ftp://x.org", "https://admin@a.org", "localhost", "x.zoeskoul.com", "127.1", "a..org"])
+  for (const v of [
+    "ftp://x.org",
+    "https://admin@a.org",
+    "localhost",
+    "x.zoeskoul.com",
+    "127.1",
+    "a..org",
+    "https:///x.org",
+    "x.org/foo",
+    "x.org#foo",
+    "https://%61.org",
+    "http://x.org:",
+    "https://x.org:443",
+    "https:example.org",
+  ])
     expect(() => normalizeSendingDomain(v)).toThrow();
 });
 it("binds ingress to exact body bytes", () => {

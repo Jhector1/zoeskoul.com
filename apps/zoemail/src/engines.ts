@@ -1,5 +1,5 @@
 import { bounded } from "./provider";
-import { createHmac, timingSafeEqual } from "node:crypto";
+import { createHmac, timingSafeEqual, verify } from "node:crypto";
 import { readBoundedRequestBody } from "@zoeskoul/platform-server/server/readBoundedRequestBody";
 import { suppressReceipt } from "@zoeskoul/platform-server/mail/operations";
 import { contactEmail } from "@zoeskoul/platform-server/mail/contracts";
@@ -29,7 +29,14 @@ export async function internal(
 }
 // Local adapter endpoints only. The host must bind one tenant and a non-relaying test server.
 export const postal: Submit = async (mail) => {
-  const cfg = JSON.parse(process.env.ZOEMAIL_POSTAL ?? "{}")[mail.tenantId]?.[mail.channel];
+  const profiles = JSON.parse(process.env.ZOEMAIL_POSTAL ?? "{}");
+  const cfg = profiles[mail.tenantId]?.[mail.channel];
+  if (cfg?.key) {
+    const keys = Object.values(profiles).flatMap((channels) =>
+      Object.values(channels as Record<string, { key: string }>).map((channel) => channel.key),
+    );
+    if (keys.filter((key) => key === cfg.key).length !== 1) return { status: "failed" };
+  }
   const sender = mail.sender ?? cfg?.sender;
   if (!cfg?.key || !sender || !process.env.ZOEMAIL_APPROVED_RECIPIENTS?.split(",").includes(mail.recipient))
     return { status: "failed" };
@@ -90,14 +97,38 @@ const statuses: Record<string, string> = {
 };
 // Trusted local webhook ingress signs a timestamp, tenant and the original event body.
 export const webhook = bounded(8, performWebhook);
-async function performWebhook(tenantId: string, raw: string, time: string, signature: string) {
+async function performWebhook(
+  tenantId: string,
+  raw: string,
+  time: string,
+  signature: string,
+  nativeSignature = "",
+) {
   local();
-  need(
-    /^\d{13}$/.test(time) &&
-      Math.abs(Date.now() - Number(time)) <= 300000 &&
-      matches(process.env.ZOEMAIL_HOOK_SECRET ?? "", tenantId + "." + time + "." + raw, signature),
-  );
+  const key = process.env.ZOEMAIL_POSTAL_PUBLIC_KEY;
+  if (key) {
+    need(
+      tenantId === process.env.ZOEMAIL_BUSINESS &&
+        !time &&
+        !signature &&
+        /^[A-Za-z0-9+/]+={0,2}$/.test(nativeSignature) &&
+        verify("RSA-SHA256", Buffer.from(raw), key, Buffer.from(nativeSignature, "base64")),
+    );
+  } else
+    need(
+      !nativeSignature &&
+        /^\d{13}$/.test(time) &&
+        Math.abs(Date.now() - Number(time)) <= 300000 &&
+        matches(process.env.ZOEMAIL_HOOK_SECRET ?? "", tenantId + "." + time + "." + raw, signature),
+    );
   const data = JSON.parse(raw);
+  if (key)
+    need(
+      typeof data.timestamp === "number" &&
+        Math.abs(Date.now() - data.timestamp * 1000) <= 3600000 &&
+        typeof data.uuid === "string" &&
+        data.uuid.length > 0,
+    );
   need(Object.hasOwn(statuses, data.event));
   const kind = statuses[data.event],
     msg = data.payload?.original_message ?? data.payload?.message;

@@ -41,7 +41,7 @@ REVOKE ALL ON "MailForm","MailInquiry","MailDelivery" FROM PUBLIC,zoe_mail_runti
 GRANT SELECT,INSERT,UPDATE ON "MailForm","MailInquiry","MailDelivery" TO zoe_mail_runtime;
 GRANT EXECUTE ON FUNCTION public.mail_bound_project(text,text) TO zoe_mail_runtime;
 REVOKE ALL ON "MailDesign" FROM PUBLIC,zoe_mail_runtime,zoe_mail_outbox;
-GRANT EXECUTE ON FUNCTION public.mail_media(text,text,text) TO zoe_mail_runtime;
+GRANT EXECUTE ON FUNCTION public.mail_media(text,text,text), public.mail_media(text,text,text,text[]) TO zoe_mail_runtime;
 GRANT SELECT,INSERT ON "MailDesign" TO zoe_mail_runtime;
 REVOKE ALL ON "MailSender","MailProjection" FROM PUBLIC,zoe_mail_runtime,zoe_mail_outbox;
 GRANT SELECT,INSERT,UPDATE ON "MailSender","MailProjection" TO zoe_mail_runtime;

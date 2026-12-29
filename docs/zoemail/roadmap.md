@@ -41,3 +41,6 @@ Local campaign creation, validation, approval, scheduling, pause, resume, cancel
 ## [V1G · Verify recovery, passive projections and reviewed agent actions](v1g-review.md)
 
 Local verification covered the contact SDK, mailbox, reviewed AI proposals, visual editing, passive Listmonk, worker restart, controlled HTTP delivery, feedback, isolation and restore. Operator acceptance is open. The implementation is development-only.
+## [V1H · Verify isolated mail integrations and harden delivery boundaries](v1h-review.md)
+
+Local evidence covers the generated inquiry page, native mailbox fixtures, passive Listmonk, restricted PostgreSQL, Redis exchange, Studio and real ClamAV. Production remains blocked.

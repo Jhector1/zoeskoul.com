@@ -50,10 +50,10 @@ async function performVerifySender(tenantId: string, id: string, fixture?: Looku
   need(updated.count === 1, "BUSY");
   return { verified: ok, checks };
 }
-export async function recheck(tenantId: string) {
+export async function recheck(tenantId: string, fixture?: Lookup) {
   const due = await db().mailSender.findFirst({
     where: { tenantId, nextCheck: { lte: new Date() } },
     orderBy: { nextCheck: "asc" },
   });
-  if (due) await verifySender(tenantId, due.id);
+  if (due) return verifySender(tenantId, due.id, fixture);
 }

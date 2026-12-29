@@ -16,6 +16,14 @@ export function artifact(doc: Design & { html: string; text: string }) {
     JSON.stringify(["mjml-4.18.0", doc.subject, doc.preheader, doc.source, doc.html, doc.text]),
   );
 }
+function approvedImage(value: unknown): value is string {
+  if (typeof value !== "string" || !/^(?:https:\/\/)[a-z0-9.-]+\/[^\s"<>?#\\]*$/.test(value)) return false;
+  try {
+    return !!process.env.ZOEMAIL_IMAGE_HOSTS?.split(",").includes(new URL(value).hostname);
+  } catch {
+    return false;
+  }
+}
 export function compile(input: Input) {
   const subject = header(input.subject, 200),
     preheader = header(input.preheader, 250),
@@ -34,8 +42,7 @@ export function compile(input: Input) {
       if (k === "href" || k === "src") {
         const url = new URL(v);
         need(url.protocol === "https:" && !url.username && !url.password && !v.includes("{{"));
-        if (k === "src")
-          need(process.env.ZOEMAIL_IMAGE_HOSTS?.split(",").includes(url.hostname), "HOST_NOT_APPROVED");
+        if (k === "src") need(approvedImage(v), "HOST_NOT_APPROVED");
       } else
         need(
           /^[a-zA-Z0-9#%., _()!-]{0,150}$/.test(v) &&
@@ -57,6 +64,23 @@ export function compile(input: Input) {
   });
   const doc = { subject, preheader, source, html, text };
   return { ...doc, hash: artifact(doc), bytes: Buffer.byteLength(JSON.stringify(doc)) };
+}
+export async function requirePublishedMedia(
+  tx: import("./store").Tx,
+  tenantId: string,
+  projectId: string,
+  owner: string,
+  source: string,
+) {
+  const refs = Array.from(source.matchAll(/\ssrc\s*=\s*"([^"]*)"/g), (m) => m[1]);
+  if (!refs.length) return;
+  const available = new Set(
+    (await publishedMedia(tx, tenantId, projectId, owner, refs)).map((item) => item.url),
+  );
+  need(
+    refs.every((url) => available.has(url)),
+    "HOST_NOT_APPROVED",
+  );
 }
 export const studio = bounded(2, performStudio);
 async function performStudio(actor: Actor, input: Input) {
@@ -86,6 +110,8 @@ async function performStudio(actor: Actor, input: Input) {
         requestId: id(input.requestId),
         prompt: str(input.prompt, 4000),
         plan,
+        subject: plan ? undefined : header(input.subject ?? "", 200),
+        preheader: plan ? undefined : header(input.preheader ?? "", 250),
         source: plan ? undefined : str(input.source, 30000),
         media: plan
           ? undefined
@@ -94,11 +120,19 @@ async function performStudio(actor: Actor, input: Input) {
     });
     need(r.ok, "MAIL_POLICY_UNAVAILABLE");
     const proposed = await r.json();
-    await access();
-    return plan ? reviewProposal(proposed.action, proposed.fields) : compile(proposed);
+    if (plan) {
+      await access();
+      return reviewProposal(proposed.action, proposed.fields);
+    }
+    input = {
+      action: "design.preview",
+      projectId,
+      subject: proposed.subject,
+      preheader: proposed.preheader,
+      source: proposed.source,
+    };
   }
   const doc = input.action === "design.save" || input.action === "design.preview" ? compile(input) : null;
-  if (doc && input.action === "design.preview") return doc;
   return db().$transaction(async (tx) => {
     const auth = await projectAccess(tx, actor, projectId, "mail.studio");
     if (input.action === "design.media") {
@@ -112,6 +146,8 @@ async function performStudio(actor: Actor, input: Input) {
         select: { id: true, series: true, subject: true, revision: true, hash: true },
       });
     if (doc) {
+      await requirePublishedMedia(tx, tenantId, projectId, auth.userId, doc.source);
+      if (input.action === "design.preview") return doc;
       const series = input.series ? id(input.series) : randomUUID();
       const last = await tx.mailDesign.findFirst({
         where: { ...scope, series },
@@ -128,6 +164,7 @@ async function performStudio(actor: Actor, input: Input) {
     need(artifact(design) === design.hash, "STALE_MESSAGE");
     if (input.action === "design.get") return design;
     need(input.action === "design.test" && input.hash === design.hash);
+    await requirePublishedMedia(tx, tenantId, projectId, auth.userId, design.source);
     const recipient = contactEmail(input.recipient);
     need(process.env.ZOEMAIL_APPROVED_RECIPIENTS?.split(",").includes(recipient), "SEND_DISABLED");
     const requestKey = id(input.requestId);
@@ -156,13 +193,17 @@ async function publishedMedia(
   tenantId: string,
   projectId: string,
   owner: string,
+  refs?: string[],
 ) {
+  const catalog: Record<string, string> =
+    JSON.parse(process.env.ZOEMAIL_PUBLISHED_MEDIA ?? "{}")[projectId] ?? {};
+  const hashes = Object.keys(catalog).filter((sha) => !refs || refs.includes(catalog[sha]));
+  if (!hashes.length) return [];
   const assets = await tx.$queryRaw<
     { id: string; name: string; sha: string }[]
-  >`SELECT * FROM public.mail_media(${tenantId},${projectId},${owner})`;
-  const catalog = JSON.parse(process.env.ZOEMAIL_PUBLISHED_MEDIA ?? "{}");
-  return assets.slice(0, 24).flatMap((a) => {
-    const url = catalog[projectId]?.[a.sha];
-    return typeof url === "string" && url.startsWith("https://") ? [{ id: a.id, name: a.name, url }] : [];
+  >`SELECT * FROM public.mail_media(${tenantId},${projectId},${owner},${hashes}::text[])`;
+  return (refs ? assets : assets.slice(0, 24)).flatMap((a) => {
+    const url = catalog[a.sha];
+    return approvedImage(url) ? [{ id: a.id, name: a.name, url }] : [];
   });
 }

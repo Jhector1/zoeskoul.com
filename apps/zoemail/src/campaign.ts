@@ -12,7 +12,7 @@ import {
 import { local, db, lock, until, type Actor, type Tx } from "./store";
 import { projectAccess } from "./applications";
 import { proof, matches } from "./engines";
-import { artifact } from "./studio";
+import { artifact, requirePublishedMedia } from "./studio";
 import { need, digest } from "./provider";
 import { id, header, type Input } from "./input";
 
@@ -46,6 +46,7 @@ async function scope(tx: Tx, c: Campaign, ctx: Context) {
   permit(ctx, "mail.studio");
   permit(ctx, "mail.contacts");
   const design = await tx.mailDesign.findFirstOrThrow({ where: { tenantId, projectId, id: c.designId } });
+  await requirePublishedMedia(tx, tenantId, projectId, ctx.userId, design.source);
   const sender = await tx.mailSender.findFirstOrThrow({
     where: { tenantId, projectId, id: c.senderId, verifiedAt: { gt: until(-7200) } },
   });

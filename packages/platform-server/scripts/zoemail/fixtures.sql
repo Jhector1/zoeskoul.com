@@ -31,3 +31,7 @@ DO $$ BEGIN
     THEN RAISE EXCEPTION 'Tenant B scope failure'; END IF;
 END $$;
 RESET SESSION AUTHORIZATION;
+
+INSERT INTO "BuildMediaAsset"(id,"buildProjectId","ownerId","objectKey",sha256,kind,origin,visibility,state,"mimeType","byteLength","displayName","updatedAt")
+SELECT 'brand-'||v,'build-a','owner-a','project-media/owner-a/build-a/brand-'||v,repeat(v,64),'image','uploaded','private',s,'image/png',200,'Logo',now()
+FROM (VALUES ('a','ready'),('b','pending')) AS fixture(v,s);

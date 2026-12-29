@@ -15,7 +15,8 @@ export function validateCustomerHostname(input:string,idna=false):CustomerHostna
 
 export function normalizeSendingDomain(input:string){
  const value=input.trim();
- if(!value||/[\s\\@]/.test(value)||/^(?!https?:)[a-z][a-z0-9+.-]*:/i.test(value)||value.startsWith("//"))throw Error("HOST_DENIED");
+ const host=value.replace(/^https?:\/\//i,"").split(/[/?#]/,1)[0];
+ if(!host||/[\s\\@\u0000-\u001f\u007f]/.test(value)||/[%:]/.test(host)||(!/^https?:\/\//i.test(value)&&host!==value))throw Error("HOST_DENIED");
  const url=new URL(/^https?:\/\//i.test(value)?value:"https://"+value);
  if(url.username||url.password||url.port||!/^https?:$/.test(url.protocol))throw Error("HOST_DENIED");
  const checked=validateCustomerHostname(url.hostname,true);

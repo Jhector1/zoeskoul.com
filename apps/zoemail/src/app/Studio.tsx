@@ -139,8 +139,7 @@ export function Studio({ projectId, call, busy, run }: Tools) {
             onClick={() =>
               run(async () => {
                 const result = await call<Saved>("design.ai", {
-                  projectId,
-                  source: doc.source,
+                  ...body(),
                   prompt,
                   requestId: crypto.randomUUID(),
                 });
@@ -261,7 +260,7 @@ export function Studio({ projectId, call, busy, run }: Tools) {
       </div>
       {latest && (
         <>
-          <MessageFrame html={latest.html} width={mobile ? "390px" : "100%"} />
+          <MessageFrame published html={latest.html} width={mobile ? "390px" : "100%"} />
           <p>Browser simulation. Mail clients may differ.</p>
           <details>
             <summary>Plain text</summary>

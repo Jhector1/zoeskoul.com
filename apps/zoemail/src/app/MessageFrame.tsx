@@ -1,9 +1,19 @@
 "use client";
 import { useState } from "react";
 import type { Call } from "./page";
-export function MessageFrame({ html, width = "100%" }: { html: string; width?: string }) {
+export function MessageFrame({
+  html,
+  width = "100%",
+  published = false,
+}: {
+  html: string;
+  width?: string;
+  published?: boolean;
+}) {
   const policy =
-    "default-src 'none'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'";
+    "default-src 'none'; img-src data:" +
+    (published ? " https:" : "") +
+    "; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'";
   return (
     <iframe
       sandbox=""

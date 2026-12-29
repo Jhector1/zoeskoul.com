@@ -6,6 +6,7 @@ cd "$(dirname "$0")/../../../.."
 unset PGHOST PGHOSTADDR PGUSER PGPORT PGDATABASE PGSERVICE PGSERVICEFILE PGOPTIONS PGPASSWORD DATABASE_URL ADMIN_DATABASE_URL WEB_DATABASE_URL
 scratch=$(mktemp -d /tmp/zoemail.XXXXXXXX)
 cleanup() {
+  if [[ -n "${observer:-}" ]]; then kill "$observer" 2>/dev/null || true; wait "$observer" || true; fi
   if [[ -f "$scratch/db/postmaster.pid" ]]; then
     pg_ctl -D "$scratch/db" -m fast -w stop >/dev/null || return 1
   fi
@@ -32,11 +33,23 @@ sql -f "$base/fixtures.sql"
    pnpm exec vitest run packages/platform-server/src/access/business.postgres.test.ts)
 export DATABASE_URL="postgresql://mail_a@localhost:55439/zoe_fresh_mail_test?host=$scratch"
 export ZOEMAIL_TEST_SOCKET="$scratch"
+(unset PGUSER PGDATABASE PGHOST PGPORT DATABASE_URL
+ ZOEMAIL_SITE_FIXTURE="$scratch" DATABASE_URL="postgresql://unused@127.0.0.1:1/zoemail_invalid" pnpm --filter @zoeskoul/zoebuild exec vitest run zoeMailAgent.test.ts)
 (unset PGUSER PGDATABASE PGHOST PGPORT
  pnpm exec vitest run packages/platform-server/src/mail/postgres.test.ts)
 openssl req -x509 -newkey rsa:2048 -nodes -keyout "$scratch/key.pem" -out "$scratch/mail.pem" -days 1 -subj '/CN=mail.example.org' -addext 'subjectAltName=DNS:mail.example.org' 2>/dev/null
+(while [[ -f "$scratch/db/postmaster.pid" ]]; do
+ sql -Atc "SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND backend_type='client backend' AND pid<>pg_backend_pid()" || break
+ sleep 0.25
+done) > "$scratch/connections" 2>/dev/null &
+observer=$!
 (unset PGUSER PGDATABASE PGHOST PGPORT
- NODE_EXTRA_CA_CERTS="$scratch/mail.pem" pnpm --filter @zoeskoul/zoemail exec vitest run)
+ NODE_EXTRA_CA_CERTS="$scratch/mail.pem" pnpm --filter @zoeskoul/zoemail exec vitest run --disableConsoleIntercept)
+kill "$observer" 2>/dev/null || true
+wait "$observer" 2>/dev/null || true
+unset observer
+awk '/^[0-9]+$/{if($1>peak)peak=$1} END{if(!peak)exit 1; print "METRIC peak database clients="peak}' "$scratch/connections"
+sql -Atc "select 'METRIC database bytes='||pg_database_size(current_database())||' mail tables bytes='||sum(pg_total_relation_size(relid)) from pg_stat_user_tables where relname ilike 'mail%'"
 sql <<'SQL'
 SET SESSION AUTHORIZATION mail_b;
 DO $$ DECLARE target text; exposed boolean;

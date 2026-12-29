@@ -216,8 +216,9 @@ async function performScan(content: Buffer) {
       socket.destroy();
       reject(Error("SCANNER_UNAVAILABLE"));
     };
+    const deadline = setTimeout(fail, 8000);
     socket
-      .setTimeout(8000, fail)
+      .once("close", () => clearTimeout(deadline))
       .on("error", fail)
       .on("end", fail)
       .on("data", (data) => {
@@ -226,7 +227,8 @@ async function performScan(content: Buffer) {
         if (result.includes("\0")) {
           socket.destroy();
           if (result === "stream: OK\0") resolve();
-          else reject(Error("UNSAFE_ATTACHMENT"));
+          else if (/^stream: .+ FOUND\0$/.test(result)) reject(Error("UNSAFE_ATTACHMENT"));
+          else fail();
         }
       });
   });

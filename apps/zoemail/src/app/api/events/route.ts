@@ -8,9 +8,10 @@ export async function POST(req: Request) {
     return Response.json(
       await webhook(
         scope(),
-        Buffer.from(bytes).toString(),
+        new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes),
         req.headers.get("x-mail-time") ?? "",
         req.headers.get("x-mail-signature") ?? "",
+        req.headers.get("x-postal-signature-256") ?? "",
       ),
     );
   } catch (e) {
