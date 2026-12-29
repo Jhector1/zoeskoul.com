@@ -3696,6 +3696,7 @@ model MailTenant {
   runtimeLogin String @unique @db.VarChar(63)
   outboxLogin  String? @unique @db.VarChar(63)
   enabled      Boolean @default(false)
+  boxes        MailBox[]
   projects     MailProject[]
   contacts     MailContact[]
   audiences    MailAudience[]
@@ -3870,4 +3871,86 @@ model PlatformBusinessAudit {
   createdAt DateTime @default(now())
   business PlatformBusiness @relation(fields:[businessId], references:[id], onDelete:Restrict)
   @@index([businessId,createdAt])
+}
+// Provider-owned mail is a bounded projection. Disconnect removes the secret
+// and cached provider content without issuing a mailbox deletion.
+model MailBox {
+  tenantId String
+  id String @db.Uuid
+  userId String
+  email String
+  provider String
+  imap String
+  smtp String
+  port Int
+  saveSent Boolean
+  signature String @default("")
+  secret String?
+  health String
+  nextSync DateTime @default(now())
+  syncedAt DateTime?
+  failures Int @default(0)
+  lease String?
+  leaseUntil DateTime?
+  createdAt DateTime @default(now())
+  tenant MailTenant @relation(fields:[tenantId], references:[id], onDelete:Restrict)
+  folders MailFolder[]
+  letters MailLetter[]
+  @@id([tenantId,id])
+  @@unique([tenantId,email])
+  @@index([tenantId,nextSync])
+}
+
+model MailFolder {
+  tenantId String
+  boxId String @db.Uuid
+  path String
+  special String?
+  validity String
+  lastUid Float
+  partial Boolean
+  box MailBox @relation(fields:[tenantId,boxId],references:[tenantId,id],onDelete:Cascade)
+  @@id([tenantId,boxId,path])
+}
+
+model MailLetter {
+  tenantId String
+  boxId String @db.Uuid
+  id String
+  path String
+  validity String?
+  uid Float?
+  messageId String?
+  thread String
+  seen Boolean
+  flagged Boolean @default(false)
+  subject String
+  sender String
+  draftOwner String?
+  bcc String @default("")
+  recipients String
+  cc String
+  replyTo String
+  body String
+  attachments Json
+  bytes Int
+  date DateTime
+  box MailBox @relation(fields:[tenantId,boxId],references:[tenantId,id],onDelete:Cascade)
+  @@id([tenantId,boxId,id])
+  @@index([tenantId,boxId,path,date])
+  @@index([tenantId,boxId,messageId])
+}
+
+model MailAction {
+  tenantId String
+  id String
+  boxId String @db.Uuid
+  actor String
+  kind String
+  status String
+  messageId String?
+  fingerprint String?
+  createdAt DateTime @default(now())
+  @@id([tenantId,id])
+  @@index([tenantId,kind,createdAt])
 }

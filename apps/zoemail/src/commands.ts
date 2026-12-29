@@ -1,0 +1,410 @@
+import { randomUUID } from "node:crypto";
+import { allowance, growth, permit } from "@zoeskoul/platform-server/mail/policy";
+import { audit, access, connectMailbox, db, disconnect, lock, until, withBox, type Actor } from "./store";
+import { attachment, digest, imap, need, parse, prepare, profile, recipients, scan } from "./provider";
+import { sync } from "./sync";
+
+type Input = Record<string, unknown>;
+const str = (s: unknown, max: number) => {
+  need(typeof s === "string" && s.length <= max && !s.includes("\0"));
+  return s;
+};
+const header = (s: unknown, max = 512) => {
+  const v = str(s, max);
+  need(!/[\r\n]/.test(v));
+  return v;
+};
+const id = (s: unknown) => {
+  const v = str(s, 128);
+  need(/^[a-f0-9-]{36,64}$/.test(v));
+  return v;
+};
+const drafts = "$local/drafts";
+export function snapshot(actor: Actor, input: Input) {
+  return db().$transaction(async (tx) => {
+    const ctx = await access(tx, actor),
+      tenantId = actor.tenantId;
+    const permitted = ctx.rights
+      .filter(([kind, , p]) => kind === "mailbox" && p === "mail.read")
+      .map(([, key]) => key);
+    const boxes = await tx.mailBox.findMany({
+      where: { tenantId, id: { in: permitted } },
+      orderBy: { createdAt: "asc" },
+      select: {
+        id: true,
+        email: true,
+        health: true,
+        syncedAt: true,
+        imap: true,
+        smtp: true,
+        port: true,
+        provider: true,
+        saveSent: true,
+        signature: true,
+        folders: { select: { path: true, special: true, partial: true } },
+      },
+    });
+    const active = boxes.filter((b) => b.health !== "disconnected");
+    const boxId = input.boxId ? id(input.boxId) : undefined;
+    if (boxId)
+      need(
+        active.find((b) => b.id === boxId),
+        "MAIL_DENIED",
+      );
+    const visible = boxId ? [boxId] : active.map((b) => b.id);
+    const folder = str(input.folder ?? "INBOX", 512),
+      q = str(input.q ?? "", 128).trim();
+    const page = Number(input.page ?? 0);
+    need(Number.isSafeInteger(page) && page >= 0 && page <= 200);
+    const rows = await tx.mailLetter.findMany({
+      where: {
+        tenantId,
+        boxId: { in: visible },
+        AND: [{ OR: [{ draftOwner: null }, { draftOwner: ctx.userId }] }],
+        ...(q
+          ? {
+              OR: ["subject", "sender", "body", "recipients"].map((k) => ({
+                [k]: { contains: q, mode: "insensitive" },
+              })),
+            }
+          : { path: folder }),
+      },
+      orderBy: [{ date: "desc" }, { id: "desc" }],
+      skip: page * 40,
+      take: 41,
+      select: {
+        id: true,
+        boxId: true,
+        subject: true,
+        sender: true,
+        recipients: true,
+        thread: true,
+        date: true,
+        seen: true,
+        flagged: true,
+        path: true,
+        body: true,
+        attachments: true,
+      },
+    });
+    const actions = await tx.mailAction.findMany({
+      where: { tenantId, boxId: { in: visible }, kind: "send" },
+      orderBy: { createdAt: "desc" },
+      take: 12,
+      select: { id: true, status: true, createdAt: true, boxId: true },
+    });
+    const canConnect = ctx.rights.some(
+      ([k, r, p]) => k === "workspace" && r === tenantId && p === "mail.connect",
+    );
+    return {
+      boxes: boxes.map((b) => ({
+        ...b,
+        permissions: ctx.rights.filter(([k, r]) => k === "mailbox" && r === b.id).map((x) => x[2]),
+      })),
+      canConnect,
+      actions,
+      more: rows.length > 40,
+      letters: rows.slice(0, 40).map(({ body, ...rest }) => ({ ...rest, preview: body.slice(0, 150) })),
+    };
+  });
+}
+async function letter(actor: Actor, input: Input) {
+  const tenantId = actor.tenantId,
+    boxId = id(input.boxId),
+    key = id(input.id);
+  return db().$transaction(async (tx) => {
+    const ctx = await access(tx, actor);
+    permit(ctx, "mail.read", boxId);
+    const result = await tx.mailLetter.findFirst({
+      where: {
+        tenantId,
+        boxId,
+        id: key,
+        OR: [{ draftOwner: null }, { draftOwner: ctx.userId }],
+        box: { secret: { not: null } },
+      },
+    });
+    need(result, "NOT_AVAILABLE");
+    await audit(tx, ctx, boxId, "read");
+    const related = result.uid
+      ? await tx.mailLetter.findMany({
+          where: { tenantId, boxId, thread: result.thread, id: { not: key }, uid: { not: null } },
+          orderBy: { date: "desc" },
+          take: 25,
+          select: { boxId: true, id: true, subject: true, date: true, seen: true },
+        })
+      : [];
+    return { ...result, related };
+  });
+}
+async function providerEdit(actor: Actor, input: Input) {
+  const row = await letter(actor, input);
+  const { tenantId, boxId, uid, validity, path } = row;
+  const action = str(input.action, 16),
+    target = str(input.target ?? "", 512);
+  need(uid && validity, "READ_ONLY");
+  return withBox(tenantId, boxId, actor, action === "download" ? "mail.read" : "mail.manage", async (w) => {
+    return imap(w.box, async (c) => {
+      const folder = await c.mailboxOpen(path, { readOnly: action === "download" });
+      need(folder.uidValidity.toString() === validity, "STALE_MESSAGE");
+      const ctx = await db().$transaction(async (tx) => {
+        const ctx = await w.fence(tx);
+        await audit(tx, ctx, boxId, action, "requested");
+        return ctx;
+      });
+      if (action === "download") {
+        const response = await c.fetchOne(String(uid), { uid: true, source: true }, { uid: true });
+        need(response && response.uid === uid && response.source, "STALE_MESSAGE");
+        const index = Number(input.index);
+        need(Number.isSafeInteger(index) && index >= 0 && index < 60);
+        const file = (await parse(response.source)).files[index];
+        need(file && digest(file.content) === input.hash, "STALE_MESSAGE");
+        const safe = attachment(file.filename ?? "", file.content, allowance(ctx, "attachmentBytes"));
+        await scan(safe.content);
+        await db().$transaction((tx) => w.fence(tx));
+        return safe;
+      }
+      need(!folder.readOnly, "READ_ONLY");
+      if (action === "move") {
+        need(
+          c.capabilities.has("MOVE") &&
+            target !== path &&
+            (await db().mailFolder.findFirst({ where: { tenantId, boxId, path: target } })),
+          "READ_ONLY",
+        );
+        need(await c.messageMove(String(uid), target, { uid: true }), "STALE_MESSAGE");
+      } else {
+        need((action === "seen" || action === "flag") && typeof input.value === "boolean");
+        const flag = action === "seen" ? "\\Seen" : "\\Flagged";
+        need(
+          await (input.value
+            ? c.messageFlagsAdd(String(uid), [flag], { uid: true })
+            : c.messageFlagsRemove(String(uid), [flag], { uid: true })),
+          "STALE_MESSAGE",
+        );
+      }
+      return db().$transaction(async (tx) => {
+        await w.fence(tx);
+        const where = { tenantId_boxId_id: { tenantId, boxId, id: row.id } };
+        if (action === "move") {
+          await tx.mailLetter.delete({ where });
+          await tx.mailBox.update({
+            where: { tenantId_id: { tenantId, id: boxId } },
+            data: { nextSync: new Date() },
+          });
+        } else
+          await tx.mailLetter.update({
+            where,
+            data: action === "seen" ? { seen: !!input.value } : { flagged: !!input.value },
+          });
+        return { updated: true };
+      });
+    });
+  });
+}
+
+function fields(input: Input) {
+  need(!("from" in input) && !("html" in input) && !("headers" in input));
+  return {
+    recipients: header(input.to, 1500),
+    cc: header(input.cc, 1500),
+    bcc: header(input.bcc, 1500),
+    subject: header(input.subject),
+    body: str(input.body, 128000),
+  };
+}
+async function draft(actor: Actor, input: Input) {
+  const tenantId = actor.tenantId,
+    boxId = id(input.boxId),
+    draftId = input.draftId ? id(input.draftId) : randomUUID();
+  const key = { tenantId, boxId, id: draftId, path: drafts, draftOwner: actor.identity.userId };
+  return db().$transaction(async (tx) => {
+    await lock(tx, tenantId);
+    const ctx = await access(tx, actor);
+    permit(ctx, "mail.send", boxId);
+    const box = await tx.mailBox.findFirst({ where: { tenantId, id: boxId, secret: { not: null } } });
+    need(box, "DISCONNECTED");
+    const prior = await tx.mailLetter.findFirst({ where: key });
+    if (input.draftId) need(prior, "NOT_AVAILABLE");
+    if (input.action === "discard") {
+      need(prior, "NOT_AVAILABLE");
+      await tx.mailLetter.deleteMany({ where: key });
+    } else {
+      need(!input.file, "INVALID_REQUEST");
+      const data = fields(input);
+      const bytes = Buffer.byteLength(JSON.stringify(data));
+      const used =
+        (await tx.mailLetter.aggregate({ where: { tenantId }, _sum: { bytes: true } }))._sum.bytes ?? 0;
+      growth(ctx, "storageBytes", used - (prior?.bytes ?? 0), bytes);
+      const payload = { ...data, date: new Date(), bytes };
+      if (prior) await tx.mailLetter.updateMany({ where: key, data: payload });
+      else
+        await tx.mailLetter.create({
+          data: {
+            ...key,
+            ...payload,
+            thread: draftId,
+            seen: true,
+            sender: box.email,
+            replyTo: "",
+            attachments: [],
+          },
+        });
+    }
+    await audit(tx, ctx, boxId, input.action === "discard" ? "discard" : "draft");
+    return { draftId };
+  });
+}
+async function send(actor: Actor, input: Input) {
+  const tenantId = actor.tenantId,
+    boxId = id(input.boxId),
+    key = id(input.requestId);
+  const data = fields(input),
+    { subject, body } = data;
+  const to = recipients(data.recipients),
+    cc = recipients(data.cc),
+    bcc = recipients(data.bcc);
+  const envelope = [...new Set([...to, ...cc, ...bcc])];
+  need(to.length && envelope.length <= 10 && body.trim() && subject.trim());
+  const draftId = input.draftId ? id(input.draftId) : undefined;
+  const reply = input.replyId ? await letter(actor, { boxId, id: input.replyId }) : null;
+  const fingerprint = digest(JSON.stringify([boxId, data, input.replyId, input.file, draftId]));
+  const where = { tenantId_id: { tenantId, id: key } };
+  return withBox(tenantId, boxId, actor, "mail.send", async (w) => {
+    const prior = await db().mailAction.findUnique({ where });
+    if (prior) {
+      need(prior.actor === actor.identity.userId && prior.fingerprint === fingerprint, "DUPLICATE");
+      return { status: prior.status };
+    }
+    const attachments = [];
+    if (input.file) {
+      const file = input.file as Input;
+      const content = Buffer.from(str(file.data, 5600000), "base64");
+      attachments.push(attachment(str(file.name, 128), content, allowance(w.ctx, "attachmentBytes")));
+      await scan(content);
+    }
+    const messageId = "<" + randomUUID() + "@" + w.box.email.split("@")[1] + ">";
+    const message = await prepare(
+      w.box,
+      {
+        subject,
+        text: body,
+        to,
+        cc,
+        bcc,
+        messageId,
+        attachments,
+        ...(reply?.messageId
+          ? { inReplyTo: reply.messageId, references: [reply.thread, reply.messageId] }
+          : {}),
+      },
+      envelope,
+    );
+    // Committed before SMTP. A crash after this point cannot automatically re-enter sending.
+    await db().$transaction(async (tx) => {
+      const ctx = await w.fence(tx);
+      const used = await tx.mailAction.count({
+        where: { tenantId, kind: "send", createdAt: { gte: until(-86400) } },
+      });
+      growth(ctx, "businessSends", used, 1);
+      need(
+        !(await tx.mailSuppression.findFirst({
+          where: { tenantId, channel: "transactional", contact: { email: { in: envelope } } },
+        })),
+        "MAIL_DENIED",
+      );
+      await tx.mailAction.create({
+        data: {
+          id: key,
+          tenantId,
+          boxId,
+          kind: "send",
+          actor: ctx.userId,
+          status: "submitting",
+          fingerprint,
+          messageId,
+        },
+      });
+    });
+    let status = "uncertain";
+    try {
+      status = await message.submit();
+    } catch (e) {
+      if ((e as { code?: string }).code === "EAUTH") status = "authentication";
+    }
+    if (status === "accepted" && w.box.saveSent) {
+      try {
+        const sent = await db().mailFolder.findFirst({ where: { tenantId, boxId, special: "\\Sent" } });
+        need(sent);
+        await imap(w.box, async (c) => {
+          await c.mailboxOpen(sent.path);
+          const existing = await c.search({ header: { "message-id": messageId } }, { uid: true });
+          need(existing && Array.isArray(existing));
+          await db().$transaction((tx) => w.fence(tx));
+          if (!existing.length) need(await c.append(sent.path, message.raw, ["\\Seen"]));
+        });
+      } catch {
+        status = "accepted-copy-pending";
+      }
+    }
+    await db().$transaction(async (tx) => {
+      await w.fence(tx);
+      await tx.mailAction.update({ where, data: { status } });
+      if (draftId && status.startsWith("accepted"))
+        await tx.mailLetter.deleteMany({
+          where: { tenantId, boxId, id: draftId, path: drafts, draftOwner: actor.identity.userId },
+        });
+      await tx.mailBox.update({
+        where: { tenantId_id: { tenantId, id: boxId } },
+        data: { nextSync: new Date(), health: status === "authentication" ? "authentication" : undefined },
+      });
+    });
+    return { status };
+  });
+}
+
+export async function execute(actor: Actor, input: Input) {
+  switch (input.action) {
+    case "list":
+      return snapshot(actor, input);
+    case "profile":
+      return db().$transaction(async (tx) => {
+        permit(await access(tx, actor), "mail.connect");
+        return profile(header(input.domain, 253));
+      });
+    case "signature":
+      return db().$transaction(async (tx) => {
+        const tenantId = actor.tenantId,
+          boxId = id(input.boxId),
+          ctx = await access(tx, actor);
+        permit(ctx, "mail.manage", boxId);
+        const update = await tx.mailBox.updateMany({
+          where: { tenantId, id: boxId, secret: { not: null } },
+          data: { signature: str(input.text, 1200) },
+        });
+        need(update.count === 1, "DISCONNECTED");
+        await audit(tx, ctx, boxId, "signature");
+        return { updated: true };
+      });
+    case "connect":
+      return connectMailbox(actor, input);
+    case "sync":
+      return sync(actor.tenantId, id(input.boxId), actor);
+    case "disconnect":
+      return disconnect(actor, id(input.boxId));
+    case "read":
+      return letter(actor, input);
+    case "seen":
+    case "flag":
+    case "move":
+    case "download":
+      return providerEdit(actor, input);
+    case "draft":
+    case "discard":
+      return draft(actor, input);
+    case "send":
+      return send(actor, input);
+    default:
+      throw Error("INVALID_REQUEST");
+  }
+}

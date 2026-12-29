@@ -34,6 +34,9 @@ export DATABASE_URL="postgresql://mail_a@localhost:55439/zoe_fresh_mail_test?hos
 export ZOEMAIL_TEST_SOCKET="$scratch"
 (unset PGUSER PGDATABASE PGHOST PGPORT
  pnpm exec vitest run packages/platform-server/src/mail/postgres.test.ts)
+openssl req -x509 -newkey rsa:2048 -nodes -keyout "$scratch/key.pem" -out "$scratch/mail.pem" -days 1 -subj '/CN=mail.example.org' -addext 'subjectAltName=DNS:mail.example.org' 2>/dev/null
+(unset PGUSER PGDATABASE PGHOST PGPORT
+ NODE_EXTRA_CA_CERTS="$scratch/mail.pem" pnpm --filter @zoeskoul/zoemail exec vitest run)
 sql <<'SQL'
 SET SESSION AUTHORIZATION mail_events_a;
 DO $$ BEGIN
@@ -71,3 +74,36 @@ DO $$ BEGIN
 END $$;
 SQL
 echo "OUTBOX_ISOLATION_AND_REVOCATION=PASS"
+if [[ "${ZOEMAIL_BROWSER:-}" == 1 ]]; then
+  # Restore only the disposable identity after the direct SQL revocation checks.
+  sql <<'SQL'
+UPDATE "MailTenant" SET enabled=true WHERE id='tenant-a';
+UPDATE "ZoeBuildGenerationAccountAuthority" SET epoch='11111111-1111-4111-8111-111111111111' WHERE "userId"='owner-a';
+SQL
+  (
+    unset PGUSER PGDATABASE PGHOST PGPORT
+    export ZOEMAIL_SSO_FIXTURE="$scratch" ZOEMAIL_LOCAL=1 ZOEMAIL_BUSINESS=tenant-a
+    export AUTH_URL=http://mail.localhost:3006 AUTH_SECRET="$(openssl rand -hex 32)"
+    export ZOESKOUL_TRUSTED_BROWSER_ORIGINS="$AUTH_URL" ZOESKOUL_MAIL_ORIGIN="$AUTH_URL"
+    export ZOESKOUL_ACCOUNTS_CENTRAL_DEV=true ZOESKOUL_ACCOUNTS_WEBSITE_ORIGIN=http://localhost:3000
+    export ZOESKOUL_ACCOUNTS_ORIGIN=http://127.0.0.1:3005 NEXT_TELEMETRY_DISABLED=1
+    export ZOESKOUL_BUILD_HANDOFF_REDIS_URL=redis://127.0.0.1:55440/0
+    cd apps/zoemail
+    redis-server --port 55440 --bind 127.0.0.1 --dir "$scratch" --save "" --appendonly no >"$scratch/redis" 2>&1 &
+    redis_pid=$!
+    trap 'kill "$redis_pid" ${app_pid:+"$app_pid"} 2>/dev/null || true; wait || true' EXIT
+    node node_modules/next/dist/bin/next dev --webpack --hostname 127.0.0.1 --port 3006 >"$scratch/next" 2>&1 &
+    app_pid=$!
+    for _ in {1..100}; do
+      kill -0 "$redis_pid" "$app_pid"
+      if grep -q "Ready in" "$scratch/next"; then break; fi
+      sleep 0.5
+    done
+    grep -q "Ready in" "$scratch/next"
+    pnpm exec vitest run tests/accounts.test.ts || {
+      grep -E '^ (GET|POST)|^ZoeMail login unavailable' "$scratch/next" | sed -E 's/\?[^ ]+/[redacted]/g' || true
+      exit 1
+    }
+    node tests/browser.mjs
+  )
+fi

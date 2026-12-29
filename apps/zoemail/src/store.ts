@@ -1,0 +1,228 @@
+import { randomUUID } from "node:crypto";
+import { getPrismaClient, type Prisma } from "@zoeskoul/db";
+import { acquireMailOwnership } from "@zoeskoul/db/zoe-generation-ownership";
+import {
+  allowance,
+  businessContext,
+  growth,
+  permit,
+  syncContext,
+  type Context,
+} from "@zoeskoul/platform-server/mail/policy";
+import type { Principal } from "@zoeskoul/platform-server/access/business";
+import { contactEmail } from "@zoeskoul/platform-server/mail/contracts";
+import { need, verify, displayError } from "./provider";
+import { hostname } from "./network";
+import { seal } from "./vault";
+
+export const db = getPrismaClient;
+export type Tx = Prisma.TransactionClient;
+export type Box = Prisma.MailBoxGetPayload<{}>;
+export type Actor = { tenantId: string; identity: Principal };
+export const until = (seconds: number) => new Date(Date.now() + seconds * 1000);
+export function local() {
+  need(
+    ["test", "development"].includes(process.env.NODE_ENV ?? "") && process.env.ZOEMAIL_LOCAL === "1",
+    "MAIL_DISABLED",
+  );
+}
+export async function lock(tx: Tx, tenantId: string) {
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(21001,hashtext(${tenantId}))`;
+}
+export async function access(tx: Tx, actor: Actor) {
+  local();
+  const ctx = await businessContext(tx, actor.tenantId, actor.identity);
+  permit(ctx, "mail.open");
+  allowance(ctx, "mailboxes");
+  return ctx;
+}
+export async function audit(
+  tx: Tx,
+  ctx: Context,
+  boxId: string,
+  kind: string,
+  status = "done",
+  id: string = randomUUID(),
+) {
+  return tx.mailAction.create({
+    data: { tenantId: ctx.businessId, id, boxId, kind, status, actor: ctx.userId },
+  });
+}
+async function slots(tx: Tx, ctx: Context) {
+  const tenantId = ctx.businessId;
+  const active = await tx.mailBox.count({ where: { tenantId, leaseUntil: { gt: new Date() } } });
+  const pending = await tx.mailAction.count({
+    where: { tenantId, kind: "connect", status: "checking", createdAt: { gt: until(-120) } },
+  });
+  growth(ctx, "providerConnections", active + pending, 1);
+}
+export async function connectMailbox(actor: Actor, input: Record<string, unknown>) {
+  const { password, provider, port } = input;
+  need(
+    typeof password === "string" &&
+      password.length &&
+      password.length <= 1024 &&
+      !/[\0\r\n]/.test(password),
+  );
+  need(provider === "network-solutions" || provider === "generic");
+  need(port === 465 || port === 587);
+  const tenantId = actor.tenantId,
+    userId = actor.identity.userId,
+    email = contactEmail(input.email);
+  const imap = hostname(input.imap),
+    smtp = hostname(input.smtp);
+  const { id, attempt, old } = await db().$transaction(async (tx) => {
+    await lock(tx, tenantId);
+    const ctx = await access(tx, actor);
+    permit(ctx, "mail.connect");
+    const old = await tx.mailBox.findUnique({ where: { tenantId_email: { tenantId, email } } });
+    if (old) {
+      permit(ctx, "mail.manage", old.id);
+      need(old.userId === userId && !old.secret, "DUPLICATE");
+    }
+    const id = old?.id ?? randomUUID();
+    const recent = await tx.mailAction.count({
+      where: { tenantId, kind: "connect", createdAt: { gt: until(-600) } },
+    });
+    need(recent < 6, "RATE_LIMIT");
+    await slots(tx, ctx);
+    growth(ctx, "mailboxes", await tx.mailBox.count({ where: { tenantId, secret: { not: null } } }), 1);
+    const attempt = await audit(tx, ctx, id, "connect", "checking");
+    return { id, attempt, old: !!old };
+  });
+  const data = {
+    tenantId,
+    id,
+    userId,
+    email,
+    provider,
+    imap,
+    smtp,
+    port,
+    saveSent: input.saveSent === true,
+  };
+  const where = { tenantId_id: { tenantId, id: attempt.id } };
+  try {
+    const box = {
+      ...data,
+      secret: seal(data, password),
+      health: "queued",
+      failures: 0,
+      nextSync: new Date(),
+      syncedAt: null,
+    };
+    await verify(box);
+    await db().$transaction(async (tx) => {
+      await lock(tx, tenantId);
+      const ctx = await access(tx, actor);
+      permit(ctx, "mail.connect");
+      growth(ctx, "mailboxes", await tx.mailBox.count({ where: { tenantId, secret: { not: null } } }), 1);
+      if (old) {
+        permit(ctx, "mail.manage", id);
+        need(
+          (await tx.mailBox.updateMany({ where: { tenantId, id, secret: null }, data: box })).count === 1,
+          "DUPLICATE",
+        );
+      } else {
+        await tx.mailBox.create({ data: box });
+        await tx.$executeRaw`SELECT public.mail_register(${tenantId},${userId},${id}::uuid)`;
+      }
+      await tx.mailAction.update({ where, data: { status: "verified" } });
+    });
+    return { id };
+  } catch (e) {
+    const status = displayError(e);
+    await db().mailAction.update({ where, data: { status } });
+    throw Error(status);
+  }
+}
+
+export type Work = { box: Box; ctx: Context; fence: (tx: Tx) => Promise<Context> };
+export async function withBox<T>(
+  tenantId: string,
+  id: string,
+  actor: Actor | null,
+  permission: string,
+  work: (w: Work) => Promise<T>,
+  disconnecting = false,
+): Promise<T> {
+  local();
+  need(typeof id === "string" && /^[a-f0-9-]{36}$/.test(id) && (!actor || actor.tenantId === tenantId));
+  const owner = await acquireMailOwnership(tenantId, id);
+  need(owner, "BUSY");
+  const lease = randomUUID();
+  const where = { tenantId_id: { tenantId, id } };
+  const authorized = async (tx: Tx, box: Box) => {
+    const ctx = actor ? await access(tx, actor) : await syncContext(tx, tenantId, box.userId, id);
+    permit(ctx, permission, id);
+    if (permission !== "mail.manage") permit(ctx, "mail.read", id);
+    return ctx;
+  };
+  try {
+    const { box, ctx } = await db().$transaction(async (tx) => {
+      await lock(tx, tenantId);
+      const box = await tx.mailBox.findUnique({ where });
+      need(box?.secret, "DISCONNECTED");
+      const ctx = await authorized(tx, box);
+      if (!actor)
+        need(box.nextSync <= new Date() && !["paused", "authentication"].includes(box.health), "BUSY");
+      need(!box.leaseUntil || box.leaseUntil <= new Date(), "BUSY");
+      if (!disconnecting) {
+        need(box.health !== "authentication", "AUTHENTICATION_FAILED");
+        await slots(tx, ctx);
+      }
+      await tx.mailBox.update({ where, data: { lease, leaseUntil: until(100) } });
+      return { box, ctx };
+    });
+    return await work({
+      box,
+      ctx,
+      fence: async (tx) => {
+        await owner.check();
+        await lock(tx, tenantId);
+        const current = await tx.mailBox.findFirst({
+          where: { tenantId, id, lease, leaseUntil: { gt: new Date() } },
+        });
+        need(current && current.secret === box.secret, "BUSY");
+        return authorized(tx, current);
+      },
+    });
+  } catch (e) {
+    if (displayError(e) === "AUTHENTICATION_FAILED") {
+      await db().mailBox.updateMany({ where: { tenantId, id, lease }, data: { health: "authentication" } });
+    }
+    throw e;
+  } finally {
+    try {
+      await db().mailBox.updateMany({
+        where: { tenantId, id, lease },
+        data: { lease: null, leaseUntil: null },
+      });
+    } finally {
+      await owner.close();
+    }
+  }
+}
+
+export async function disconnect(actor: Actor, id: string) {
+  return withBox(
+    actor.tenantId,
+    id,
+    actor,
+    "mail.manage",
+    async ({ fence }) =>
+      db().$transaction(async (tx) => {
+        const ctx = await fence(tx),
+          tenantId = actor.tenantId;
+        await tx.mailBox.update({
+          where: { tenantId_id: { tenantId, id } },
+          data: { secret: null, health: "disconnected" },
+        });
+        await tx.mailLetter.deleteMany({ where: { tenantId, boxId: id, uid: { not: null } } });
+        await tx.mailFolder.deleteMany({ where: { tenantId, boxId: id } });
+        await audit(tx, ctx, id, "disconnect");
+        return { disconnected: true };
+      }),
+    true,
+  );
+}

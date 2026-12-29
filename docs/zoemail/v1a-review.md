@@ -79,3 +79,6 @@ For rollback keep entry points closed, drain work, revoke scoped access, disable
 ## Follow-up
 
 The original evidence above is historical. [V1A.1](v1a1-review.md) extends central product exchange, membership and bounded resources. The V1A test authorizer now rejects non-test use.
+## Follow-up evidence
+
+[The V1A.1 verification](v1a1-review.md) supersedes the original injected-decision and identity blockers for authorized development. The [V1B report](v1b-review.md) extends the same migration and permission rehearsal to connected business mail. Original V1A counts remain historical. The new work does not grant campaign delivery, change subscription logic or authorize a release.

@@ -1,0 +1,215 @@
+import { randomUUID } from "node:crypto";
+import { beforeAll, afterAll, expect, describe, it, vi } from "vitest";
+import { fixture } from "./fixture";
+import { imap, verify, prepare } from "../src/provider";
+import { seal } from "../src/vault";
+import { execute, snapshot } from "../src/commands";
+import { db, withBox } from "../src/store";
+import { sync, waitForChange } from "../src/sync";
+
+const dir = process.env.ZOEMAIL_TEST_SOCKET;
+let server: Awaited<ReturnType<typeof fixture>>;
+vi.mock("../src/network", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../src/network")>();
+  return {
+    ...actual,
+    endpoint: async (name: string, port: number) => ({
+      host: "127.0.0.1",
+      servername: name,
+      port: port === 993 ? server.imap : port === 587 ? server.start : server.smtp,
+      tls: { servername: name, rejectUnauthorized: true, minVersion: "TLSv1.2" },
+    }),
+  };
+});
+const address = "inbox@example.org",
+  host = "mail.example.org";
+const actor = {
+  tenantId: "tenant-a",
+  identity: {
+    userId: "owner-a",
+    authority: {
+      epoch: "11111111-1111-4111-8111-111111111111",
+      expiresAt: Date.now() + 300000,
+    },
+  },
+};
+const settings = {
+  email: address,
+  imap: host,
+  smtp: host,
+  provider: "network-solutions",
+  port: 465,
+  saveSent: false,
+};
+const base = { ...settings, tenantId: actor.tenantId, id: randomUUID(), userId: actor.identity.userId };
+const send = {
+  action: "send",
+  requestId: randomUUID(),
+  subject: "A response",
+  body: "Welcome",
+  to: "visitor@example.org",
+  cc: "",
+  bcc: "blind@example.org",
+};
+describe.skipIf(!dir)("TLS IMAP and SMTP", () => {
+  beforeAll(async () => {
+    expect(dir).toMatch(/^\/tmp\/zoemail\.[a-zA-Z0-9]{8}$/);
+    server = await fixture(dir!);
+    vi.stubEnv("ZOEMAIL_LOCAL", "1");
+    vi.stubEnv("ZOEMAIL_KEY_ID", "dev");
+    vi.stubEnv("ZOEMAIL_KEY_dev", "ab".repeat(32));
+    vi.stubEnv("ZOEMAIL_APPROVED_ACCOUNTS", address + ",second@example.org");
+    vi.stubEnv("ZOEMAIL_CLAMD_SOCKET", dir + "/scan");
+    vi.stubEnv("ZOEMAIL_APPROVED_RECIPIENTS", "visitor@example.org,blind@example.org");
+    vi.stubEnv("ZOEMAIL_PROFILES", JSON.stringify({ "example.org": settings }));
+  });
+  afterAll(async () => {
+    server?.close();
+    vi.unstubAllEnvs();
+    if (!process.env.PROTOCOL_ONLY) await db().$disconnect();
+  });
+  it("authenticates both TLS services, reads IDLE and never leaks blind addresses into MIME", async () => {
+    const box = { ...base, secret: seal(base, "fixture-password") };
+    await verify(box);
+    await imap(box, async (client) => {
+      expect([...client.capabilities.keys()]).toContain("MOVE");
+      expect((await client.list()).map((f) => f.path)).toContain("Trash");
+      expect(await waitForChange(client, 100)).toBe(false);
+    });
+    const prepared = await prepare(box, { text: send.body, to: send.to, bcc: send.bcc }, [
+      send.to,
+      send.bcc,
+    ]);
+    expect(await prepared.submit()).toBe("accepted");
+    expect(server.state.mail[0]).not.toContain(send.bcc);
+    expect(server.state.mail[0]).toContain("From: inbox@example.org");
+    server.state.failAuth = true;
+    try {
+      await expect(verify(box)).rejects.toThrow();
+    } finally {
+      server.state.failAuth = false;
+    }
+  }, 15000);
+  it("requires STARTTLS before authentication on submission port 587", async () => {
+    const data = { ...base, port: 587 };
+    vi.stubEnv("ZOEMAIL_PROFILES", JSON.stringify({ "example.org": data }));
+    try {
+      await verify({ ...data, secret: seal(data, "fixture-password") });
+      expect(server.state.plainAuth).toBe(0);
+      expect(server.state.upgraded).toBe(1);
+    } finally {
+      vi.stubEnv("ZOEMAIL_PROFILES", JSON.stringify({ "example.org": settings }));
+    }
+  }, 15000);
+  it.skipIf(!!process.env.PROTOCOL_ONLY)(
+    "persists, fences, resumes and revokes without deleting provider messages",
+    async () => {
+      expect(process.env.DATABASE_URL).toBe(
+        "postgresql://mail_a@localhost:55439/zoe_fresh_mail_test?host=" + dir,
+      );
+      const connect = { action: "connect", ...settings, password: "fixture-password" };
+      server.state.failAuth = true;
+      await expect(execute(actor, connect)).rejects.toThrow("AUTHENTICATION_FAILED");
+      server.state.failAuth = false;
+      expect(await db().mailBox.count()).toBe(0);
+      const result = (await execute(actor, connect)) as { id: string };
+      const boxId = result.id;
+      const call = (action: string, data = {}) => execute(actor, { action, boxId, ...data });
+      expect((await db().mailBox.findFirstOrThrow()).secret).not.toContain(connect.password);
+      await expect(execute({ ...actor, tenantId: "tenant-b" }, { action: "list" })).rejects.toThrow(
+        "MAIL_DENIED",
+      );
+      await withBox(actor.tenantId, boxId, actor, "mail.read", async () => {
+        await expect(call("sync")).rejects.toThrow("BUSY");
+      });
+      await call("sync");
+      const first = await snapshot(actor, {});
+      expect(first.letters).toHaveLength(1);
+      expect(first.letters[0].preview).toContain("Hello there");
+      expect(JSON.stringify(first)).not.toContain("fixture-password");
+      const id = first.letters[0].id;
+      await call("signature", { text: "Team" });
+      expect((await snapshot(actor, {})).boxes[0].signature).toBe("Team");
+      const file = { id, index: 0, hash: (first.letters[0].attachments as { hash: string }[])[0].hash };
+      const content = (await call("download", file)) as { content: Buffer };
+      expect(content.content.toString()).toBe("hello");
+      server.state.scanOk = false;
+      await expect(call("download", file)).rejects.toThrow("UNSAFE_ATTACHMENT");
+      server.state.scanOk = true;
+      const reads = server.state.reads;
+      await call("seen", { id, value: true });
+      expect(server.state.seen).toBe(true);
+      await db().mailBox.updateMany({ where: { id: boxId }, data: { nextSync: new Date(0) } });
+      await db().$disconnect();
+      server.state.idle = false;
+      await sync(actor.tenantId, boxId, null);
+      server.state.idle = true;
+      expect(server.state.reads).toBe(reads);
+      await call("seen", { id, value: false });
+      expect(server.state.seen).toBe(false);
+      await call("seen", { id, value: true });
+      await call("move", { id, target: "Trash" });
+      await call("sync");
+      expect((await snapshot(actor, {})).letters).toHaveLength(0);
+      const trash = await snapshot(actor, { folder: "Trash" });
+      await call("move", { id: trash.letters[0].id, target: "INBOX" });
+      await call("sync");
+      server.state.validity++;
+      await expect(call("seen", { id, value: false })).rejects.toThrow("STALE_MESSAGE");
+      await call("sync");
+      expect((await snapshot(actor, {})).letters[0].id).not.toBe(id);
+      expect(await db().mailLetter.count()).toBe(1);
+      await call("draft", { ...send, action: "draft" });
+      expect((await snapshot(actor, { folder: "$local/drafts" })).letters).toHaveLength(1);
+      await expect(call("send", { ...send, from: "forged@example.org" })).rejects.toThrow();
+      const accepted = server.state.accepted;
+      expect(await call("send", send)).toEqual({ status: "accepted" });
+      await call("send", send);
+      expect(server.state.accepted).toBe(accepted + 1);
+      server.state.drop = true;
+      const uncertain = { ...send, requestId: randomUUID() };
+      expect(await call("send", uncertain)).toEqual({ status: "uncertain" });
+      const sent = server.state.mail.length;
+      await call("send", uncertain);
+      expect(server.state.mail.length).toBe(sent);
+      server.state.drop = false;
+      const entry = await db().mailAction.findFirstOrThrow({ where: { id: uncertain.requestId } });
+      expect(entry.messageId).toBeTruthy();
+      server.state.sent = server.state.mail.at(-1)!.replace(/\n/g, "\r\n");
+      await call("sync");
+      expect((await db().mailAction.findFirstOrThrow({ where: { id: entry.id } })).status).toBe(
+        "sent-copy-found",
+      );
+      expect(server.state.mail.length).toBe(sent);
+      const replyId = (await snapshot(actor, {})).letters[0].id;
+      await call("send", {
+        ...send,
+        requestId: randomUUID(),
+        replyId,
+        file: { name: "test.txt", data: "aGVsbG8=" },
+      });
+      expect(server.state.mail.at(-1)).toContain("In-Reply-To: <fixture@example.org>");
+      expect(server.state.mail.at(-1)).toContain("test.txt");
+      const second = (await execute(actor, {
+        ...connect,
+        email: "second@example.org",
+        provider: "generic",
+      })) as { id: string };
+      await execute(actor, { action: "sync", boxId: second.id });
+      expect((await snapshot(actor, { q: "inquiry" })).letters).toHaveLength(2);
+      expect((await snapshot(actor, { boxId: second.id })).letters).toHaveLength(1);
+      await execute(actor, { action: "disconnect", boxId: second.id });
+      server.state.failAuth = true;
+      await expect(call("sync")).rejects.toThrow("AUTHENTICATION_FAILED");
+      server.state.failAuth = false;
+      const connections = server.state.connections;
+      await expect(call("sync")).rejects.toThrow("AUTHENTICATION_FAILED");
+      expect(server.state.connections).toBe(connections);
+      await call("disconnect");
+      expect((await db().mailBox.findFirstOrThrow()).secret).toBeNull();
+      expect(await db().mailLetter.count({ where: { uid: { not: null } } })).toBe(0);
+      expect(server.state.seen).toBe(true);
+    },
+    40000,
+  );
+});

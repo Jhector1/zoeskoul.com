@@ -5,7 +5,8 @@ The operator selected local main at **2b6f79566b6451a8f75d35057782997af163c668**
 | Step | Required evidence | Status |
 | --- | --- | --- |
 | A · foundation | Ownership, Accounts and project authorization, policies, operation contracts, migration, negative tenant tests, platform regression | Local increment verified, integration gated |
-| B · business mail | Provider safety and vault, IMAP cursor recovery, native inbox, SMTP and reconciliation, authorized Network Solutions scenario A | Pending A |
+| A.1 · canonical integration | Central exchange, business membership and finite development grants | Local verification passed at 0e2950a18 |
+| B · business mail | Provider safety and vault, IMAP cursor recovery, native inbox, SMTP and reconciliation, authorized Network Solutions scenario A | Local implementation, live scenario A outstanding |
 | C · application mail | Gateway capabilities, forms and SDK, abuse gates, durable inquiry, transactional status and recovery, scenario B | Pending B |
 | D · studio | Versioned design, shared AI and media, visual editor, sanitized compiled preview, test delivery | Pending C |
 | E · marketing | Consent import/export and projections, isolated Listmonk, Postal, sender DNS, campaign lifecycle, events, scenarios D and E | Pending D |
@@ -22,3 +23,6 @@ During review local main advanced to 1a99432ef019d308b1c18a1aa29f29bb361a7351. T
 ## V1A.1
 
 Supersedes the V1A integration hold. Starting revision 1ff9e92103fb8539ce99dde1fd969058fbeb352f. The [local authority increment](v1a1-review.md) passed its isolated gate. Proceed into B with bounded development grants. Production is still closed.
+## V1B
+
+The [native business mailbox](v1b-review.md) is verified locally with controlled transports. The [operator gate](network-solutions-acceptance.md) is still open. Require authorized external evidence for Network Solutions, real OAuth, scanner and worker recovery before accepting scenario A. V1C continues with project-scoped website communications. Studio, marketing, scheduling and release work remain mandatory V1 milestones.

@@ -54,3 +54,8 @@ async function acquireZoeSessionOwnership(lockKey:string):Promise<ZoeSessionOwne
     return {check,close};
   }catch{await close();throw Error("GENERATION_OWNERSHIP_UNAVAILABLE");}
 }
+/** Reuse the dedicated PostgreSQL ownership primitive in a disjoint namespace. */
+export function acquireMailOwnership(tenantId:string,boxId:string) {
+  if(!/^[a-zA-Z0-9_:-]{1,128}$/.test(tenantId) || !/^[a-f0-9-]{36}$/.test(boxId)) throw Error("MAIL_SCOPE_INVALID");
+  return acquireZoeSessionOwnership("zoemail:v1:"+JSON.stringify([tenantId,boxId]));
+}

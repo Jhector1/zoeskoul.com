@@ -1,0 +1,46 @@
+import { db, local } from "./store";
+import { sync } from "./sync";
+import { setTimeout as sleep } from "node:timers/promises";
+
+local();
+const tenantId = process.env.ZOEMAIL_BUSINESS;
+if (!tenantId) throw Error("MAIL_DISABLED");
+let stopping = false;
+for (const signal of ["SIGTERM", "SIGINT"])
+  process.once(signal, () => {
+    stopping = true;
+  });
+try {
+  while (!stopping) {
+    try {
+      const due = await db().mailBox.findMany({
+        where: {
+          tenantId,
+          secret: { not: null },
+          nextSync: { lte: new Date() },
+          health: { notIn: ["authentication", "paused"] },
+          OR: [{ lease: null }, { leaseUntil: { lt: new Date() } }],
+        },
+        orderBy: { nextSync: "asc" },
+        take: 8,
+        select: { id: true },
+      });
+      for (const { id } of due) {
+        if (stopping) break;
+        await sync(tenantId, id, null).catch(async () => {
+          // Keep a blocked principal or exhausted grant from starving other due accounts.
+          await db().mailBox.updateMany({
+            where: { tenantId, id, nextSync: { lte: new Date() }, lease: null },
+            data: { nextSync: new Date(Date.now() + 60000) },
+          });
+          console.warn("Mailbox sync deferred");
+        });
+      }
+    } catch {
+      console.warn("Mailbox scan unavailable");
+    }
+    if (!stopping) await sleep(3000);
+  }
+} finally {
+  await db().$disconnect();
+}
