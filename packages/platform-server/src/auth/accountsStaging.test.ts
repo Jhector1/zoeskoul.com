@@ -5,10 +5,10 @@ import {resolveRequestedAuthCallback} from "@zoeskoul/app-config/auth-redirect";
 const m=vi.hoisted(()=>({query:vi.fn()}));
 vi.mock("server-only",()=>({}));
 vi.mock("../prisma",()=>({prisma:{$queryRaw:m.query}}));
-import {accountsExchangeConfig,accountsExchangeCookieOptions,accountsWebsiteRequestAllowed,createAccountsExchangeStore} from "./accountsExchangeProtocol";
+import {accountsExchangeConfig,accountsExchangeCookieOptions,accountsMailExchangeOrigin,exchangeReturnUrl,accountsWebsiteRequestAllowed,createAccountsExchangeStore} from "./accountsExchangeProtocol";
 import {assertAccountsStagingDatabase} from "./accountsStagingDatabase";
 const config={website:accountsStagingOrigins.website,accounts:accountsStagingOrigins.accounts};
-const env={NODE_ENV:"production",VERCEL_ENV:"",ZOESKOUL_ACCOUNTS_CENTRAL_STAGING:"true",ZOESKOUL_ACCOUNTS_CENTRAL_PROD:"false",ZOESKOUL_ACCOUNTS_CENTRAL_DEV:"false",ZOESKOUL_ACCOUNTS_ENTRY_ENABLED:"true",ZOESKOUL_ACCOUNTS_LEGACY_SESSION_POLICY:"reauthenticate",ZOESKOUL_ACCOUNTS_WEBSITE_ORIGIN:config.website,ZOESKOUL_ACCOUNTS_ORIGIN:config.accounts,KEYCLOAK_ISSUER:accountsStagingOrigins.issuer,ZOESKOUL_GOOGLE_CLIENT_ID:"",ZOESKOUL_GOOGLE_CLIENT_SECRET:"",ZOESKOUL_ACCOUNTS_STAGING_DB_SYSTEM_ID:"7723978081845264423",DATABASE_URL:"postgresql://zoeskoul_app:fixture@zoeskoul-postgres17:5432/zoeskoul?schema=public",ZOESKOUL_BUILD_HANDOFF_REDIS_URL:"redis://:fixture@zoebuild-handoff-redis:6379/0",ZOESKOUL_TRUSTED_BROWSER_ORIGINS:`${config.website},${accountsStagingOrigins.builder}`};
+const env={ZOEMAIL_STAGING_ENABLED:"0",ZOESKOUL_MAIL_ORIGIN:"",ZOESKOUL_COMMERCE_ORIGIN:"",NODE_ENV:"production",VERCEL_ENV:"",ZOESKOUL_ACCOUNTS_CENTRAL_STAGING:"true",ZOESKOUL_ACCOUNTS_CENTRAL_PROD:"false",ZOESKOUL_ACCOUNTS_CENTRAL_DEV:"false",ZOESKOUL_ACCOUNTS_ENTRY_ENABLED:"true",ZOESKOUL_ACCOUNTS_LEGACY_SESSION_POLICY:"reauthenticate",ZOESKOUL_ACCOUNTS_WEBSITE_ORIGIN:config.website,ZOESKOUL_ACCOUNTS_ORIGIN:config.accounts,KEYCLOAK_ISSUER:accountsStagingOrigins.issuer,ZOESKOUL_GOOGLE_CLIENT_ID:"",ZOESKOUL_GOOGLE_CLIENT_SECRET:"",ZOESKOUL_ACCOUNTS_STAGING_DB_SYSTEM_ID:"7723978081845264423",DATABASE_URL:"postgresql://zoeskoul_app:fixture@zoeskoul-postgres17:5432/zoeskoul?schema=public",ZOESKOUL_BUILD_HANDOFF_REDIS_URL:"redis://:fixture@zoebuild-handoff-redis:6379/0",ZOESKOUL_TRUSTED_BROWSER_ORIGINS:`${config.website},${accountsStagingOrigins.builder}`};
 const identity={systemId:env.ZOESKOUL_ACCOUNTS_STAGING_DB_SYSTEM_ID,database:"zoeskoul",schema:"public",role:"zoeskoul_app",port:5432,replica:false};
 beforeEach(()=>{for(const [k,v] of Object.entries(env))vi.stubEnv(k,v);m.query.mockReset();m.query.mockResolvedValue([identity]);});
 afterEach(()=>vi.unstubAllEnvs());
@@ -19,4 +19,74 @@ describe("isolated HTTPS Accounts staging authority",()=>{
   it("keeps stage callbacks in the two approved product origins",()=>{for(const raw of ["https://zoeskoul.com/en", "https://accounts.zoeskoul.test/en", "https://evil.example/"]){const e=resolveAccountsEntry({locale:"en",query:{callbackUrl:raw},environment:"staging",websiteOrigin:config.website,accountsOrigin:config.accounts});expect(new URL(e.href!).searchParams.get("callbackUrl")).toBe(config.website+"/en");expect(resolveRequestedAuthCallback({rawCallbackUrl:raw,locale:"en",includeLocalApps:false})).toBe(config.website+"/en");}const e=resolveAccountsEntry({locale:"en",query:{callbackUrl:config.website+"/api/auth/build-handoff/issue?state=test"},environment:"staging",websiteOrigin:config.website,accountsOrigin:config.accounts});expect(new URL(e.href!).searchParams.get("callbackUrl")).toContain("/api/auth/build-handoff/issue");});
   it("permits only Keycloak flows and exact staging callbacks",async()=>{const redis={set:vi.fn().mockResolvedValue("OK"),get:vi.fn(),getdel:vi.fn()};const store=createAccountsExchangeStore(redis,config);await expect(store.begin({provider:"google",locale:"en",callbackUrl:config.website+"/en"})).rejects.toThrow("ACCOUNTS_FLOW_INVALID");await expect(store.begin({provider:"keycloak",locale:"en",callbackUrl:"https://zoeskoul.com/en"})).rejects.toThrow("ACCOUNTS_FLOW_INVALID");await expect(store.begin({provider:"keycloak",locale:"en",callbackUrl:config.website+"/en"})).resolves.toHaveProperty("flowId");expect(redis.set).toHaveBeenCalledTimes(1);});
   it("attests the actual staging database",async()=>{await expect(assertAccountsStagingDatabase()).resolves.toBeUndefined();m.query.mockResolvedValue([{...identity,systemId:"999999999999"}]);await expect(assertAccountsStagingDatabase()).rejects.toThrow("ACCOUNTS_STAGING_DATABASE_INVALID");m.query.mockResolvedValue([{...identity,replica:true}]);await expect(assertAccountsStagingDatabase()).rejects.toThrow("ACCOUNTS_STAGING_DATABASE_INVALID");});
+});
+
+// Mail shares the staging issuer, but its tickets cannot become Web tickets.
+describe("native ZoeMail staging exchange admission",()=>{
+  const origin="https://mail.zoeskoul.test";
+  const input={provider:"keycloak",locale:"en",audience:"zoemail",callbackUrl:origin+"/"} as const;
+  const live={website:"https://zoeskoul.com",accounts:"https://accounts.zoeskoul.com"};
+  function enable(){
+    vi.stubEnv("ZOEMAIL_STAGING_ENABLED","1");
+    vi.stubEnv("ZOESKOUL_MAIL_ORIGIN",origin);
+    vi.stubEnv("ZOESKOUL_TRUSTED_BROWSER_ORIGINS",env.ZOESKOUL_TRUSTED_BROWSER_ORIGINS+","+origin);
+  }
+  function exchange(){
+    const records=new Map<string,string>();
+    return createAccountsExchangeStore({
+      async get(k){return records.get(k)??null;},
+      async getdel(k){const v=records.get(k);records.delete(k);return v??null;},
+      async set(k,v){if(records.has(k))return null;records.set(k,v);return "OK";}
+    },config);
+  }
+  it("defaults closed, even for the configured browser origin",async()=>{
+    enable();vi.stubEnv("ZOEMAIL_STAGING_ENABLED","0");
+    expect(accountsMailExchangeOrigin(config)).toBeNull();
+    await expect(exchange().begin(input)).rejects.toThrow("ACCOUNTS_FLOW_INVALID");
+  });
+  it.each([
+    {ZOESKOUL_MAIL_ORIGIN:"https://mail.zoeskoul.com"},
+    {ZOESKOUL_TRUSTED_BROWSER_ORIGINS:env.ZOESKOUL_TRUSTED_BROWSER_ORIGINS},
+    {ZOESKOUL_COMMERCE_ORIGIN:origin},
+    {ZOESKOUL_ACCOUNTS_CENTRAL_PROD:"true"},
+    {ZOESKOUL_ACCOUNTS_STAGING_DB_SYSTEM_ID:""},
+    {DATABASE_URL:"postgresql://zoeskoul_app:fixture@remote:5432/zoeskoul"},
+    {ZOESKOUL_BUILD_HANDOFF_REDIS_URL:"redis://:fixture@remote:6379/0"},
+    {KEYCLOAK_ISSUER:"https://id.zoeskoul.com/realms/live"},
+  ])("rejects invalid staging configuration %j",async overrides=>{
+    enable();for(const [k,v] of Object.entries(overrides))vi.stubEnv(k,v);
+    expect(accountsMailExchangeOrigin(config)).toBeNull();
+    await expect(exchange().begin(input)).rejects.toThrow("ACCOUNTS_FLOW_INVALID");
+  });
+  it("requires the exact root, explicit audience and staging Keycloak",async()=>{
+    enable();const store=exchange();
+    expect(accountsMailExchangeOrigin(config)).toBe(origin);
+    expect(accountsMailExchangeOrigin(live)).toBeNull();
+    expect(()=>exchangeReturnUrl(live,"flow","ticket","zoemail")).toThrow("ACCOUNTS_PRODUCT_DISABLED");
+    for(const callbackUrl of [origin+"/other",origin+"/?next=1",origin+"/#fragment","https://mail.zoeskoul.com/","http://mail.localhost:3006/",config.website+"/"]){
+      await expect(store.begin({...input,callbackUrl})).rejects.toThrow("ACCOUNTS_FLOW_INVALID");
+    }
+    await expect(store.begin({...input,provider:"google"})).rejects.toThrow("ACCOUNTS_FLOW_INVALID");
+    await expect(store.begin({...input,audience:undefined})).rejects.toThrow("ACCOUNTS_FLOW_INVALID");
+    await expect(store.begin({provider:"keycloak",locale:"en",callbackUrl:config.website+"/en"})).resolves.toHaveProperty("flowId");
+    expect(accountsExchangeCookieOptions(config).secure).toBe(true);
+  });
+  it("keeps a Mail ticket bound to its audience, browser and one redemption",async()=>{
+    enable();const store=exchange();
+    const issue=async()=>{
+      const {flowId,browserState}=await store.begin(input);
+      const ticket=await store.issue(flowId,{userId:"owner",provider:"keycloak",authority:{epoch:"11111111-1111-4111-8111-111111111111",expiresAt:Date.now()+60000}});
+      expect(ticket).toBeTruthy();
+      expect(exchangeReturnUrl(config,flowId,ticket!,"zoemail").origin).toBe(origin);
+      return [flowId,ticket!,browserState] as const;
+    };
+    const first=await issue();
+    expect((await store.redeem(...first,"zoemail"))?.userId).toBe("owner");
+    expect(await store.redeem(...first,"zoemail")).toBeNull();
+    expect(await store.redeem(...await issue())).toBeNull();
+    const [flow,ticket]=await issue();
+    expect(await store.redeem(flow,ticket,first[2],"zoemail")).toBeNull();
+    const pending=await issue();vi.stubEnv("ZOEMAIL_STAGING_ENABLED","0");
+    expect(await store.redeem(...pending,"zoemail")).toBeNull();
+  });
 });

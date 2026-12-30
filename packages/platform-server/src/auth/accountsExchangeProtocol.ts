@@ -4,7 +4,7 @@ import {resolveAccountsEntry} from "@zoeskoul/app-config/accounts-entry";
 import type {AccountsSessionProof} from "@zoeskoul/platform-auth";
 import {activeAccountsSessionProof} from "./accountsSessionProof";
 import {accountsApplication, accountsExchangeRequested, accountsProductionRequested, accountsStagingRequested, accountsStagingConfigured, accountsStagingOrigins, accountsStagingCallbackAllowed, WEB_EXCHANGE_PATH} from "@zoeskoul/app-config/accounts";
-import { mailApplication } from "@zoeskoul/app-config/accounts";
+import { accountsStagingMailEnabled, mailApplication } from "@zoeskoul/app-config/accounts";
 import { signupProductOrigin } from "@zoeskoul/app-config/signup-product";
 import {getProductionAppOrigin} from "@zoeskoul/app-config";
 export {WEB_EXCHANGE_PATH,accountsExchangeRequested};
@@ -32,6 +32,14 @@ export function accountsExchangeEnvironment(config:AccountsExchangeConfig):"deve
   if(config.website===accountsStagingOrigins.website && config.accounts===accountsStagingOrigins.accounts)return "staging";
   if(config.website===getProductionAppOrigin("website") && config.accounts===accountsApplication.productionOrigin)return "production";
   return null;
+}
+/** One origin decision shared by flow creation, redemption and return URL.
+ * Live production remains explicitly outside the Mail exchange contract. */
+export function accountsMailExchangeOrigin(config:AccountsExchangeConfig):string|null {
+  const environment=accountsExchangeEnvironment(config);
+  const origin=environment==="development" ? mailApplication.localOrigin :
+    environment==="staging" && accountsStagingMailEnabled() ? mailApplication.stagingOrigin : null;
+  return origin && signupProductOrigin("zoemail")===origin ? origin:null;
 }
 export function accountsExchangeCookieOptions(config:AccountsExchangeConfig) {
   const environment=accountsExchangeEnvironment(config);
@@ -129,9 +137,15 @@ function flowRecord(value:Record<string,unknown>|null, config:AccountsExchangeCo
   }
   const entry = resolveAccountsEntry({locale:value.locale,query:{callbackUrl:value.callbackUrl},environment,websiteOrigin:config.website,accountsOrigin:config.accounts});
   if (!entry.href || new URL(entry.href).searchParams.get("callbackUrl") !== value.callbackUrl || entry.locale !== value.locale) return null;
-  if (value.audience!==undefined && (value.audience!=="zoemail" || environment!=="development" ||
-      signupProductOrigin("zoemail")!==mailApplication.localOrigin ||
-      value.callbackUrl!==mailApplication.localOrigin+"/")) return null;
+  // Never mint a generic Web ticket for the Mail callback. Conversely a Mail
+  // ticket may return only to its exact admitted origin and root path.
+  const mailOrigin=accountsMailExchangeOrigin(config);
+  if(value.audience!==undefined) {
+    if(value.audience!=="zoemail" || !mailOrigin || value.callbackUrl!==mailOrigin+"/")return null;
+  } else {
+    const destination=new URL(value.callbackUrl);
+    if([mailApplication.localOrigin,mailApplication.stagingOrigin,mailApplication.productionOrigin].some(origin=>origin===destination.origin))return null;
+  }
   return {...(value.audience==="zoemail" ? {audience:"zoemail" as const} : {}),website:config.website,accounts:config.accounts,callbackUrl:value.callbackUrl,locale:value.locale,provider:value.provider,stateHash:value.stateHash};
 }
 function identityRecord(value:Record<string,unknown>|null):AccountsIdentity|null {
@@ -148,9 +162,9 @@ export function parseFlowUrl(raw:string, config:AccountsExchangeConfig, path:typ
   try {const u=new URL(raw,config.accounts);const flow=u.searchParams.get("flow");return u.origin===config.accounts && !u.username && !u.password && u.pathname===path && !u.hash && [...u.searchParams.keys()].length===1 && isExchangeOpaque(flow) ? flow : null;} catch {return null;}
 }
 export function exchangeReturnUrl(config:AccountsExchangeConfig, flowId:string, ticket:string, audience?:AccountsFlow["audience"]):URL {
-  if(audience && (accountsExchangeEnvironment(config)!=="development" ||
-      signupProductOrigin("zoemail")!==mailApplication.localOrigin)) throw Error("ACCOUNTS_PRODUCT_DISABLED");
-  const url=new URL(WEB_EXCHANGE_PATH,audience ? mailApplication.localOrigin : config.website);url.searchParams.set("flow",flowId);url.searchParams.set("ticket",ticket);return url;
+  const destination=audience===undefined ? config.website : audience==="zoemail" ? accountsMailExchangeOrigin(config):null;
+  if(!destination)throw Error("ACCOUNTS_PRODUCT_DISABLED");
+  const url=new URL(WEB_EXCHANGE_PATH,destination);url.searchParams.set("flow",flowId);url.searchParams.set("ticket",ticket);return url;
 }
 export function accountsRetryUrl(config:AccountsExchangeConfig, flow?:Pick<AccountsFlow,"callbackUrl"|"locale">):URL {
   const url=new URL(`/${flow?.locale ?? "en"}/authenticate`,config.accounts);if(flow)url.searchParams.set("callbackUrl",flow.callbackUrl);url.searchParams.set("error","OAuthSignin");return url;

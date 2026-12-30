@@ -1,3 +1,4 @@
+import { parseConfiguredBrowserOrigins } from "./configuredBrowserOrigins";
 import { getLocalAppOrigin, getProductionAppOrigin, normalizeSupportedLocale, websiteRoutingLocale, normalizeConfiguredAppOrigin, type ZoeSkoulDeploymentEnvironment } from "./index";
 
 /** Identity entry point, NOT a product API browser client or implicit CORS grant. */
@@ -5,7 +6,7 @@ export const ACCOUNTS_ENTRY_PATH = "/api/auth/accounts-entry";
 export const WEB_EXCHANGE_PATH = "/api/auth/accounts-session/exchange";
 
 export const mailApplication = {
-  id:"zoemail", localOrigin:"http://mail.localhost:3006", productionOrigin:"https://mail.zoeskoul.com",
+  id:"zoemail", localOrigin:"http://mail.localhost:3006", stagingOrigin:"https://mail.zoeskoul.test", productionOrigin:"https://mail.zoeskoul.com",
 } as const;
 
 export const accountsApplication = {
@@ -50,9 +51,17 @@ export function accountsStagingConfigured(env:Env=process.env):boolean {
       redis.pathname==="/0" && !!redis.password && !redis.search && !redis.hash;
   }catch{return false;}
 }
+/** Mail has an independent, explicit staging admission gate. Do not infer it
+ * from a hostname, NODE_ENV, or the generic trusted-browser-origin list. */
+export function accountsStagingMailEnabled(env:Env=process.env):boolean {
+  return accountsStagingConfigured(env) && env.ZOEMAIL_STAGING_ENABLED==="1" &&
+    env.ZOESKOUL_MAIL_ORIGIN===mailApplication.stagingOrigin &&
+    parseConfiguredBrowserOrigins(env.ZOESKOUL_TRUSTED_BROWSER_ORIGINS).has(mailApplication.stagingOrigin);
+}
 export function accountsStagingCallbackAllowed(url:URL):boolean {
   return !url.username && !url.password &&
-    (url.origin===accountsStagingOrigins.website || url.origin===accountsStagingOrigins.builder);
+    (url.origin===accountsStagingOrigins.website || url.origin===accountsStagingOrigins.builder ||
+      (accountsStagingMailEnabled() && url.href===mailApplication.stagingOrigin+"/"));
 }
 
 export function resolveAccountsOrigin(environment: AccountsEnvironment, configured?: string | null): string | null {
