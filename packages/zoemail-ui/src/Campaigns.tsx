@@ -1,10 +1,7 @@
 "use client";
 import { useState } from "react";
-import type { campaign, Campaign } from "../campaign";
+import type { Campaign, CampaignData as Data, Analytics } from "./types";
 import type { Tools } from "./Workspace";
-type Result = Awaited<ReturnType<typeof campaign>>;
-type Data = Extract<Result, { campaigns: unknown }>;
-type Analytics = Extract<Result, { counts: unknown }>;
 export function Campaigns({ call, projectId, run, busy }: Tools) {
   const [data, set] = useState<Data>(),
     [stats, show] = useState<Record<string, Analytics>>({}),

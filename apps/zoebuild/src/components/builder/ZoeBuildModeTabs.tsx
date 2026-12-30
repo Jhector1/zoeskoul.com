@@ -1,6 +1,6 @@
 "use client";
 
-export type ZoeBuildMode = "preview" | "code" | "ai";
+export type ZoeBuildMode = "preview" | "code" | "ai" | "email";
 
 const MODES: readonly {
   id: ZoeBuildMode;

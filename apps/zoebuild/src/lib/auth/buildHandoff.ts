@@ -62,6 +62,11 @@ async function websiteServicePost(path: string, payload: object, timeoutMs = 450
     body: JSON.stringify(payload), cache: "no-store", redirect: "error", signal: AbortSignal.timeout(timeoutMs),
   });
 }
+/** Server-owned project Mail delegation. Never send this session hash to the browser. */
+export function requestBuilderMailWorkspace(token:string|undefined,projectId:string,input:Record<string,unknown>):Promise<Response>|null{
+  if(!isOpaque(token))return null;
+  return websiteServicePost("/api/auth/build-handoff/mail",{sessionHash:sha256(token),projectId,input},125000);
+}
 export function websiteSupportPost(payload:object):Promise<Response>{
   return websiteServicePost("/api/auth/build-handoff/support",payload,15000);
 }

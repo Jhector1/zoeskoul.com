@@ -25,9 +25,20 @@ export function mailStagingManualStudioEnabled(env:Env=process.env) {
 export function stagingInquiryAllowed(kind:unknown,acknowledge:unknown,privateApp=false) {
   return kind==="inquiry" && acknowledge!==true && !privateApp;
 }
-export function mailApplicationRequestAllowed(req:Request,gateway:NonNullable<ReturnType<typeof mailApplicationGateway>>) {
+export const mailWorkspaceServicePath="/api/internal/workspace";
+export const MAIL_WORKSPACE_MAX_BYTES=6_000_000;
+export function mailWorkspaceGateway(env:Env=process.env) {
+  const secret=env.ZOEMAIL_WORKSPACE_SECRET;
+  if(env.ZOEMAIL_WORKSPACE_ENABLED!=="1" || !/^[a-f0-9]{64}$/.test(secret??"") ||
+    [env.AUTH_SECRET,env.NEXTAUTH_SECRET,env.ZOEMAIL_GATEWAY_SECRET,env.ZOEMAIL_AI_SECRET,env.ZOESKOUL_BUILD_HANDOFF_SECRET,
+     env.ZOEBUILD_PREVIEW_AUTHORITY_SHARED_SECRET,env.ZOEBUILD_FLY_RECEIVER_AUTHORITY_SECRET].includes(secret))return null;
+  if(env.NODE_ENV==="development")return {origin:localOrigin,secret:secret!,staging:false};
+  if(accountsStagingMailEnabled(env))return {origin:stagingOrigin,secret:secret!,staging:true};
+  return null;
+}
+export function mailApplicationRequestAllowed(req:Request,gateway:NonNullable<ReturnType<typeof mailApplicationGateway>>,path=mailApplicationServicePath) {
   const u=new URL(gateway.origin),requested=new URL(req.url);
-  if(requested.pathname!==mailApplicationServicePath || requested.search || requested.hash || req.method!=="POST" || req.headers.get("host")!==u.host || req.headers.get("content-type")!=="application/json" ||
+  if(requested.pathname!==path || requested.search || requested.hash || req.method!=="POST" || req.headers.get("host")!==u.host || req.headers.get("content-type")!=="application/json" ||
     ["origin","cookie","authorization","forwarded"].some(key=>req.headers.has(key)))return false;
   // Next may supply matching forwarded values on a direct HTTP request; no
   // public host, HTTPS ingress, or client-supplied forwarding authority.

@@ -1,6 +1,6 @@
 "use client";
 import { useState } from "react";
-import type { Call } from "./page";
+import type { Call } from "./types";
 export function MessageFrame({
   html,
   width = "100%",

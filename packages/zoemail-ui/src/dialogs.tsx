@@ -1,7 +1,7 @@
 "use client";
 import { useRef, useEffect, useState, type ReactNode } from "react";
 import { X, Send, LockKeyhole } from "lucide-react";
-import type { Call, Box } from "./page";
+import type { Call, Box } from "./types";
 
 type Props = { call: Call; close: () => void; done: (result: string) => void };
 function Modal({

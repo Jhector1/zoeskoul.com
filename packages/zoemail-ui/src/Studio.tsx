@@ -1,20 +1,20 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
 import type { Editor } from "grapesjs";
-import type { Saved } from "../studio";
+import type { Saved, Design } from "./types";
 import { MessageFrame } from "./MessageFrame";
 import { download, type Tools } from "./Workspace";
 const initial =
   '<mjml><mj-body background-color="#eff5f2"><mj-section background-color="#103931"><mj-column><mj-text color="#ffffff" font-size="22px">Your brand</mj-text></mj-column></mj-section><mj-section background-color="#ffffff"><mj-column><mj-text font-size="30px" font-weight="bold">A new collection</mj-text><mj-text font-size="16px">Hello {{email}}, discover our latest work.</mj-text><mj-button href="https://example.org" background-color="#04694f">Explore the collection</mj-button></mj-column></mj-section><mj-section><mj-column><mj-text>Our newsletter · {{unsubscribe}}</mj-text></mj-column></mj-section></mj-body></mjml>';
 type Fields = Pick<Saved, "subject" | "source" | "preheader">;
-export function Studio({ projectId, call, busy, run }: Tools) {
+export function Studio({ projectId, call, busy, run, embedded }: Tools & {embedded?:boolean}) {
   const [doc, set] = useState<Fields>({
     subject: "A new collection",
     preheader: "See the latest",
     source: initial,
   });
   const [saved, commit] = useState<Saved>(),
-    [preview, show] = useState<Saved>(),
+    [preview, show] = useState<Design>(),
     [mobile, toggle] = useState(false);
   const [list, history] = useState<Pick<Saved, "id" | "subject" | "revision">[]>([]),
     [assets, media] = useState<{ name: string; url: string; id: string }[]>([]);
@@ -125,20 +125,21 @@ export function Studio({ projectId, call, busy, run }: Tools) {
           Preheader
           <input value={doc.preheader} onChange={(e) => update({ preheader: e.target.value })} />
         </label>
-        <label>
+        {!embedded && <label>
           Ask Zoé to draft or revise
           <textarea
             value={prompt}
             onChange={(e) => ask(e.target.value)}
             placeholder="Use my brand and add a summer offer with a call to action."
           />
-        </label>
+        </label>}
+        {embedded && <p>Ask Zoé in your project chat to prepare an MJML draft; review it under AI proposals.</p>}
         <div className="tools">
-          <button
+          {!embedded && <button
             disabled={!prompt.trim()}
             onClick={() =>
               run(async () => {
-                const result = await call<Saved>("design.ai", {
+                const result = await call<Design>("design.ai", {
                   ...body(),
                   prompt,
                   requestId: crypto.randomUUID(),
@@ -150,7 +151,7 @@ export function Studio({ projectId, call, busy, run }: Tools) {
             }
           >
             Generate with Zoé
-          </button>
+          </button>}
           <button
             onClick={() =>
               run(async () => {

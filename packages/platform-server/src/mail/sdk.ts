@@ -36,3 +36,15 @@ export function reviewProposal(action:string,fields:unknown){
  if(entries.some(([key,v])=>!allowed.includes(key)||!["boolean","number","string"].includes(typeof v)||String(v).length>30000))throw Error("INVALID_REQUEST");
  return {action,fields:Object.fromEntries(entries) as Record<string,string|number|boolean>};
 }
+
+/** Chat suggestions are inert until the owner explicitly reviews them. */
+export function readMailChatProposal(role:string,text:string){
+ if(role!=="assistant"||text.length>34000)return null;
+ const blocks=[...text.matchAll(/(?:^|\n)```json[ \t]*\r?\n([\s\S]*?)\r?\n```(?=\r?\n|$)/g)];
+ if(blocks.length!==1)return null;
+ try{
+  const raw=JSON.parse(blocks[0]![1]!);
+  if(!raw||typeof raw!=="object"||Object.keys(raw).sort().join(",")!=="action,fields"||typeof raw.action!=="string")return null;
+  return reviewProposal(raw.action,raw.fields);
+ }catch{return null;}
+}

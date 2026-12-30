@@ -1,8 +1,8 @@
 "use client";
-import { useState } from "react";
-import type { Box, Call } from "./page";
+import { useEffect, useState } from "react";
+import type { Box, Call } from "./types";
 import type { Composition } from "./dialogs";
-import type { website } from "../applications";
+import type { History, Campaign } from "./types";
 
 import { Studio } from "./Studio";
 import { Marketing, Domains } from "./Marketing";
@@ -24,20 +24,20 @@ export type Tools = {
   busy: boolean;
   run: <T>(task: () => Promise<T>, success?: string) => Promise<T | undefined>;
 };
-type History = Extract<Awaited<ReturnType<typeof website>>, { forms: unknown }>;
 export function Workspace({
   section,
   boxes,
   call,
-  compose,
+  compose, fixedProjectId, proposal, onProposalConsumed,
 }: {
   section: Section;
   boxes: Box[];
   call: Call;
   compose: (c: Composition) => void;
+  fixedProjectId?:string; proposal?:string; onProposalConsumed?:()=>void;
 }) {
   const [project, set] = useState(""),
-    [projectId, open] = useState(""),
+    [selectedProject, open] = useState(""),
     [message, show] = useState(""),
     [busy, working] = useState(false);
   const run: Tools["run"] = async (task, success = "") => {
@@ -54,12 +54,13 @@ export function Workspace({
       working(false);
     }
   };
+  const projectId=fixedProjectId??selectedProject;
   const tools = { call, projectId, busy, run };
   return (
     <div className="settings modules">
       {section === "Administration" ? (
         <Administration {...tools} />
-      ) : (
+      ) : fixedProjectId ? <p>Current website · authorized business resources</p> : (
         <form
           className="tools"
           onSubmit={(e) => {
@@ -87,11 +88,11 @@ export function Workspace({
           <h3>
             {projectId} / {section}
           </h3>
-          {section === "Assistant" && <Assistant {...tools} boxes={boxes} />}
+          {section === "Assistant" && <Assistant {...tools} boxes={boxes} embedded={!!fixedProjectId} initialProposal={proposal} onProposalConsumed={onProposalConsumed} />}
           {section === "Campaigns" && <Campaigns {...tools} />}
           {section === "Subscribers" && <Marketing {...tools} />}
           {section === "Domains" && <Domains {...tools} />}
-          {section === "Email Studio" && <Studio {...tools} />}
+          {section === "Email Studio" && <Studio {...tools} embedded={!!fixedProjectId} />}
           {section === "Website" && <Site {...tools} boxes={boxes} compose={compose} />}
         </section>
       )}
@@ -303,11 +304,12 @@ function Administration({ busy, run, call }: Tools) {
     </>
   );
 }
-function Assistant({ projectId, call, run, busy, boxes }: Tools & { boxes: Box[] }) {
-  const [proposal, edit] = useState(""),
+function Assistant({ projectId, call, run, busy, boxes, embedded, initialProposal, onProposalConsumed }: Tools & { boxes: Box[];embedded?:boolean;initialProposal?:string;onProposalConsumed?:()=>void }) {
+  const [proposal, edit] = useState(initialProposal??""),
     [prompt, ask] = useState(""),
     [boxId, choose] = useState(""),
     [result, show] = useState("");
+  useEffect(()=>{if(initialProposal){edit(initialProposal);onProposalConsumed?.();}},[initialProposal]);
   const apply = async () => {
     const raw = JSON.parse(proposal);
     const { action, fields } = reviewProposal(raw.action, raw.fields);
@@ -325,7 +327,7 @@ function Assistant({ projectId, call, run, busy, boxes }: Tools & { boxes: Box[]
       detail += "\nTo " + box.email;
     }
     if (action === "campaign.schedule") {
-      const { campaigns } = await call<{ campaigns: import("../campaign").Campaign[] }>("campaign.list", {
+      const { campaigns } = await call<{ campaigns: Campaign[] }>("campaign.list", {
         projectId,
       });
       const c = campaigns.find((i) => i.id === fields.campaignId && i.status === "approved");
@@ -347,7 +349,7 @@ function Assistant({ projectId, call, run, busy, boxes }: Tools & { boxes: Box[]
         accounts directly in Connections.
       </p>
       <fieldset disabled={busy}>
-        <label>
+        {!embedded && <><label>
           Describe one action
           <textarea value={prompt} onChange={(e) => ask(e.target.value)} />
         </label>
@@ -367,7 +369,8 @@ function Assistant({ projectId, call, run, busy, boxes }: Tools & { boxes: Box[]
           }
         >
           Prepare with Zoé
-        </button>
+        </button></>}
+        {embedded && <p>Use the existing ZoeBuild chat to prepare an email action, then review it here.</p>}
         <label>
           Review or paste a ZoeBuild proposal
           <textarea rows={8} value={proposal} onChange={(e) => edit(e.target.value)} />

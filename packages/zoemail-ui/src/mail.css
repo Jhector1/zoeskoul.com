@@ -1,0 +1,613 @@
+.zoemail-ui * {
+  box-sizing: border-box;
+}
+.zoemail-ui {
+  --line: rgb(var(--ui-border));
+  --muted: rgb(var(--ui-text-muted));
+  --mint: #dbf7ed;
+  --green: #04694f;
+  --dark: #103931;
+}
+.zoemail-ui {
+  margin: 0;
+  font:
+    15px/1.5 -apple-system,
+    BlinkMacSystemFont,
+    "Segoe UI",
+    sans-serif;
+  color: rgb(var(--ui-text));
+  background: rgb(var(--ui-surface));
+}
+.zoemail-ui h1,
+.zoemail-ui h2,
+.zoemail-ui h3,
+.zoemail-ui p {
+  margin: 0;
+}
+.zoemail-ui h1 {
+  letter-spacing: -0.035em;
+  font-size: clamp(24px, 3vw, 32px);
+  line-height: 1.16;
+}
+.zoemail-ui h2 {
+  font-size: 21px;
+  letter-spacing: -0.025em;
+}
+.zoemail-ui h3 {
+  margin: 24px 10px 8px;
+  font-size: 11px;
+  letter-spacing: 0.11em;
+  text-transform: uppercase;
+}
+.zoemail-ui p {
+  color: var(--muted);
+}
+.zoemail-ui a {
+  color: var(--green);
+}
+.zoemail-ui svg {
+  flex: none;
+}
+.zoemail-ui button svg:not([size]),
+.zoemail-ui .search svg,
+.zoemail-ui .move svg {
+  width: 18px;
+  height: 18px;
+}
+.zoemail-ui button,
+.zoemail-ui input,
+.zoemail-ui select,
+.zoemail-ui textarea {
+  font: inherit;
+  color: inherit;
+}
+.zoemail-ui button,
+.zoemail-ui .move,
+.zoemail-ui .logo,
+.zoemail-ui .row,
+.zoemail-ui .tools,
+.zoemail-ui .search,
+.zoemail-ui .emblem,
+.zoemail-ui header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.zoemail-ui button,
+.zoemail-ui .move {
+  background: none;
+  border: 0;
+  font-weight: 550;
+  font-size: 14px;
+  cursor: pointer;
+  min-height: 40px;
+  padding: 9px 12px;
+  border-radius: 9px;
+}
+.zoemail-ui button:hover,
+.zoemail-ui .move:hover {
+  background: rgb(var(--ui-hover));
+}
+.zoemail-ui button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.zoemail-ui :focus-visible {
+  outline: 3px solid rgb(var(--ui-ring));
+  outline-offset: 2px;
+}
+.zoemail-ui button.primary {
+  background: var(--green);
+  color: white;
+  justify-content: center;
+  padding: 12px 18px;
+}
+.zoemail-ui button.primary:hover {
+  background: var(--dark);
+}
+.zoemail-ui .row {
+  justify-content: space-between;
+  min-width: 0;
+}
+.zoemail-ui .logo {
+  font-size: 23px;
+  letter-spacing: -0.055em;
+}
+.zoemail-ui .logo svg {
+  color: rgb(var(--ui-accent));
+}
+.zoemail-ui .sign,
+.zoemail-ui .welcome {
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 16px;
+  padding: 28px;
+  text-align: center;
+}
+.zoemail-ui .sign {
+  min-height: 100dvh;
+  background: radial-gradient(ellipse at top, #cdede2, transparent 65%), #f5f8f7;
+}
+.zoemail-ui .sign section,
+.zoemail-ui dialog {
+  border-radius: 22px;
+  box-shadow: var(--ui-shadow-lg);
+  background: white;
+  padding: clamp(22px, 4vw, 40px);
+  width: min(100%, 440px);
+}
+.zoemail-ui .sign section {
+  display: grid;
+  gap: 18px;
+  text-align: left;
+  border: 1px solid var(--line);
+}
+.zoemail-ui .sign .logo {
+  margin-bottom: 20px;
+  color: var(--dark);
+}
+.zoemail-ui .sign button {
+  width: 100%;
+}
+.zoemail-ui .sign form:first-of-type button {
+  background: white;
+  border: 1px solid var(--line);
+  color: var(--dark);
+}
+.zoemail-ui .shell {
+  height: 100dvh;
+  display: grid;
+  grid-template-columns: 240px minmax(0, 1fr);
+}
+.zoemail-ui aside {
+  background: var(--dark);
+  color: #e5f6f1;
+  padding: 22px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-height: 0;
+}
+.zoemail-ui aside .logo {
+  padding: 3px 12px 19px;
+}
+.zoemail-ui aside button {
+  width: 100%;
+  text-align: left;
+}
+.zoemail-ui aside button:hover,
+.zoemail-ui aside .active {
+  background: #255147;
+}
+.zoemail-ui aside button.primary {
+  background: #82e6c0;
+  color: #0b3c2d;
+  margin-bottom: 16px;
+}
+.zoemail-ui aside button.primary:hover {
+  background: var(--mint);
+}
+.zoemail-ui nav {
+  flex: 1;
+  overflow: auto;
+}
+.zoemail-ui nav h3 {
+  color: #92bbae;
+}
+.zoemail-ui nav button span,
+.zoemail-ui .item span,
+.zoemail-ui .item small,
+.zoemail-ui .item strong,
+.zoemail-ui header h2 {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.zoemail-ui .dot {
+  height: 8px;
+  width: 8px;
+  border-radius: 50%;
+  margin: 5px;
+  flex: none;
+  background: #fed07c;
+}
+.zoemail-ui .dot.connected {
+  background: #6fe8bd;
+}
+.zoemail-ui .dot.authentication,
+.zoemail-ui .dot.paused {
+  background: #ffa892;
+}
+.zoemail-ui .workspace {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  overflow: hidden;
+}
+.zoemail-ui header {
+  padding: 16px 26px;
+  border-bottom: 1px solid var(--line);
+  min-height: 80px;
+}
+.zoemail-ui header h2 {
+  margin-right: auto;
+}
+.zoemail-ui input,
+.zoemail-ui select,
+.zoemail-ui textarea,
+.zoemail-ui .search {
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: rgb(var(--ui-surface-2));
+  padding: 10px 12px;
+  min-width: 0;
+  width: 100%;
+}
+.zoemail-ui .search {
+  padding: 0 14px;
+  color: var(--muted);
+  max-width: min(360px, 43%);
+}
+.zoemail-ui .search input {
+  border: 0;
+  padding-left: 0;
+}
+.zoemail-ui .panes {
+  display: grid;
+  grid-template-columns: clamp(310px, 31vw, 460px) minmax(0, 1fr);
+  min-height: 0;
+}
+.zoemail-ui .reader,
+.zoemail-ui .list,
+.zoemail-ui .settings,
+.zoemail-ui .welcome {
+  overflow: auto;
+  min-width: 0;
+}
+.zoemail-ui .list {
+  border-right: 1px solid var(--line);
+}
+.zoemail-ui .summary,
+.zoemail-ui .item {
+  border-bottom: 1px solid var(--line);
+  padding: 16px 20px;
+}
+.zoemail-ui .summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 13px;
+  color: var(--muted);
+  height: 54px;
+}
+.zoemail-ui .summary button {
+  color: var(--green);
+}
+.zoemail-ui .item {
+  display: grid;
+  gap: 4px;
+  grid-template-columns: 100%;
+  width: 100%;
+  text-align: left;
+  font-weight: 450;
+  border-radius: 0;
+}
+.zoemail-ui .item.chosen {
+  background: #ebf8f3;
+}
+.zoemail-ui .item.unread {
+  box-shadow: inset 3px 0 rgb(var(--ui-accent));
+  font-weight: 700;
+}
+.zoemail-ui .item strong {
+  font-size: 15px;
+}
+.zoemail-ui .item:not(.unread) strong {
+  font-weight: 500;
+}
+.zoemail-ui time,
+.zoemail-ui small,
+.zoemail-ui .empty {
+  font-size: 13px;
+  font-weight: 400;
+  color: var(--muted);
+}
+.zoemail-ui time {
+  flex: none;
+  font-size: 12px;
+}
+.zoemail-ui .empty {
+  padding: 32px;
+  text-align: center;
+}
+.zoemail-ui .reader > .welcome {
+  height: 100%;
+  background: rgb(var(--ui-surface-2));
+}
+.zoemail-ui .welcome p {
+  max-width: 410px;
+}
+.zoemail-ui .welcome svg {
+  color: var(--green);
+}
+.zoemail-ui .primary svg {
+  color: inherit;
+}
+.zoemail-ui .emblem {
+  border-radius: 24px;
+  background: var(--mint);
+  padding: 20px;
+  margin-bottom: 8px;
+}
+.zoemail-ui .tools {
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.zoemail-ui .reader > .tools {
+  border-bottom: 1px solid var(--line);
+  padding: 6px 15px;
+}
+.zoemail-ui .move {
+  position: relative;
+}
+.zoemail-ui .move select {
+  cursor: pointer;
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+}
+.zoemail-ui .move:focus-within {
+  outline: 2px solid var(--green);
+}
+.zoemail-ui .reader article,
+.zoemail-ui .settings {
+  padding: clamp(18px, 3vw, 42px);
+  overflow-wrap: anywhere;
+}
+.zoemail-ui article h1 {
+  margin-bottom: 30px;
+}
+.zoemail-ui article p {
+  font-size: 14px;
+  margin: 6px 0 16px;
+}
+.zoemail-ui pre {
+  font: inherit;
+  line-height: 1.7;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  margin: 28px 0;
+}
+.zoemail-ui article .tools {
+  margin-top: 28px;
+}
+.zoemail-ui .settings {
+  width: min(100%, 800px);
+}
+.zoemail-ui .settings article {
+  border: 1px solid var(--line);
+  padding: 20px;
+  border-radius: 15px;
+  margin: 18px 0;
+}
+.zoemail-ui .settings h2,
+.zoemail-ui .settings > .primary {
+  margin: 24px 0 12px;
+}
+.zoemail-ui dialog {
+  border: 0;
+  width: min(95vw, 550px);
+  max-height: 94dvh;
+  padding: 24px;
+  color: inherit;
+}
+.zoemail-ui dialog::backdrop {
+  background: #0a252166;
+  backdrop-filter: blur(3px);
+}
+.zoemail-ui fieldset {
+  border: 0;
+  padding: 0;
+  min-width: 0;
+  margin: 16px 0 0;
+  display: grid;
+  gap: 12px;
+}
+.zoemail-ui fieldset label {
+  display: grid;
+  gap: 4px;
+  font-weight: 550;
+  font-size: 13px;
+}
+.zoemail-ui fieldset input,
+.zoemail-ui fieldset select,
+.zoemail-ui textarea {
+  font-weight: 400;
+  font-size: 15px;
+}
+.zoemail-ui fieldset p,
+.zoemail-ui details {
+  font-size: 14px;
+}
+.zoemail-ui details label {
+  margin: 12px 0;
+}
+.zoemail-ui summary {
+  color: var(--green);
+  cursor: pointer;
+}
+.zoemail-ui .check {
+  display: flex;
+  gap: 10px;
+}
+.zoemail-ui .check input {
+  width: auto;
+}
+.zoemail-ui .toast {
+  position: fixed;
+  bottom: 18px;
+  right: 18px;
+  display: flex;
+  align-items: center;
+  padding: 6px 12px 6px 18px;
+  background: var(--mint);
+  border-radius: 12px;
+  max-width: min(450px, 90vw);
+  box-shadow: var(--ui-shadow-md);
+}
+.zoemail-ui .err {
+  background: #fff0ed;
+  color: #952d17;
+  padding: 12px;
+  border-radius: 10px;
+}
+.zoemail-ui .mobile {
+  display: none;
+}
+@container (max-width: 760px) {
+.zoemail-ui .shell {
+    grid-template-columns: 100%;
+  }
+.zoemail-ui aside {
+    display: none;
+  }
+.zoemail-ui .mobile {
+    display: flex;
+  }
+.zoemail-ui .drawer aside {
+    display: flex;
+    position: fixed;
+    inset: 0 auto 0 0;
+    z-index: 2;
+    width: min(90vw, 300px);
+    box-shadow: 0 0 0 100vw #0a252166;
+  }
+}
+@container (max-width: 700px) {
+.zoemail-ui .panes {
+    grid-template-columns: 100%;
+  }
+.zoemail-ui .reader,
+.zoemail-ui .reading .list {
+    display: none;
+  }
+.zoemail-ui .reading .reader {
+    display: block;
+  }
+.zoemail-ui header {
+    padding: 10px;
+    min-height: 68px;
+    gap: 4px;
+    flex-wrap: wrap;
+  }
+.zoemail-ui header h2 {
+    font-size: 18px;
+    max-width: calc(100% - 110px);
+  }
+.zoemail-ui .search {
+    max-width: none;
+    order: 5;
+    margin-top: 4px;
+  }
+.zoemail-ui .reading .search {
+    display: none;
+  }
+.zoemail-ui .list {
+    border: 0;
+  }
+.zoemail-ui input,
+.zoemail-ui select,
+.zoemail-ui textarea,
+.zoemail-ui fieldset input,
+.zoemail-ui fieldset select {
+    font-size: 16px;
+  }
+.zoemail-ui dialog {
+    padding: 16px;
+  }
+.zoemail-ui .reader > .tools {
+    padding: 6px;
+  }
+.zoemail-ui .reader .row {
+    align-items: start;
+    flex-direction: column;
+  }
+.zoemail-ui .tools button {
+    padding: 8px;
+  }
+.zoemail-ui .sign {
+    padding: 16px;
+  }
+.zoemail-ui .welcome {
+    padding: 20px;
+  }
+}
+.zoemail-ui .modules {
+  width: min(100%, 1200px);
+}
+.zoemail-ui .modules .tools input,
+.zoemail-ui .modules .tools select {
+  width: auto;
+  flex: 1;
+  min-width: 120px;
+}
+.zoemail-ui .modules [role="status"] {
+  position: sticky;
+  top: 0;
+  background: white;
+  color: var(--green);
+  z-index: 1;
+}
+.zoemail-ui .modules pre,
+.zoemail-ui .modules code {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.zoemail-ui .modules form {
+  max-width: 720px;
+}
+.zoemail-ui .modules label {
+  min-width: 0;
+}
+.zoemail-ui .modules section {
+  min-width: 0;
+}
+/* Shared application chrome. Container queries adapt to the editor split pane. */
+.zoemail-ui { container-type:inline-size; width:100%; height:100%; min-width:0; min-height:0; font:13px/1.45 system-ui,sans-serif; background:rgb(var(--ui-surface)); --green:color-mix(in srgb,rgb(var(--ui-accent)) 55%,rgb(var(--ui-text))); --dark:rgb(var(--ui-surface-3)); --mint:rgb(var(--ui-surface-2)); color:rgb(var(--ui-text)); }
+.zoemail-ui.standalone {height:100dvh;}
+.zoemail-ui .shell,.zoemail-ui .sign {height:100%;min-height:0;}
+.zoemail-ui .shell {grid-template-columns: minmax(150px,190px) minmax(0,1fr);}
+.zoemail-ui aside {padding:10px 8px; background:rgb(var(--ui-surface-2));color:rgb(var(--ui-text));border-right:1px solid var(--line);gap:3px;}
+.zoemail-ui aside .logo {padding:4px 6px 10px;font-size:17px;}
+.zoemail-ui aside button:hover,.zoemail-ui aside .active,.zoemail-ui .item.chosen {background:rgb(var(--ui-hover));color:rgb(var(--ui-text));}
+.zoemail-ui aside button.primary,.zoemail-ui button.primary {background:rgb(var(--ui-text));color:rgb(var(--ui-surface));padding:6px 10px;margin-bottom:4px;}
+.zoemail-ui aside button.primary:hover,.zoemail-ui button.primary:hover {opacity:.84;background:rgb(var(--ui-text));color:rgb(var(--ui-surface));}
+.zoemail-ui nav h3 {color:var(--muted);margin:14px 6px 5px;letter-spacing:.06em;font-size:10px;}
+.zoemail-ui button,.zoemail-ui .move {min-height:30px;font-size:12px;padding:5px 8px;gap:7px;border-radius:6px;transition:background-color 150ms,color 150ms,opacity 150ms;}
+.zoemail-ui button svg,.zoemail-ui .search svg,.zoemail-ui .move svg {width:15px;height:15px;stroke-width:1.6;}
+.zoemail-ui header {min-height:48px;padding:8px 12px;gap:6px;}
+.zoemail-ui h1 {font-size:20px;}.zoemail-ui h2 {font-size:15px;font-weight:600;}
+.zoemail-ui input,.zoemail-ui select,.zoemail-ui textarea,.zoemail-ui .search {padding:6px 8px;border-radius:6px;font-size:13px;}
+.zoemail-ui .search {padding:0 7px;}.zoemail-ui .search input {padding:5px;}
+.zoemail-ui .summary,.zoemail-ui .item {padding:8px 12px;}.zoemail-ui .summary {height:38px;}
+.zoemail-ui .item {gap:2px; border-radius:0;}.zoemail-ui .item strong {font-size:13px;}
+.zoemail-ui .item.unread {box-shadow:inset 2px 0 rgb(var(--ui-accent));}
+.zoemail-ui .panes {grid-template-columns:minmax(165px,34%) minmax(0,1fr);}
+.zoemail-ui .reader article,.zoemail-ui .settings {padding:16px;}.zoemail-ui .settings article {padding:12px;border-radius:8px;margin:10px 0;}
+.zoemail-ui .modules [role="status"],.zoemail-ui dialog,.zoemail-ui .sign section {background:rgb(var(--ui-surface));color:rgb(var(--ui-text));}
+.zoemail-ui .sign {background:rgb(var(--ui-surface-2));}.zoemail-ui .sign .logo {color:rgb(var(--ui-text));}
+.zoemail-ui dialog {margin:auto;border:1px solid var(--line);border-radius:12px;padding:16px;}
+.zoemail-ui .welcome .emblem {padding:12px;border-radius:12px;}.zoemail-ui .welcome svg {color:var(--muted);}
+.zoemail-ui .workspace,.zoemail-ui dialog[open] {animation:zoemail-appear 160ms ease-out;}
+@keyframes zoemail-appear {from{opacity:0;transform:translateY(3px);}to{opacity:1;transform:translateY(0);}}
+@media (prefers-reduced-motion:reduce) {.zoemail-ui * {animation:none!important;transition:none!important;}}
+@container (max-width:760px) {
+ .zoemail-ui .shell {grid-template-columns:100%;}.zoemail-ui aside {display:none;}.zoemail-ui .mobile {display:flex;}
+ .zoemail-ui .drawer aside {display:flex;position:fixed;inset:0 auto 0 0;width:min(90vw,260px);z-index:70;box-shadow:0 0 0 100vw #0005;}
+ .zoemail-ui .panes {grid-template-columns:100%;}.zoemail-ui .reader,.zoemail-ui .reading .list {display:none;}.zoemail-ui .reading .reader {display:block;}
+}
+@container (min-width:761px) {.zoemail-ui .mobile {display:none;}.zoemail-ui aside {display:flex;}}
+
+.zoemail-ui .sign form:first-of-type button {background:rgb(var(--ui-surface));color:rgb(var(--ui-text));border:1px solid var(--line);}
+.zoemail-ui .shell {position:relative;overflow:hidden;}
+@container (max-width:760px) {.zoemail-ui .drawer aside {position:absolute;inset:0 auto 0 0;width:min(90%,260px);}}

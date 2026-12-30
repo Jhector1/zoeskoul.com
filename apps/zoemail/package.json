@@ -10,36 +10,34 @@
     "worker": "node --import tsx src/worker.ts"
   },
   "dependencies": {
-      "csv-parse": "7.0.3",
-      "csv-stringify": "6.9.0",
-      "mjml": "4.18.0",
-      "grapesjs": "0.23.9",
-      "grapesjs-mjml": "1.0.8",
-      "sanitize-html": "2.19.0",
     "@zoeskoul/app-config": "workspace:*",
-    "@zoeskoul/platform-auth": "workspace:*",
     "@zoeskoul/db": "workspace:*",
+    "@zoeskoul/platform-auth": "workspace:*",
     "@zoeskoul/platform-server": "workspace:*",
-    "next": "16.1.1",
-    "react": "19.2.3",
-    "react-dom": "19.2.3",
-    "lucide-react": "0.563.0",
+    "@zoeskoul/preferences": "workspace:*",
+    "@zoeskoul/zoemail-ui": "workspace:*",
+    "csv-parse": "7.0.3",
+    "csv-stringify": "6.9.0",
+    "html-to-text": "10.0.1",
     "imapflow": "2.15.3",
     "ipaddr.js": "2.5.0",
     "mailparser": "3.15.17",
+    "mjml": "4.18.0",
+    "next": "16.1.1",
     "nodemailer": "11.4.1",
-    "html-to-text": "10.0.1"
+    "react": "19.2.3",
+    "react-dom": "19.2.3",
+    "sanitize-html": "2.19.0"
   },
   "devDependencies": {
-
-      "@types/mjml": "4.18.2",
-      "@types/sanitize-html": "2.16.2",
+    "@playwright/test": "1.59.1",
+    "@types/mjml": "4.18.2",
     "@types/node": "25.6.0",
     "@types/react": "19.2.14",
     "@types/react-dom": "19.2.3",
+    "@types/sanitize-html": "2.16.2",
     "tsx": "^4.21.0",
     "typescript": "6.0.2",
-    "vitest": "4.1.5",
-    "@playwright/test": "1.59.1"
+    "vitest": "4.1.5"
   }
 }

@@ -24,6 +24,9 @@ import {
   type CSSProperties,
 } from "react";
 
+import {readMailChatProposal} from "@zoeskoul/platform-server/mail/sdk";
+const EmbeddedMailWorkspace=lazy(()=>import("@zoeskoul/zoemail-ui").then(m=>({default:m.MailWorkspace})));
+
 import type { ZoeBuildMode } from "@/components/builder/ZoeBuildModeTabs";
 
 import {
@@ -151,6 +154,7 @@ export default function ProjectBuilderShell(props: {
   const initialRetryRef=useRef<{operationId:string;executionId:string;projectId:string}|null>(null);
   const [mode, setMode] =
     useState<ZoeBuildMode>("preview");
+  const [mailProposal,setMailProposal]=useState<{projectId:string;value:string}>();
 
   // Keep the same editor mounted once opened, including drafts, tabs and selection.
   const [openedCode,setOpenedCode]=useState(false);
@@ -2085,6 +2089,7 @@ export default function ProjectBuilderShell(props: {
                 const submittingVideo=videoReceipt&&videoActivity?.submitting&&videoActivity.projectId===props.project.buildProjectId&&videoActivity.jobId===videoReceipt.jobId;
                 const generatedDocument=readZoeChatGeneratedDocument(message.role,message.text,props.project.buildProjectId);
                 const generatedImage = readZoeChatGeneratedImage(message.role,message.text,props.project.buildProjectId);
+                const preparedMail=readMailChatProposal(message.role,message.text);
                 const interaction=readZoeChatInteraction(message.role,message.text,props.project.buildProjectId);
                 const productionQuery=readZoeProductionQueryCard(message.role,message.text,props.project.buildProjectId);
                 const uploadedImages=readZoeComposerImageAttachments(message.role,message.text);
@@ -2121,6 +2126,7 @@ export default function ProjectBuilderShell(props: {
                     setHistoryOpenRequest(value => value + 1);
                   } : undefined}
                 />}
+                {preparedMail&&<button type="button" className="zb-media-chip" onClick={()=>{setMailProposal({projectId:props.project.buildProjectId,value:JSON.stringify(preparedMail,null,2)});setSettingsOpen(false);setMode("email");}}>Review in Email →</button>}
                 {productionQuery?<ZoeProductionDatabaseQueryCard key={`${props.project.buildProjectId}:${message.clientTurnId??index}:${message.text}`} card={productionQuery}/>:null}
                 {interaction && <ZoeChatInteractionCard interaction={interaction} waitingForAuthorization={savedTaskList?.stage==="waiting-authorization"&&savedExecutionState==="running"&&!stopRequested} activeAuthorizationId={savedTaskList?.stage==="waiting-authorization"&&savedExecutionState==="running"&&!stopRequested?savedTaskList.executionId:null} disabled={assistantChecking||applyingFileEdit||applyingPlan||backgroundActive||hasDeferredAssistantSubmission} onChoose={text=>setMessageDraft({text,reattachMedia:false})}
                   /> }
@@ -2520,6 +2526,9 @@ export default function ProjectBuilderShell(props: {
               Code
             </button>
 
+            <button type="button" className="zb-project-mode-tab" data-active={!settingsOpen && mode==="email"?"true":"false"} aria-pressed={!settingsOpen && mode==="email"} onClick={()=>{setSettingsOpen(false);setMode("email");}}>
+              <svg className="zb-project-mode-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m4 7 8 6 8-6"/></svg> Email
+            </button>
             <button
               type="button"
               className="zb-project-mode-tab"
@@ -2649,6 +2658,9 @@ export default function ProjectBuilderShell(props: {
           </Suspense> : null}
         </div>
 
+        {!settingsOpen && mode==="email" ? <div style={{width:"100%",height:"100%",minHeight:0,minWidth:0,overflow:"hidden"}}>
+          <Suspense fallback={<p role="status">Opening email…</p>}><EmbeddedMailWorkspace key={props.project.buildProjectId} projectId={props.project.buildProjectId} endpoint="/api/zoemail/workspace" proposal={mailProposal?.projectId===props.project.buildProjectId?mailProposal.value:undefined} onProposalConsumed={()=>setMailProposal(undefined)} /></Suspense>
+        </div>:null}
         {settingsOpen ? (
           <Suspense fallback={<p role="status">Opening Manage…</p>}>
           <SiteSettingsWorkspacePanel

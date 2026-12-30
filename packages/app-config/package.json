@@ -11,6 +11,7 @@
     "./customer-hostname": "./src/customerHostname.ts",
     "./accounts": "./src/accounts.ts",
     "./mail": "./src/mail.ts",
+    "./mail-application": "./src/mailApplication.ts",
     "./accounts-entry": "./src/accountsEntry.ts",
     "./signup-product": "./src/signupProduct.ts",
     "./build-handoff-return": "./src/buildHandoffReturn.ts"

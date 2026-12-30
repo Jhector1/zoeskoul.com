@@ -37,6 +37,7 @@
     "@zoeskoul/permissions": "workspace:*",
     "@zoeskoul/platform-auth": "workspace:*",
     "@zoeskoul/platform-server": "workspace:*",
+    "@zoeskoul/zoemail-ui": "workspace:*",
     "@zoeskoul/platform-ui": "workspace:*",
     "@zoeskoul/preferences": "workspace:*",
     "@zoeskoul/provider-contracts": "workspace:*",

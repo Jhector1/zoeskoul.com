@@ -1,10 +1,7 @@
 "use client";
 import { useState } from "react";
 import { download, type Tools } from "./Workspace";
-import type { marketing } from "../marketing";
-type Result = Awaited<ReturnType<typeof marketing>>;
-type Audience = Extract<Result, { people: unknown }>;
-type Senders = Extract<Result, unknown[]>;
+import type { Audience, Senders } from "./types";
 export function Marketing({ projectId, call, busy, run }: Tools) {
   const [data, set] = useState<Audience>(),
     [audienceId, choose] = useState(""),
