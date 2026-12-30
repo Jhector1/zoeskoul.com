@@ -178,6 +178,79 @@ export function createCloudflareR2OriginalMultipartStore(rawConfig:BuildMediaR2C
   return createPrivateStore(rawConfig,options,KEY,IMAGE_BYTES_LIMIT,new Set([...IMAGE_MIME,"video/mp4",...PROJECT_FILE_MIMES])).multipart;
 }
 
+/** Mail uses the same signed immutable transport, never an IDE key or bucket.
+ * This is a server-side byte port, not an authorization or quota decision.
+ * Callers must reserve the exact reference durably before writing, and must
+ * establish tenant membership again before reading any persisted reference.
+ */
+export type MailPrivateObjectKind = "message" | "attachment" | "form-upload" | "campaign-artifact" | "media" | "export";
+export type MailPrivateObjectReference = Readonly<{
+  version: 1;
+  objectKey: string;
+  sha256: string;
+  byteLength: number;
+}>;
+const MAIL_PRIVATE_KEY = /^mail-private\/v1\/[0-9a-f]{64}\/(?:message|attachment|form-upload|campaign-artifact|media|export)\/[0-9a-f]{64}$/;
+const MAIL_PRIVATE_BUCKET = /^zoemail-r2(?:-[a-z0-9]+(?:-[a-z0-9]+)*)?$/;
+const MAIL_PRIVATE_KINDS = new Set<MailPrivateObjectKind>(["message", "attachment", "form-upload", "campaign-artifact", "media", "export"]);
+const DIGEST = /^[0-9a-f]{64}$/;
+export function createCloudflareR2MailObjectStore(rawConfig: BuildMediaR2Configuration,
+    scope: Readonly<{tenantId: string; kind: MailPrivateObjectKind; maxBytes: number}>, options: R2Options = {}) {
+  if (!rawConfig || !MAIL_PRIVATE_BUCKET.test(rawConfig.bucket)) refuse("MAIL_R2_BUCKET_INVALID");
+  if (!scope || typeof scope.tenantId !== "string" || !scope.tenantId || scope.tenantId.length > 256 ||
+      scope.tenantId !== scope.tenantId.trim() || /[\u0000-\u001f\u007f]/.test(scope.tenantId) ||
+      !MAIL_PRIVATE_KINDS.has(scope.kind) || !Number.isSafeInteger(scope.maxBytes) || scope.maxBytes < 1 ||
+      scope.maxBytes > 0x7fffffff) refuse("MAIL_R2_SCOPE_INVALID");
+  const {tenantId, kind, maxBytes} = scope;
+  const {store} = createPrivateStore(rawConfig, options, MAIL_PRIVATE_KEY, maxBytes, new Set(["application/octet-stream"]));
+  // Do not embed customer email addresses or other identifiers in remote keys.
+  const prefix = async () => `mail-private/v1/${await sha256(encoder.encode(tenantId))}/${kind}/`;
+  function size(bytes: Uint8Array) {
+    if (!(bytes instanceof Uint8Array) || bytes.byteLength < 1 || bytes.byteLength > maxBytes)
+      refuse("MAIL_R2_SIZE_INVALID");
+  }
+  async function referenceFor(bytes: Uint8Array): Promise<MailPrivateObjectReference> {
+    size(bytes);
+    const snapshot = Uint8Array.from(bytes);
+    const digest = await sha256(snapshot);
+    return Object.freeze({version: 1, objectKey: (await prefix()) + digest, sha256: digest, byteLength: snapshot.byteLength});
+  }
+  async function validatedReference(input: MailPrivateObjectReference): Promise<MailPrivateObjectReference> {
+    // Snapshot before the first await; no caller-controlled mutation during I/O.
+    const ref = {...input};
+    if (ref.version !== 1 || typeof ref.sha256 !== "string" || !DIGEST.test(ref.sha256) ||
+        typeof ref.objectKey !== "string" || !MAIL_PRIVATE_KEY.test(ref.objectKey) ||
+        !Number.isSafeInteger(ref.byteLength) || ref.byteLength < 1 || ref.byteLength > maxBytes ||
+        ref.objectKey !== (await prefix()) + ref.sha256) refuse("MAIL_R2_REFERENCE_INVALID");
+    return ref;
+  }
+  async function checkedRead(ref: MailPrivateObjectReference): Promise<Uint8Array> {
+    const bytes = await store.read(ref.objectKey);
+    if (!bytes) refuse("MAIL_R2_OBJECT_MISSING");
+    if (bytes.byteLength !== ref.byteLength || await sha256(bytes) !== ref.sha256)
+      refuse("MAIL_R2_INTEGRITY_FAILURE");
+    return bytes;
+  }
+  return {
+    referenceFor,
+    async putVerified(input: MailPrivateObjectReference, bytes: Uint8Array): Promise<"created" | "already-exists"> {
+      size(bytes);
+      const snapshot = Uint8Array.from(bytes);
+      const ref = await validatedReference(input);
+      if (snapshot.byteLength !== ref.byteLength || await sha256(snapshot) !== ref.sha256)
+        refuse("MAIL_R2_INTEGRITY_FAILURE");
+      const result = await store.putIfAbsent({key: ref.objectKey, bytes: snapshot, mimeType: "application/octet-stream", sha256: ref.sha256});
+      // A conditional-write collision is not proof of integrity. Read back
+      // exact bytes even when the object already existed before this request.
+      await checkedRead(ref);
+      return result;
+    },
+    async readVerified(input: MailPrivateObjectReference): Promise<Uint8Array> {
+      return checkedRead(await validatedReference(input));
+    },
+  };
+}
+
 function createPrivateStore(rawConfig: BuildMediaR2Configuration, options: R2Options,
   keyPattern: RegExp, maxBytes: number, mimeTypes: ReadonlySet<string>, digestInKey = true) {
   const config = safeConfig(rawConfig);
