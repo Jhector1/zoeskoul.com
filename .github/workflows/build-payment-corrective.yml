@@ -1,0 +1,108 @@
+name: Build Payments Corrective Image
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: payment-corrective-build
+  cancel-in-progress: false
+
+jobs:
+  payment:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and verify Payments
+        env:
+          PAYMENT_NODE_IMAGE: ${{ vars.PAYMENT_NODE_IMAGE }}
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+
+          [[ "$PAYMENT_NODE_IMAGE" =~ @sha256:[a-f0-9]{64}$ ]]
+
+          repo="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/zoeskoul-payment"
+          tag="$repo:$GITHUB_SHA-coordinated"
+
+          docker buildx build \
+            --platform linux/amd64 \
+            --load \
+            -f apps/payment/Dockerfile \
+            --build-arg NODE_IMAGE="$PAYMENT_NODE_IMAGE" \
+            --build-arg VCS_REF="$GITHUB_SHA" \
+            --build-arg NEXT_PUBLIC_WEBSITE_ORIGIN=https://zoeskoul.com \
+            --build-arg NEXT_PUBLIC_ZOEBUILD_ORIGIN=https://build.zoeskoul.com \
+            --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+            -t "$tag" .
+
+          test "$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$tag")" = "$GITHUB_SHA"
+
+          test "$(docker image inspect -f '{{.Config.User}}' "$tag")" = node
+
+          docker run --rm --network none "$tag" \
+            node --check /app/payment-upstash-relay.cjs
+
+          (
+            cid=$(docker run -d --network none "$tag")
+
+            trap 'docker rm -f "$cid" >/dev/null 2>&1 || true' EXIT
+
+            ok=false
+
+            for n in {1..60}; do
+              if docker exec "$cid" node -e "Promise.all(['/health','/ready'].map(p=>fetch('http://127.0.0.1:3010'+p,{signal:AbortSignal.timeout(3000)}))).then(([h,r])=>process.exit(h.status===200&&r.status===503?0:1)).catch(()=>process.exit(1))"; then
+                ok=true
+                break
+              fi
+              sleep 1
+            done
+
+            test "$ok" = true
+
+            docker stop -t 30 "$cid" >/dev/null
+
+            test "$(docker inspect -f '{{.State.OOMKilled}}' "$cid")" = false
+
+            [[ $(docker inspect -f '{{.State.ExitCode}}' "$cid") =~ ^(0|143)$ ]]
+          )
+
+          echo PAYMENT_LINUX_SMOKE=PASS
+
+          docker push "$tag"
+
+          digest=$(docker buildx imagetools inspect "$tag" |
+            awk '/^Digest:/ {print $2}')
+
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+
+          pin="$repo@$digest"
+
+          test "$(docker buildx imagetools inspect "$pin" |
+            awk '/^Digest:/ {print $2}')" = "$digest"
+
+          docker pull "$pin"
+
+          test "$(docker image inspect -f '{{.Id}}' "$tag")" = \
+            "$(docker image inspect -f '{{.Id}}' "$pin")"
+
+          printf 'PAYMENT_UPSTASH_IMAGE=%s\n' "$pin" |
+            tee -a "$GITHUB_STEP_SUMMARY"
+
+          echo PAYMENT_CORRECTIVE_PUBLICATION=PASS
+
+          echo PRODUCTION_ACTIVATION=NOT_PERFORMED

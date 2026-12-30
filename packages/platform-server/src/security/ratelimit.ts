@@ -30,9 +30,23 @@ const DEFAULT_CONFIG: RateLimitConfig = {
     window: "60 s",
 };
 
-function getRatelimit(config: RateLimitConfig = DEFAULT_CONFIG): Ratelimit {
+// Only the isolated Payments runtime uses the operator-pinned relay. Other
+// consumers keep their existing Redis configuration and cache semantics.
+async function paymentOrigin(url: string, token: string) {
+    const pin = mustGet("PAYMENT_UPSTASH_ORIGIN_SHA256");
+    if (!/^https:\/\/[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.upstash\.io$/.test(url) ||
+        new URL(url).origin !== url || !/^[a-f0-9]{64}$/.test(pin) ||
+        !/^[!-~]+$/.test(token) || process.env.NODE_TLS_REJECT_UNAUTHORIZED === "0") {
+        throw new Error("PAYMENT_LIMITER_CONFIGURATION");
+    }
+    const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(url));
+    const actual = Array.from(new Uint8Array(bytes), b => b.toString(16).padStart(2, "0")).join("");
+    if (actual !== pin) throw new Error("PAYMENT_LIMITER_ORIGIN");
+}
+
+async function getRatelimit(config: RateLimitConfig, canonical: boolean): Promise<Ratelimit> {
     const cacheKey = `${config.bucket}:${config.limit}:${config.window}`;
-    const cached = ratelimitCache.get(cacheKey);
+    const cached = !canonical && ratelimitCache.get(cacheKey);
     if (cached) return cached;
 
     // Fail-closed in production: no Redis env => no API access (safer than “no limits”)
@@ -53,16 +67,21 @@ function getRatelimit(config: RateLimitConfig = DEFAULT_CONFIG): Ratelimit {
         );
     }
 
-    const redis = new Redis({ url, token });
+    if (canonical) await paymentOrigin(url, token);
+    const redis = new Redis({
+        url, token,
+        ...(canonical ? { retry: false as const, signal: () => AbortSignal.timeout(3000) } : {}),
+    });
 
     const limiter = new Ratelimit({
         redis,
         limiter: Ratelimit.slidingWindow(config.limit, config.window),
         analytics: true,
+        ...(canonical ? { ephemeralCache: false as const, timeout: 2500 } : {}),
         prefix: `learnoir:rl:${config.bucket}`,
     });
 
-    ratelimitCache.set(cacheKey, limiter);
+    if (!canonical) ratelimitCache.set(cacheKey, limiter);
     return limiter;
 }
 
@@ -108,9 +127,18 @@ export async function rateLimit(
         window: config?.window ?? DEFAULT_CONFIG.window,
     };
 
+    const canonical = process.env.PAYMENT_RUNTIME === "canonical";
     try {
-        const rl = getRatelimit(mergedConfig);
+        const rl = await getRatelimit(mergedConfig, canonical);
         const out = await rl.limit(key);
+        // @upstash/ratelimit resolves a timeout as success. A financial
+        // admission must have a real sliding-window decision from Redis.
+        if (canonical && (out.reason === "timeout" || typeof out.success !== "boolean" ||
+            out.limit !== mergedConfig.limit || !Number.isSafeInteger(out.remaining) ||
+            out.remaining < 0 || out.remaining >= out.limit ||
+            !Number.isSafeInteger(out.reset) || out.reset <= 0)) {
+            throw new Error("PAYMENT_LIMITER_UNAVAILABLE");
+        }
 
         return {
             ok: out.success,
@@ -119,7 +147,7 @@ export async function rateLimit(
             resetMs: out.reset, // epoch ms when window resets
         };
     } catch (error) {
-        if (process.env.NODE_ENV === "production") {
+        if (canonical || process.env.NODE_ENV === "production") {
             throw error;
         }
 

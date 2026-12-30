@@ -1,0 +1,56 @@
+# Last overlay on the current reviewed Payments project. Keep every existing
+# internal network and the Stripe override. No change to the Stripe relay.
+services:
+  payment:
+    image: ${PAYMENT_UPSTASH_IMAGE:?immutable Payments digest}
+    env_file:
+      - path: ${PAYMENT_UPSTASH_FILE:?protected REST origin and token file}
+        format: raw
+    environment:
+      PAYMENT_UPSTASH_ORIGIN_SHA256: ${PAYMENT_UPSTASH_ORIGIN_SHA256:?approved SHA256 of HTTPS origin}
+    extra_hosts:
+      - "${PAYMENT_UPSTASH_HOST:?approved Upstash FQDN}=${PAYMENT_UPSTASH_RELAY_IP:?private address}"
+    networks:
+      payment_upstash_private: {}
+  payment-upstash-relay:
+    image: ${PAYMENT_UPSTASH_IMAGE:?immutable Payments digest}
+    profiles: [payment]
+    restart: unless-stopped
+    init: true
+    user: node
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    sysctls:
+      net.ipv4.ip_unprivileged_port_start: "443"
+    pids_limit: 48
+    mem_limit: 128m
+    cpus: 0.5
+    command: [node, /app/payment-upstash-relay.cjs]
+    environment:
+      PAYMENT_UPSTASH_HOST: ${PAYMENT_UPSTASH_HOST:?required}
+      PAYMENT_UPSTASH_ORIGIN_SHA256: ${PAYMENT_UPSTASH_ORIGIN_SHA256:?required}
+      PAYMENT_UPSTASH_RELAY_IP: ${PAYMENT_UPSTASH_RELAY_IP:?required}
+    networks:
+      payment_upstash_private:
+        ipv4_address: ${PAYMENT_UPSTASH_RELAY_IP:?required}
+      payment_upstash_outbound: {}
+    healthcheck:
+      test: ["CMD", "node", "-e", "const s=require('node:net').connect(443,process.env.PAYMENT_UPSTASH_RELAY_IP,()=>s.end()); s.setTimeout(2500,()=>process.exit(1)); s.on('error',()=>process.exit(1))"]
+      interval: 15s
+      timeout: 4s
+      retries: 3
+    logging:
+      driver: json-file
+      options: {max-size: "5m", max-file: "2"}
+networks:
+  payment_upstash_private:
+    name: zoeskoul-payment-upstash-private
+    internal: true
+    driver: bridge
+    ipam:
+      config:
+        - subnet: ${PAYMENT_UPSTASH_SUBNET:?reviewed unused private subnet}
+  payment_upstash_outbound:
+    name: zoeskoul-payment-upstash-outbound
+    driver: bridge

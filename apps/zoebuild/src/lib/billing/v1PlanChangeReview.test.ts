@@ -55,7 +55,7 @@ describe("V1 plan change review",()=>{
 });
 
 it("uses the selected live catalog for paid plan changes without enabling the test lane",()=>{
- const revision="b".repeat(64),live={NODE_ENV:"production",PAYMENT_RUNTIME:"canonical",PAYMENT_DATABASE:"zoeskoul",PAYMENT_ENVIRONMENT:"live",PAYMENT_DB_SYSTEM_ID:"123",DATABASE_URL:"postgresql://zoeskoul_payment:fixture@zoeskoul-postgres17:5432/zoeskoul",ZOEBUILD_APP_DB_PLATFORM_SYSTEM_ID:"123",UPSTASH_REDIS_REST_URL:"https://redis.example",UPSTASH_REDIS_REST_TOKEN:"fixture",LEARNOIR_STRIPE_SECRET_KEY:"sk_live_fixture",ZOEBUILD_V1_LIVE_REVISION_ID:revision};
+ const revision="b".repeat(64),live={NODE_ENV:"production",PAYMENT_RUNTIME:"canonical",PAYMENT_DATABASE:"zoeskoul",PAYMENT_ENVIRONMENT:"live",PAYMENT_DB_SYSTEM_ID:"123",DATABASE_URL:"postgresql://zoeskoul_payment:fixture@zoeskoul-postgres17:5432/zoeskoul",ZOEBUILD_APP_DB_PLATFORM_SYSTEM_ID:"123",LEARNOIR_STRIPE_SECRET_KEY:"sk_live_fixture",ZOEBUILD_V1_LIVE_REVISION_ID:revision};
  expect(builderPlanChangeRevision("tester",live)).toBe(revision);expect(builderUpgradeConfirmationAllowed("tester",live)).toBe(true);
  expect(localPlanChangeAcceptanceAllowed("tester",live)).toBe(false);
  expect(builderDowngradeConfirmationAllowed("tester",live)).toBe(true);expect(builderDowngradeConfirmationAllowed("tester",{...live,ZOEBUILD_V1_LIVE_REVISION_ID:undefined})).toBe(false);

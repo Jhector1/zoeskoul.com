@@ -23,6 +23,11 @@ if [ "$1" = spend ]; then
  DATABASE_URL="postgresql://zoeskoul_app:$(cat "$lab/zoeskoul_app")@127.0.0.2:5432/zoeskoul" pnpm --filter @zoeskoul/zoebuild exec vitest run src/lib/build/productionAiBillingRegistry.test.ts src/lib/build/zoeProductionBillingGate.test.ts
  exit
 fi
+if [ "$1" = billing ]; then
+  case "${V22D_CASE:?}" in missing|disconnected|connected|unauthorized|timeout) ;; *) exit 64 ;; esac
+  bash apps/payment/acceptance/private.sh billing
+  exit
+fi
 if [ "$1" = navigation ]; then bash apps/payment/acceptance/private.sh navigation; exit; fi
 if [ "$1" = private ]; then bash apps/payment/acceptance/private.sh; exit; fi
 if [ "$1" = vault ]; then

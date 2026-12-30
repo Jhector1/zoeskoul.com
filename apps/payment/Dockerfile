@@ -26,6 +26,7 @@ ENV NODE_ENV=production NEXT_TELEMETRY_DISABLED=1 PORT=3010 HOSTNAME=0.0.0.0
 WORKDIR /app
 COPY --from=build --chown=node:node /app/apps/payment/.next/standalone/ ./
 COPY --from=build --chown=node:node /app/apps/payment/.next/static/ ./apps/payment/.next/static/
+COPY --chown=node:node zoe-infra/hosts/web/payment-upstash/relay.cjs /app/payment-upstash-relay.cjs
 USER node
 EXPOSE 3010
 CMD ["node","apps/payment/server.js"]
