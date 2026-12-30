@@ -74,6 +74,7 @@
     "./campaigns/studentCampaign": "./src/campaigns/studentCampaign.ts",
     "./campaigns/studentCampaignGrants": "./src/campaigns/studentCampaignGrants.ts",
     "./auth/accountsExchangeProtocol": "./src/auth/accountsExchangeProtocol.ts",
+    "./auth/accountsStagingDatabase": "./src/auth/accountsStagingDatabase.ts",
     "./auth/accountsExchangeStore": "./src/auth/accountsExchangeStore.ts",
     "./auth/handoffRedis": "./src/auth/handoffRedis.ts",
     "./auth/accountsSessionAuthority": "./src/auth/accountsSessionAuthority.ts",

@@ -1,3 +1,4 @@
+import {local} from "../../../store";
 import { timingSafeEqual } from "node:crypto";
 import { readBoundedRequestBody } from "@zoeskoul/platform-server/server/readBoundedRequestBody";
 import { submit } from "../../../applications";
@@ -5,6 +6,7 @@ import { scope, headers } from "../../../session";
 import { need } from "../../../provider";
 export async function POST(req: Request) {
   try {
+    local();
     const secret = Buffer.from(process.env.ZOEMAIL_GATEWAY_SECRET ?? ""),
       proof = Buffer.from(req.headers.get("x-zoemail-authority") ?? "");
     need(

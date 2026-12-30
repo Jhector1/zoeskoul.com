@@ -1,6 +1,6 @@
 import "server-only";
 import {normalizeSupportedLocale} from "@zoeskoul/app-config";
-import {accountsStagingOrigins, LOGOUT_COMPLETE_PATH, logoutHome, logoutOrigins, type LogoutProduct} from "@zoeskoul/app-config/accounts";
+import {accountsStagingOrigins, accountsStagingMailEnabled, LOGOUT_COMPLETE_PATH, logoutHome, logoutOrigins, type LogoutProduct} from "@zoeskoul/app-config/accounts";
 import {prisma} from "../prisma";
 import {accountsExchangeEnvironment, exchangeHash, exchangeOpaque, isExchangeOpaque,
   type AccountsExchangeConfig, type AccountsIdentity} from "./accountsExchangeProtocol";
@@ -36,6 +36,8 @@ function key(config: AccountsExchangeConfig, phase: "logout" | "complete", ticke
 }
 
 async function save(config: AccountsExchangeConfig, phase: "logout" | "complete", destination: LogoutDestination, binding: string) {
+  if(destination.product==="zoemail" && (accountsExchangeEnvironment(config)!=="staging" || !accountsStagingMailEnabled()))
+    throw Error("Logout unavailable");
   await assertAccountsStagingDatabase();
   const ticket = exchangeOpaque();
   const ttl = phase === "logout" ? 60 : completionSeconds;
@@ -59,7 +61,8 @@ export async function consumeLogout(config: AccountsExchangeConfig, phase: "logo
     const previousBuilder = phase === "logout" && data.product === "builder" &&
       !!priorBuilderBinding && data.binding === priorBuilderBinding;
     if ((!previousBuilder && data.binding !== binding) || !Number.isSafeInteger(data.expiresAt) || data.expiresAt <= Date.now() ||
-        (data.product !== "website" && data.product !== "builder") ||
+        (data.product !== "website" && data.product !== "builder" &&
+          !(data.product==="zoemail" && accountsExchangeEnvironment(config)==="staging" && accountsStagingMailEnabled())) ||
         typeof data.locale !== "string" || normalizeSupportedLocale(data.locale) !== data.locale) return null;
     return {product: data.product, locale: data.locale};
   } catch { return null; }

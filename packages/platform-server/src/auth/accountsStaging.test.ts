@@ -1,14 +1,14 @@
 import {afterEach,beforeEach,describe,expect,it,vi} from "vitest";
-import {accountsExchangeRequested,accountsStagingConfigured,accountsStagingOrigins} from "@zoeskoul/app-config/accounts";
+import {accountsExchangeRequested,accountsStagingConfigured,accountsStagingOrigins,mailStagingRuntimeConfigured,expectedDatabaseLogin,logoutHome} from "@zoeskoul/app-config/accounts";
 import {resolveAccountsEntry} from "@zoeskoul/app-config/accounts-entry";
 import {resolveRequestedAuthCallback} from "@zoeskoul/app-config/auth-redirect";
 const m=vi.hoisted(()=>({query:vi.fn()}));
 vi.mock("server-only",()=>({}));
 vi.mock("../prisma",()=>({prisma:{$queryRaw:m.query}}));
-import {accountsExchangeConfig,accountsExchangeCookieOptions,accountsMailExchangeOrigin,exchangeReturnUrl,accountsWebsiteRequestAllowed,createAccountsExchangeStore} from "./accountsExchangeProtocol";
+import {accountsExchangeConfig,accountsCanonicalRequestUrl,accountsExchangeCookieOptions,accountsMailExchangeOrigin,exchangeReturnUrl,accountsWebsiteRequestAllowed,createAccountsExchangeStore} from "./accountsExchangeProtocol";
 import {assertAccountsStagingDatabase} from "./accountsStagingDatabase";
 const config={website:accountsStagingOrigins.website,accounts:accountsStagingOrigins.accounts};
-const env={ZOEMAIL_STAGING_ENABLED:"0",ZOESKOUL_MAIL_ORIGIN:"",ZOESKOUL_COMMERCE_ORIGIN:"",NODE_ENV:"production",VERCEL_ENV:"",ZOESKOUL_ACCOUNTS_CENTRAL_STAGING:"true",ZOESKOUL_ACCOUNTS_CENTRAL_PROD:"false",ZOESKOUL_ACCOUNTS_CENTRAL_DEV:"false",ZOESKOUL_ACCOUNTS_ENTRY_ENABLED:"true",ZOESKOUL_ACCOUNTS_LEGACY_SESSION_POLICY:"reauthenticate",ZOESKOUL_ACCOUNTS_WEBSITE_ORIGIN:config.website,ZOESKOUL_ACCOUNTS_ORIGIN:config.accounts,KEYCLOAK_ISSUER:accountsStagingOrigins.issuer,ZOESKOUL_GOOGLE_CLIENT_ID:"",ZOESKOUL_GOOGLE_CLIENT_SECRET:"",ZOESKOUL_ACCOUNTS_STAGING_DB_SYSTEM_ID:"7723978081845264423",DATABASE_URL:"postgresql://zoeskoul_app:fixture@zoeskoul-postgres17:5432/zoeskoul?schema=public",ZOESKOUL_BUILD_HANDOFF_REDIS_URL:"redis://:fixture@zoebuild-handoff-redis:6379/0",ZOESKOUL_TRUSTED_BROWSER_ORIGINS:`${config.website},${accountsStagingOrigins.builder}`};
+const env={ZOEMAIL_RUNTIME_LOGIN:"",ZOEMAIL_LOCAL:"",PAYMENT_RUNTIME:"",ZOEMAIL_STAGING_ENABLED:"0",ZOESKOUL_MAIL_ORIGIN:"",ZOESKOUL_COMMERCE_ORIGIN:"",NODE_ENV:"production",VERCEL_ENV:"",ZOESKOUL_ACCOUNTS_CENTRAL_STAGING:"true",ZOESKOUL_ACCOUNTS_CENTRAL_PROD:"false",ZOESKOUL_ACCOUNTS_CENTRAL_DEV:"false",ZOESKOUL_ACCOUNTS_ENTRY_ENABLED:"true",ZOESKOUL_ACCOUNTS_LEGACY_SESSION_POLICY:"reauthenticate",ZOESKOUL_ACCOUNTS_WEBSITE_ORIGIN:config.website,ZOESKOUL_ACCOUNTS_ORIGIN:config.accounts,KEYCLOAK_ISSUER:accountsStagingOrigins.issuer,ZOESKOUL_GOOGLE_CLIENT_ID:"",ZOESKOUL_GOOGLE_CLIENT_SECRET:"",ZOESKOUL_ACCOUNTS_STAGING_DB_SYSTEM_ID:"7723978081845264423",DATABASE_URL:"postgresql://zoeskoul_app:fixture@zoeskoul-postgres17:5432/zoeskoul?schema=public",ZOESKOUL_BUILD_HANDOFF_REDIS_URL:"redis://:fixture@zoebuild-handoff-redis:6379/0",ZOESKOUL_TRUSTED_BROWSER_ORIGINS:`${config.website},${accountsStagingOrigins.builder}`};
 const identity={systemId:env.ZOESKOUL_ACCOUNTS_STAGING_DB_SYSTEM_ID,database:"zoeskoul",schema:"public",role:"zoeskoul_app",port:5432,replica:false};
 beforeEach(()=>{for(const [k,v] of Object.entries(env))vi.stubEnv(k,v);m.query.mockReset();m.query.mockResolvedValue([identity]);});
 afterEach(()=>vi.unstubAllEnvs());
@@ -88,5 +88,57 @@ describe("native ZoeMail staging exchange admission",()=>{
     expect(await store.redeem(flow,ticket,first[2],"zoemail")).toBeNull();
     const pending=await issue();vi.stubEnv("ZOEMAIL_STAGING_ENABLED","0");
     expect(await store.redeem(...pending,"zoemail")).toBeNull();
+  });
+});
+
+
+describe("restricted native Mail runtime",()=>{
+  const origin="https://mail.zoeskoul.test", login="zoe_mail_tenant_stage";
+  const mailEnv={...env,ZOEMAIL_RUNTIME_LOGIN:login,ZOEMAIL_BUSINESS:"test-business",
+    ZOEMAIL_STAGING_ENABLED:"1",ZOESKOUL_MAIL_ORIGIN:origin,AUTH_URL:origin,AUTH_SECRET:"s".repeat(40),NEXTAUTH_URL:"",
+    DATABASE_URL:env.DATABASE_URL.replace("zoeskoul_app",login),
+    ZOESKOUL_TRUSTED_BROWSER_ORIGINS:env.ZOESKOUL_TRUSTED_BROWSER_ORIGINS+","+origin};
+  function enable(){for(const [k,v] of Object.entries(mailEnv))vi.stubEnv(k,v);}
+  it("admits only the explicitly pinned tenant login without changing the normal role",()=>{
+    enable();expect(mailStagingRuntimeConfigured()).toBe(true);expect(expectedDatabaseLogin()).toBe("zoeskoul_app");
+    expect(accountsExchangeConfig()).toEqual(config);expect(accountsMailExchangeOrigin(config)).toBe(origin);
+  });
+  it.each([
+    {ZOEMAIL_RUNTIME_LOGIN:""},{ZOEMAIL_RUNTIME_LOGIN:"zoeskoul_app"},{ZOEMAIL_RUNTIME_LOGIN:"postgres"},
+    {DATABASE_URL:env.DATABASE_URL},{ZOEMAIL_BUSINESS:""},{ZOEMAIL_LOCAL:"1"},{PAYMENT_RUNTIME:"canonical"},
+    {AUTH_URL:config.accounts},{AUTH_SECRET:"short"},{NEXTAUTH_URL:config.website},
+    {ZOEMAIL_STAGING_ENABLED:"0"},{ZOESKOUL_ACCOUNTS_CENTRAL_PROD:"true"},{NODE_ENV:"development"},
+  ])("fails closed for invalid runtime %j",overrides=>{
+    enable();for(const [k,v] of Object.entries(overrides))vi.stubEnv(k,v);
+    expect(mailStagingRuntimeConfigured()).toBe(false);
+  });
+  it("requires the exact ingress Host, forwarded HTTPS and port for Mail",()=>{
+    enable();const headers={host:"mail.zoeskoul.test","x-forwarded-host":"mail.zoeskoul.test","x-forwarded-proto":"https","x-forwarded-port":"443"};
+    const request=(url:string,change:Record<string,string>={})=>new Request(url,{headers:{...headers,...change}});
+    expect(accountsCanonicalRequestUrl(request(origin+"/api/health"),config,"zoemail")?.href).toBe(origin+"/api/health");
+    expect(accountsCanonicalRequestUrl(request("https://127.0.0.1:3006/api/health"),config,"zoemail")?.href).toBe(origin+"/api/health");
+    const changes: Record<string,string>[] = [
+      {host:"evil.example"},
+      {"x-forwarded-host":"evil.example"},
+      {"x-forwarded-proto":"http"},
+      {"x-forwarded-port":"3006"},
+      {forwarded:"for=127.0.0.1"},
+    ];
+    for(const change of changes)
+      expect(accountsCanonicalRequestUrl(request(origin+"/api/health",change),config,"zoemail")).toBeNull();
+    expect(accountsCanonicalRequestUrl(request("https://evil.example:3006/api/health"),config,"zoemail")).toBeNull();
+  });
+  it("requires both actual staging cluster and restricted enabled tenant",async()=>{
+    enable();m.query.mockResolvedValueOnce([{...identity,role:login}]).mockResolvedValueOnce([{ok:true}]);
+    await expect(assertAccountsStagingDatabase()).resolves.toBeUndefined();
+    m.query.mockResolvedValueOnce([{...identity,role:login}]).mockResolvedValueOnce([{ok:false}]);
+    await expect(assertAccountsStagingDatabase()).rejects.toThrow("ACCOUNTS_STAGING_DATABASE_INVALID");
+    m.query.mockResolvedValueOnce([{...identity,role:"zoeskoul_app"}]);
+    await expect(assertAccountsStagingDatabase()).rejects.toThrow("ACCOUNTS_STAGING_DATABASE_INVALID");
+  });
+  it("allows a Mail logout return only in explicitly enabled staging",()=>{
+    enable();expect(logoutHome(config.website,"zoemail","en").href).toBe(origin+"/");
+    expect(()=>logoutHome("https://zoeskoul.com","zoemail","en")).toThrow();
+    vi.stubEnv("ZOEMAIL_STAGING_ENABLED","0");expect(()=>logoutHome(config.website,"zoemail","en")).toThrow();
   });
 });

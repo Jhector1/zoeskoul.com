@@ -22,7 +22,7 @@ export async function POST(req: NextRequest) {
       provider,
       locale: "en",
       audience: "zoemail",
-      callbackUrl: origin + "/",
+      callbackUrl: origin() + "/",
     });
     const res = NextResponse.redirect(flowUrl(config, ACCOUNTS_START_PATH, flowId), {
       status: 303,

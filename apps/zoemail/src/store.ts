@@ -1,3 +1,4 @@
+import {mailStagingRuntimeConfigured} from "@zoeskoul/app-config/accounts";
 import { randomUUID } from "node:crypto";
 import { getPrismaClient, type Prisma } from "@zoeskoul/db";
 import { acquireMailOwnership } from "@zoeskoul/db/zoe-generation-ownership";
@@ -29,7 +30,7 @@ export function local() {
 }
 export const lock = mailLock;
 export async function access(tx: Tx, actor: Actor) {
-  local();
+  if(!mailStagingRuntimeConfigured())local();
   const ctx = await businessContext(tx, actor.tenantId, actor.identity);
   permit(ctx, "mail.open");
   allowance(ctx, "mailboxes");

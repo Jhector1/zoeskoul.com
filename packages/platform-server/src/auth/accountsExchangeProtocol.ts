@@ -70,14 +70,20 @@ export function accountsExchangeConfig(env: Readonly<Record<string,string|undefi
  * browser authority from forwarded-host alone. Both HTTPS deployments must
  * keep listeners private and overwrite forwarding headers at trusted ingress.
  * Production additionally requires explicit port 443 and no Forwarded header. */
-export function accountsCanonicalRequestUrl(request:Request,config:AccountsExchangeConfig,audience:"website"|"accounts"):URL|null {
+export function accountsCanonicalRequestUrl(request:Request,config:AccountsExchangeConfig,audience:"website"|"accounts"|"zoemail"):URL|null {
   try {
     const environment=accountsExchangeEnvironment(config);
     if(!environment)return null;
-    const expected=new URL(config[audience]);
+    const mailOrigin=audience==="zoemail" ? accountsMailExchangeOrigin(config):null;
+    if(audience==="zoemail" && (!mailOrigin || environment!=="staging"))return null;
+    const expected=new URL(audience==="zoemail" ? mailOrigin! : config[audience]);
     const actual=new URL(request.url);
     if(actual.username || actual.password || actual.hash)return null;
     if((audience==="accounts" || environment!=="development") && request.headers.get("host")!==expected.host)return null;
+    // Mail's staging listener is private and always behind the reviewed TLS ingress.
+    if(audience==="zoemail" && (request.headers.get("x-forwarded-host")!==expected.host ||
+      request.headers.get("x-forwarded-proto")!=="https" || request.headers.get("x-forwarded-port")!=="443" ||
+      request.headers.has("forwarded")))return null;
     if(actual.origin===expected.origin)return actual;
     if(environment==="development" && audience==="accounts") {
       const normalized=new URL(expected);
@@ -87,7 +93,7 @@ export function accountsCanonicalRequestUrl(request:Request,config:AccountsExcha
       // Next 16 may construct Request.url from its listen hostname and port,
       // even when Caddy preserves the exact external Host. Never accept an
       // arbitrary internal hostname, HTTP transport, or another app's port.
-      const port=audience==="website"?"3000":String(accountsApplication.localPort);
+      const port=audience==="website"?"3000":audience==="zoemail"?"3006":String(accountsApplication.localPort);
       if(actual.protocol!=="https:" || actual.port!==port ||
         !["0.0.0.0","127.0.0.1","localhost","[::]","[::1]"].includes(actual.hostname) ||
         request.headers.get("x-forwarded-host")!==expected.host ||
