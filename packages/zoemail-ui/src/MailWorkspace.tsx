@@ -307,6 +307,19 @@ function MailApp({projectId,endpoint="/api/mail",proposal,onProposalConsumed}:Ma
       </div>
     ) : null;
   useEffect(()=>()=>{generation.current++;read.current++;},[]);
+  const synchronize = useRef<HTMLFormElement>(null);
+  useEffect(() => {
+    const form = synchronize.current;
+    if (!login || projectId || !form || location.origin !== mailApplication.productionOrigin) return;
+    // A lost session cookie must leave a manual retry, never a redirect loop.
+    try {
+      const key = "zoemail.ssoAttempt";
+      const now = Date.now();
+      if (Math.abs(now - Number(sessionStorage.getItem(key))) < 60000) return;
+      sessionStorage.setItem(key, String(now));
+      form.requestSubmit();
+    } catch { /* Storage unavailable. Keep the same explicit continuation. */ }
+  }, [login, projectId]);
   if (login || !data)
     return (
       <main className="sign">
@@ -317,7 +330,8 @@ function MailApp({projectId,endpoint="/api/mail",proposal,onProposalConsumed}:Ma
             <>
               <p>Use your Zoe Accounts identity to access business email.</p>
               {(typeof window!=="undefined" && (window.location.origin===mailApplication.stagingOrigin || window.location.origin===mailApplication.productionOrigin) ? ["keycloak"] : ["google", "keycloak"]).map((p) => (
-                <form key={p} method="post" action={"/api/auth/start?provider=" + p}>
+                <form key={p} ref={p === "keycloak" ? synchronize : undefined} method="post"
+                  action={location.origin === mailApplication.productionOrigin ? "/api/auth/start?silent=1" : "/api/auth/start?provider=" + p}>
                   <button className="primary">
                     Continue with {p === "google" ? "Google" : "Zoe Accounts"}
                   </button>

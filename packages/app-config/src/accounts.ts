@@ -3,6 +3,7 @@ import { parseConfiguredBrowserOrigins } from "./configuredBrowserOrigins";
 import { getLocalAppOrigin, getProductionAppOrigin, normalizeSupportedLocale, websiteRoutingLocale, normalizeConfiguredAppOrigin, type ZoeSkoulDeploymentEnvironment } from "./index";
 
 /** Identity entry point, NOT a product API browser client or implicit CORS grant. */
+export const ACCOUNTS_START_PATH = "/api/auth/central/start";
 export const ACCOUNTS_ENTRY_PATH = "/api/auth/accounts-entry";
 export const WEB_EXCHANGE_PATH = "/api/auth/accounts-session/exchange";
 

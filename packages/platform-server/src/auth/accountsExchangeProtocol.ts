@@ -3,13 +3,13 @@ import {createHash, randomBytes, timingSafeEqual} from "node:crypto";
 import {resolveAccountsEntry} from "@zoeskoul/app-config/accounts-entry";
 import type {AccountsSessionProof} from "@zoeskoul/platform-auth";
 import {activeAccountsSessionProof} from "./accountsSessionProof";
-import {accountsApplication, accountsExchangeRequested, accountsProductionRequested, accountsStagingRequested, accountsStagingConfigured, accountsStagingOrigins, accountsStagingCallbackAllowed, WEB_EXCHANGE_PATH} from "@zoeskoul/app-config/accounts";
+import {accountsApplication, ACCOUNTS_START_PATH, accountsExchangeRequested, accountsProductionRequested, accountsStagingRequested, accountsStagingConfigured, accountsStagingOrigins, accountsStagingCallbackAllowed, WEB_EXCHANGE_PATH} from "@zoeskoul/app-config/accounts";
 import { accountsProductionMailEnabled, accountsStagingMailEnabled, mailApplication } from "@zoeskoul/app-config/accounts";
 import { signupProductOrigin } from "@zoeskoul/app-config/signup-product";
 import {getProductionAppOrigin} from "@zoeskoul/app-config";
 export {WEB_EXCHANGE_PATH,accountsExchangeRequested};
 
-export const ACCOUNTS_START_PATH = "/api/auth/central/start";
+export {ACCOUNTS_START_PATH};
 export const ACCOUNTS_ISSUE_PATH = "/api/auth/central/issue";
 export const WEB_EXCHANGE_COOKIE = "zoe-accounts-exchange-state";
 export const ACCOUNTS_FLOW_SECONDS = 600;
@@ -148,7 +148,7 @@ function flowRecord(value:Record<string,unknown>|null, config:AccountsExchangeCo
   // ticket may return only to its exact admitted origin and root path.
   const mailOrigin=accountsMailExchangeOrigin(config);
   if(value.audience!==undefined) {
-    if((environment==="production" && value.provider!=="keycloak") || value.audience!=="zoemail" || !mailOrigin || value.callbackUrl!==mailOrigin+"/")return null;
+    if(value.audience!=="zoemail" || !mailOrigin || value.callbackUrl!==mailOrigin+"/")return null;
   } else {
     const destination=new URL(value.callbackUrl);
     if([mailApplication.localOrigin,mailApplication.stagingOrigin,mailApplication.productionOrigin].some(origin=>origin===destination.origin))return null;
@@ -173,19 +173,38 @@ export function exchangeReturnUrl(config:AccountsExchangeConfig, flowId:string, 
   if(!destination)throw Error("ACCOUNTS_PRODUCT_DISABLED");
   const url=new URL(WEB_EXCHANGE_PATH,destination);url.searchParams.set("flow",flowId);url.searchParams.set("ticket",ticket);return url;
 }
-export function accountsRetryUrl(config:AccountsExchangeConfig, flow?:Pick<AccountsFlow,"callbackUrl"|"locale">):URL {
-  const url=new URL(`/${flow?.locale ?? "en"}/authenticate`,config.accounts);if(flow)url.searchParams.set("callbackUrl",flow.callbackUrl);url.searchParams.set("error","OAuthSignin");return url;
+export function accountsRetryUrl(config:AccountsExchangeConfig, flow?:Pick<AccountsFlow,"callbackUrl"|"locale"|"audience">, id?:string):URL {
+  const url=new URL(`/${flow?.locale ?? "en"}/authenticate`,config.accounts);
+  if(flow)url.searchParams.set("callbackUrl",flow.callbackUrl);
+  if(flow?.audience==="zoemail" && isExchangeOpaque(id))url.searchParams.set("flow",id);
+  url.searchParams.set("error","OAuthSignin");
+  return url;
 }
 
 /** Reuse the dedicated identity Redis service; separate exact audience and key namespace. */
 export function createAccountsExchangeStore(redis:AccountsExchangeRedis, config:AccountsExchangeConfig) {
+  async function save(flow:AccountsFlow) {
+    const id=exchangeOpaque();
+    if(await redis.set(flowKey(id),JSON.stringify(flow),"EX",ACCOUNTS_FLOW_SECONDS,"NX")!=="OK")throw Error("ACCOUNTS_FLOW_UNAVAILABLE");
+    return id;
+  }
   return {
     async begin(input:Pick<AccountsFlow,"provider"|"locale"|"callbackUrl"|"audience"|"silent"|"switchAccount">) {
-      const flowId=exchangeOpaque(), browserState=exchangeOpaque();
+      const browserState=exchangeOpaque();
       const flow=flowRecord({...input,...config,stateHash:exchangeHash(browserState)},config);
       if (!flow) throw Error("ACCOUNTS_FLOW_INVALID");
-      if (await redis.set(flowKey(flowId),JSON.stringify(flow),"EX",ACCOUNTS_FLOW_SECONDS,"NX")!=="OK") throw Error("ACCOUNTS_FLOW_UNAVAILABLE");
-      return {flowId,browserState};
+      return {flowId:await save(flow),browserState};
+    },
+    // The Accounts picker cannot replace Mail's return target or browser binding.
+    // Rotate the opaque flow once so simultaneous provider choices cannot both win.
+    async selectMailProvider(id:string, provider:AccountsProvider, switchAccount:boolean) {
+      if(!isExchangeOpaque(id) || accountsExchangeEnvironment(config)!=="production")return null;
+      const raw=await redis.get(flowKey(id));
+      const prior=flowRecord(record(raw),config);
+      if(prior?.audience!=="zoemail")return null;
+      const next=flowRecord({...prior,provider,silent:false,switchAccount},config);
+      if(!next || await redis.getdel(flowKey(id))!==raw)return null;
+      return save(next);
     },
     async read(flowId:string):Promise<AccountsFlow|null> {
       return isExchangeOpaque(flowId) ? flowRecord(record(await redis.get(flowKey(flowId))),config) : null;
@@ -194,7 +213,7 @@ export function createAccountsExchangeStore(redis:AccountsExchangeRedis, config:
       if(!isExchangeOpaque(flowId))return null;
       const verified=identityRecord({...identity});if(!verified)return null;
       const observed=flowRecord(record(await redis.get(flowKey(flowId))),config);
-      if(!observed || (observed.provider!==verified.provider && (!observed.silent || observed.audience==="zoemail" || accountsExchangeEnvironment(config)==="staging")))return null;
+      if(!observed || (observed.provider!==verified.provider && (!observed.silent || accountsExchangeEnvironment(config)==="staging")))return null;
       const flow=flowRecord(record(await redis.getdel(flowKey(flowId))),config);
       if(!flow || JSON.stringify(flow)!==JSON.stringify(observed))return null;
       const ticket=exchangeOpaque();

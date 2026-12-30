@@ -185,7 +185,7 @@ def ingress(tenants):
     handle @entry{key} {{
         header Set-Cookie "__Host-zoemail-route={key}; Path=/; Secure; HttpOnly; SameSite=Lax"
         header Cache-Control no-store
-        redir / 303
+        redir * / 303
     }}
     @user{key} {{
         header_regexp r{key} Cookie "(^|; *)__Host-zoemail-route={key}(;|$)"

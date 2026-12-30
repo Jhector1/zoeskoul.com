@@ -14,7 +14,7 @@ vi.mock("@zoeskoul/platform-server/auth/handoffRedis",()=>({getBuildHandoffRedis
 vi.mock("@zoeskoul/platform-server/auth/browserAuthority",()=>({endBrowserLogin:m.revoke}));
 vi.mock("@zoeskoul/platform-server/prisma",()=>({prisma:{}}));
 import {accountsRequestUrl} from "./accountsRequest";
-import {GET as start} from "../app/api/auth/central/start/route";
+import {GET as start,POST as selectProvider} from "../app/api/auth/central/start/route";
 import {GET as issue} from "../app/api/auth/central/issue/route";
 import {POST as logout} from "../app/api/auth/central/logout/route";
 const flowId=exchangeOpaque(),ticket=exchangeOpaque();
@@ -125,4 +125,15 @@ describe("persistent central session routes",()=>{
     m.identity.mockResolvedValue(null);expect((await logout(logoutRequest())).status).toBe(303);
     expect(m.revoke).not.toHaveBeenCalled();expect(m.signOut).toHaveBeenCalledOnce();
   });
+});
+
+it("rejects forged, duplicate and redirect-bearing provider selections",async()=>{
+  const post=(suffix:string,origin=m.config.accounts)=>selectProvider(new NextRequest(
+    m.config.accounts+ACCOUNTS_START_PATH+"?flow="+flowId+"&provider=google"+suffix,
+    {method:"POST",headers:{Host:new URL(m.config.accounts).host,Origin:origin}}));
+  expect((await post("","https://evil.example")).status).toBe(403);
+  for(const suffix of ["&provider=keycloak","&switchAccount=false","&callbackUrl=https://evil.example"])
+    expect((await post(suffix)).status).toBe(400);
+  expect(m.issue).not.toHaveBeenCalled();
+  expect(m.signIn).not.toHaveBeenCalled();
 });

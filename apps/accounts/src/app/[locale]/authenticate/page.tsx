@@ -1,5 +1,6 @@
 import { authenticationProductName } from "@zoeskoul/app-config/signup-product";
-import {accountsExchangeConfig,accountsExchangeRequested,accountsAuthHostConfigured} from "@zoeskoul/platform-server/auth/accountsExchangeProtocol";
+import {getAccountsExchangeStore} from "@zoeskoul/platform-server/auth/accountsExchangeStore";
+import {isExchangeOpaque,accountsMailExchangeOrigin,accountsExchangeConfig,accountsExchangeRequested,accountsAuthHostConfigured} from "@zoeskoul/platform-server/auth/accountsExchangeProtocol";
 import { accountsEntryEnabled, accountsEnvironment, resolveAccountsEntry } from "@zoeskoul/app-config/accounts-entry";
 import {loadAuthenticateMessages} from "@zoeskoul/auth-client/authenticate-messages";
 import AccountsAuthenticateClient from "./AccountsAuthenticateClient";
@@ -11,8 +12,16 @@ export default async function Page({ params, searchParams }: { params: Promise<{
   const target = entry.href ? new URL(entry.href) : null;
   const central=accountsExchangeConfig();
   const ready=!accountsExchangeRequested() || (!!central && accountsAuthHostConfigured(central,"accounts"));
-  return <AccountsAuthenticateClient locale={entry.locale} messages={loadAuthenticateMessages(entry.locale)} website={target?.origin ?? null}
-    callbackUrl={target?.searchParams.get("callbackUrl") ?? ""} appName={authenticationProductName(target?.searchParams.get("callbackUrl") ?? "")}
+  const callbackUrl=target?.searchParams.get("callbackUrl") ?? "";
+  const mail=environment==="production" && central && accountsMailExchangeOrigin(central);
+  const mailReturn=!!mail && callbackUrl===mail+"/";
+  let mailFlow:string|undefined;
+  if(ready && central && mailReturn && isExchangeOpaque(query.flow)) {
+    const flow=await (await getAccountsExchangeStore(central)).read(query.flow);
+    if(flow?.audience==="zoemail" && flow.callbackUrl===callbackUrl)mailFlow=query.flow;
+  }
+  return <AccountsAuthenticateClient mailFlow={mailFlow} locale={entry.locale} messages={loadAuthenticateMessages(entry.locale)} website={target?.origin ?? null}
+    callbackUrl={callbackUrl} appName={authenticationProductName(callbackUrl)}
     error={typeof query.error === "string" ? query.error : null} reason={target?.searchParams.get("reason") ?? null}
-    resource={target?.searchParams.get("resource") ?? ""} enabled={ready && accountsEntryEnabled(environment) && !!target}/>;
+    resource={target?.searchParams.get("resource") ?? ""} enabled={ready && accountsEntryEnabled(environment) && !!target && (!mailReturn || !!mailFlow)}/>;
 }

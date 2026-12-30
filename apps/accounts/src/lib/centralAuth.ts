@@ -30,9 +30,9 @@ export function centralAuth(config:AccountsExchangeConfig) {
       const id=parseFlowUrl(url,config,ACCOUNTS_ISSUE_PATH);
       if(!id)return fallback;
       const flow=await (await getAccountsExchangeStore(config)).read(id);
-      if(!flow)return fallback;
+      if(!flow || flow.silent)return fallback;
       // Attribute account creation to the validated product, not this internal URL.
-      rememberSignupCallback(flow.callbackUrl,id);
+      rememberSignupCallback(flow.callbackUrl,id,flow.provider);
       return flowUrl(config,ACCOUNTS_ISSUE_PATH,id).toString();
     },
   }));

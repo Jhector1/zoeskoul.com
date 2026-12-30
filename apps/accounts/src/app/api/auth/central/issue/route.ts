@@ -12,9 +12,9 @@ export async function GET(request:NextRequest) {
   const config=configuredAccountsRequest(request);
   if(!config)return new Response(null,{status:404,headers});
   if(request.headers.has("authorization"))return new Response(null,{status:403,headers});
-  let flow:AccountsFlow|null=null;
+  let flow:AccountsFlow|null=null, id:string|null=null;
   try {
-    const id=parseFlowUrl(accountsRequestUrl(request,config)?.href??"",config,ACCOUNTS_ISSUE_PATH);
+    id=parseFlowUrl(accountsRequestUrl(request,config)?.href??"",config,ACCOUNTS_ISSUE_PATH);
     if(!id)throw Error("INVALID_FLOW");
     const store=await getAccountsExchangeStore(config);
     flow=await store.read(id);
@@ -27,5 +27,5 @@ export async function GET(request:NextRequest) {
     // Retain the host-only central cookie. The absolute lifetime and durable
     // epoch are checked on every use; never extend the proof on exchange.
     return NextResponse.redirect(exchangeReturnUrl(config,id,ticket,flow.audience),{status:303,headers});
-  } catch {return NextResponse.redirect(accountsRetryUrl(config,flow??undefined),{status:303,headers});}
+  } catch {return NextResponse.redirect(accountsRetryUrl(config,flow??undefined,id??undefined),{status:303,headers});}
 }

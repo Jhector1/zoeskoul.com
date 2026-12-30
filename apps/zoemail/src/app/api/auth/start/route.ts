@@ -14,8 +14,13 @@ export async function POST(req: NextRequest) {
   let phase = "origin";
   try {
     const config = configuration(req);
-    const provider = req.nextUrl.searchParams.get("provider");
-    if (!isAccountsProvider(provider) || (mailProductionRuntimeConfigured() && provider !== "keycloak")) return new Response(null, { status: 400, headers });
+    const query = req.nextUrl.searchParams;
+    const production = mailProductionRuntimeConfigured();
+    // As on Web, the placeholder never selects an OAuth provider for silent
+    // entry. Only Accounts may resume a verified identity or ask the user.
+    const provider = production ? "keycloak" : query.get("provider");
+    if (!isAccountsProvider(provider) || (production && (query.size !== 1 || query.get("silent") !== "1")))
+      return new Response(null, { status: 400, headers });
     phase = "issue";
     const { flowId, browserState } = await (
       await getAccountsExchangeStore(config)
@@ -23,7 +28,7 @@ export async function POST(req: NextRequest) {
       provider,
       locale: "en",
       audience: "zoemail",
-      silent: mailProductionRuntimeConfigured() && req.nextUrl.searchParams.get("silent")==="1",
+      silent: production,
       callbackUrl: origin() + "/",
     });
     const res = NextResponse.redirect(flowUrl(config, ACCOUNTS_START_PATH, flowId), {

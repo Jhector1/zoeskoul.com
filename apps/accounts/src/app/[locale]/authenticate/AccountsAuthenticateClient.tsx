@@ -5,10 +5,10 @@ import {NextIntlClientProvider, useTranslations, type AbstractIntlMessages} from
 import AuthenticateUI, {type AuthProviderId} from "@zoeskoul/auth-client/authenticate-ui";
 import type {ReactNode} from "react";
 import {websiteRoutingLocale} from "@zoeskoul/app-config";
-import {ACCOUNTS_ENTRY_PATH} from "@zoeskoul/app-config/accounts";
+import {ACCOUNTS_ENTRY_PATH, ACCOUNTS_START_PATH} from "@zoeskoul/app-config/accounts";
 
-type Props = {locale: string; messages: AbstractIntlMessages; website: string | null; callbackUrl: string; appName: string; error: string | null; reason: string | null; resource: string; enabled: boolean};
-function Screen({locale, website, callbackUrl, appName, error, reason, resource, enabled}: Props) {
+type Props = {mailFlow?: string; locale: string; messages: AbstractIntlMessages; website: string | null; callbackUrl: string; appName: string; error: string | null; reason: string | null; resource: string; enabled: boolean};
+function Screen({mailFlow, locale, website, callbackUrl, appName, error, reason, resource, enabled}: Props) {
   const [switchAccount,setSwitchAccount] = useState(false);
   const t = useTranslations("auth");
   function LegalLink({href, className, children}: {href: string; className?: string; children: ReactNode}) {
@@ -18,11 +18,19 @@ function Screen({locale, website, callbackUrl, appName, error, reason, resource,
     if (!website || !enabled) throw Error("ACCOUNTS_ENTRY_UNAVAILABLE");
     const form = document.createElement("form");
     form.method = "POST";
-    form.action = new URL(ACCOUNTS_ENTRY_PATH, website).toString();
-    for (const [name, value] of Object.entries({provider, locale, ...(switchAccount?{switchAccount:"1"}:{}), callbackUrl: destination, reason: reason ?? "", resource})) {
-      const input = document.createElement("input");
-      input.type = "hidden"; input.name = name; input.value = value;
-      form.appendChild(input);
+    if (mailFlow) {
+      const start = new URL(ACCOUNTS_START_PATH, location.origin);
+      start.searchParams.set("flow", mailFlow);
+      start.searchParams.set("provider", provider);
+      if (switchAccount) start.searchParams.set("switchAccount", "1");
+      form.action = start.href;
+    } else {
+      form.action = new URL(ACCOUNTS_ENTRY_PATH, website).toString();
+      for (const [name, value] of Object.entries({provider, locale, ...(switchAccount?{switchAccount:"1"}:{}), callbackUrl: destination, reason: reason ?? "", resource})) {
+        const input = document.createElement("input");
+        input.type = "hidden"; input.name = name; input.value = value;
+        form.appendChild(input);
+      }
     }
     document.body.appendChild(form);
     form.submit();

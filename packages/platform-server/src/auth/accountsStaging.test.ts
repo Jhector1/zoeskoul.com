@@ -156,7 +156,7 @@ describe("restricted native Mail runtime",()=>{
 });
 
 describe("Mail production exchange",()=>{
-  it("requires independent exact-origin admission and single-use Keycloak audience",async()=>{
+  it("requires independent exact-origin admission and single-use provider-bound audience",async()=>{
     const prod={website:"https://zoeskoul.com",accounts:"https://accounts.zoeskoul.com"};
     const origin="https://mail.zoeskoul.com";
     for(const [key,value] of Object.entries({ZOESKOUL_ACCOUNTS_CENTRAL_STAGING:"false",ZOESKOUL_ACCOUNTS_CENTRAL_PROD:"true",
@@ -172,13 +172,22 @@ describe("Mail production exchange",()=>{
       async set(k,v){if(records.has(k))return null;records.set(k,v);return "OK";}
     },prod);
     const input={provider:"keycloak",locale:"en",audience:"zoemail",callbackUrl:origin+"/",silent:true} as const;
-    for(const override of [{provider:"google" as const},{callbackUrl:origin+"/other"},{audience:undefined}])
+    for(const override of [{callbackUrl:origin+"/other"},{audience:undefined}])
       await expect(store.begin({...input,...override})).rejects.toThrow();
     const {flowId,browserState}=await store.begin(input);
     expect((await store.read(flowId))?.silent).toBe(true);
     const authority={epoch:"11111111-1111-4111-8111-111111111111",expiresAt:Date.now()+60000,browser:"d".repeat(64)};
-    expect(await store.issue(flowId,{userId:"owner",provider:"google",authority})).toBeNull();
-    const ticket=await store.issue(flowId,{userId:"owner",provider:"keycloak",authority});
+    const google={userId:"owner",provider:"google" as const,authority};
+    const ticket=await store.issue(flowId,google);
+    const pending=await store.begin(input);
+    const selected=await store.selectMailProvider(pending.flowId,"google",true);
+    expect(selected).toBeTruthy();
+    expect(await store.selectMailProvider(pending.flowId,"keycloak",false)).toBeNull();
+    expect(await store.read(selected!)).toMatchObject({switchAccount:true,provider:"google"});
+    expect((await store.read(selected!))?.silent).toBeUndefined();
+    expect(await store.issue(selected!,{...google,provider:"keycloak"})).toBeNull();
+    const chosen=await store.issue(selected!,google);
+    expect(await store.redeem(selected!,chosen!,pending.browserState,"zoemail")).toMatchObject(google);
     expect((await store.redeem(flowId,ticket!,browserState,"zoemail"))?.userId).toBe("owner");
     expect(await store.redeem(flowId,ticket!,browserState,"zoemail")).toBeNull();
   });

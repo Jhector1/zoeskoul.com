@@ -215,13 +215,11 @@ export function createPlatformAuth(options: PlatformAuthFactoryOptions) {
         authorization: {
           params: { scope: "openid profile email" },
         },
-        allowDangerousEmailAccountLinking: true,
       }),
 
       Google({
         clientId: process.env.ZOESKOUL_GOOGLE_CLIENT_ID!,
         clientSecret: process.env.ZOESKOUL_GOOGLE_CLIENT_SECRET!,
-        allowDangerousEmailAccountLinking: true,
       })] : []),
     ],
 

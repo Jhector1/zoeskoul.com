@@ -21,7 +21,7 @@ export async function POST(req:NextRequest) {
     catch {
       await attestMailRuntime(scope());
       const claims=accountsClaims(await readPlatformToken({req,secret:process.env.AUTH_SECRET!,secureCookie:accountsTokenSecureCookie(c)}),"zoemail");
-      if(!claims || (accountsExchangeEnvironment(c)!=="development" && claims.provider!=="keycloak") || !await retryBrowserRevocation(claims.userId,claims.authority,revoke)) throw Error();
+      if(!claims || (accountsExchangeEnvironment(c)==="staging" && claims.provider!=="keycloak") || !await retryBrowserRevocation(claims.userId,claims.authority,revoke)) throw Error();
       await auth().signOut({redirect:false});
       return new Response(null,{status:204,headers});
     }

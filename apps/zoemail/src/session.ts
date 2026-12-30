@@ -50,6 +50,6 @@ export async function session(req:NextRequest) {
   const c=configuration(req);
   const token=await readPlatformToken({req,secret:process.env.AUTH_SECRET!,secureCookie:accountsTokenSecureCookie(c)});
   const claims=accountsClaims(token,"zoemail");
-  if(!claims || (accountsExchangeEnvironment(c)!=="development" && claims.provider!=="keycloak") || !await verify(claims.userId,claims.authority)) throw Error("MAIL_SESSION_EXPIRED");
+  if(!claims || (accountsExchangeEnvironment(c)==="staging" && claims.provider!=="keycloak") || !await verify(claims.userId,claims.authority)) throw Error("MAIL_SESSION_EXPIRED");
   return claims;
 }
