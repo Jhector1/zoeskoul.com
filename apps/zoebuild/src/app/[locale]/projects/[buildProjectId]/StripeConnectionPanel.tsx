@@ -1,5 +1,6 @@
 "use client";
 
+import {sealStoreCredential} from "@/lib/commerce/sealStoreCredential";
 import {
   useMemo,
   useState,
@@ -237,7 +238,7 @@ export default function StripeConnectionPanel(
             body:
               JSON.stringify({
                 environment,
-                apiKey,
+                apiKey:await sealStoreCredential(props.buildProjectId,environment,"connect",apiKey),
               }),
           },
         );
@@ -364,7 +365,7 @@ export default function StripeConnectionPanel(
             },
             body:
               JSON.stringify({
-                webhookSecret,
+                webhookSecret:await sealStoreCredential(props.buildProjectId,environment,"webhook",webhookSecret),
               }),
           },
         );

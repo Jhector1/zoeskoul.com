@@ -2,7 +2,7 @@ import {beforeEach,afterEach,describe,it,expect,vi} from "vitest";
 const m=vi.hoisted(()=>({auth:vi.fn(),review:vi.fn()}));
 vi.mock("@/lib/build/currentBuildAccess",()=>({loadCurrentBuildAccessSnapshot:m.auth}));
 vi.mock("@/lib/billing/platformStripeProvider",()=>({readBuilderV1PlanChangeReview:m.review}));
-import {GET} from "./route";
+import {GET} from "../../../../../../../payment/canonical/zoebuild/billing/plan-change/review";
 const req=(query="target=intermediate")=>new Request(`http://localhost:3004/api/billing/plan-change/review?${query}`);
 beforeEach(()=>{vi.clearAllMocks();m.auth.mockResolvedValue({userId:"tester"});m.review.mockResolvedValue({current:"basic",target:"intermediate",confirmationEnabled:false});for(const [k,v] of Object.entries({NODE_ENV:"development",ZOEBUILD_V1_TEST_USER_ID:"tester",ZOEBUILD_V1_TEST_CHECKOUT:"1",ZOEBUILD_V1_TEST_FULFILLMENT:"1",LEARNOIR_STRIPE_SECRET_KEY:"sk_test_fixture",ZOEBUILD_V1_TEST_REVISION_ID:"a".repeat(64),DATABASE_URL:"postgresql://localhost:55432/learnoir_db"}))vi.stubEnv(k,v);});
 afterEach(()=>vi.unstubAllEnvs());
@@ -15,7 +15,7 @@ describe("plan change review boundary",()=>{
 });
 
 it("admits the authenticated route with an explicit production catalog, not a test flag",async()=>{
- for(const [key,value] of Object.entries({NODE_ENV:"production",DATABASE_URL:"postgresql://zoeskoul_app:fixture@zoeskoul-postgres17:5432/zoeskoul?schema=public",ZOEBUILD_APP_DB_PLATFORM_SYSTEM_ID:"123",UPSTASH_REDIS_REST_URL:"https://redis.example",UPSTASH_REDIS_REST_TOKEN:"fixture",LEARNOIR_STRIPE_SECRET_KEY:"sk_live_fixture",ZOEBUILD_V1_LIVE_REVISION_ID:"b".repeat(64),ZOEBUILD_V1_TEST_UPGRADE_CONFIRM:""}))vi.stubEnv(key,value);
+ for(const [key,value] of Object.entries({NODE_ENV:"production",PAYMENT_RUNTIME:"canonical",PAYMENT_DATABASE:"zoeskoul",PAYMENT_ENVIRONMENT:"live",PAYMENT_DB_SYSTEM_ID:"123",DATABASE_URL:"postgresql://zoeskoul_payment:fixture@zoeskoul-postgres17:5432/zoeskoul",ZOEBUILD_APP_DB_PLATFORM_SYSTEM_ID:"123",UPSTASH_REDIS_REST_URL:"https://redis.example",UPSTASH_REDIS_REST_TOKEN:"fixture",LEARNOIR_STRIPE_SECRET_KEY:"sk_live_fixture",ZOEBUILD_V1_LIVE_REVISION_ID:"b".repeat(64),ZOEBUILD_V1_TEST_UPGRADE_CONFIRM:""}))vi.stubEnv(key,value);
  expect((await GET(req())).status).toBe(200);expect(m.review).toHaveBeenCalledOnce();
  vi.stubEnv("ZOEBUILD_V1_LIVE_REVISION_ID",undefined);{const denied=await GET(req());expect(denied.status).toBe(503);expect(await denied.json()).toEqual({code:"BUILDER_PLAN_CHANGE_UNAVAILABLE"});}expect(m.review).toHaveBeenCalledOnce();
 });

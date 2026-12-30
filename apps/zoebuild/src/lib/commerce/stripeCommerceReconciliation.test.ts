@@ -13,7 +13,7 @@ import type {
 
 import {
   prepareStripeCommercePaymentReconciliation,
-} from "./stripeCommerceReconciliation";
+} from "../../../../payment/canonical/zoebuild/store/stripeCommerceReconciliation";
 
 function secretStore() {
   const read =

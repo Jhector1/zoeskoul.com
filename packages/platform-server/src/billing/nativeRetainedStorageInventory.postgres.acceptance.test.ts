@@ -1,17 +1,21 @@
+import {disposable,isolatedBillingClient} from "./isolatedBillingClient.fixture";
 import { randomUUID } from "node:crypto";
 import { expect,it } from "vitest";
 import type { Prisma,PrismaClient } from "@zoeskoul/db";
 import {readNativeRetainedStorageInventory,MANAGED_BINARY_RESOURCE} from "./platformResourceLedger";
 
-it.runIf(process.env.NATIVE_STORAGE_INVENTORY_ACCEPTANCE==="LOCAL_55432_LEARNOIR")("observes exact retained bytes, archived projects and shared object keys on PostgreSQL",async()=>{
+it.runIf(disposable || process.env.NATIVE_STORAGE_INVENTORY_ACCEPTANCE==="LOCAL_55432_LEARNOIR")("observes exact retained bytes, archived projects and shared object keys on PostgreSQL",async()=>{
+ if(!disposable){
  const url=new URL(process.env.DATABASE_URL??"");
  if(!["postgresql:","postgres:"].includes(url.protocol)||!["localhost","127.0.0.1","[::1]"].includes(url.hostname)||url.port!=="55432"||url.pathname!=="/learnoir_db"||(url.searchParams.get("schema")??"public")!=="public"||url.searchParams.has("options"))throw Error("LOCAL_DATABASE_REQUIRED");
- const {getPrismaClient}=await import("@zoeskoul/db");const db=getPrismaClient();
+ }
+ const {getPrismaClient}=await import("@zoeskoul/db");const db=disposable?await isolatedBillingClient():getPrismaClient();
  const id=randomUUID(),owner=`inventory-${id}`,other=`inventory-other-${id}`,code=`code-${id}`,build=`build-${id}`;
  const rollback=new Error("INVENTORY_SYNTHETIC_ROLLBACK");
  try {
-  const [identity]=await db.$queryRaw<Array<{ok:boolean}>>`SELECT current_database()='learnoir_db' AND current_schema()='public' AND inet_server_port()=55432 AND host(inet_server_addr()) IN ('127.0.0.1','::1') AND NOT pg_is_in_recovery() AS ok`;
-  expect(identity?.ok).toBe(true);
+  if(!disposable){
+ const [identity]=await db.$queryRaw<Array<{ok:boolean}>>`SELECT current_database()='learnoir_db' AND current_schema()='public' AND inet_server_port()=55432 AND host(inet_server_addr()) IN ('127.0.0.1','::1') AND NOT pg_is_in_recovery() AS ok`;
+  expect(identity?.ok).toBe(true);}
   await expect(db.$transaction(async tx=>{
    await tx.user.createMany({data:[{id:owner},{id:other}]});
    await tx.codeProject.create({data:{id:code,ownerId:owner,title:"Synthetic archived inventory",language:"web",workspace:{note:"é"},archivedAt:new Date()}});

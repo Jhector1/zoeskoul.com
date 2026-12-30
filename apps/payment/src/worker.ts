@@ -1,3 +1,4 @@
+import {deliverApplications} from "./merchant/applications";
 import { prisma } from "@zoeskoul/db";
 import { paymentWork, mode } from "./security";
 import { sweep } from "./merchant/events";
@@ -7,10 +8,13 @@ export async function tick() {
     const now = new Date();
     const row = await prisma.paymentAuthority.findUnique({ where: { domain: "merchant" } });
     if (row && row.environment !== mode()) throw Error("WORKER_ENVIRONMENT");
+    await prisma.$executeRaw`DELETE FROM public.payment_consent WHERE expires<now()`;
     await prisma.paymentNonce.deleteMany({ where: { expiresAt: { lt: now } } });
     await prisma.paymentThrottle.deleteMany({ where: { expiresAt: { lt: now } } });
     await prisma.paymentAuthorization.deleteMany({ where: { expiresAt: { lt: now } } });
-    return row?.owner === "payment" ? sweep() : { paused: true };
+    if (row?.owner !== "payment") return {paused:true};
+    const results = await sweep();
+    return {...results, applications:await deliverApplications()};
   });
 }
 let scheduled = false;

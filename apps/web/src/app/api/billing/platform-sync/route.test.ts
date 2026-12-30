@@ -3,7 +3,7 @@ const m=vi.hoisted(()=>({auth:vi.fn(),sync:vi.fn(),user:vi.fn(),subs:vi.fn(),gra
 vi.mock("@/lib/auth",()=>({auth:m.auth}));
 vi.mock("@/lib/billing/stripeService",()=>({syncSubscriptionsForUser:m.sync}));
 vi.mock("@/lib/prisma",()=>({prisma:{user:{findUnique:m.user},subscription:{findMany:m.subs},featureGrant:{findMany:m.grants}}}));
-import {GET} from "./route";
+import {GET} from "../../../../../../payment/canonical/web/billing/platform-sync";
 
 const activeRow=()=>({stripeCustomerId:"cus_owner",priceId:"price_builder",billingProduct:"builder_ai",
   status:"active",currentPeriodEnd:new Date("2100-01-01T00:00:00Z"),trialEnd:null,cancelAtPeriodEnd:false});

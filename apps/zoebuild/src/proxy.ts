@@ -1,3 +1,6 @@
+import { navigationMarker,navigationCookie,navigationOptions,incomingDocument } from "@zoeskoul/platform-server/auth/navigation";
+import { accountsProductionRequested } from "@zoeskoul/app-config/accounts";
+import { SESSION_COOKIE,requireHandoffOrigins } from "@/lib/auth/buildHandoff";
 import {SUPPORT_COOKIE,SUPPORT_PATH_HEADER,SUPPORT_METHOD_HEADER,supportRouteAllowed} from "@/lib/auth/supportPolicy";
 import {NextRequest,NextResponse} from "next/server";
 import {zoeDevBuildMutationBlocked} from "@/lib/build/zoeDevAdmission";
@@ -27,6 +30,19 @@ export function proxy(request:NextRequest){
     forwarded.delete(SUPPORT_PATH_HEADER);forwarded.delete(SUPPORT_METHOD_HEADER);
     if(support){forwarded.set(SUPPORT_PATH_HEADER,request.nextUrl.pathname);forwarded.set(SUPPORT_METHOD_HEADER,request.method);}
     const response=NextResponse.next({request:{headers:forwarded}});
+    const route=request.nextUrl.pathname;
+    if(!support && accountsProductionRequested() && incomingDocument(request) &&
+      /^\/(en|es|fr|ht)\/(projects|billing|profile)(\/|$)/.test(route)){
+      const path=route+request.nextUrl.search;
+      const token=request.cookies.get(SESSION_COOKIE)?.value;
+      if(!token || request.cookies.get(navigationCookie)?.value!==navigationMarker("builder",path,token,process.env.ZOESKOUL_BUILD_HANDOFF_SECRET??"")){
+        const url=new URL("/api/auth/handoff/start",requireHandoffOrigins().zoebuildOrigin);
+        url.searchParams.set("returnTo",path);
+        url.searchParams.set("locale",route.split("/")[1]);
+        return NextResponse.redirect(url,{status:303,headers:{"Cache-Control":"no-store","Referrer-Policy":"no-referrer"}});
+      }
+      response.cookies.set(navigationCookie,"",{...navigationOptions,maxAge:0});
+    }
     response.headers.set("Referrer-Policy","strict-origin-when-cross-origin");
     response.headers.set("Content-Security-Policy",`${config?`frame-src 'self' https://*.${config.previewDomain}`:"frame-src 'none'"}; frame-ancestors 'none'; object-src 'none'; base-uri 'self'`);
     return response;

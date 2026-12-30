@@ -5,7 +5,7 @@ import Credentials from "next-auth/providers/credentials";
 import { PrismaAdapter } from "@auth/prisma-adapter";
 
 export const ACCOUNTS_EXCHANGE_PROVIDER = "zoe-accounts-exchange";
-export type AccountsSessionProof = Readonly<{epoch:string;expiresAt:number}>;
+export type AccountsSessionProof = Readonly<{epoch:string;expiresAt:number;browser?:string}>;
 export type VerifiedAccountsIdentity = Readonly<{id:string; name:string|null; email:string|null; image:string|null; provider:"google"|"keycloak"; keycloakIdToken?:string; authority:AccountsSessionProof}>;
 export type AccountsSessionAuthority = Readonly<{
   audience: "accounts"|"website";

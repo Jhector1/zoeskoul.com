@@ -6,11 +6,10 @@ import {
   reconcileEndedBuilderFunding,
 } from "@zoeskoul/platform-server/ai-credits/ledger";
 import { loadBuildAccessSnapshot } from "@/lib/build/buildAccessSnapshot";
-import { reconcileLegacyBuilderAccount } from "@/lib/billing/legacyBuilderAccountReconciliation";
 export async function activate(userId: string) {
   try {
     const input = { client: prisma, userId, now: new Date() };
-    await reconcileLegacyBuilderAccount(userId).catch(() => {});
+    // Login must leave ambiguous historical customer links for separate review.
     const current = await readBuilderFreeMonth(input).catch(async (error) => {
       const code = error instanceof Error && "code" in error ? error.code : null;
       if (code !== "V1_FREE_FUNDING_CONFLICT" && code !== "V1_FREE_STORAGE_CONFLICT") throw error;

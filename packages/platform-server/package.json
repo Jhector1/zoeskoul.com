@@ -74,6 +74,8 @@
     "./auth/accountsSessionProof": "./src/auth/accountsSessionProof.ts",
     "./auth/buildHandoffKeys": "./src/auth/buildHandoffKeys.ts",
     "./auth/revokeAccountSessions": "./src/auth/revokeAccountSessions.ts",
+    "./auth/navigation": "./src/auth/navigation.ts",
+    "./auth/browserAuthority": "./src/auth/browserAuthority.ts",
     "./auth/globalLogout": "./src/auth/globalLogout.ts",
     "./auth/providerLogout": "./src/auth/providerLogout.ts"
   },
@@ -88,6 +90,7 @@
     "@zoeskoul/db": "workspace:*",
     "next": "16.1.1",
     "@zoeskoul/app-config": "workspace:*",
+    "@zoeskoul/provider-contracts": "workspace:*",
     "@zoeskoul/platform-auth": "workspace:*",
     "ioredis": "^5.11.1"
   },

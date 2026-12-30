@@ -20,7 +20,7 @@ export async function parseAccountsEntry(request: Request) {
     text += decoder.decode();
   } catch { return null; } finally { reader.releaseLock(); }
   const form = new URLSearchParams(text);
-  if ([...form.keys()].some(key => !["provider", "locale", "callbackUrl", "reason", "resource"].includes(key) || form.getAll(key).length !== 1)) return null;
+  if ([...form.keys()].some(key => !["provider", "locale", "callbackUrl", "reason", "resource", "switchAccount"].includes(key) || form.getAll(key).length !== 1)) return null;
   const provider = form.get("provider");
   if (provider !== "google" && provider !== "keycloak") return null;
   const locale = form.get("locale");
@@ -34,5 +34,5 @@ export async function parseAccountsEntry(request: Request) {
   // The Accounts page sends a previously validated canonical URL. Reject forged
   // destinations rather than silently substituting a different return target.
   if (!callbackUrl || callbackUrl !== raw) return null;
-  return {provider, callbackUrl, legacyEntry, locale:entry.locale} as const;
+  return {provider, callbackUrl, legacyEntry, locale:entry.locale, ...(form.get("switchAccount")==="1"?{switchAccount:true}:{})} as const;
 }

@@ -7,7 +7,7 @@ vi.mock("@/lib/stripe",()=>({getStripe:()=>({prices:{retrieve:m.price},billingPo
 vi.mock("@zoeskoul/platform-server/billing/platformBuilderCommercialPolicy",()=>({readBuilderCommercialRevision:m.commercial}));
 vi.mock("@zoeskoul/platform-server/billing/platformBuilderLiveCatalog",()=>({readBuilderLiveCatalogSelection:m.selection,publishBuilderLiveCatalog:m.publish}));
 vi.mock("@zoeskoul/platform-server/billing/platformBuilderPaidPeriod",()=>({readReviewedBuilderCatalog:m.review}));
-import {GET,POST} from "./route";
+import {GET,POST} from "../../../../../../../payment/canonical/web/admin/builder-plans/activation";
 const revisionId="a".repeat(64),bootstrap="b".repeat(64),payload={catalogRevisionId:revisionId,commercialRevisionId:"proposal",expectedRevisionId:null};
 const plans=["basic","intermediate","advanced"].map(key=>({key,priceId:`price_${key}`}));
 const url="http://localhost:3000/api/admin/builder-plans/activation";

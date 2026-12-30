@@ -1,3 +1,7 @@
+import { storeKey, openStoreCredential } from "../../../merchant/storeIngress";
+import { configureStore } from "../../../merchant/storeConfiguration";
+import { withRelease } from "../../../merchant/standalone";
+import { application, approveRefund } from "../../../merchant/applications";
 import { paymentProviders } from "@zoeskoul/provider-contracts";
 import { enabled } from "../../../merchant/providers";
 import { prisma } from "@zoeskoul/db";
@@ -30,6 +34,9 @@ export async function POST(req: Request) {
         actor = { ownerId, sessionHash };
       await limit("owner:" + ownerId);
       const { action, provider } = input;
+      if (action === "store-key") return storeKey(actor, input);
+      if (action === "store-configure")
+        return configureStore(ownerId, await openStoreCredential(actor, input));
       if (action === "options") {
         const projectId = id(input.projectId),
           environment = mode();
@@ -59,7 +66,10 @@ export async function POST(req: Request) {
             provider: true,
             status: true,
             locations: true,
-            bindings: { where: { projectId, revokedAt: null }, select: { deploymentId: true, locationId: true } },
+            bindings: {
+              where: { projectId, revokedAt: null },
+              select: { deploymentId: true, locationId: true },
+            },
           },
           orderBy: { createdAt: "desc" },
           take: 100,
@@ -72,7 +82,13 @@ export async function POST(req: Request) {
             return false;
           }
         });
-        return Response.json({ environment, providers, storeId: store?.id ?? null, deployments, connections });
+        return Response.json({
+          environment,
+          providers,
+          storeId: store?.id ?? null,
+          deployments,
+          connections,
+        });
       }
       if (action === "begin") return Response.json(await begin(actor, id(provider), input.locale));
       if (action === "finish") return Response.json(await finish(actor, id(provider), input.state));
@@ -102,11 +118,19 @@ export async function POST(req: Request) {
           return Response.json(await health(c));
         case "bind":
         case "unbind":
-          await bind(c, input.target, input.locationId, action === "unbind");
+          if (input.applicationId && action === "bind") {
+            const row = application(input.applicationId);
+            check(
+              row.scope.connectionId === c.id && row.scope.tenantId === ownerId && row.standaloneArtifact,
+            );
+            await withRelease(row, () => bind(c, row.scope, input.locationId));
+          } else await bind(c, input.target, input.locationId, action === "unbind");
           break;
         case "disconnect":
           await disconnect(c);
           break;
+        case "approve-refund":
+          return Response.json(await approveRefund(ownerId, c.id, input));
         case "refund": {
           const p = await lookup({ ...input.target, connectionId: c.id });
           return Response.json(await refund(p, id(input.requestId), input.amountMinor));

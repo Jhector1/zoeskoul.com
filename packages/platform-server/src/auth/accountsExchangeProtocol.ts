@@ -14,7 +14,7 @@ export const ACCOUNTS_FLOW_SECONDS = 600;
 export const ACCOUNTS_TICKET_SECONDS = 60;
 export type AccountsProvider = "google" | "keycloak";
 export type AccountsExchangeConfig = Readonly<{website: string; accounts: string}>;
-export type AccountsFlow = Readonly<{website:string; accounts:string; callbackUrl:string; locale:string; provider:AccountsProvider; stateHash:string}>;
+export type AccountsFlow = Readonly<{website:string; accounts:string; callbackUrl:string; locale:string; provider:AccountsProvider; silent?:boolean; switchAccount?:boolean; stateHash:string}>;
 export type AccountsIdentity = Readonly<{userId:string; provider:AccountsProvider; keycloakIdToken?:string; authority:AccountsSessionProof}>;
 export type AccountsTicket = AccountsFlow & AccountsIdentity & Readonly<{flowId:string}>;
 export type AccountsExchangeRedis = Readonly<{
@@ -127,7 +127,7 @@ function flowRecord(value:Record<string,unknown>|null, config:AccountsExchangeCo
   }
   const entry = resolveAccountsEntry({locale:value.locale,query:{callbackUrl:value.callbackUrl},environment,websiteOrigin:config.website,accountsOrigin:config.accounts});
   if (!entry.href || new URL(entry.href).searchParams.get("callbackUrl") !== value.callbackUrl || entry.locale !== value.locale) return null;
-  return {website:config.website,accounts:config.accounts,callbackUrl:value.callbackUrl,locale:value.locale,provider:value.provider,stateHash:value.stateHash};
+  return {website:config.website,accounts:config.accounts,callbackUrl:value.callbackUrl,locale:value.locale,provider:value.provider,...(value.silent===true && value.switchAccount!==true?{silent:true}:{}),...(value.switchAccount===true?{switchAccount:true}:{}),stateHash:value.stateHash};
 }
 function identityRecord(value:Record<string,unknown>|null):AccountsIdentity|null {
   if (!value || typeof value.userId!=="string" || !value.userId.trim() || value.userId.length>128 || !isAccountsProvider(value.provider)) return null;
@@ -152,7 +152,7 @@ export function accountsRetryUrl(config:AccountsExchangeConfig, flow?:Pick<Accou
 /** Reuse the dedicated identity Redis service; separate exact audience and key namespace. */
 export function createAccountsExchangeStore(redis:AccountsExchangeRedis, config:AccountsExchangeConfig) {
   return {
-    async begin(input:Pick<AccountsFlow,"provider"|"locale"|"callbackUrl">) {
+    async begin(input:Pick<AccountsFlow,"provider"|"locale"|"callbackUrl"|"silent"|"switchAccount">) {
       const flowId=exchangeOpaque(), browserState=exchangeOpaque();
       const flow=flowRecord({...input,...config,stateHash:exchangeHash(browserState)},config);
       if (!flow) throw Error("ACCOUNTS_FLOW_INVALID");
@@ -166,7 +166,7 @@ export function createAccountsExchangeStore(redis:AccountsExchangeRedis, config:
       if(!isExchangeOpaque(flowId))return null;
       const verified=identityRecord({...identity});if(!verified)return null;
       const observed=flowRecord(record(await redis.get(flowKey(flowId))),config);
-      if(!observed || observed.provider!==verified.provider)return null;
+      if(!observed || (!observed.silent && observed.provider!==verified.provider))return null;
       const flow=flowRecord(record(await redis.getdel(flowKey(flowId))),config);
       if(!flow || JSON.stringify(flow)!==JSON.stringify(observed))return null;
       const ticket=exchangeOpaque();

@@ -2,7 +2,7 @@ import {beforeEach,afterEach,describe,it,expect,vi} from "vitest";
 const m=vi.hoisted(()=>({auth:vi.fn(),cancel:vi.fn()}));
 vi.mock("@/lib/build/currentBuildAccess",()=>({loadCurrentBuildAccessSnapshot:m.auth}));
 vi.mock("@/lib/billing/platformStripeProvider",()=>({cancelBuilderSubscriptionImmediately:m.cancel}));
-import {POST} from "./route";
+import {POST} from "../../../../../../../payment/canonical/zoebuild/billing/subscription/cancel";
 const binding="a".repeat(64);const body={binding,confirm:true};
 const req=(value:unknown=body,origin="https://zoebuild.test")=>new Request("https://zoebuild.test/api/billing/subscription/cancel",{method:"POST",headers:{origin,"content-type":"application/json"},body:JSON.stringify(value)});
 beforeEach(()=>{vi.resetAllMocks();vi.stubEnv("NEXT_PUBLIC_ZOEBUILD_ORIGIN","https://zoebuild.test");m.auth.mockResolvedValue({userId:"self"});m.cancel.mockResolvedValue({kind:"awaiting_webhook"});});

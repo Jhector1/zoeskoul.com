@@ -1,4 +1,4 @@
-import {withAuthority,admitted} from "@zoeskoul/platform-server/payment/admission";
+import {withAuthority} from "@zoeskoul/platform-server/payment/admission";
 import "server-only";
 
 import Stripe from "stripe";
@@ -504,11 +504,6 @@ export async function prepareStripeCommercePayments(
     );
   }
 
-  if (!admitted("merchant","payment")) {
-    const {storeDelegated,storeCheckout}=await import("../../../../zoebuild/src/lib/commerce/paymentService");
-    if(await storeDelegated(input.environment))return storeCheckout(input);
-  }
-
   const createClient =
     dependencies.createClient ??
     defaultStripeClient;
@@ -543,7 +538,7 @@ export async function prepareStripeCommercePayments(
         async createPaymentSession(
           request,
         ) {
-          return withAuthority("merchant","legacy",async()=>{
+          return withAuthority("merchant","payment",async()=>{
           if (
             request.orderId !==
               order.id ||

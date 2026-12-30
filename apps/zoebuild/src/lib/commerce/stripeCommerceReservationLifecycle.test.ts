@@ -12,7 +12,7 @@ import type {
 
 import {
   reconcileStripeCommerceWebhookEvent,
-} from "./stripeCommerceWebhook";
+} from "../../../../payment/canonical/zoebuild/store/stripeCommerceWebhook";
 
 const expiry =
   new Date(

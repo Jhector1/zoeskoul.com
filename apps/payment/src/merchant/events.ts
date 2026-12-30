@@ -1,6 +1,17 @@
 import { createHmac } from "node:crypto";
 import { prisma, type Prisma } from "@zoeskoul/db";
-import { paymentWork, authority, bounded, check, equal, hash, id, mode, publicOrigin, setting } from "../security";
+import {
+  paymentWork,
+  authority,
+  bounded,
+  check,
+  equal,
+  hash,
+  id,
+  mode,
+  publicOrigin,
+  setting,
+} from "../security";
 import { enabled, stripe, square } from "./providers";
 import { dispute, reconcile, resolveRefund } from "./ledger";
 import { credential } from "./connections";
@@ -36,7 +47,18 @@ export function signedEvent(provider: "square" | "stripe", raw: Buffer, headers:
     check(e.livemode === (environment === "live"));
     eventId = id(e.id);
     accountRef = id(e.account);
-    if (e.type === "charge.dispute.created") {
+    if (e.type==="customer.subscription.updated" || e.type==="customer.subscription.deleted" ||
+        e.type==="customer.subscription.created") {
+      if(!e.data.object.metadata?.zoeScope)return null;
+      kind="subscription"; objectRef=id(e.data.object.id);
+    } else if(e.type==="invoice.paid" || e.type==="invoice.payment_failed"){
+      const details=e.data.object.parent?.subscription_details;
+      if(!details?.metadata?.zoeScope)return null;
+      kind="subscription"; objectRef=id(details.subscription);
+    } else if (e.type === "charge.refunded") {
+      kind = "charge-refund";
+      objectRef = id(e.data.object.id);
+    } else if (e.type === "charge.dispute.created") {
       kind = "dispute";
       objectRef = id(e.data.object.charge);
     } else if (e.type === "refund.created" || e.type === "refund.updated" || e.type === "refund.failed") {
@@ -79,7 +101,9 @@ export async function ingest(req: Request, provider: string) {
           data: [{ ...event, status: "queued" }],
           skipDuplicates: true,
         });
-        console.info(JSON.stringify({ event: receipt.count ? "webhook.queued" : "webhook.duplicate", provider }));
+        console.info(
+          JSON.stringify({ event: receipt.count ? "webhook.queued" : "webhook.duplicate", provider }),
+        );
       }
       return new Response(null, { status: 204 });
     });
@@ -132,6 +156,41 @@ export async function processEvent(e: Prisma.PaymentReceiptGetPayload<object>) {
   const connection = { provider, environment, accountRef };
   check(environment === mode());
   enabled(provider);
+  if(provider==="stripe" && process.env.PAYMENT_APPLICATIONS_JSON){
+    const {applications}=await import("./applications");
+    if(applications().some(r=>r.catalog)){
+      const {refreshRecurring}=await import("./recurring");
+      if(await refreshRecurring(accountRef,e.kind,objectRef))return;
+    }
+  }
+  check(e.kind!=="subscription");
+  if (e.kind === "charge-refund") {
+    check(provider === "stripe");
+    const payment = await prisma.merchantPayment.findFirstOrThrow({
+      where: { connection, environment, chargeRef: objectRef },
+      include: { connection: true, refunds: true },
+    });
+    const charge = await stripe().charges.retrieve(id(objectRef), { stripeAccount: accountRef });
+    check(
+      charge.id === objectRef &&
+        charge.livemode === (environment === "live") &&
+        charge.paid &&
+        charge.amount === payment.amountMinor &&
+        charge.currency.toUpperCase() === payment.currency &&
+        charge.amount_refunded > 0,
+    );
+    for (const refund of payment.refunds) {
+      if (refund.providerRef && ["REVIEW", "PENDING"].includes(refund.status))
+        await resolveRefund(payment, refund);
+    }
+    // A charge notification cannot create or authorize an unjournaled refund.
+    const settled = await prisma.merchantRefund.aggregate({
+      where: { paymentId: payment.id, status: "SUCCEEDED" },
+      _sum: { amountMinor: true },
+    });
+    check(settled._sum.amountMinor === charge.amount_refunded);
+    return;
+  }
   if (e.kind === "refund") {
     const r = await prisma.merchantRefund.findFirst({
       where: { providerRef: objectRef, payment: { connection } },
@@ -220,7 +279,8 @@ export async function sweep() {
     }
     await prisma.merchantPayment.updateMany({
       where: { id: p.id, dueAt: lease, version: p.version },
-      data: p.retries >= 31 ? { state: "review", dueAt: null, checkoutUrl: null } : { dueAt: retry(p.retries) },
+      data:
+        p.retries >= 31 ? { state: "review", dueAt: null, checkoutUrl: null } : { dueAt: retry(p.retries) },
     });
   }
   const stale = new Date(Date.now() - 120000);

@@ -43,3 +43,24 @@ describe("TanStack commerce storefront materialization", () => {
     });
   });
 });
+
+import {listBuildStacks} from "@zoeskoul/build-registry";
+import {paymentSource} from "./paymentSource";
+it("recreates the pinned server module for every registered commerce and payment baseline",()=>{
+ const stacks=listBuildStacks().filter(stack=>stack.supportedCapabilities.some(c=>c==="commerce"||c==="payments"));
+ expect(stacks.map(s=>s.id)).toEqual(["tanstack-start-v1"]);
+ for(const stack of stacks)for(const [payments,commerce] of [[true,false],[false,true],[true,true]] as const){
+  const spec={...specification,stackId:stack.id,requirements:{...specification.requirements,payments,commerce},commerce:commerce?specification.commerce:undefined};
+  const generate=(createdAt:number)=>materializeRegisteredBuildProject({specification:spec,createdAt}).workspace;
+  const preview=generate(1);
+  const archived=JSON.stringify(preview);
+  for(const workspace of [preview,generate(2),JSON.parse(archived) as typeof preview]){
+    const files=workspace.nodes.filter(node=>node.kind==="file");
+    const sdk=files.filter(node=>node.id==="src/server/zoePayments.server.ts");
+    expect(sdk).toHaveLength(1);
+    expect(sdk[0]?.content).toBe(paymentSource);
+    expect(JSON.stringify(files)).not.toMatch(/sk_(test|live)_|whsec_|PAYMENT_VAULT_|PAYMENT_CONNECT_KEY|api\.stripe\.com/);
+    expect(files.filter(file=>file.id!==sdk[0]?.id).some(file=>file.content?.includes("zoePayments.server"))).toBe(false);
+  }
+ }
+});

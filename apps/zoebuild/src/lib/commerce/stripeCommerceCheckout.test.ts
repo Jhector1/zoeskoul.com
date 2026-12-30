@@ -13,7 +13,7 @@ import type {
 
 import {
   prepareStripeCommercePayments,
-} from "./stripeCommerceCheckout";
+} from "../../../../payment/canonical/zoebuild/store/stripeCommerceCheckout";
 import type {
   TrustedCommerceOrderSnapshot,
 } from "./commerceRuntimeContracts";

@@ -20,7 +20,7 @@ const lifecycle =
 const stripe =
   readFileSync(
     new URL(
-      "./stripeCommerceConnection.ts",
+      "../../../../payment/canonical/zoebuild/store/stripeCommerceConnection.ts",
       import.meta.url,
     ),
     "utf8",

@@ -9,7 +9,7 @@ import {GET, POST} from "../app/api/auth/central/logout/route";
 import {GET as complete} from "../app/api/auth/central/logout/complete/route";
 
 const m = vi.hoisted(() => ({
-  query: vi.fn(), signOut: vi.fn(), rotate: vi.fn(), findMany: vi.fn(), findUnique: vi.fn(),
+  get:vi.fn(),eval:vi.fn(), updateMany:vi.fn(),query: vi.fn(), signOut: vi.fn(), rotate: vi.fn(), findMany: vi.fn(), findUnique: vi.fn(),
   set: vi.fn(), getdel: vi.fn(), smembers: vi.fn(), del: vi.fn(), srem: vi.fn(),
 }));
 vi.mock("server-only", () => ({}));
@@ -18,13 +18,13 @@ vi.mock("@zoeskoul/platform-server/auth/handoffRedis", () => ({getBuildHandoffRe
 vi.mock("@zoeskoul/platform-server/prisma", () => ({prisma: {
   $queryRaw: m.query,
   zoeBuildGenerationAccountAuthority: {updateMany: m.rotate, findUnique: m.findUnique},
-  zoeBuildGenerationSessionAuthority: {findMany: m.findMany},
+  zoeBuildGenerationSessionAuthority: {findMany: m.findMany,updateMany:m.updateMany},
 }}));
 const prod = {website:"https://zoeskoul.com", accounts:"https://accounts.zoeskoul.com"};
 const secret = "a".repeat(40);
 const epoch = "12345678-1234-4234-8234-123456789012";
 const identity = {userId:"owner", provider:"keycloak" as const, keycloakIdToken:"original-secret-hint",
-  authority:{epoch, expiresAt:Date.now() + 600000}};
+  authority:{epoch,browser:"b".repeat(64), expiresAt:Date.now() + 600000}};
 const destination = {product:"builder" as const, locale:"ht"};
 const records = new Map<string,string>();
 const issuer = "https://id.zoeskoul.com/realms/test";
@@ -33,6 +33,14 @@ beforeEach(() => {
   records.clear();
   vi.resetAllMocks();
   current = epoch;
+  let active=true;
+  const lease = JSON.stringify([identity.userId,epoch,identity.authority.expiresAt]);
+  m.get.mockImplementation(()=>active?lease:null);
+  m.eval.mockImplementation((_lua,_n,_key,_index,expected)=>{
+    if(!active || expected!==lease)return null;
+    active=false;
+    return ["e".repeat(64)];
+  });
   for (const [name,value] of Object.entries({
     NODE_ENV:"production", VERCEL_ENV:"", AUTH_URL:prod.accounts, NEXTAUTH_URL:"", AUTH_SECRET:secret,
     ZOESKOUL_ACCOUNTS_CENTRAL_PROD:"true", ZOESKOUL_ACCOUNTS_CENTRAL_DEV:"false",
@@ -60,13 +68,14 @@ async function request(ticket:string, changes = {}, post = false) {
     headers:{host:"accounts.zoeskoul.com", cookie:salt+"="+token, origin:post?prod.accounts:"null",
       "sec-fetch-site":post?"same-origin":"cross-site"}});
 }
-const start = () => beginLogout(prod,destination,identity.userId,epoch,logoutBinding(identity));
+const start = () => beginLogout(prod,destination,identity.userId,epoch,logoutBinding(identity),identity.authority);
 const callback = (state:string, browser:string) => new NextRequest(prod.accounts + LOGOUT_COMPLETE_PATH + "?state=" + state,
   {headers:{host:"accounts.zoeskoul.com", cookie:completionCookie(prod)+"="+browser}});
 
 it.each(["builder","website"] as const)("finishes %s logout from the original encrypted cookie after revocation", async product => {
-  const ticket = await beginLogout(prod,{product,locale:"ht"},identity.userId,epoch,logoutBinding(identity));
-  expect(current).not.toBe(epoch);
+  const ticket = await beginLogout(prod,{product,locale:"ht"},identity.userId,epoch,logoutBinding(identity),identity.authority);
+  expect(current).toBe(epoch);
+  expect(m.rotate).not.toHaveBeenCalled();
   expect(JSON.stringify([...records])).not.toContain(identity.keycloakIdToken);
   expect(m.set).toHaveBeenCalledWith(expect.not.stringContaining(ticket!),expect.any(String),"EX",60,"NX");
   const r = await GET(await request(ticket!));
@@ -86,7 +95,7 @@ it.each(["builder","website"] as const)("finishes %s logout from the original en
   expect(done.headers.get("location")).toBe(product==="builder"?"https://build.zoeskoul.com/?locale=ht":prod.website+"/ht");
   expect((await complete(callback(state,browser))).status).toBe(403);
   expect((await GET(await request(ticket!))).status).toBe(403);
-  expect(m.rotate).toHaveBeenCalledOnce();
+  expect(m.eval).toHaveBeenCalledOnce();
   expect(m.signOut).toHaveBeenCalledOnce();
 });
 it("binds completion to a host cookie and refuses injected destinations", async () => {
@@ -102,7 +111,7 @@ it("uses the original provider and a fixed callback for direct same-origin Accou
   const url = new URL(r.headers.get("location")!);
   expect(url.searchParams.get("id_token_hint")).toBe(identity.keycloakIdToken);
   expect(url.searchParams.get("post_logout_redirect_uri")).toBe(prod.accounts+LOGOUT_COMPLETE_PATH);
-  expect(m.rotate.mock.invocationCallOrder[0]!).toBeLessThan(m.signOut.mock.invocationCallOrder[0]!);
+  expect(m.eval.mock.invocationCallOrder[0]!).toBeLessThan(m.signOut.mock.invocationCallOrder[0]!);
 });
 it.each([{uid:"other"}, {accounts_audience:"website"}, {accounts_authority:{epoch,expiresAt:Date.now()-100}},
   {accounts_authority:{epoch,expiresAt:Date.now()+300000}}, {kc_id_token:"new-login"},
@@ -110,7 +119,7 @@ it.each([{uid:"other"}, {accounts_audience:"website"}, {accounts_authority:{epoc
   const ticket = await start();
   expect((await GET(await request(ticket!,changes))).status).toBe(403);
   expect(m.signOut).not.toHaveBeenCalled();
-  expect(m.rotate).toHaveBeenCalledOnce();
+  expect(m.eval).toHaveBeenCalledOnce();
 });
 it("rejects arbitrary GET, duplicate and expired tickets", async () => {
   const ticket = await start();
@@ -124,9 +133,8 @@ it("fences concurrent requests and never deletes fresh Redis sessions", async ()
   m.findMany.mockResolvedValue([{sessionHash:"old"}]);
   const tickets = await Promise.all([start(),start()]);
   expect(tickets.filter(Boolean)).toHaveLength(1);
-  expect(m.findMany).toHaveBeenCalledWith(expect.objectContaining({where:{userId:"owner",epoch,sessionHash:{in:["old","new"]}}}));
-  expect(m.del).toHaveBeenCalledExactlyOnceWith("zoeskoul:build-handoff:v1:session:old");
-  expect(m.srem).toHaveBeenCalledExactlyOnceWith("zoeskoul:build-handoff:v1:user:owner","old");
+  expect(m.updateMany).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({where:{userId:"owner",epoch,sessionHash:{in:["e".repeat(64)]},revokedAt:null}}));
+  expect(m.rotate).not.toHaveBeenCalled();
   const newer = current;
   expect(await start()).toBeNull();
   expect(current).toBe(newer);
@@ -135,7 +143,7 @@ it("fails closed on allocation failure, authority failure and provider misconfig
   m.set.mockResolvedValueOnce(null);
   await expect(start()).rejects.toThrow();
   expect(m.rotate).not.toHaveBeenCalled();
-  m.rotate.mockRejectedValueOnce(Error("DB_DOWN"));
+  m.eval.mockRejectedValueOnce(Error("DB_DOWN"));
   await expect(start()).rejects.toThrow();
   const ticket = await start();
   vi.stubEnv("KEYCLOAK_ISSUER","");
@@ -157,15 +165,16 @@ it("isolates staging state, provider and callbacks from production", async () =>
 });
 it("does not start Keycloak for Google and ignores a malicious locale", async () => {
   const google = {...identity, provider:"google" as const, keycloakIdToken:undefined};
-  const ticket = await beginLogout(prod,{product:"website",locale:"//evil.example"},google.userId,epoch,logoutBinding(google));
+  const ticket = await beginLogout(prod,{product:"website",locale:"//evil.example"},google.userId,epoch,logoutBinding(google),google.authority);
   const r = await GET(await request(ticket!,{provider:"google"}));
   expect(r.headers.get("location")).toBe(prod.website+"/en");
   expect(m.signOut).toHaveBeenCalledOnce();
 });
-it("does not restore the old epoch or return a success response when Redis cleanup fails", async () => {
-  m.smembers.mockRejectedValueOnce(Error("unavailable"));
+it("does not restore the revoked browser when durable cleanup fails", async () => {
+  m.updateMany.mockRejectedValueOnce(Error("unavailable"));
   await expect(start()).rejects.toThrow();
-  expect(current).not.toBe(epoch);
+  expect(current).toBe(epoch);
+  expect(m.rotate).not.toHaveBeenCalled();
   expect(await start()).toBeNull();
 });
 it("refuses a valid ticket without an Accounts browser session", async () => {
@@ -193,7 +202,7 @@ it("finishes staging Builder logout through the trusted HTTPS bind address", asy
     ZOESKOUL_BUILD_HANDOFF_REDIS_URL:"redis://:fixture@zoebuild-handoff-redis:6379/0",
   })) vi.stubEnv(name,value);
   m.query.mockResolvedValue([{systemId,database:"zoeskoul",schema:"public",role:"zoeskoul_app",port:5432,replica:false}]);
-  const ticket = await beginLogout(stage,destination,identity.userId,epoch,logoutBinding(identity));
+  const ticket = await beginLogout(stage,destination,identity.userId,epoch,logoutBinding(identity),identity.authority);
   const {headers} = await request(ticket!);
   headers.set("host","accounts.zoeskoul.test");
   headers.set("x-forwarded-host","accounts.zoeskoul.test");

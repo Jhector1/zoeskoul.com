@@ -19,12 +19,12 @@ export async function POST(request: Request) {
       const config=accountsExchangeConfig();
       if(!config||!accountsAuthHostConfigured(config,"website"))return new Response(null,{status:503});
       if (logoutOrigins(config.website).builder !== handoffBuilderOrigin()) return new Response(null, {status: 503});
-      const {beginLogout, builderEpochBinding, logoutHeaders: headers} = await import("@zoeskoul/platform-server/auth/globalLogout");
+      const {beginLogout, logoutHeaders: headers} = await import("@zoeskoul/platform-server/auth/globalLogout");
       const session = await builderLogoutAuthority(sessionHash);
-      if (!session) return Response.json({expired: true}, {headers});
+      if (!session?.binding) return Response.json({expired: true}, {headers});
       const locale = typeof value.locale === "string" ? value.locale : "en";
       const ticket = await beginLogout(config, {product: "builder", locale}, session.userId, session.epoch,
-        session.binding ?? builderEpochBinding(session.userId, session.epoch));
+        session.binding, session.proof);
       return ticket ? Response.json({ticket}, {headers}) : new Response(null, {status: 409, headers});
     }
     await revokeBuildHandoffSession(sessionHash);

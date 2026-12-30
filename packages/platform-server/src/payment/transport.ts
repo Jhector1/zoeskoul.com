@@ -1,3 +1,4 @@
+import { paymentVersion, platformOperation, type PlatformPath } from "@zoeskoul/provider-contracts";
 import { generation, withAuthority } from "@zoeskoul/platform-server/payment/admission";
 import { createHmac, randomUUID } from "node:crypto";
 export const signedHeaders = [
@@ -9,10 +10,17 @@ export const signedHeaders = [
   "stripe-signature",
   "sec-fetch-site",
 ] as const;
-export function signature(key: string, mode: string, method: string, path: string, h: Headers, raw: Uint8Array) {
+export function signature(
+  key: string,
+  mode: string,
+  method: string,
+  path: string,
+  h: Headers,
+  raw: Uint8Array,
+) {
   if (!/^[a-f0-9]{64}$/i.test(key)) throw Error("PAYMENT_KEY");
   const meta = [
-    "payment.v2",
+    paymentVersion,
     mode,
     method,
     path,
@@ -20,7 +28,7 @@ export function signature(key: string, mode: string, method: string, path: strin
   ];
   return createHmac("sha256", Buffer.from(key, "hex")).update(JSON.stringify(meta)).update(raw).digest("hex");
 }
-export async function bounded(req: Request, max = 65536) {
+export async function bounded(req: Pick<Request, "body">, max = 65536) {
   const reader = req.body?.getReader(),
     parts: Uint8Array[] = [];
   let size = 0;
@@ -38,10 +46,17 @@ export async function bounded(req: Request, max = 65536) {
   return Buffer.concat(parts);
 }
 export function unavailable() {
-  return Response.json({ code: "PAYMENT_UNAVAILABLE" }, { status: 503, headers: { "cache-control": "no-store" } });
+  return Response.json(
+    { code: "PAYMENT_UNAVAILABLE" },
+    { status: 503, headers: { "cache-control": "no-store" } },
+  );
 }
 
-export async function sendPayment(caller: "web" | "zoebuild" | "commerce" | "worker", path: string, req: Request) {
+export async function sendPayment(
+  caller: "web" | "zoebuild" | "commerce" | "worker",
+  path: string,
+  req: Request,
+) {
   const origin = process.env.PAYMENT_INTERNAL_ORIGIN;
   const mode = process.env.PAYMENT_ENVIRONMENT;
   if (
@@ -89,22 +104,72 @@ export async function sendPayment(caller: "web" | "zoebuild" | "commerce" | "wor
   return new Response(result.body, { status: result.status, headers });
 }
 
-/** Hold the legacy admission until work completes. Remote failure is terminal. */
-export async function platformRoute(
-  caller: "web" | "zoebuild",
-  path: string,
+/** Platform compatibility adapter. Only a fenced delegation can execute. */
+export async function platformRoute<S extends "web" | "zoebuild">(
+  caller: S,
+  path: PlatformPath<S>,
   req: Request | undefined,
-  local: () => Promise<Response>,
   target?: URL,
 ) {
   try {
     return await withAuthority("platform", "product", async (owner) => {
-      if (owner === "legacy") return local();
       if (owner !== "delegate" || !req) return unavailable();
+      platformOperation(caller, path, req.method);
       const request = target ? new Request(target, req) : req;
       return sendPayment(caller, "/internal/platform/" + caller + "/" + path, request);
     });
   } catch {
     return unavailable();
   }
+}
+
+// A link never mutates billing on navigation. The fragment stays out of
+// request logs. Only a deliberate same-origin confirmation can spend it.
+export function subscriptionReview() {
+  const nonce = randomUUID();
+  const page = `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+ <title>Review subscription request</title><main><h1>Review subscription request</h1>
+ <p>Continue only if you recognize this application and initiated the request for your signed-in account.</p>
+ <pre id="details">Checking request…</pre><button id="approve" disabled>Confirm request</button>
+ <button id="decline">Decline</button><p role="status" id="result"></p></main>
+ <script nonce="${nonce}">
+ const token=location.hash.slice(1);history.replaceState(null,"",location.pathname);
+ const button=document.getElementById("approve"),details=document.getElementById("details"),result=document.getElementById("result");
+ document.getElementById("decline").onclick=()=>location.replace("/");
+ const post=async challenge=>{
+  const res=await fetch(location.pathname,{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({token,challenge}),redirect:"error",cache:"no-store"});
+  if(!res.ok)throw Error();
+  return res.json();
+ };
+ post().then(({challenge,application,request,terms})=>{
+   if(!challenge||!request)throw Error();
+   details.textContent=application+"\\n"+request.operation+"\\n"+JSON.stringify(request.parameters,null,2);
+   if(terms){
+     details.textContent+="\\n"+JSON.stringify(terms,null,2);
+     result.textContent="Amounts are in USD cents. Changes apply at renewal. Creation shares funding status for 30 days. Revoking sharing does not cancel billing.";
+   }else if(request.operation==="share")result.textContent="Allow this application to receive your funded Builder plan and expiry for 30 days. Only approve your own subscriber reference.";
+   button.disabled=false;
+   button.onclick=async()=>{
+    button.disabled=true;
+    try{
+      const response=await post(challenge);
+      if(response.url){
+       const url=new URL(response.url);
+       if(!["https://billing.stripe.com","https://checkout.stripe.com"].includes(url.origin)||url.username||url.password)throw Error();
+       location.assign(url.href);return;
+      }
+      result.textContent=JSON.stringify(response,null,2);
+    }catch{result.textContent="Check billing status before taking any further action. Do not retry this request."}
+   };
+ }).catch(()=>{details.textContent="Sign in and request a fresh link from the application."});
+ </script></html>`;
+  return new Response(page, {
+    headers: {
+      "content-type": "text/html; charset=utf-8",
+      "cache-control": "no-store",
+      "referrer-policy": "no-referrer",
+      "x-frame-options": "DENY",
+      "content-security-policy": `default-src 'none'; script-src 'nonce-${nonce}'; connect-src 'self'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'`,
+    },
+  });
 }

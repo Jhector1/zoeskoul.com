@@ -1,0 +1,23 @@
+{
+ "edgeSource":"infra/edge-proxy/Caddyfile",
+ "edge":{"server.masyglink.com":"masyg-extractor-app:5000","judge0.masyglink.com":"judge0:2358"},
+ "endpointContinuity":"masyglink_endpoint_unchanged",
+ "commerceSource":"haitian-art-store-masyg-v2@591f911",
+ "commerceAlias":"/v1/webhooks/stripe",
+ "commerceHandler":"packages/server/src/api/integrations/stripe/test-webhook/route.ts",
+ "commerceDispatcher":"packages/server/src/payments/stripe-test-webhook-controller.ts",
+ "commerceMode":"test",
+ "signature":"stripe-signature",
+ "limit":262144,
+ "response":{"missingSignature":400,"invalidEvent":400,"tooLarge":413,"retry":503,"settled":200},
+ "events":{
+   "checkout.session.completed":"session",
+   "checkout.session.async_payment_succeeded":"session",
+   "checkout.session.async_payment_failed":"session",
+   "checkout.session.expired":"session",
+   "refund.created":"refund",
+   "refund.updated":"refund",
+   "refund.failed":"refund",
+   "charge.refunded":"charge-refund"
+ }
+}

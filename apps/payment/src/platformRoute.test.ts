@@ -3,8 +3,8 @@ import { platformRoute } from "@zoeskoul/platform-server/payment";
 const db = vi.hoisted(() => vi.fn());
 vi.mock("@zoeskoul/db", () => ({ prisma: { $queryRaw: db } }));
 const req = () => new Request("https://zoeskoul.test/api/billing/checkout", { method: "POST", body: "{}" });
-const local = vi.fn(async () => new Response("legacy"));
-const run = () => platformRoute("web", "billing/checkout", req(), local);
+
+const run = () => platformRoute("web", "billing/checkout", req());
 beforeEach(() => {
   vi.stubEnv("PAYMENT_PLATFORM_GENERATION", "4");
   vi.stubEnv("PAYMENT_ENVIRONMENT", "test");
@@ -16,16 +16,16 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.resetAllMocks();
 });
-test("holds admission across the local handler", async () => {
+test("denies legacy ownership and releases its ticket", async () => {
   db.mockResolvedValueOnce([{ owner: "legacy" }]).mockResolvedValueOnce([{ released: true }]);
-  expect(await (await run()).text()).toBe("legacy");
+  vi.stubGlobal("fetch", vi.fn());
+  expect((await run()).status).toBe(503);
   expect(db).toHaveBeenCalledTimes(2);
-  expect(local.mock.invocationCallOrder[0]).toBeLessThan(db.mock.invocationCallOrder[1]);
+  expect(fetch).not.toHaveBeenCalled();
 });
 test("failed admission blocks work even with blank delegation flags", async () => {
   db.mockRejectedValueOnce(Error("stale"));
   expect((await run()).status).toBe(503);
-  expect(local).not.toHaveBeenCalled();
 });
 test("ambiguous response is never retried locally", async () => {
   db.mockResolvedValueOnce([{ owner: "delegate" }]);
@@ -33,5 +33,4 @@ test("ambiguous response is never retried locally", async () => {
   vi.stubGlobal("fetch", send);
   expect((await run()).status).toBe(503);
   expect(send).toHaveBeenCalledOnce();
-  expect(local).not.toHaveBeenCalled();
 });

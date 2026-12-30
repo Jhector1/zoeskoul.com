@@ -1,10 +1,14 @@
+vi.mock("@zoeskoul/platform-server/payment/admission",()=>({withAuthority:async (_d:string,_s:string,work:Function)=>work("delegate")}));
+vi.mock("@zoeskoul/platform-server/payment",()=>({sendPayment:async (_caller:string,_path:string,req:Request)=>{
+  const {activate}=await import("../../../../payment/canonical/zoebuild/operations/freeAccount");
+  return Response.json(await activate((await req.json()).userId));
+}}));
 import {beforeEach,describe,expect,it,vi} from "vitest";
 const m=vi.hoisted(()=>({access:vi.fn(),loginAccess:vi.fn(),read:vi.fn(),fund:vi.fn(),retire:vi.fn()}));
 vi.mock("server-only",()=>({}));
 vi.mock("@/lib/build/currentBuildAccess",()=>({loadCurrentBuildAccessSnapshot:m.access}));
 vi.mock("@/lib/build/buildAccessSnapshot",()=>({loadBuildAccessSnapshot:m.loginAccess}));
 vi.mock("@zoeskoul/platform-server/prisma",()=>({prisma:{}}));
-vi.mock("./legacyBuilderAccountReconciliation",()=>({reconcileLegacyBuilderAccount:vi.fn(async()=>{})}));
 vi.mock("@zoeskoul/platform-server/ai-credits/ledger",()=>({readBuilderFreeMonth:m.read,fundBuilderFreeMonth:m.fund,reconcileEndedBuilderFunding:m.retire}));
 import {loadOrActivateV1FreeAccount,activateV1FreeAccountForVerifiedLogin} from "./v1FreeChatPresentation";
 beforeEach(()=>{vi.resetAllMocks();m.access.mockResolvedValue({userId:"free",entitlements:[]});m.read.mockResolvedValue({kind:"active",availableUnits:"49995",monthlyUnits:"50000",storageBytes:"1073741824",expiresAt:"2027-01-01T00:00:00.000Z"});});

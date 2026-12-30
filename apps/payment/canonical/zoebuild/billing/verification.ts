@@ -90,8 +90,12 @@ export async function GET(request:Request){
     },orderBy:{processedAt:"desc"},select:{processedAt:true}}):null;
     // Presentation only: the current package must come from the paid-period
     // authority, not the checkout redirect, displayed price or a guessed Free plan.
-    const paidAccess=activeMatchesLive
-      ? await readBuilderPaidAccess({client:prisma,userId:access.userId,now}).catch(()=>null)
+    const paidAccess=customerId && active?.status==="active" && live?.status==="active" &&
+      live.priceId && live.priceId===active.priceId && live.periodEnd &&
+      active.currentPeriodEnd?.getTime()===Date.parse(live.periodEnd)
+      ? await readBuilderPaidAccess({client:prisma,userId:access.userId,now,expected:{
+        customerId,subscriptionId:live.subscriptionId,priceId:live.priceId,periodEnd:active.currentPeriodEnd,
+      }}).catch(()=>null)
       : null;
     // Even if a refund invalidates funded access, the owner still has a
     // subscription to manage. Never use this identity to grant capabilities.
@@ -115,8 +119,8 @@ export async function GET(request:Request){
       // Diagnostic grant flags must never claim subscription access when the
       // current Stripe subscription is absent, canceled, or foreign. A stale
       // local grant alone is not valid provider-backed billing evidence.
-      generateGrant:activeMatchesLive && currentGrants.some(g=>g.feature===FeatureKey.build_ai_generate) && access.entitlements.includes("build_ai_generate"),
-      editGrant:activeMatchesLive && currentGrants.some(g=>g.feature===FeatureKey.build_ai_edit) && access.entitlements.includes("build_ai_edit"),
+      generateGrant:Boolean(paidAccess) && currentGrants.some(g=>g.feature===FeatureKey.build_ai_generate) && access.entitlements.includes("build_ai_generate"),
+      editGrant:Boolean(paidAccess) && currentGrants.some(g=>g.feature===FeatureKey.build_ai_edit) && access.entitlements.includes("build_ai_edit"),
       checkoutReturn:checkoutReturn==="verified" && verifiedSessionSubscriptionId!==live?.subscriptionId
         ? "invalid":checkoutReturn,checkedAt:now.toISOString(),
     };

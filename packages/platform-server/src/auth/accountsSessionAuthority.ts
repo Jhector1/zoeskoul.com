@@ -1,3 +1,4 @@
+import {browserActive,newBrowserLogin} from "./browserAuthority";
 import "server-only";
 import {ensureGenerationAuthorityEpoch} from "@zoeskoul/db/zoe-generation-authority";
 import type {AccountsSessionProof} from "@zoeskoul/platform-auth";
@@ -16,10 +17,10 @@ async function readEpoch(userId:string):Promise<string|null> {
 export async function issueAccountsSessionAuthority(userId:string):Promise<AccountsSessionProof|null> {
   await assertAccountsStagingDatabase();
   const epoch=await ensureGenerationAuthorityEpoch(prisma,userId);
-  return epoch ? {epoch,expiresAt:Date.now()+ACCOUNTS_SESSION_SECONDS*1000}:null;
+  return epoch ? newBrowserLogin(userId,epoch,Date.now()+ACCOUNTS_SESSION_SECONDS*1000):null;
 }
-export function verifyAccountsSessionAuthority(userId:unknown,proof:unknown):Promise<boolean> {
-  return validateAccountsSessionProof(userId,proof,readEpoch);
+export async function verifyAccountsSessionAuthority(userId:unknown,proof:unknown):Promise<boolean> {
+  return typeof userId==="string" && await validateAccountsSessionProof(userId,proof,readEpoch) && await browserActive(userId,proof);
 }
 function claims(token:unknown,audience:"accounts"|"website"):AccountsIdentity|null {
   if(!token || typeof token!=="object")return null;

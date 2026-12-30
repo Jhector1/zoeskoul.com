@@ -20,7 +20,7 @@ vi.mock("@/lib/practice/api/shared/http", () => ({
   readJsonSafe: (req: Request) => req.json(),
 }));
 
-import { POST } from "./route";
+import { POST } from "../../../../../../../payment/canonical/web/billing/checkout/release";
 
 function request(checkoutAttemptId: string) {
   return new Request(

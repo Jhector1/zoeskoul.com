@@ -1,3 +1,8 @@
+import {authorizeSubscription} from "./consent";
+import {auth} from "../../../web/src/lib/auth";
+import {NextRequest} from "next/server";
+import {readBuildHandoffSession} from "../../../web/src/lib/auth/buildHandoffStore";
+import {createHash} from "node:crypto";
 import { URL } from "node:url";
 export { readBuildHandoffSession as session } from "../../../web/src/lib/auth/buildHandoffStore";
 import * as h1 from "../../canonical/web/billing/checkout";
@@ -31,7 +36,17 @@ import * as h27 from "../../canonical/web/tutoring/credits/checkout";
 import * as h28 from "../../canonical/web/tutoring/credits/refund";
 import * as h29 from "../../canonical/web/tutoring/credits/saved-card";
 import * as h30 from "../../canonical/web/tutoring/payment-method";
+import * as h31 from "../../canonical/web/admin/builder-credit-topups";
 export const routes = {
+  "POST web/billing/application":req=>authorizeSubscription(req,"web",async()=>(await auth())?.user?.id,routes),
+  "POST zoebuild/billing/application":req=>authorizeSubscription(req,"zoebuild",async()=>{
+    const value=new NextRequest(req.url,{headers:req.headers}).cookies.get("__Host-zoebuild-session")?.value;
+    if(!value)return;
+    const identity=await readBuildHandoffSession(createHash("sha256").update(value).digest("hex"));
+    return identity.authenticated?identity.user?.id:undefined;
+  },routes),
+  "GET web/admin/builder-credit-topups": h31.GET,
+  "POST web/admin/builder-credit-topups": h31.POST,
   "POST web/tutoring/payment-method": h30.POST,
   "GET web/tutoring/payment-method": h30.GET,
   "POST web/tutoring/credits/saved-card": h29.POST,

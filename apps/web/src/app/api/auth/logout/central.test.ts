@@ -31,7 +31,7 @@ it("uses the Web proof and only sends the one-time ticket to Accounts", async ()
   expect(r.status).toBe(303);
   expect(r.headers.get("location")).toBe(accounts+"/api/auth/central/logout?ticket="+"x".repeat(43));
   expect(m.token).toHaveBeenCalledWith(expect.objectContaining({secureCookie:true}));
-  expect(m.begin).toHaveBeenCalledWith({website:web,accounts},{product:"website",locale:"fr"},"owner","original","binding");
+  expect(m.begin).toHaveBeenCalledWith({website:web,accounts},{product:"website",locale:"fr"},"owner","original","binding",{epoch:"original"});
   expect(m.signOut).toHaveBeenCalledWith({redirect:false,redirectTo:web+"/fr"});
   expect(m.begin.mock.invocationCallOrder[0]!).toBeLessThan(m.signOut.mock.invocationCallOrder[0]!);
 });

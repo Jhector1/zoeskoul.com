@@ -5,7 +5,7 @@ vi.mock("@/lib/auth",()=>({auth:m.auth}));
 vi.mock("@/lib/prisma",()=>({prisma:{}}));
 vi.mock("@/lib/billing/builderPlatformDatabaseIdentity",()=>({verifyBuilderPolicyPublicationDatabase:m.database}));
 vi.mock("@/lib/billing/zoeBuildAiCreditStripeRisk.server",()=>({reconcileHistoricalBuilderRefund:m.reconcile}));
-import {POST} from "./route";
+import {POST} from "../../../../../../../payment/canonical/web/admin/builder-plans/refund-recovery";
 const input={userId:"owner",eventId:"evt_old",confirm:"reconcile-existing-refund"};
 function req(body:unknown=input,origin="http://localhost:3000") {return new Request("http://localhost:3000/api/admin/builder-plans/refund-recovery",{method:"POST",headers:{Origin:origin,"Content-Type":"application/json"},body:JSON.stringify(body)});}
 beforeEach(()=>{vi.resetAllMocks();m.admin.mockResolvedValue(null);m.auth.mockResolvedValue({user:{id:"admin"}});m.database.mockResolvedValue(true);m.reconcile.mockResolvedValue({kind:"reconciled"});});

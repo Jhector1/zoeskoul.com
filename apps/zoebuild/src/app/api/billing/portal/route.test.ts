@@ -2,7 +2,7 @@ import {describe,it,expect,vi,beforeEach} from "vitest";
 const m=vi.hoisted(()=>({auth:vi.fn(),portal:vi.fn()}));
 vi.mock("@/lib/build/currentBuildAccess",()=>({loadCurrentBuildAccessSnapshot:m.auth}));
 vi.mock("@/lib/billing/platformStripeProvider",()=>({createBuilderPlatformBillingPortal:m.portal}));
-import {POST} from "./route";
+import {POST} from "../../../../../../payment/canonical/zoebuild/billing/portal";
 const request=(origin="https://zoebuild.test",body=JSON.stringify({locale:"en"}))=>new Request("https://zoebuild.test/api/billing/portal",{method:"POST",headers:{origin,"content-type":"application/json"},body});
 beforeEach(()=>{vi.clearAllMocks();m.auth.mockResolvedValue({userId:"me"});m.portal.mockResolvedValue({url:"https://billing.stripe.com/session/ok"});});
 describe("ZoeBuild platform portal",()=>{

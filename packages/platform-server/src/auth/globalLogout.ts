@@ -1,12 +1,12 @@
 import "server-only";
 import {normalizeSupportedLocale} from "@zoeskoul/app-config";
 import {accountsStagingOrigins, LOGOUT_COMPLETE_PATH, logoutHome, logoutOrigins, type LogoutProduct} from "@zoeskoul/app-config/accounts";
-import {prisma} from "../prisma";
+import {endBrowserLogin} from "./browserAuthority";
 import {accountsExchangeEnvironment, exchangeHash, exchangeOpaque, isExchangeOpaque,
   type AccountsExchangeConfig, type AccountsIdentity} from "./accountsExchangeProtocol";
 import {assertAccountsStagingDatabase} from "./accountsStagingDatabase";
 import {getBuildHandoffRedisReady} from "./handoffRedis";
-import {revokeAccountSessions} from "./revokeAccountSessions";
+
 import {buildKeycloakEndSessionUrl} from "./providerLogout";
 
 export const logoutHeaders = {"Cache-Control":"no-store", "Referrer-Policy":"no-referrer"};
@@ -20,13 +20,7 @@ export type LogoutDestination = {product: LogoutProduct; locale: string};
 // digest of the original shared proof and provider context across hosts.
 export function logoutBinding(identity: AccountsIdentity) {
   return exchangeHash(JSON.stringify([identity.userId, identity.authority.epoch,
-    identity.authority.expiresAt, identity.provider, identity.keycloakIdToken ?? null]));
-}
-
-// Before per-login digests were carried in Builder handoffs, the common
-// signed proof was the account id and durable session epoch.
-export function builderEpochBinding(userId: string, epoch: string) {
-  return exchangeHash(JSON.stringify(["builder", userId, epoch]));
+    identity.authority.expiresAt, identity.authority.browser, identity.provider, identity.keycloakIdToken ?? null]));
 }
 
 function key(config: AccountsExchangeConfig, phase: "logout" | "complete", ticket: string) {
@@ -48,7 +42,7 @@ async function save(config: AccountsExchangeConfig, phase: "logout" | "complete"
 }
 
 export async function consumeLogout(config: AccountsExchangeConfig, phase: "logout" | "complete",
-  ticket: string, binding: string, priorBuilderBinding?: string): Promise<LogoutDestination | null> {
+  ticket: string, binding: string): Promise<LogoutDestination | null> {
   if (!isExchangeOpaque(ticket) || !/^[a-f0-9]{64}$/.test(binding)) return null;
   await assertAccountsStagingDatabase();
   const redis = await getBuildHandoffRedisReady();
@@ -56,9 +50,7 @@ export async function consumeLogout(config: AccountsExchangeConfig, phase: "logo
   if (!raw || raw.length > 512) return null;
   try {
     const data = JSON.parse(raw);
-    const previousBuilder = phase === "logout" && data.product === "builder" &&
-      !!priorBuilderBinding && data.binding === priorBuilderBinding;
-    if ((!previousBuilder && data.binding !== binding) || !Number.isSafeInteger(data.expiresAt) || data.expiresAt <= Date.now() ||
+    if (data.binding !== binding || !Number.isSafeInteger(data.expiresAt) || data.expiresAt <= Date.now() ||
         (data.product !== "website" && data.product !== "builder") ||
         typeof data.locale !== "string" || normalizeSupportedLocale(data.locale) !== data.locale) return null;
     return {product: data.product, locale: data.locale};
@@ -68,10 +60,10 @@ export async function consumeLogout(config: AccountsExchangeConfig, phase: "logo
 // Only an authenticated POST may call this. Do not expose a continuation
 // unless revocation won the race. An abandoned redirect cannot undo logout.
 export async function beginLogout(config: AccountsExchangeConfig, destination: LogoutDestination,
-  userId: string, epoch: string, binding: string) {
-  if (!/^[a-f0-9]{64}$/.test(binding) || !epoch) throw Error("Invalid logout session");
+  userId: string, epoch: string, binding: string, proof: AccountsIdentity["authority"]) {
+  if (!/^[a-f0-9]{64}$/.test(binding) || !epoch || proof.epoch !== epoch) throw Error("Invalid logout session");
   const ticket = await save(config, "logout", destination, binding);
-  return await revokeAccountSessions(prisma, userId, getBuildHandoffRedisReady, epoch) ? ticket : null;
+  return await endBrowserLogin(userId, proof) ? ticket : null;
 }
 
 export async function providerLogout(config: AccountsExchangeConfig, identity: AccountsIdentity, destination: LogoutDestination) {

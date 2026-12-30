@@ -1,5 +1,4 @@
 import "server-only";
-import { activate } from "../../../../payment/canonical/zoebuild/operations/freeAccount";
 import { withAuthority } from "@zoeskoul/platform-server/payment/admission";
 import { sendPayment } from "@zoeskoul/platform-server/payment";
 
@@ -30,7 +29,7 @@ async function activateFromAccess(
 ): Promise<FreeChatPresentation | null> {
   if (access.userId !== userId || access.entitlements.length !== 0) return null;
   return withAuthority("platform", "product", async (owner) => {
-    if (owner === "legacy") return activate(userId);
+    if (owner !== "delegate") throw Error("V1_FREE_ACTIVATION_UNCONFIRMED");
     const response = await sendPayment(
       "zoebuild",
       "/internal/platform/zoebuild/account/free",

@@ -136,6 +136,30 @@ describe("operator-routed billing",()=>{
     mocked.read.mockReturnValue(parse(multi()));
   });
   afterEach(()=>vi.unstubAllEnvs());
+  it.runIf(process.env.PAYMENT_TEST_DATABASE==="isolated22")("reserves only reviewed paid spend and denies emergency stop at the PG17 boundary",async()=>{
+    const url=new URL(process.env.DATABASE_URL!);
+    expect([url.host,url.username,url.pathname,url.search]).toEqual(["127.0.0.2:5432","zoeskoul_app","/zoeskoul",""]);
+    vi.stubEnv("NODE_ENV","production");
+    const {prisma:client}=await import("@zoeskoul/db");
+    const ledger=await vi.importActual<typeof import("@zoeskoul/platform-server/ai-credits/ledger")>("@zoeskoul/platform-server/ai-credits/ledger");
+    const actual=await vi.importActual<typeof import("./productionAiBillingRegistry")>("./productionAiBillingRegistry");
+    const userId=JSON.parse(process.env.V22_FIXTURE!).tenantId;
+    const {readBuilderPaidAccess}=await import("@zoeskoul/platform-server/billing/platformBuilderPaidAccess");
+    expect(await readBuilderPaidAccess({client,userId})).toMatchObject({packageKey:"basic"});
+    const before=await ledger.getAiCreditBalance({client,userId});
+    mocked.file=JSON.stringify({...multi(),dailyTextBudgetUsdNano:"1000000000"});
+    mocked.read.mockImplementation(actual.readProductionAiBillingRegistry);
+    const {policy,candidate}=resolveProductionTextOperation("paidEdit");
+    const {maximumUnits}=deriveZoeBuildAttemptReservation({candidate,policy,occurredAt:new Date()});
+    const args={client,userId,maximumUnits,idempotencyKey:"paid-edit-"+Date.now(),pricingVersionId:policy.pricingVersionId,conversion:policy.conversion,checkTextAuthorization:policy.checkTextAuthorization};
+    mocked.marker="disabled-openai-gpt-6-luna";
+    await expect(ledger.reserveAiCredits(args)).rejects.toThrow("MODEL_DISABLED");
+    mocked.marker="";
+    expect((await ledger.reserveAiCredits(args)).created).toBe(true);
+    expect((await ledger.reserveAiCredits(args)).created).toBe(false);
+    await ledger.releaseUnusedAiReservation({...args,providerNotBilledConfirmed:true});
+    expect(await ledger.getAiCreditBalance({client,userId})).toEqual(before);
+  },30000);
   it("admits every legacy free and paid path years later with no network or enrollment",async()=>{
     const fetch=vi.fn().mockRejectedValue(Error("provider docs unavailable"));
     vi.stubGlobal("fetch",fetch);

@@ -4,7 +4,7 @@ vi.mock("@/lib/admin/requireAdmin",()=>({requireAdmin:m.admin}));
 vi.mock("@/lib/auth",()=>({auth:m.auth}));
 vi.mock("@/lib/prisma",()=>({prisma:{$queryRaw:m.query}}));
 vi.mock("@zoeskoul/platform-server/billing/platformBuilderCommercialPolicy",async original=>({...(await original<typeof import("@zoeskoul/platform-server/billing/platformBuilderCommercialPolicy")>()),readBuilderCommercialRevision:m.read,listBuilderCommercialHistory:m.history,publishBuilderCommercialRevision:m.publish}));
-import {GET,POST} from "./route";
+import {GET,POST} from "../../../../../../../payment/canonical/web/admin/builder-plans/commercial";
 const configuration={schemaVersion:1,freeMonthlyCredits:"30",paidOffers:{basic:{monthlyCredits:"300",nativeStorageBytes:"10737418240",unitAmountMinor:1500},intermediate:{monthlyCredits:"1000",nativeStorageBytes:"26843545600",unitAmountMinor:3500},advanced:{monthlyCredits:"3000",nativeStorageBytes:"107374182400",unitAmountMinor:7900}}};
 const body={expectedRevisionId:"r1",configuration};
 function req(payload:unknown=body,origin:string|null="http://localhost:3001",method="POST",contentType="application/json"){

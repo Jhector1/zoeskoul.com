@@ -82,3 +82,8 @@ export async function storeWebhook(request: Request, projectId: string, environm
     }),
   );
 }
+
+export async function settleStore(input:Store,order:{buildProjectId:string;orderId:string;providerRef:string},state:"paid"|"expired") {
+  if(input.buildProjectId!==order.buildProjectId)throw Error("STORE_ORDER_MISMATCH");
+  return invoke(input,order.orderId,state,order.providerRef);
+}

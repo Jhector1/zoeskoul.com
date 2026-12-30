@@ -12,7 +12,7 @@ describe("V12J.20 canonical payment ownership",()=>{
   });
   it("never exposes a live catalog without verified Stripe price and reviewed live pack",()=>{
     const handler=file("../../../../payment/canonical/web/operations/zoeBuildAiCreditStripeCheckout.server.ts");
-    const funding=file("./zoeBuildAiCreditStripeFunding.ts");
+    const funding=file("../../../../payment/canonical/web/operations/zoeBuildAiCreditStripeFunding.ts");
     expect(handler).toContain("verifiedZoeBuildAiCreditCatalog");
     expect(handler).toContain("actual.livemode !== expectedLive");
     expect(funding).toContain("APPROVED_ZOEBUILD_AI_LIVE_CREDIT_PACKS: readonly ApprovedZoeBuildCreditPack[] = Object.freeze([])");

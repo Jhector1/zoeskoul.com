@@ -24,12 +24,17 @@ export async function GET(request:NextRequest) {
     const identity=await readActiveAccountsIdentity(token,"accounts");
     // Reuse SSO only for the provider the user selected. A different provider
     // is an explicit fresh authentication, not silent account switching.
-    if(identity && identity.provider===flow.provider){
+    if (flow.silent && !identity) {
+      const login=new URL("/"+flow.locale+"/authenticate",config.accounts);
+      login.searchParams.set("callbackUrl",flow.callbackUrl);
+      return NextResponse.redirect(login,{status:303,headers});
+    }
+    if(!flow.switchAccount && identity && (flow.silent || identity.provider===flow.provider)){
       const ticket=await store.issue(id,identity);
       if(!ticket)throw Error("INVALID_TICKET");
       return NextResponse.redirect(exchangeReturnUrl(config,id,ticket),{status:303,headers});
     }
-    const result:unknown=await (await centralAuth(config)).signIn(flow.provider,{redirect:false,redirectTo:flowUrl(config,ACCOUNTS_ISSUE_PATH,id).toString()});
+    const result:unknown=await (await centralAuth(config)).signIn(flow.provider,{redirect:false,redirectTo:flowUrl(config,ACCOUNTS_ISSUE_PATH,id).toString()},flow.switchAccount?{prompt:flow.provider==="google"?"select_account":"login"}:undefined);
     if(typeof result!=="string")throw Error("INVALID_PROVIDER_URL");
     const provider=new URL(result);
     if((provider.protocol!=="https:"&&!(!accountsTokenSecureCookie(config)&&provider.protocol==="http:"&&["localhost","127.0.0.1","[::1]"].includes(provider.hostname)))||provider.username||provider.password)throw Error("INVALID_PROVIDER_URL");

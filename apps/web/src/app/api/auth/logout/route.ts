@@ -45,7 +45,7 @@ export async function POST(req: NextRequest) {
     const locale = req.nextUrl.searchParams.get("locale") ?? "en";
     const home = logoutHome(config.website, "website", locale);
     const ticket = identity && await beginLogout(config, {product: "website", locale},
-      identity.userId, identity.authority.epoch, logoutBinding(identity));
+      identity.userId, identity.authority.epoch, logoutBinding(identity), identity.authority);
     if (identity && !ticket) return new Response(null, {status: 409, headers});
     await signOut({redirect: false, redirectTo: home.href});
     if (!ticket) return NextResponse.redirect(home, {status: 303, headers});

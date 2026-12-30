@@ -1595,6 +1595,9 @@ importers:
       '@zoeskoul/platform-auth':
         specifier: workspace:*
         version: link:../platform-auth
+      '@zoeskoul/provider-contracts':
+        specifier: workspace:*
+        version: link:../provider-contracts
       ioredis:
         specifier: ^5.11.1
         version: 5.11.1

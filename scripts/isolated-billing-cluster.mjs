@@ -13,6 +13,15 @@ export const freshBillingTests = Object.freeze([
   'packages/platform-server/src/billing/platformBuilderPaidPeriod.test.ts',
 ]);
 
+export const freeReadback='apps/zoebuild/src/lib/billing/v1FreeChatPresentation.acceptance.test.ts';
+const additionalBillingTests = [
+  freeReadback,
+  'packages/platform-server/src/billing/nativeRetainedStorageInventory.postgres.acceptance.test.ts',
+  'packages/platform-server/src/billing/platformBuilderCatalog.postgres.acceptance.test.ts',
+  'packages/platform-server/src/billing/platformCapabilityPolicy.local.test.ts',
+  'packages/platform-server/src/billing/platformResourceLedger.postgres.acceptance.test.ts',
+];
+
 export const freshHostedDomainTest = 'apps/zoebuild/src/lib/build/hostedCustomDomainPairs.postgres.acceptance.test.ts';
 export const freshHostedRenewalTest = 'apps/zoebuild/src/lib/build/hostedRenewalPrivileges.postgres.acceptance.test.ts';
 
@@ -34,7 +43,7 @@ export function parseFreshBillingArgs(args) {
       const port = arg.slice('--port='.length);
       if (options.port !== undefined || !/^5543[3-9]$/.test(port)) throw Error('ISOLATED_BILLING_PORT_INVALID');
       options.port = Number(port);
-    } else if ((freshBillingTests.includes(arg) || arg === freshHostedDomainTest || arg === freshHostedRenewalTest) && !options.testFiles.includes(arg)) {
+    } else if ((freshBillingTests.includes(arg) || additionalBillingTests.includes(arg) || arg === freshHostedDomainTest || arg === freshHostedRenewalTest) && !options.testFiles.includes(arg)) {
       options.testFiles.push(arg);
     } else throw Error('ISOLATED_BILLING_FRESH_ARGUMENT_INVALID');
   }

@@ -18,7 +18,7 @@ import type {
 import {
   configureStripeCommerceWebhookSecret,
   reconcileStripeCommerceWebhookEvent,
-} from "./stripeCommerceWebhook";
+} from "../../../../payment/canonical/zoebuild/store/stripeCommerceWebhook";
 
 function session(
   overrides:

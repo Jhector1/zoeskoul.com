@@ -23,7 +23,7 @@ const APPROVAL = "V12J5_VERIFIED_DEVELOPMENT_DATABASE";
 const enabled = process.env.BILLING_ACCEPTANCE_RUN === APPROVAL;
 const prefix = `v12j5_${randomUUID().replace(/-/g, "")}`;
 
-type WebhookRoute = typeof import("../../app/api/stripe/webhook/route");
+type WebhookRoute = typeof import("../../../../payment/canonical/web/stripe/webhook");
 type WebhookResult = { status: number; body: Record<string, unknown> };
 
 // Ordinary Vitest runs cannot create any database test fixture.
@@ -115,7 +115,8 @@ describe.runIf(enabled)("V12J.5A signed webhook -> real PostgreSQL subscription 
       method: "POST", headers: { "stripe-signature": signature },
       body: options.tamper ? `${payload} ` : payload,
     });
-    const response = await route.POST(request);
+    const {withAuthority}=await import("@zoeskoul/platform-server/payment/admission");
+    const response = await withAuthority("platform","payment",()=>route.POST(request));
     return { status: response.status, body: await response.json() as Record<string, unknown> };
   }
 
@@ -208,7 +209,7 @@ describe.runIf(enabled)("V12J.5A signed webhook -> real PostgreSQL subscription 
 
     await db.user.create({ data: { id: userId, stripeCustomerId: customerId } });
     fixtureCreated = true;
-    route = await import("../../app/api/stripe/webhook/route");
+    route = await import("../../../../payment/canonical/web/stripe/webhook");
   }, 30000);
 
   afterAll(async () => {

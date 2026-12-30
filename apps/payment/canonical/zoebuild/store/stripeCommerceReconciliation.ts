@@ -1,4 +1,4 @@
-import {withAuthority,admitted} from "@zoeskoul/platform-server/payment/admission";
+import {withAuthority} from "@zoeskoul/platform-server/payment/admission";
 import "server-only";
 
 import Stripe from "stripe";
@@ -27,7 +27,7 @@ import {
 import {
   reconcileStripeCommerceExpiredSession,
   reconcileStripeCommercePaidSession,
-} from "../../../../zoebuild/src/lib/commerce/stripeCommerceWebhook";
+} from "./stripeCommerceWebhook";
 import type {
   CommerceCheckoutReconciliationOrder,
 } from "../../../../zoebuild/src/lib/commerce/commerceCheckoutReconciliation";
@@ -311,9 +311,7 @@ export async function prepareStripeCommercePaymentReconciliation(
     dependencies.createClient ??
     defaultStripeClient;
 
-  const remote=!admitted("merchant","payment")?await import("../../../../zoebuild/src/lib/commerce/paymentService"):null;
-  const delegated=remote&&await remote.storeDelegated(input.environment)?remote:null;
-  const stripe = delegated ? null :
+  const stripe =
     await stripeClientFor(
       input,
       createClient,
@@ -340,8 +338,7 @@ export async function prepareStripeCommercePaymentReconciliation(
             );
           }
 
-          if(delegated)return delegated.inspectStore(input,order.id,remoteResourceId,"inspect");
-          return withAuthority("merchant","legacy",async()=>{
+          return withAuthority("merchant","payment",async()=>{
           const session =
             await stripe!
               .checkout
@@ -378,8 +375,7 @@ export async function prepareStripeCommercePaymentReconciliation(
             );
           }
 
-          if(delegated)return delegated.inspectStore(input,order.id,remoteResourceId,"expire");
-          return withAuthority("merchant","legacy",async()=>{
+          return withAuthority("merchant","payment",async()=>{
           const session =
             await stripe!
               .checkout

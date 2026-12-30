@@ -11,7 +11,7 @@ type LedgerActivity={kind:string;consumedDeltaUnits?:string;at:string};
 type CreditLedgerSnapshot={unit:"ledger_unit";subscriptionAvailableUnits:string;
   purchasedAvailableUnits:string;reservedUnits:string;walletFrozen:boolean;
   freeAccountIssue?:"eligibility"|"funding"|"storage";freeAccount?:FreeChatPresentation;freeTextAccess?:{chat:boolean;website:boolean;edit:boolean}|null;
-  creditTopUpsAvailable:false;activity:LedgerActivity[];mediaCreditGuide?:MediaCreditGuide|null;
+  creditTopUpsAvailable:boolean;activity:LedgerActivity[];mediaCreditGuide?:MediaCreditGuide|null;
   aiAccess:{canGenerateWithAi:boolean;canEditWithAi:boolean};
 };
 export default function AiCreditsPanel({locale,onAddCredits,onFreeAccount}:{locale:string;onAddCredits?:()=>void;onFreeAccount?:(value:FreeChatPresentation|null)=>void}){

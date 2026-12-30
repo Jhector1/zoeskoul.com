@@ -71,11 +71,15 @@ describe.runIf(enabled)("V12J.8A real PostgreSQL synthetic AI credit settlement"
       clientRequestId, providerResponseId, pricingVersionId: price,
       costUsdNano, usageSha256: "b".repeat(64)});
   }
+  async function risk(input:Parameters<Ledger["freezeAiCreditWalletForVerifiedStripeRisk"]>[0]) {
+    const {withAuthority}=await import("@zoeskoul/platform-server/payment/admission");
+    return withAuthority("platform","payment",()=>ledger.freezeAiCreditWalletForVerifiedStripeRisk(input));
+  }
   async function syntheticRefund(userId: string, sourceKey: string, paymentIntentId: string,
     eventSuffix: string, cumulativeRefundMinor: number, chargedMinor = 1000,
     chargeId = `ch_v12j8a_${token()}`) {
     const eventId = `evt_v12j8a_${eventSuffix}_${token()}`;
-    return ledger.freezeAiCreditWalletForVerifiedStripeRisk({client: db, sourceKey,
+    return risk({client: db, sourceKey,
       stripeEventId: eventId, kind: "refund", providerObjectId: `re_v12j8a_${token()}`,
       paymentIntentId, chargeId,
       refundedAmountUsdMinor: cumulativeRefundMinor, chargedAmountUsdMinor: chargedMinor});
@@ -237,7 +241,7 @@ describe.runIf(enabled)("V12J.8A real PostgreSQL synthetic AI credit settlement"
     expect((await db.aiCreditWallet.findUniqueOrThrow({where: {userId: id}})).riskFrozenAt).not.toBeNull();
     await expect(reserve(id, key("frozen"), "100000")).rejects.toThrow("AI_CREDIT_WALLET_RISK_FROZEN");
     const event = await db.aiCreditPaymentRiskEvent.findFirstOrThrow({where: {userId: id}});
-    const replay = await ledger.freezeAiCreditWalletForVerifiedStripeRisk({client: db,
+    const replay = await risk({client: db,
       sourceKey, stripeEventId: event.eventKey.replace(/^stripe:zoebuild:risk:/, ""),
       kind: "refund", providerObjectId: event.providerObjectId, paymentIntentId: pi,
       chargeId: event.chargeId, refundedAmountUsdMinor: 250, chargedAmountUsdMinor: 1000});

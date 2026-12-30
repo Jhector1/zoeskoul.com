@@ -1,0 +1,12 @@
+import {prisma} from "@zoeskoul/db";
+import {randomBytes,randomUUID} from "node:crypto";
+import assert from "node:assert/strict";
+const u=new URL(process.env.DATABASE_URL);
+assert.deepEqual([u.username,u.host,u.pathname,u.search],["labroot","127.0.0.2:5432","/zoeskoul",""]);
+const [identity]=await prisma.$queryRaw`SELECT current_setting('data_directory') AS dir`;
+assert.equal(identity.dir,"/private/tmp/zoe22c/lab/data");
+const {projectId}=JSON.parse(process.env.V22_FIXTURE);
+const id=randomUUID(),artifactHash=randomBytes(32).toString("hex");
+await prisma.buildDeployment.create({data:{id,buildProjectId:projectId,environment:"production",kind:"standalone",provider:"external",sourceVersion:1,status:"ready",hostname:"fixture.invalid",artifactHash}});
+console.log(JSON.stringify({id,artifactHash}));
+await prisma.$disconnect();

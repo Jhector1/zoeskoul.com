@@ -23,7 +23,7 @@ vi.mock("@/lib/practice/api/shared/http", () => ({
   enforceSameOriginPost: mocks.enforceSameOriginPost,
 }));
 
-import { POST } from "./route";
+import { POST } from "../../../../../../../payment/canonical/web/billing/subscription/resume";
 
 function request() {
   return new Request(

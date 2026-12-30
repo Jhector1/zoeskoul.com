@@ -6,7 +6,7 @@ vi.mock("@zoeskoul/platform-server/prisma",()=>({prisma:{
 }}));
 vi.mock("@/lib/billing/platformStripeProvider",()=>({verifyBuilderPlatformCheckoutReturn:m.checkout,readBuilderStripeLifecycle:m.live,recoverVerifiedBuilderCheckoutForSubscription:m.recover}));
 vi.mock("@zoeskoul/platform-server/billing/platformBuilderPaidAccess",()=>({readBuilderPaidAccess:m.paidAccess}));
-import {GET} from "./route";
+import {GET} from "../../../../../../payment/canonical/zoebuild/billing/verification";
 const req=(session="")=>new Request("https://zoebuild.test/api/billing/verification"+(session?"?session_id="+session:""));
 const sub=(customer="cus_owner")=>({stripeCustomerId:customer,stripeSubscriptionId:"sub_builder",
   priceId:"price_builder",billingProduct:"builder_ai",status:"active",currentPeriodEnd:new Date("2100-01-01"),
@@ -21,7 +21,7 @@ beforeEach(()=>{
   m.event.mockResolvedValue({processedAt:new Date("2026-10-21")});m.checkout.mockResolvedValue({state:"verified",subscriptionId:"sub_builder"});
   m.recover.mockResolvedValue(false);
   m.paidAccess.mockReset();m.paidAccess.mockResolvedValue(null);m.binding.mockReset();m.binding.mockResolvedValue(null);
-  m.live.mockResolvedValue({subscriptionId:"sub_builder",status:"active",periodEnd:"2100-01-01T00:00:00Z",
+  m.live.mockResolvedValue({subscriptionId:"sub_builder",status:"active",priceId:"price_builder",periodEnd:"2100-01-01T00:00:00Z",
     cancelAt:null,cancelAtPeriodEnd:false,nextBillingDate:null,nextBillingAmountMinor:null,nextBillingCurrency:null});
 });
 describe("authenticated Builder billing acceptance evidence",()=>{
@@ -37,6 +37,19 @@ describe("authenticated Builder billing acceptance evidence",()=>{
     expect((await (await GET(req())).json()).currentPackageKey).toBeNull();
     m.paidAccess.mockClear();m.live.mockResolvedValue(null);
     expect((await (await GET(req())).json()).currentPackageKey).toBeNull();
+    expect(m.paidAccess).not.toHaveBeenCalled();
+  });
+  it("rejects stale period, wrong price or unfunded grants while retaining subscription management",async()=>{
+    const unfunded=await (await GET(req())).json();
+    expect(unfunded).toMatchObject({subscriptionActive:true,generateGrant:false,editGrant:false,currentPackageKey:null});
+    expect(m.paidAccess).toHaveBeenCalledWith(expect.objectContaining({expected:{
+      customerId:"cus_owner",subscriptionId:"sub_builder",priceId:"price_builder",periodEnd:sub().currentPeriodEnd
+    }}));
+    m.paidAccess.mockClear().mockResolvedValue({packageKey:"basic"});
+    for (const change of [{priceId:"price_other"},{periodEnd:"2099-01-01T00:00:00Z"}]) {
+      m.live.mockResolvedValue({...sub(),subscriptionId:"sub_builder",periodEnd:"2100-01-01T00:00:00Z",...change});
+      expect(await (await GET(req())).json()).toMatchObject({generateGrant:false,editGrant:false,currentPackageKey:null});
+    }
     expect(m.paidAccess).not.toHaveBeenCalled();
   });
   it("identifies a reviewed active subscription without claiming funded paid access",async()=>{
@@ -206,6 +219,7 @@ describe("authenticated Builder billing acceptance evidence",()=>{
     expect(m.grants).toHaveBeenCalledWith(expect.objectContaining({where:expect.objectContaining({type:"subscription",revokedAt:null})}));
   });
   it("reports subscription-sourced grants only while the exact Stripe subscription is verified",async()=>{
+    m.paidAccess.mockResolvedValue({packageKey:"basic"});
     const before=await (await GET(req())).json();
     expect(before).toMatchObject({subscriptionActive:true,generateGrant:true,editGrant:true});
 
@@ -230,9 +244,10 @@ describe("authenticated Builder billing acceptance evidence",()=>{
   });
   it("retains subscription grant diagnostics during a verified scheduled cancellation, not beyond it",async()=>{
     m.subs.mockResolvedValue([{...sub(),cancelAtPeriodEnd:true}]);
-    m.live.mockResolvedValue({subscriptionId:"sub_builder",status:"active",periodEnd:"2100-01-01T00:00:00Z",
+    m.live.mockResolvedValue({subscriptionId:"sub_builder",status:"active",priceId:"price_builder",periodEnd:"2100-01-01T00:00:00Z",
       cancelAt:"2100-01-01T00:00:00Z",cancelAtPeriodEnd:true,nextBillingDate:null,
       nextBillingAmountMinor:null,nextBillingCurrency:null});
+    m.paidAccess.mockResolvedValue({packageKey:"basic"});
     const scheduled=await (await GET(req())).json();
     expect(scheduled).toMatchObject({subscriptionActive:true,cancelAtPeriodEnd:true,generateGrant:true,editGrant:true});
 

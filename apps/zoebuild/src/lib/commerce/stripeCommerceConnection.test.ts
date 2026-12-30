@@ -15,7 +15,7 @@ import type {
 
 import {
   connectStripeCommerceEnvironment,
-} from "./stripeCommerceConnection";
+} from "../../../../payment/canonical/zoebuild/store/stripeCommerceConnection";
 
 function fakeSecretStore(
   input:

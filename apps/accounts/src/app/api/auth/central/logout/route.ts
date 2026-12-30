@@ -3,11 +3,9 @@ import {getToken} from "next-auth/jwt";
 import {explicitLogoutPost, logoutHome} from "@zoeskoul/app-config/accounts";
 import {accountsTokenSecureCookie, isExchangeOpaque, type AccountsExchangeConfig, type AccountsIdentity} from "@zoeskoul/platform-server/auth/accountsExchangeProtocol";
 import {logoutCookieClaims, readActiveAccountsIdentity} from "@zoeskoul/platform-server/auth/accountsSessionAuthority";
-import {getBuildHandoffRedisReady} from "@zoeskoul/platform-server/auth/handoffRedis";
-import {revokeAccountSessions} from "@zoeskoul/platform-server/auth/revokeAccountSessions";
-import {builderEpochBinding, completionCookie, completionSeconds, consumeLogout, logoutBinding,
+import {endBrowserLogin} from "@zoeskoul/platform-server/auth/browserAuthority";
+import {completionCookie, completionSeconds, consumeLogout, logoutBinding,
   logoutHeaders as headers, providerLogout, type LogoutDestination} from "@zoeskoul/platform-server/auth/globalLogout";
-import {prisma} from "@zoeskoul/platform-server/prisma";
 import {centralAuth} from "../../../../../lib/centralAuth";
 import {configuredAccountsRequest} from "../../../../../lib/accountsRequest";
 
@@ -43,7 +41,7 @@ export async function POST(request: NextRequest) {
   if (!explicitLogoutPost(request, config.accounts)) return reject(403);
   try {
     const identity = await readActiveAccountsIdentity(await cookie(request, config), "accounts");
-    if (identity && !await revokeAccountSessions(prisma, identity.userId, getBuildHandoffRedisReady, identity.authority.epoch))
+    if (identity && !await endBrowserLogin(identity.userId, identity.authority))
       return reject(409);
     return await finish(config, identity, {product: "website", locale: request.nextUrl.searchParams.get("locale") ?? "en"});
   } catch { return reject(503); }
@@ -61,8 +59,7 @@ export async function GET(request: NextRequest) {
   try {
     const identity = logoutCookieClaims(await cookie(request, config));
     if (!identity) return reject(403);
-    const destination = await consumeLogout(config, "logout", ticket, logoutBinding(identity),
-      builderEpochBinding(identity.userId, identity.authority.epoch));
+    const destination = await consumeLogout(config, "logout", ticket, logoutBinding(identity));
     if (!destination) return reject(403);
     return await finish(config, identity, destination);
   } catch { return reject(503); }

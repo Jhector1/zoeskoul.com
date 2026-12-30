@@ -1,11 +1,13 @@
+import {disposable,isolatedBillingClient} from "./isolatedBillingClient.fixture";
 import { createHash, randomBytes } from "node:crypto";
 import { readdir } from "node:fs/promises";
 import { resolve } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 vi.mock("server-only",()=>({}));
 const migration="20261130200000_builder_catalog_revision";
-const enabled=process.env.RESOURCE_PG_ACCEPTANCE==="LOCAL_55432_LEARNOIR";
+const enabled=disposable || process.env.RESOURCE_PG_ACCEPTANCE==="LOCAL_55432_LEARNOIR";
 async function localClient(){
+ if(disposable)return isolatedBillingClient();
  const url=new URL(process.env.DATABASE_URL??"");
  if(!["postgresql:","postgres:"].includes(url.protocol)||!["localhost","127.0.0.1","[::1]"].includes(url.hostname)||url.port!=="55432"||url.pathname!=="/learnoir_db"||(url.searchParams.get("schema")??"public")!=="public"||url.searchParams.has("options"))throw Error("CATALOG_ACCEPTANCE_REFUSED_URL");
  const {getPrismaClient}=await import("@zoeskoul/db");const db=getPrismaClient();

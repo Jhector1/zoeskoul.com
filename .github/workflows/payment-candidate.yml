@@ -3,7 +3,17 @@ on:
   pull_request:
     paths:
       - ".github/workflows/payment-candidate.yml"
+      - ".github/workflows/build-zoebuild-image.yml"
+      - "zoe-infra/hosts/zoebuild/production/deployment/corrective_release*.py"
+      - "zoe-infra/hosts/web/payment-worker/**"
+      - "scripts/localSharedBuildEnv*"
       - "apps/payment/**"
+      - "apps/accounts/**"
+      - "apps/admin/**"
+      - "apps/web/src/**"
+      - "apps/zoebuild/src/**"
+      - "packages/build-materializer/**"
+      - "packages/build-ai/**"
       - "apps/web/src/app/api/stripe/**"
       - "apps/web/src/app/api/tutoring/credits/**"
       - "apps/web/src/app/api/tutoring/payment-method/**"
@@ -46,6 +56,10 @@ jobs:
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test -z "$(git status --porcelain)"
           python3 apps/payment/scripts/release-audit.py
+          node packages/provider-contracts/generate-payments.mjs --check
+          node --test scripts/localSharedBuildEnv.test.mjs
+          python3 -B scripts/ci/test-coordinated-candidate.py
+          python3 -B zoe-infra/hosts/zoebuild/production/deployment/corrective_release_test.py -v
           corepack enable
           pnpm install --frozen-lockfile --ignore-scripts
           export DATABASE_URL=postgresql://localhost:5432/build_only
@@ -53,7 +67,10 @@ jobs:
           pnpm --filter @zoeskoul/db prisma:generate
           pnpm --filter @zoeskoul/db build
           pnpm -r --filter @zoeskoul/curriculum-runtime... run build
+          pnpm -r --filter @zoeskoul/curriculum-registry... run build
+          pnpm --filter @zoeskoul/progress-contracts --filter @zoeskoul/pty-auth --filter @zoeskoul/curriculum-compiler run build
           pnpm --filter @zoeskoul/provider-contracts typecheck
+          NODE_OPTIONS="--require=$PWD/apps/payment/scripts/no-network.cjs" node packages/provider-contracts/portable-acceptance.mjs
           pnpm --filter @zoeskoul/platform-server typecheck
           NODE_OPTIONS="--require=$PWD/apps/payment/scripts/no-network.cjs" pnpm --filter @zoeskoul/provider-contracts test
           export NEXT_PUBLIC_WEBSITE_ORIGIN=https://zoeskoul.test NEXT_PUBLIC_ZOEBUILD_ORIGIN=https://zoebuild.test

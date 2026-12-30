@@ -1,3 +1,4 @@
+import {accountsProductionRequested} from "@zoeskoul/app-config/accounts";
 import { NextResponse, type NextRequest } from "next/server";
 import { HANDOFF_COOKIE, randomOpaque, requireHandoffOrigins, safeReturnPath, sha256 } from "@/lib/auth/buildHandoff";
 export const runtime = "nodejs";
@@ -29,10 +30,12 @@ export async function GET(request: NextRequest) {
     const issuer = new URL("/api/auth/build-handoff/issue", websiteOrigin);
     issuer.searchParams.set("state", state);
     issuer.searchParams.set("returnTo", returnTo);
-    const login = new URL(`/${lang}/authenticate`, websiteOrigin);
+    const auto=accountsProductionRequested() && request.headers.get("sec-fetch-dest")==="document";
+    const login = new URL(auto?"/api/auth/synchronize":`/${lang}/authenticate`, websiteOrigin);
+    if(auto)login.searchParams.set("locale",lang);
     login.searchParams.set("callbackUrl", issuer.toString());
     const response = NextResponse.redirect(login, 303);
-    response.cookies.set(HANDOFF_COOKIE, verifier, {
+    response.cookies.set(auto?HANDOFF_COOKIE+"-"+state:HANDOFF_COOKIE, verifier, {
       httpOnly: true, secure: true, sameSite: "lax", path: "/", maxAge: 300,
     });
     response.headers.set("Cache-Control", "no-store");

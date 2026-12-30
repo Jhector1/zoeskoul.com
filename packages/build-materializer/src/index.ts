@@ -1,3 +1,4 @@
+import {paymentSource} from "./paymentSource";
 import { applyBuildDesignToTemplate } from "./commerceDesign";
 import { parseBuildDesignSpecification } from "@zoeskoul/build-contracts";
 import type {
@@ -215,7 +216,11 @@ export function materializeBuildProject(
     );
   }
 
-  const validated = validateTemplate(input.template);
+  const requiresPayments = input.specification.requirements.payments || input.specification.requirements.commerce;
+  const validated = validateTemplate(requiresPayments ? {
+    ...input.template,
+    files: [...input.template.files, {path:"src/server/zoePayments.server.ts",content:paymentSource}],
+  } : input.template);
   const openTabs = [...validated.openPaths];
   if (!openTabs.includes(validated.activePath)) {
     openTabs.unshift(validated.activePath);

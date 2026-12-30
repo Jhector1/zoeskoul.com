@@ -11,8 +11,6 @@ import { resolve, relative } from "node:path";
 export const LOCAL_BUILD_SHARED_KEYS = Object.freeze({
   web: Object.freeze(["PTY_ATTACH_SECRET", "RUNNER_SHARED_SECRET"]),
   zoebuild: Object.freeze([
-    "LEARNOIR_STRIPE_SECRET_KEY",
-    "STRIPE_WEBHOOK_SECRET",
     "ZOEBUILD_AI_CREDIT_500_TEST_PRICE_ID",
     "ZOEBUILD_AI_CREDIT_FUNDING_MODE",
     "ZOEBUILD_AI_STRIPE_PRICE_IDS",

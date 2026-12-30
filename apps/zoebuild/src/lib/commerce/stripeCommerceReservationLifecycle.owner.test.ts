@@ -99,7 +99,7 @@ describe(
       () => {
         const webhook =
           source(
-            "apps/zoebuild/src/lib/commerce/stripeCommerceWebhook.ts",
+            "apps/payment/canonical/zoebuild/store/stripeCommerceWebhook.ts",
           );
 
         for (

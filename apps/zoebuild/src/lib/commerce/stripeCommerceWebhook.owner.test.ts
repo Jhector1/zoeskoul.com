@@ -41,7 +41,7 @@ describe(
 
     const webhook =
       source(
-        "apps/zoebuild/src/lib/commerce/stripeCommerceWebhook.ts",
+        "apps/payment/canonical/zoebuild/store/stripeCommerceWebhook.ts",
       );
 
     const panel =
@@ -199,33 +199,17 @@ describe(
     it(
       "keeps webhook secret setup authenticated and its response opaque",
       () => {
-        const put =
-          route.indexOf(
-            "export async function PUT",
-          );
-
-        const post =
-          route.indexOf(
-            "export async function POST",
-          );
-
-        const putSource =
-          route.slice(
-            put,
-            post,
-          );
-
-        expect(
-          putSource,
-        ).toContain(
-          "sameOrigin(",
-        );
-
-        expect(
-          putSource,
-        ).toContain(
-          "authorizeProject(",
-        );
+        const entry=source("apps/zoebuild/src/app/api/build/projects/[buildProjectId]/commerce/providers/stripe/webhook/[environment]/route.ts");
+        const putSource=entry.slice(entry.indexOf("export async function PUT")).replace(/\s/g,"");
+        expect(putSource).toContain('req.headers.get("origin")!==newURL(req.url).origin');
+        expect(putSource).toContain("getBuildProjectCommand(");
+        expect(putSource).toContain("loadCurrentBuildAccessSnapshot(req)");
+        expect(putSource).toContain("configureStore(");
+        expect(putSource).not.toContain("createBuildSecretStore");
+        const service=source("apps/payment/src/merchant/storeConfiguration.ts");
+        expect(service).toContain("codeProject: { ownerId, archivedAt: null }");
+        expect(service).toContain("verifyStoreRefs(");
+        expect(service).toContain("configureStripeCommerceWebhookSecret(");
 
         expect(
           panel,
@@ -247,15 +231,11 @@ describe(
           2,
         );
 
-        const responseStart =
-          putSource.lastIndexOf(
-            "return json({",
-          );
-
-        const responseSource =
-          putSource.slice(
-            responseStart,
-          );
+        const responseStart=service.indexOf("return Response.json",service.indexOf("configureStripeCommerceWebhookSecret(prisma"));
+        expect(responseStart).toBeGreaterThan(0);
+        const responseSource=service.slice(responseStart,service.indexOf("});",responseStart));
+        expect(responseSource).toContain("endpointPath");
+        expect(responseSource).not.toContain("webhookSecret");
 
         expect(
           responseSource,

@@ -3,7 +3,7 @@ const mocks = vi.hoisted(() => ({access:vi.fn(),rows:vi.fn(),user:vi.fn(),live:v
 vi.mock("@/lib/build/currentBuildAccess",()=>({loadCurrentBuildAccessSnapshot:mocks.access}));
 vi.mock("@zoeskoul/platform-server/prisma",()=>({prisma:{user:{findUnique:mocks.user},subscription:{findMany:mocks.rows}}}));
 vi.mock("@/lib/billing/platformStripeProvider",()=>({readBuilderStripeLifecycle:mocks.live}));
-import {GET} from "./route";
+import {GET} from "../../../../../../payment/canonical/zoebuild/billing/status";
 const req = () => new Request("http://localhost:3003/api/billing/status");
 describe("ZoeBuild platform billing status",()=>{
  beforeEach(()=>{vi.clearAllMocks(); process.env.ZOEBUILD_AI_STRIPE_PRICE_IDS="price_builder";mocks.access.mockResolvedValue({userId:"self"});mocks.rows.mockResolvedValue([]);mocks.user.mockResolvedValue({stripeCustomerId:"cus_owner"});

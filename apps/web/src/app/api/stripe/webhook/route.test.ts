@@ -42,7 +42,7 @@ vi.mock("@/lib/billing/stripeWebhookReconciliation", () => ({
   reconcileStripeBillingEvent: mocks.reconcile,
 }));
 
-import { POST } from "./route";
+import { POST } from "../../../../../../payment/canonical/web/stripe/webhook";
 
 function stripeEvent(): Stripe.Event {
   return {

@@ -163,6 +163,12 @@ jobs:
           persist-credentials: false
       - name: Verify committed source
         run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Enforce Payments architecture and SDK source parity
+        if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/staging/v19-accounts-payment'
+        run: |
+          set -eu
+          python3 apps/payment/scripts/release-audit.py
+          node packages/provider-contracts/generate-payments.mjs --check
       - name: Test coordinated production selection and receipt
         if: ${{ inputs.production_accounts_payment }}
         run: python3 -B scripts/ci/test-coordinated-candidate.py

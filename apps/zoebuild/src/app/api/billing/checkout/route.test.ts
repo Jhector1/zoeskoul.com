@@ -2,7 +2,7 @@ import {beforeEach,describe,expect,it,vi} from "vitest";
 const m=vi.hoisted(()=>({auth:vi.fn(),start:vi.fn(),cancel:vi.fn()}));
 vi.mock("@/lib/build/currentBuildAccess",()=>({loadCurrentBuildAccessSnapshot:m.auth}));
 vi.mock("@/lib/billing/platformStripeProvider",()=>({startBuilderPlatformCheckout:m.start,cancelBuilderPendingCheckout:m.cancel}));
-import {POST} from "./route";
+import {POST} from "../../../../../../payment/canonical/zoebuild/billing/checkout";
 const attempt="11111111-1111-4111-8111-111111111111";
 function req(body:unknown={priceId:"price_builder",checkoutAttemptId:attempt,locale:"en"},origin="https://zoebuild.test"){
  return new Request("https://zoebuild.test/api/billing/checkout",{method:"POST",headers:{origin},body:JSON.stringify(body)});

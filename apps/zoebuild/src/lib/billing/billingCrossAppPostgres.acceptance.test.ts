@@ -15,8 +15,8 @@ vi.mock("@/lib/billing/platformStripeProvider", () => ({
   recoverVerifiedBuilderCheckoutForSubscription: mocks.recover,
   verifyBuilderPlatformCheckoutReturn: mocks.checkout,
 }));
-import { GET as getStatus } from "../../app/api/billing/status/route";
-import { GET as getVerification } from "../../app/api/billing/verification/route";
+import { GET as getStatus } from "../../../../payment/canonical/zoebuild/billing/status";
+import { GET as getVerification } from "../../../../payment/canonical/zoebuild/billing/verification";
 const enabled = process.env.BILLING_ACCEPTANCE_RUN === "V12J5_VERIFIED_DEVELOPMENT_DATABASE" &&
   process.env.BILLING_CROSSAPP_ACCEPTANCE_RUN === "V12J5B_VERIFIED_DEVELOPMENT_DATABASE" &&
   !!process.env.BILLING_CROSSAPP_STAGE;
@@ -79,7 +79,7 @@ describe.runIf(enabled)("V12J.5B real PostgreSQL -> ZoeBuild billing consumers",
       if (!row || row.status !== "active" || row.userId !== userId || row.stripeCustomerId !== customerId) return null;
       // Simulated current Stripe response corresponding to the signed-webhook
       // stage; independent absence and foreign mismatches are tested below.
-      return { subscriptionId, status: "active", periodEnd: row.currentPeriodEnd?.toISOString() ?? null,
+      return { subscriptionId, priceId:row.priceId, status: "active", periodEnd: row.currentPeriodEnd?.toISOString() ?? null,
         cancelAt: row.cancelAtPeriodEnd ? row.currentPeriodEnd?.toISOString() ?? null : null,
         cancelAtPeriodEnd: row.cancelAtPeriodEnd,
         nextBillingDate: null, nextBillingAmountMinor: null, nextBillingCurrency: null };
@@ -100,8 +100,10 @@ describe.runIf(enabled)("V12J.5B real PostgreSQL -> ZoeBuild billing consumers",
     const b = await verification.json();
     expect(a).toMatchObject({ product: "builder_ai", subscribed: active,
       cancelAtPeriodEnd: active && scheduled });
-    expect(b).toMatchObject({ subscriptionActive: active, generateGrant: active,
-      editGrant: active, cancelAtPeriodEnd: active && scheduled,
+    // This older fixture has subscription-sourced FeatureGrant rows (asserted
+    // separately below) but no paid invoice. Never report funded capability.
+    expect(b).toMatchObject({ subscriptionActive: active, generateGrant: false,
+      currentPackageKey:null, editGrant: false, cancelAtPeriodEnd: active && scheduled,
       webhookProcessed: active });
     expect(b.checkoutReturn).toBe("not_checked");
     const [user, rows, grants] = await Promise.all([

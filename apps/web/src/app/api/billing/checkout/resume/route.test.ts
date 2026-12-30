@@ -19,7 +19,7 @@ vi.mock("@/lib/billing/stripeService", () => ({
     mocks.findExistingCheckoutSessionForAttempt,
 }));
 
-import { GET } from "./route";
+import { GET } from "../../../../../../../payment/canonical/web/billing/checkout/resume";
 
 function request() {
   return new Request(

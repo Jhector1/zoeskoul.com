@@ -11,7 +11,7 @@ vi.mock("@/lib/billing/reconcileBuilderAiBillingForUser", () => ({
 }));
 vi.mock("@/lib/billing/stripeService", () => ({ syncSubscriptionsForUser: mocks.sync }));
 vi.mock("@zoeskoul/platform-server/security/ratelimit", () => ({ rateLimit: mocks.limit }));
-import { GET, POST } from "./route";
+import { GET, POST } from "../../../../../../payment/canonical/web/account/zoebuild-ai-access";
 
 const account = { authenticated: true, user: { id: "self", email: null, name: null, image: null },
   capabilities: { isAdmin: false } };

@@ -1,0 +1,9 @@
+[Unit]
+Description=Serialize Zoe Payments worker ticks
+[Timer]
+OnActiveSec=15
+OnUnitInactiveSec=30
+AccuracySec=1s
+Unit=zoe-payment.service
+[Install]
+WantedBy=timers.target

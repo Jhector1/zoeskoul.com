@@ -1,3 +1,4 @@
+import { standaloneRelease } from "./standalone";
 import { prisma, type Prisma } from "@zoeskoul/db";
 import type { CheckoutCommand, PaymentTarget, MerchantState } from "@zoeskoul/provider-contracts";
 import { check, id, mode, limit } from "../security";
@@ -9,9 +10,11 @@ import type { RefundRecordStatus } from "./partial-refund-policy";
 
 export async function methods(t: PaymentTarget) {
   const ownerId = await ownerFor(t);
+  const pin = standaloneRelease(t);
   const rows = await prisma.paymentBinding.findMany({
     where: {
       ...target(t),
+      ...(pin ? { connectionId: pin.scope.connectionId } : {}),
       revokedAt: null,
       connection: {
         ownerId,

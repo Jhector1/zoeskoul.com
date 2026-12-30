@@ -62,6 +62,17 @@ export async function verifyBuilderInvoiceEvidence(input: Readonly<{
   builderProductIds: ReadonlySet<string>;
   reader: BuilderInvoiceProviderReader;
 }>): Promise<BuilderInvoiceProof> {
+  return verifyRecurringInvoiceEvidence(input, ({priceId,productId,interval,metadata:meta}) =>
+    interval==="month" && verifiedStripePlatformProduct({priceId,stripeProductId:productId,
+      subscriptionProductHint:typeof meta.billingProduct === "string" ? meta.billingProduct : null,
+      catalog:input.catalog,builderProductIds:input.builderProductIds}) === "builder_ai");
+}
+
+// Product policy is supplied by the admitted caller. All funding checks below are shared.
+export async function verifyRecurringInvoiceEvidence(input: Readonly<{
+  invoiceId:string; secretKey:string|undefined; reader:BuilderInvoiceProviderReader;
+}>, approve:(terms:{priceId:string;productId:string;interval:unknown;metadata:RecordValue;
+ customerId:string;subscriptionId:string;amount:number;currency:string})=>boolean):Promise<BuilderInvoiceProof>{
   const {reader, secretKey} = input;
   const invoiceId = id(input.invoiceId, "in_");
   assert(secretKey?.startsWith("sk_test_") || secretKey?.startsWith("sk_live_"));
@@ -99,9 +110,9 @@ export async function verifyBuilderInvoiceEvidence(input: Readonly<{
   assert(item.id === itemId && item.quantity === 1);
   const price = record(item.price), recurring = record(price.recurring);
   checkMode(price);
-  assert(price.id === priceId && stripePriceProductId(price.product) === productId && price.currency === currency && price.unit_amount === amount && recurring.interval === "month" && recurring.interval_count === 1);
+  assert(price.id === priceId && stripePriceProductId(price.product) === productId && price.currency === currency && price.unit_amount === amount && recurring.interval_count === 1);
   const meta = record(sub.metadata);
-  assert(verifiedStripePlatformProduct({priceId,stripeProductId:productId,subscriptionProductHint:typeof meta.billingProduct === "string" ? meta.billingProduct : null,catalog:input.catalog,builderProductIds:input.builderProductIds}) === "builder_ai");
+  assert(approve({priceId,productId,interval:recurring.interval,metadata:meta,customerId,subscriptionId,amount,currency}));
   const period = record(line.period);
   const periodStart = date(period.start), periodEnd = date(period.end);
   const subscriptionPeriodStart = date(item.current_period_start), subscriptionPeriodEnd = date(item.current_period_end);

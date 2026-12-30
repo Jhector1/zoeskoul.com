@@ -11,7 +11,7 @@ vi.mock("@/lib/billing/zoeBuildAiCreditStripeFunding",()=>({
   validatedPackCatalog:vi.fn((packs:readonly {priceId:string}[])=>new Map(packs.map(p=>[p.priceId,p]))),
   ZoeBuildAiCreditFundingError:class ZoeBuildAiCreditFundingError extends Error{constructor(readonly code:string){super(code);}},
 }));
-import {POST} from "./route";
+import {POST} from "../../../../../../payment/canonical/web/billing/zoebuild-ai-credits";
 const req=()=>new Request("https://zoeskoul.com/api/billing/zoebuild-ai-credits",{method:"POST",headers:{authorization:"Bearer service"}});
 const session={authenticated:true,user:{id:"u1"},roles:[],capabilities:[]};
 const pack={priceId:"price_reviewed",amountUsdMinor:500,creditUnits:"500000"};

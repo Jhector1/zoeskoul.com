@@ -3,7 +3,7 @@ const m=vi.hoisted(()=>({admin:vi.fn(),retrieve:vi.fn(),list:vi.fn(),create:vi.f
 vi.mock("@/lib/admin/requireAdmin",()=>({requireAdmin:m.admin}));
 vi.mock("@/lib/stripe",()=>({getStripe:()=>({prices:{retrieve:m.retrieve}})}));
 vi.mock("@/lib/prisma",()=>({prisma:{platformBuilderCatalogRevision:{findMany:m.list,createMany:m.create,findUniqueOrThrow:m.read}}}));
-import { GET, POST } from "./route";
+import { GET, POST } from "../../../../../../payment/canonical/web/admin/builder-plans";
 const drafts=["basic","intermediate","advanced"].map((key,i)=>({key,priceId:`price_${key}`,monthlyCredits:String(500*(i+1)),nativeStorageBytes:String(1073741824n*BigInt(i+1))}));
 function req(body:unknown=drafts,origin="http://localhost:3001",method="POST"){
  return new Request("http://localhost:3000/api/admin/builder-plans",{method,headers:{Origin:origin,"Content-Type":"application/json"},...(method==="POST"?{body:JSON.stringify(body)}:{})});

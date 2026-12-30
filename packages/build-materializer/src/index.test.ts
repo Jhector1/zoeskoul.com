@@ -144,3 +144,17 @@ describe("build materializer", () => {
     })).toThrow("ZoeBuild stack is incompatible");
   });
 });
+
+it("includes the canonical server SDK only for payment-capable projects",()=>{
+  const base=specification();
+  for(const payments of [true,false]){
+    const {workspace}=materializeRegisteredBuildProject({createdAt:1,specification:{...base,
+      requirements:{...base.requirements,backend:true,payments}}});
+    const file=workspace.nodes.find(n=>n.id==="src/server/zoePayments.server.ts");
+    expect(!!file).toBe(payments);
+    if(file?.kind==="file"){
+      expect(file.content).toContain("function paymentServer");
+      expect(file.content).not.toMatch(/process\.env|sk_live_|api\.stripe\.com|from "stripe"/);
+    }
+  }
+});

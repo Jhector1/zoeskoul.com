@@ -5,9 +5,10 @@ import type {AccountsSessionProof} from "@zoeskoul/platform-auth";
 export const ACCOUNTS_SESSION_SECONDS = 24 * 60 * 60;
 export function parseAccountsSessionProof(value:unknown):AccountsSessionProof|null {
   if(!value || typeof value!=="object" || Array.isArray(value)) return null;
-  const {epoch,expiresAt}=value as Record<string,unknown>;
+  const {epoch,expiresAt,browser}=value as Record<string,unknown>;
   if(typeof epoch!=="string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(epoch) || typeof expiresAt!=="number" || !Number.isSafeInteger(expiresAt) || expiresAt<=0) return null;
-  return {epoch,expiresAt};
+  if(browser!==undefined && (typeof browser!=="string" || !/^[a-f0-9]{64}$/.test(browser)))return null;
+  return {epoch,expiresAt,...(typeof browser==="string"?{browser}:{})};
 }
 export function activeAccountsSessionProof(value:unknown,now=Date.now()):AccountsSessionProof|null {
   const proof=parseAccountsSessionProof(value);

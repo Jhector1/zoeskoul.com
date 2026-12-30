@@ -11,7 +11,7 @@ vi.mock("next-auth/jwt",()=>({getToken:m.token}));
 vi.mock("@zoeskoul/platform-server/auth/accountsSessionAuthority",()=>({readActiveAccountsIdentity:m.identity}));
 vi.mock("@zoeskoul/platform-server/auth/accountsExchangeStore",()=>({getAccountsExchangeStore:async()=>({read:m.read,issue:m.issue})}));
 vi.mock("@zoeskoul/platform-server/auth/handoffRedis",()=>({getBuildHandoffRedisReady:vi.fn()}));
-vi.mock("@zoeskoul/platform-server/auth/revokeAccountSessions",()=>({revokeAccountSessions:m.revoke}));
+vi.mock("@zoeskoul/platform-server/auth/browserAuthority",()=>({endBrowserLogin:m.revoke}));
 vi.mock("@zoeskoul/platform-server/prisma",()=>({prisma:{}}));
 import {accountsRequestUrl} from "./accountsRequest";
 import {GET as start} from "../app/api/auth/central/start/route";
@@ -109,9 +109,9 @@ describe("persistent central session routes",()=>{
     expect((await issue(flowRequest(ACCOUNTS_ISSUE_PATH))).headers.get("location")).toContain("error=OAuthSignin");
     expect(m.issue).not.toHaveBeenCalled();
   });
-  it("revokes the authenticated account before clearing the local cookie",async()=>{
+  it("revokes the authenticated browser before clearing the local cookie",async()=>{
     const r=await logout(logoutRequest());expect(r.status).toBe(303);
-    expect(m.revoke).toHaveBeenCalledWith({},"owner",expect.any(Function),proof.epoch);
+    expect(m.revoke).toHaveBeenCalledWith("owner",proof);
     expect(m.revoke.mock.invocationCallOrder[0]!).toBeLessThan(m.signOut.mock.invocationCallOrder[0]!);
     expect(r.headers.get("location")).toBe(m.config.website+"/en");
   });

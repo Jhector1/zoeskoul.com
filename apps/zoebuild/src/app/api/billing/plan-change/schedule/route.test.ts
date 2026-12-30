@@ -2,7 +2,7 @@ import {beforeEach,afterEach,describe,it,expect,vi} from "vitest";
 const m=vi.hoisted(()=>({auth:vi.fn(),read:vi.fn(),schedule:vi.fn()}));
 vi.mock("@/lib/build/currentBuildAccess",()=>({loadCurrentBuildAccessSnapshot:m.auth}));
 vi.mock("@/lib/billing/platformStripeProvider",()=>({readBuilderV1ScheduleStatus:m.read,scheduleBuilderV1Downgrade:m.schedule}));
-import {GET,POST} from "./route";
+import {GET,POST} from "../../../../../../../payment/canonical/zoebuild/billing/plan-change/schedule";
 const url="http://localhost:3004/api/billing/plan-change/schedule";
 const payload={current:"intermediate",target:"basic",periodEnd:"2027-01-01T02:33:10.000Z",monthlyAmountMinor:1500};
 const result={kind:"scheduled",current:"intermediate",target:"basic",effectiveAt:payload.periodEnd,nextAmountMinor:1500,currency:"usd"};
@@ -19,7 +19,7 @@ describe("paid downgrade UI boundary",()=>{
 });
 
 it("uses the canonical live catalog for downgrade admission, never stale local flags",async()=>{
- for(const [key,value] of Object.entries({NODE_ENV:"production",DATABASE_URL:"postgresql://zoeskoul_app:fixture@zoeskoul-postgres17:5432/zoeskoul?schema=public",ZOEBUILD_APP_DB_PLATFORM_SYSTEM_ID:"123",UPSTASH_REDIS_REST_URL:"https://redis.example",UPSTASH_REDIS_REST_TOKEN:"fixture",LEARNOIR_STRIPE_SECRET_KEY:"sk_live_fixture",ZOEBUILD_V1_LIVE_REVISION_ID:"b".repeat(64)}))vi.stubEnv(key,value);
+ for(const [key,value] of Object.entries({NODE_ENV:"production",PAYMENT_RUNTIME:"canonical",PAYMENT_DATABASE:"zoeskoul",PAYMENT_ENVIRONMENT:"live",PAYMENT_DB_SYSTEM_ID:"123",DATABASE_URL:"postgresql://zoeskoul_payment:fixture@zoeskoul-postgres17:5432/zoeskoul",ZOEBUILD_APP_DB_PLATFORM_SYSTEM_ID:"123",UPSTASH_REDIS_REST_URL:"https://redis.example",UPSTASH_REDIS_REST_TOKEN:"fixture",LEARNOIR_STRIPE_SECRET_KEY:"sk_live_fixture",ZOEBUILD_V1_LIVE_REVISION_ID:"b".repeat(64)}))vi.stubEnv(key,value);
  expect((await POST(req())).status).toBe(400);
  expect((await POST(req({...payload,reviewBinding:"c".repeat(64)}))).status).toBe(202);expect(m.schedule).toHaveBeenCalledOnce();
  vi.stubEnv("ZOEBUILD_V1_LIVE_REVISION_ID",undefined);{const denied=await POST(req());expect(denied.status).toBe(503);expect(await denied.json()).toEqual({code:"BUILDER_DOWNGRADE_UNAVAILABLE"});}expect(m.schedule).toHaveBeenCalledOnce();

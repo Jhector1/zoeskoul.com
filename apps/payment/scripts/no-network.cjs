@@ -8,7 +8,14 @@ if (!Socket.prototype[installed]) {
   Socket.prototype.connect = function (...args) {
     const a = Array.isArray(args[0]) ? args[0][0] : args[0];
     const host = typeof a === "object" && a !== null ? a.host : args[1];
-    if (!local(host)) throw Error("SIMULATOR_NETWORK_DENIED");
+    const options = typeof a === "object";
+    const port = Number(options ? a.port : a);
+    if (host === "zoeskoul-postgres17" && port === 5432 && process.env.PAYMENT_TEST_DATABASE === "isolated22") {
+      if (options) a.host = "127.0.0.2";
+      else args[1] = "127.0.0.2";
+    } else if (host === "127.0.0.2" && port === 5432) {
+      // Dedicated loopback interface for the PG17 production-port fixture.
+    } else if (!local(host)) throw Error("SIMULATOR_NETWORK_DENIED");
     return original.apply(this, args);
   };
   Object.defineProperty(Socket.prototype, installed, { value: true });

@@ -15,7 +15,7 @@ vi.mock("@/lib/billing/reconcileBuilderAiBillingForUser", () => ({
   inspectBuilderAiBillingForUser: mocks.inspectBilling,
 }));
 
-import { GET } from "./route";
+import { GET } from "../../../../../../payment/canonical/web/account/zoebuild-ai-access";
 
 function request(origin?: string, query = "") {
   return new Request(`http://localhost:3000/api/account/zoebuild-ai-access${query}`, {

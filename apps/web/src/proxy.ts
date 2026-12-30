@@ -1,4 +1,5 @@
-// src/middleware.ts
+import { navigationMarker,navigationCookie,navigationOptions,incomingDocument } from "@zoeskoul/platform-server/auth/navigation";
+
 import type { NextRequest } from "next/server";
 import { NextResponse } from "next/server";
 import { getToken } from "next-auth/jwt";
@@ -281,6 +282,19 @@ export default async function middleware(req: NextRequest) {
       const pilot=accountsExchangeConfig();
       valid=!req.headers.has("authorization") && !!pilot && accountsAuthHostConfigured(pilot,"website") && !!await readActiveAccountsIdentity(decodedToken,"website");
     }catch{valid=false;}
+  }
+  if(accountsProductionRequested() && incomingDocument(req)){
+    const {accountsExchangeConfig}=await import("@zoeskoul/platform-server/auth/accountsExchangeProtocol");
+    const config=accountsExchangeConfig();
+    if(!config)return new NextResponse(null,{status:503});
+    const lease=(decodedToken?.accounts_authority as {browser?:string}|undefined)?.browser;
+    if(!valid || !lease || req.cookies.get(navigationCookie)?.value!==navigationMarker("web",localizedPathname+search,lease,secret)){
+      const url=new URL("/api/auth/synchronize",config.website);
+      url.searchParams.set("locale",locale);
+      url.searchParams.set("callbackUrl",localizedPathname+search);
+      return NextResponse.redirect(url,{status:303,headers:{"Cache-Control":"no-store","Referrer-Policy":"no-referrer"}});
+    }
+    res.cookies.set(navigationCookie,"",{...navigationOptions,maxAge:0});
   }
   if (!valid) {
     return redirectToAuthenticate({

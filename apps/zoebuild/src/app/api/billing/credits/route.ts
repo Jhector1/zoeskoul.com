@@ -1,3 +1,13 @@
+import {NextRequest} from "next/server";
+import {GET as creditOffers} from "../credit-packs/route";
+async function purchaseReady(request:Request) {
+  try {
+    const result=await creditOffers(new NextRequest(request));
+    if(!result.ok)return false;
+    const catalog=await result.json();
+    return catalog.available===true && Array.isArray(catalog.packs) && catalog.packs.length>0;
+  } catch { return false; }
+}
 import {admitV1FreeTextOperation} from "@/lib/billing/v1FreeWebsitePlanningAdmission";
 import {readLocalTextStatus} from "@/lib/billing/v1LocalTextStatus";
 import {mediaCreditReservationGuide} from "@/lib/build/mediaCreditReservationGuide";
@@ -71,7 +81,7 @@ export async function GET(request:Request){
       textReadiness,
       conversationAccess:{included:true,metered:false,ready:chat},
       meteringStatus:"required",
-      creditTopUpsAvailable:false,
+      creditTopUpsAvailable:!access.supportActor && !wallet?.riskFrozenAt && await purchaseReady(request),
       mediaCreditGuide:mediaCreditReservationGuide(),
       activity:activity.map(item=>({kind:item.kind,availableDeltaUnits:item.availableDelta.toString(),
         reservedDeltaUnits:item.reservedDelta.toString(),consumedDeltaUnits:item.consumedDelta.toString(),at:item.createdAt.toISOString()})),

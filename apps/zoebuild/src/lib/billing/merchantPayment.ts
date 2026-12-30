@@ -1,3 +1,4 @@
+import {storeDelegated} from "../commerce/paymentService";
 import { SUPPORT_COOKIE } from "@/lib/auth/supportPolicy";
 import "server-only";
 import { NextRequest } from "next/server";
@@ -21,4 +22,9 @@ export async function merchantRequest(req: NextRequest, command: Record<string, 
   } catch {
     return unavailable();
   }
+}
+
+export async function configureStore(request:Request,projectId:string,storeId:string,environment:string,operation:string,value?:unknown){
+  if(!await storeDelegated(environment))return new Response(null,{status:503});
+  return merchantRequest(new NextRequest(request.url,{headers:request.headers}),{action:"store-configure",projectId,storeId,environment,operation,value});
 }

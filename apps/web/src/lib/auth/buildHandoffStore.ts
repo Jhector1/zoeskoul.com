@@ -1,3 +1,6 @@
+import {accountsExchangeRequested} from "@zoeskoul/app-config/accounts";
+import {browserActive} from "@zoeskoul/platform-server/auth/browserAuthority";
+import type {AccountsSessionProof} from "@zoeskoul/platform-auth";
 import "server-only";
 
 import { prisma } from "@/lib/prisma";
@@ -19,7 +22,7 @@ export const EMPTY_BUILD_SESSION: AppSessionResponse = {
 };
 
 export async function issueBuildHandoff(args: {
-  userId: string; state: string; expectedGenerationEpoch?:string; logoutBinding?:string;
+  userId: string; state: string; expectedGenerationEpoch?:string; proof?:AccountsSessionProof; logoutBinding?:string;
 }): Promise<string> {
   if (!isSha256(args.state) || !args.userId.trim()) throw new Error("Invalid handoff request");
   const redis = await getBuildHandoffRedisReady();
@@ -32,7 +35,7 @@ export async function issueBuildHandoff(args: {
   const ticket = randomOpaque();
   const saved = await redis.set(
     TICKET_PREFIX + sha256(ticket),
-    JSON.stringify({ userId: args.userId, state: args.state, generationEpoch, logoutBinding: args.logoutBinding,
+    JSON.stringify({ userId: args.userId, state: args.state, generationEpoch, proof: args.proof, logoutBinding: args.logoutBinding,
       epoch: (await redis.get(EPOCH_PREFIX + args.userId)) ?? "0" }),
     "EX", HANDOFF_TICKET_SECONDS, "NX",
   );
@@ -48,8 +51,8 @@ export async function exchangeBuildHandoff(args: {
   // GETDEL atomically consumes the ticket, including for invalid exchange attempts.
   const raw = await redis.getdel(TICKET_PREFIX + sha256(args.ticket));
   if (!raw) return false;
-  let record: { userId: string; state: string; epoch: string; generationEpoch:string; logoutBinding?:string };
-  try { record = JSON.parse(raw) as { userId: string; state: string; epoch: string; generationEpoch:string; logoutBinding?:string }; }
+  let record: { userId: string; state: string; epoch: string; generationEpoch:string; proof?:AccountsSessionProof; logoutBinding?:string };
+  try { record = JSON.parse(raw) as { userId: string; state: string; epoch: string; generationEpoch:string; proof?:AccountsSessionProof; logoutBinding?:string }; }
   catch { return false; }
   if (!record.userId || !constantTimeEqual(record.state, args.state) ||
       record.epoch !== ((await redis.get(EPOCH_PREFIX + record.userId)) ?? "0")) return false;
@@ -61,7 +64,12 @@ export async function exchangeBuildHandoff(args: {
   const sessionKey = SESSION_PREFIX + args.sessionHash;
   let sessionCreated=false;
   try {
-    const result = await redis.set(sessionKey, JSON.stringify({ userId: account.id, epoch: record.epoch, logoutBinding: record.logoutBinding }),
+    if (accountsExchangeRequested() && (!record.proof || record.proof.epoch !== record.generationEpoch ||
+      !await browserActive(account.id, record.proof, args.sessionHash))) {
+      await revokeGenerationSessionAuthority(prisma,args.sessionHash);
+      return false;
+    }
+    const result = await redis.set(sessionKey, JSON.stringify({ userId: account.id, epoch: record.epoch, proof: record.proof, logoutBinding: record.logoutBinding }),
       "EX", BUILD_SESSION_SECONDS, "NX");
     if(result!=="OK"){await revokeGenerationSessionAuthority(prisma,args.sessionHash);return false;}
     sessionCreated=true;
@@ -81,13 +89,14 @@ export async function readBuildHandoffSession(sessionHash: string): Promise<AppS
   const redis = await getBuildHandoffRedisReady();
   const raw = await redis.get(SESSION_PREFIX + sessionHash);
   if (!raw) return EMPTY_BUILD_SESSION;
-  let record: { userId: string; epoch: string };
+  let record: { userId: string; epoch: string; proof?:AccountsSessionProof };
   try { record = JSON.parse(raw) as { userId: string; epoch: string }; }
   catch { return EMPTY_BUILD_SESSION; }
   if (!record.userId || record.epoch !== ((await redis.get(EPOCH_PREFIX + record.userId)) ?? "0")) {
     await redis.del(SESSION_PREFIX + sessionHash);
     return EMPTY_BUILD_SESSION;
   }
+  if (accountsExchangeRequested() && !await browserActive(record.userId, record.proof)) return EMPTY_BUILD_SESSION;
   // Old pre-cutover sessions require a new handoff; no automatic enrollment
   // from a Redis record that has no durable revocation provenance.
   if(await readGenerationAuthority(prisma,{userId:record.userId,sessionHash})!=="active")return EMPTY_BUILD_SESSION;
@@ -176,5 +185,5 @@ export async function builderLogoutAuthority(sessionHash: string) {
   });
   if (!row || row.revokedAt || row.userId !== session.user.id || record.userId !== row.userId) return null;
   if (record.logoutBinding !== undefined && !isSha256(record.logoutBinding)) return null;
-  return {userId: row.userId, epoch: row.epoch, binding: record.logoutBinding as string | undefined};
+  return {userId: row.userId, epoch: row.epoch, proof:record.proof, binding: record.logoutBinding as string | undefined};
 }

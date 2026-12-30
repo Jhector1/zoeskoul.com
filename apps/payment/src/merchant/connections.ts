@@ -1,3 +1,4 @@
+import { standaloneRelease } from "./standalone";
 import { normalizeSupportedLocale, supportedLocales } from "@zoeskoul/app-config";
 import { randomBytes, randomUUID } from "node:crypto";
 import { prisma, type Prisma } from "@zoeskoul/db";
@@ -29,7 +30,9 @@ type Grant = {
   tokens?: Tokens | MonKeys;
 };
 export const context = (c: Connection) =>
-  hash(JSON.stringify(["payment", c.id, c.ownerId, c.organizationId, c.provider, c.environment, c.accountRef]));
+  hash(
+    JSON.stringify(["payment", c.id, c.ownerId, c.organizationId, c.provider, c.environment, c.accountRef]),
+  );
 const key = (kid: string) => setting("PAYMENT_VAULT_" + id(kid));
 export function seal(value: object, aad: string) {
   const keyId = id(setting("PAYMENT_VAULT_ACTIVE"));
@@ -49,7 +52,9 @@ async function save(actor: Actor, provider: Provider, grant: Grant) {
   const environment = mode(),
     scope = { provider, environment, accountRef } as const;
   return prisma.$transaction(async (tx) => {
-    const existing = await tx.paymentConnection.findUnique({ where: { provider_environment_accountRef: scope } });
+    const existing = await tx.paymentConnection.findUnique({
+      where: { provider_environment_accountRef: scope },
+    });
     check(
       !existing ||
         (existing.ownerId === actor.ownerId && !existing.organizationId && existing.status !== "revoking"),
@@ -145,13 +150,18 @@ export async function continuation(name: string, state: string, code: string) {
     data: { verifier: JSON.stringify(seal({ ...existing, code }, stateHash)) },
   });
   check(updated.count === 1);
-  return origin(setting("NEXT_PUBLIC_ZOEBUILD_ORIGIN")) + "/api/payment/callback/" + provider + "?state=" + state;
+  return (
+    origin(setting("NEXT_PUBLIC_ZOEBUILD_ORIGIN")) + "/api/payment/callback/" + provider + "?state=" + state
+  );
 }
 export async function finish(actor: Actor, name: string, state: string) {
   const provider = enabled(name);
   check(provider !== "moncash");
   const row = await claim(actor, provider, state);
-  const { verifier, code } = open<{ verifier?: string; code: string }>(JSON.parse(row.verifier!), row.stateHash);
+  const { verifier, code } = open<{ verifier?: string; code: string }>(
+    JSON.parse(row.verifier!),
+    row.stateHash,
+  );
   check(code);
   if (provider === "square") {
     check(verifier);
@@ -215,7 +225,12 @@ export async function credential(c: Connection, actor: string) {
     await prisma.$transaction(async (tx) => {
       const saved = await tx.paymentCredential.updateMany({
         where: { connectionId, leaseId, connection: { status: "active" } },
-        data: { ...seal(next.tokens, context(c)), expiresAt: next.expiresAt, leaseId: null, leaseUntil: null },
+        data: {
+          ...seal(next.tokens, context(c)),
+          expiresAt: next.expiresAt,
+          leaseId: null,
+          leaseUntil: null,
+        },
       });
       check(saved.count === 1);
       await tx.paymentConnection.update({
@@ -283,7 +298,9 @@ export async function disconnect(c: Connection) {
       where: { connectionId: c.id, revokedAt: null },
       data: { revokedAt: new Date() },
     });
-    await tx.paymentAudit.create({ data: { actor: c.ownerId, subject: c.id, action: "disconnect.requested" } });
+    await tx.paymentAudit.create({
+      data: { actor: c.ownerId, subject: c.id, action: "disconnect.requested" },
+    });
   });
   await revoke(provider, c.accountRef);
   await prisma.$transaction(async (tx) => {
@@ -291,7 +308,7 @@ export async function disconnect(c: Connection) {
       where: { id: c.id, status: "revoking" },
       data: { status: "revoked", revokedAt: new Date() },
     });
-    await tx.paymentCredential.deleteMany({ where: { connectionId: c.id } });
+    // Retain the encrypted record for recovery. credential() checks the active row again.
     await tx.paymentAudit.create({ data: { actor: c.ownerId, subject: c.id, action: "disconnected" } });
   });
 }
@@ -300,18 +317,33 @@ export function target(t: PaymentTarget) {
 }
 export async function ownerFor(t: PaymentTarget) {
   const { projectId, storeId, deploymentId } = target(t);
+  const pin = standaloneRelease(t);
   const d = await prisma.buildDeployment.findFirstOrThrow({
     where: {
       id: deploymentId,
       buildProjectId: projectId,
       status: "ready",
       environment: mode() === "live" ? "production" : "preview",
-      ...(mode() === "live" ? { hostedActivations: { some: { buildProjectId: projectId, deploymentId } } } : {}),
+      ...(pin
+        ? {
+            kind: "standalone",
+            provider: "external",
+            hostname: pin.hostname,
+            artifactHash: pin.artifactHash,
+            hostedActivations: { none: {} },
+          }
+        : mode() === "live"
+          ? { hostedActivations: { some: { buildProjectId: projectId, deploymentId } } }
+          : {}),
     },
     select: {
-      buildProject: { select: { status: true, codeProject: { select: { ownerId: true, archivedAt: true } } } },
+      buildProject: {
+        select: { status: true, codeProject: { select: { ownerId: true, archivedAt: true } } },
+      },
     },
   });
+  if (pin)
+    check(pin.scope.tenantId === d.buildProject.codeProject.ownerId && pin.scope.environment === mode());
   check(d.buildProject.status !== "archived" && !d.buildProject.codeProject.archivedAt);
   await prisma.commerceStore.findFirstOrThrow({
     where: { id: storeId, buildProjectId: projectId, status: "active" },

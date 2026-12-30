@@ -6,7 +6,7 @@ vi.mock("@zoeskoul/platform-server/prisma",()=>({prisma:{platformBuilderCatalogR
 vi.mock("@zoeskoul/platform-server/billing/platformBuilderPaidPeriod",()=>({readReviewedBuilderCatalog:m.review}));
 vi.mock("@zoeskoul/platform-server/billing/platformCapabilityPolicy",()=>({readBuilderCapabilityRevision:m.policy}));
 vi.mock("@zoeskoul/platform-server/billing/platformBuilderCommercialPolicy",()=>({readBuilderCommercialRevision:m.commercial,builderMonthlyCreditUnits:(credits:string)=>BigInt(credits)*1000n,builderFreeStorageBytes:(configuration:{freeNativeStorageBytes?:string})=>BigInt(configuration.freeNativeStorageBytes??"1073741824")}));
-import {GET} from "./route";
+import {GET} from "../../../../../../payment/canonical/zoebuild/billing/plans";
 beforeEach(()=>{vi.resetAllMocks();vi.stubEnv("NODE_ENV","test");vi.stubEnv("ZOEBUILD_V1_LIVE_REVISION_ID",undefined);m.auth.mockResolvedValue({userId:"me",entitlements:[]});m.offers.mockResolvedValue([]);m.policy.mockResolvedValue({id:"policy",configuration:{}});m.commercial.mockResolvedValue({id:"commercial",configuration:{freeMonthlyCredits:"30",paidOffers:{privateDraft:true}}});m.plans.mockResolvedValue({configured:true,plans:[{priceId:"price_builder"}]});});
 afterEach(()=>vi.unstubAllEnvs());
 describe("ZoeBuild platform plans",()=>{

@@ -14,7 +14,6 @@ import type {
 } from "@zoeskoul/platform-server/security/buildSecretStore";
 
 import {
-  disconnectCommerceProviderEnvironment,
   type CommerceProviderConnectionLifecycleResult,
 } from "./commerceProviderConnectionLifecycle";
 import type {
@@ -23,11 +22,6 @@ import type {
 import {
   STRIPE_COMMERCE_PROVIDER_MANIFEST,
 } from "./commerceProviderExecutableManifests";
-import {
-  connectStripeCommerceEnvironment,
-  StripeCommerceConnectionError,
-} from "./stripeCommerceConnection";
-
 export type CommerceProviderConnectionAdapterInput =
   Readonly<{
     buildProjectId:
@@ -51,6 +45,7 @@ export type CommerceProviderConnectionAdapter =
   Readonly<{
     provider:
       string;
+    paymentsCredentialField?:string;
     connectionKind:
       ProviderConnectionKind;
     environments:
@@ -189,86 +184,14 @@ export function supportsCommerceProviderConnectionEnvironment(
 registerCommerceProviderConnectionAdapter({
   provider:
     STRIPE_COMMERCE_PROVIDER_MANIFEST.key,
+  paymentsCredentialField:"apiKey",
   connectionKind:
     STRIPE_COMMERCE_PROVIDER_MANIFEST.connectionKinds[0],
   environments:
     STRIPE_COMMERCE_PROVIDER_MANIFEST.environments,
 
-  async connect(
-    client,
-    input,
-  ) {
-    const apiKey =
-      typeof input
-        .payload
-        .apiKey ===
-        "string"
-        ? input
-            .payload
-            .apiKey
-        : "";
-
-    if (!apiKey) {
-      throw new CommerceProviderConnectionAdapterError(
-        "STRIPE_CONNECTION_INPUT_INVALID",
-        "Stripe environment and API key are required.",
-        400,
-      );
-    }
-
-    try {
-      return await connectStripeCommerceEnvironment(
-        client,
-        {
-          buildProjectId:
-            input.buildProjectId,
-          storeId:
-            input.storeId,
-          environment:
-            input.environment,
-          apiKey,
-          secretStore:
-            input.secretStore,
-        },
-      );
-    } catch (
-      error
-    ) {
-      if (
-        error instanceof
-          StripeCommerceConnectionError
-      ) {
-        throw new CommerceProviderConnectionAdapterError(
-          error.code,
-          error.message,
-          error.status,
-        );
-      }
-
-      throw error;
-    }
-  },
-
-  async disconnect(
-    client,
-    input,
-  ) {
-    return disconnectCommerceProviderEnvironment(
-      client,
-      {
-        buildProjectId:
-          input.buildProjectId,
-        storeId:
-          input.storeId,
-        provider:
-          STRIPE_COMMERCE_PROVIDER_MANIFEST.key,
-        environment:
-          input.environment,
-        secretStore:
-          input.secretStore,
-      },
-    );
-  },
+  async connect(){throw new CommerceProviderConnectionAdapterError("PAYMENTS_REQUIRED","Use Payments.",503);},
+  async disconnect(){throw new CommerceProviderConnectionAdapterError("PAYMENTS_REQUIRED","Use Payments.",503);},
 });
 
 

@@ -28,8 +28,10 @@ test("Web receives only its two PTY/Runner secrets; no unrelated shared keys", (
   assert.equal(selected.PTY_ATTACH_SECRET, "shared-placeholder");
 }));
 
-test("ZoeBuild receives only its six platform billing keys", () => fixture(root => {
+test("ZoeBuild receives catalog settings only", () => fixture(root => {
   const selected = select(root, "zoebuild");
+  assert.equal(selected.LEARNOIR_STRIPE_SECRET_KEY,undefined);
+  assert.equal(selected.STRIPE_WEBHOOK_SECRET,undefined);
   assert.deepEqual(Object.keys(selected).sort(), [...LOCAL_BUILD_SHARED_KEYS.zoebuild].sort());
 }));
 

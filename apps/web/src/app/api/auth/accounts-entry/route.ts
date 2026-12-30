@@ -18,11 +18,11 @@ export async function POST(request: Request) {
   if(requested && (!config || !accountsAuthHostConfigured(config,"website") || !accountsWebsiteRequestAllowed(request,config) || request.headers.has("authorization")))return new Response("Accounts exchange configuration invalid",{status:503,headers});
   try {
     const session = await auth();
-    if (session?.user) return redirectTo(entry.callbackUrl);
+    if (!config && session?.user) return redirectTo(entry.callbackUrl);
     if (config) {
       const {getAccountsExchangeStore} = await import("@zoeskoul/platform-server/auth/accountsExchangeStore");
       const store = await getAccountsExchangeStore(config);
-      const flow = await store.begin({provider:entry.provider,locale:entry.locale,callbackUrl:entry.callbackUrl});
+      const flow = await store.begin({...(entry.switchAccount?{switchAccount:true}:{}),provider:entry.provider,locale:entry.locale,callbackUrl:entry.callbackUrl});
       const response = redirectTo(flowUrl(config,ACCOUNTS_START_PATH,flow.flowId));
       response.cookies.set(WEB_EXCHANGE_COOKIE,flow.browserState,{...accountsExchangeCookieOptions(config),maxAge:ACCOUNTS_FLOW_SECONDS+ACCOUNTS_TICKET_SECONDS});
       return response;

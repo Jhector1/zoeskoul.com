@@ -1,5 +1,5 @@
 import { prisma } from "@zoeskoul/db";
-import { createBuildSecretStore } from "@zoeskoul/platform-server/security/buildSecretStore";
+import {storeVault} from "../../../merchant/storeVault";
 import { paymentWork, authorize, bounded, check, id, limit, mode, unavailable } from "../../../security";
 import { prepare, inspect } from "../../../platform/store.mjs";
 export const dynamic = "force-dynamic";
@@ -39,7 +39,7 @@ export async function POST(req: Request) {
         buildProjectId,
         environment,
         connection,
-        secretStore: createBuildSecretStore({ prisma }),
+        secretStore: storeVault(buildProjectId,connection.storeId),
       } as const;
       if (input.action === "checkout") {
         check(
@@ -82,12 +82,19 @@ export async function POST(req: Request) {
         );
       }
       const ref = id(input.reference);
-      check(ref === order.paymentProviderRef && ["inspect", "expire"].includes(input.action));
-      const handler = (await inspect(args)).forOrder({
+      check(ref === order.paymentProviderRef && ["inspect", "expire","paid","expired"].includes(input.action));
+      const prepared = await inspect(args);
+      const handler = prepared.forOrder({
         ...order,
         paymentProviderRef: ref,
         paymentProvider: "stripe",
       });
+      if(input.action==="paid" || input.action==="expired"){
+        const observed=await handler.inspectPayment!(ref);
+        check(observed.state===input.action && observed.remoteResourceId===ref);
+        const reconcile=input.action==="paid"?prepared.reconcilePaid:prepared.reconcileExpired;
+        return Response.json(await reconcile(prisma,{buildProjectId,orderId,providerRef:ref}));
+      }
       if (input.action === "inspect") return Response.json(await handler.inspectPayment!(ref));
       check(
         order.status === "pending" && order.checkoutExpiresAt && order.checkoutExpiresAt.getTime() <= Date.now(),

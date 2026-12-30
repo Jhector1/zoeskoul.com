@@ -1,9 +1,7 @@
-import { withAuthority } from "@zoeskoul/platform-server/payment/admission";
 // src/lib/billing/requireEntitledUser.ts
 import { NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
 import { getEntitlementForUser } from "@/lib/billing/entitlement";
-import { syncSubscriptionsForUser } from "@/lib/billing/stripeService";
 import { resolvePrivilegedLearningAccess } from "@/lib/access/resolvePrivilegedLearningAccess";
 
 export async function requireEntitledUser() {
@@ -27,8 +25,6 @@ export async function requireEntitledUser() {
     };
   }
 
-  // ✅ makes Stripe truth “instant” if webhook is delayed
-  await withAuthority("platform","legacy",()=>syncSubscriptionsForUser(userId)).catch(() => {});
 
   const ent = await getEntitlementForUser(userId);
   if (!ent.ok) {

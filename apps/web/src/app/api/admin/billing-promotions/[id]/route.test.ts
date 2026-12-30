@@ -27,7 +27,7 @@ vi.mock("@/lib/prisma", () => ({
   },
 }));
 
-import { OPTIONS, PATCH } from "./route";
+import { OPTIONS, PATCH } from "../../../../../../../payment/canonical/web/admin/billing-promotions/edit";
 
 const ID = "campaign_1";
 const ADMIN_ORIGIN = "http://localhost:3001";

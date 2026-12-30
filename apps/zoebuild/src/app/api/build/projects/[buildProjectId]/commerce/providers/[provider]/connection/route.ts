@@ -1,3 +1,4 @@
+import { configureStore } from "@/lib/billing/merchantPayment";
 import {ShopifyMutationJournalError} from "@/lib/commerce/shopifyMutationJournal";
 import {
   NextResponse,
@@ -426,6 +427,10 @@ async function mutateConnection(
       );
     }
 
+    if(adapter.paymentsCredentialField){
+      const result=await configureStore(request,buildProjectId,store.id,environment,action,action==="connect"?body[adapter.paymentsCredentialField]:undefined);
+      return json(requestId,await result.json().catch(()=>({ok:false,code:"PAYMENTS_UNAVAILABLE"})),result.status);
+    }
     const secretStore =
       createBuildSecretStore({
         prisma,

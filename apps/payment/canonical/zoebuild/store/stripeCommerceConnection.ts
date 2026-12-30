@@ -1,7 +1,6 @@
 import "server-only";
 
 import Stripe from "stripe";
-
 import type {
   PrismaClient,
 } from "@zoeskoul/db";
@@ -12,20 +11,14 @@ import type {
 
 import type {
   CommerceProviderEnvironment,
-} from "./nativeCommerceProvider";
+} from "../../../../zoebuild/src/lib/commerce/nativeCommerceProvider";
 import {
   activateCommerceProviderCredentialConnection,
   CommerceProviderConnectionLifecycleError,
-} from "./commerceProviderConnectionLifecycle";
+} from "../../../../zoebuild/src/lib/commerce/commerceProviderConnectionLifecycle";
 
 export const STRIPE_COMMERCE_PROVIDER =
   "stripe" as const;
-
-const STRIPE_REQUEST_TIMEOUT_MS =
-  10_000;
-
-const STRIPE_MAX_NETWORK_RETRIES =
-  1;
 
 type StripeConnectionProbeClient =
   Readonly<{
@@ -134,21 +127,6 @@ function normalizedApiKey(
   return apiKey;
 }
 
-function defaultProbeClient(
-  apiKey:
-    string,
-): StripeConnectionProbeClient {
-  return new Stripe(
-    apiKey,
-    {
-      timeout:
-        STRIPE_REQUEST_TIMEOUT_MS,
-      maxNetworkRetries:
-        STRIPE_MAX_NETWORK_RETRIES,
-    },
-  );
-}
-
 async function verifyCheckoutAccess(
   input:
     Readonly<{
@@ -234,7 +212,7 @@ export async function connectStripeCommerceEnvironment(
     createProbeClient:
       dependencies
         .createProbeClient ??
-      defaultProbeClient,
+      (key => new Stripe(key,{timeout:10000,maxNetworkRetries:1})),
   });
 
   try {

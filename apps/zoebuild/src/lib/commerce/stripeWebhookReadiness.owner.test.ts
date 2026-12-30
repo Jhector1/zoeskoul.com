@@ -37,7 +37,10 @@ describe("Stripe payment activation webhook readiness", () => {
   });
   it("bounds Stripe payloads before signature verification", () => {
     expect(webhook).toContain("readBoundedRequestBody(request, MAX_WEBHOOK_BYTES)");
-    expect(webhook).toContain("readBoundedRequestBody(request, MAX_CONFIG_BYTES)");
+    const product=read("src/app/api/build/projects/[buildProjectId]/commerce/providers/stripe/webhook/[environment]/route.ts");
+    expect(product.replace(/\s/g,"")).toContain("readBoundedRequestBody(req,16384)");
+    expect(product).not.toMatch(/await req\.(?:text|json)\(/);
+    expect(product.indexOf("readBoundedRequestBody(req")).toBeLessThan(product.indexOf("JSON.parse("));
     expect(webhook).toContain("Buffer.from(rawBytes)");
     expect(webhook).not.toContain("await request.text()");
   });

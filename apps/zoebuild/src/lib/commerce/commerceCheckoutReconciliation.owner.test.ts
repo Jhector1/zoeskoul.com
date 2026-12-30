@@ -44,7 +44,7 @@ describe(
 
     const webhook =
       read(
-        "src/lib/commerce/stripeCommerceWebhook.ts",
+        "../payment/canonical/zoebuild/store/stripeCommerceWebhook.ts",
       );
 
     it(

@@ -1,3 +1,4 @@
+import {disposable,isolatedBillingClient} from "./isolatedBillingClient.fixture";
 import { randomUUID } from "node:crypto";
 import { readdir } from "node:fs/promises";
 import { resolve } from "node:path";
@@ -10,9 +11,10 @@ import {LOCAL_IMAGE_RISK_BUDGET,ZOEBUILD_OWNER_APPROVED_COMMERCIAL_TARGET} from 
 
 vi.mock("server-only", () => ({}));
 const migration = "20261130190000_platform_resource_capacity";
-const enabled = process.env.RESOURCE_PG_ACCEPTANCE === "LOCAL_55432_LEARNOIR";
+const enabled=disposable ||  process.env.RESOURCE_PG_ACCEPTANCE === "LOCAL_55432_LEARNOIR";
 
 async function localClient(): Promise<PrismaClient> {
+ if(disposable)return isolatedBillingClient();
   const url = new URL(process.env.DATABASE_URL ?? "");
   if (!["postgresql:", "postgres:"].includes(url.protocol) ||
       !["localhost", "127.0.0.1", "[::1]"].includes(url.hostname) ||

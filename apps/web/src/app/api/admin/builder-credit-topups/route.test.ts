@@ -6,7 +6,7 @@ vi.mock("@/lib/prisma",()=>({prisma:{$queryRaw:m.query}}));
 vi.mock("@/lib/billing/zoeBuildAiCreditCatalog.server",()=>({readCreditCatalogRevision:m.read,publishCreditCatalog:m.publish,liveCreditProviderConfigured:()=>true,discoverCreditOfferOptions:m.discover,creditReviewStatus:m.review,publishCreditReview:m.saveReview,confirmCreditReview:m.confirmReview,creditSalesStatus:m.sales,publishCreditSales:m.publishSales}));
 import {ZOEBUILD_OWNER_APPROVED_COMMERCIAL_TARGET as target} from "@zoeskoul/platform-server/ai-credits/math";
 import {REUSABLE_CREDIT_REVIEW_FIELDS} from "@/lib/billing/zoeBuildAiCreditReviewPolicy";
-import {GET,POST} from "./route";
+import {GET,POST} from "../../../../../../payment/canonical/web/admin/builder-credit-topups";
 const configuration={schemaVersion:1,conversionVersionId:target.conversion.versionId,packs:[]};
 const body={action:"publish",expectedRevisionId:null,expectedReviewRevisionId:null,confirmed:true,offers:[]};
 const reviewDraft={fixedFeeUsdNano:"300000000",feeRateBps:400,maximumAmountUsdMinor:10000,evidenceRefs:Object.fromEntries(REUSABLE_CREDIT_REVIEW_FIELDS.map((k,i)=>[k,`fixture-review-${i}`]))};

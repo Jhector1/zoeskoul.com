@@ -1,3 +1,4 @@
+import {storeVault} from "../../../src/merchant/storeVault";
 import Stripe from "stripe";
 
 import {
@@ -5,33 +6,20 @@ import {
 } from "next/server";
 
 import {
-  BuildAccessError,
-  getBuildProjectCommand,
-} from "@zoeskoul/build-application";
-
-import {
   prisma,
 } from "@zoeskoul/platform-server/prisma";
 
 import {
   BuildSecretStoreError,
-  createBuildSecretStore,
+
 } from "@zoeskoul/platform-server/security/buildSecretStore";
 
 import {
-  loadCurrentBuildAccessSnapshot,
-} from "@/lib/build/currentBuildAccess";
 
-import {
-  createPrismaBuildProjectReader,
-} from "@/lib/build/readBuildProjects";
-
-import {
-  configureStripeCommerceWebhookSecret,
   readStripeCommerceWebhookSecrets,
   reconcileStripeCommerceWebhookEvent,
   StripeCommerceWebhookError,
-} from "@/lib/commerce/stripeCommerceWebhook";
+} from "./stripeCommerceWebhook";
 
 import type {
   CommerceProviderEnvironment,
@@ -48,9 +36,6 @@ export const dynamic =
 
 const MAX_WEBHOOK_BYTES =
   1024 * 1024;
-
-const MAX_CONFIG_BYTES =
-  16 * 1024;
 
 function json(
   body:
@@ -89,62 +74,6 @@ function environmentValue(
       "live"
     ? value
     : null;
-}
-
-function sameOrigin(
-  request:
-    Request,
-) {
-  const rawOrigin =
-    request.headers
-      .get(
-        "origin",
-      )
-      ?.trim();
-
-  if (!rawOrigin) {
-    return false;
-  }
-
-  try {
-    return new URL(
-      rawOrigin,
-    ).origin ===
-      new URL(
-        request.url,
-      ).origin;
-  } catch {
-    return false;
-  }
-}
-
-async function authorizeProject(
-  request:
-    Request,
-  buildProjectId:
-    string,
-) {
-  const access =
-    await loadCurrentBuildAccessSnapshot(
-      request,
-    );
-
-  if (!access.userId) {
-    throw new StripeCommerceWebhookError(
-      "BUILD_AUTH_REQUIRED",
-      "Authentication required.",
-      401,
-    );
-  }
-
-  await getBuildProjectCommand({
-    access,
-    buildProjectId,
-    reader:
-      createPrismaBuildProjectReader(
-        prisma,
-      ),
-  });
 }
 
 async function storeAndConnection(
@@ -300,42 +229,6 @@ function webhookErrorResponse(
     );
   }
 
-  if (
-    error instanceof
-    BuildAccessError
-  ) {
-    return json(
-      {
-        ok:
-          false,
-        code:
-          error.code,
-        message:
-          error.message,
-      },
-      error.code ===
-        "BUILD_AUTH_REQUIRED"
-        ? 401
-        : 403,
-    );
-  }
-
-  console.error(
-    "[ZoeBuild Stripe webhook] failed",
-    {
-      error:
-        error instanceof
-          Error
-          ? {
-              name:
-                error.name,
-              message:
-                error.message,
-            }
-          : "unknown",
-    },
-  );
-
   return json(
     {
       ok:
@@ -347,159 +240,6 @@ function webhookErrorResponse(
     },
     500,
   );
-}
-
-export async function PUT(
-  request:
-    Request,
-  context: {
-    params:
-      Promise<{
-        buildProjectId:
-          string;
-        environment:
-          string;
-      }>;
-  },
-) {
-  try {
-    if (
-      !sameOrigin(
-        request,
-      )
-    ) {
-      return json(
-        {
-          ok:
-            false,
-          code:
-            "BUILD_ORIGIN_INVALID",
-          message:
-            "Request origin is invalid.",
-        },
-        403,
-      );
-    }
-
-    const {
-      buildProjectId,
-      environment,
-    } =
-      await routeParams(
-        context,
-      );
-
-    await authorizeProject(
-      request,
-      buildProjectId,
-    );
-
-    const rawBytes =
-      await readBoundedRequestBody(request, MAX_CONFIG_BYTES);
-
-    if (rawBytes === null) {
-      return json(
-        {
-          ok:
-            false,
-          code:
-            "STRIPE_WEBHOOK_CONFIG_TOO_LARGE",
-          message:
-            "Stripe webhook configuration is too large.",
-        },
-        413,
-      );
-    }
-
-    let body:
-      unknown;
-
-    try {
-      body =
-        JSON.parse(
-          Buffer.from(rawBytes).toString("utf8"),
-        );
-    } catch {
-      return json(
-        {
-          ok:
-            false,
-          code:
-            "STRIPE_WEBHOOK_CONFIG_INVALID",
-          message:
-            "Stripe webhook configuration is invalid.",
-        },
-        400,
-      );
-    }
-
-    const webhookSecret =
-      (
-        body &&
-        typeof body ===
-          "object" &&
-        !Array.isArray(
-          body,
-        ) &&
-        typeof (
-          body as
-            Record<
-              string,
-              unknown
-            >
-        ).webhookSecret ===
-          "string"
-      )
-        ? (
-            body as
-              Record<
-                string,
-                string
-              >
-          ).webhookSecret
-        : "";
-
-    const {
-      store,
-    } =
-      await storeAndConnection(
-        buildProjectId,
-        environment,
-      );
-
-    const secretStore =
-      createBuildSecretStore({
-        prisma,
-      });
-
-    const configured =
-      await configureStripeCommerceWebhookSecret(
-        prisma,
-        {
-          buildProjectId,
-          storeId:
-            store.id,
-          environment,
-          webhookSecret,
-          secretStore,
-        },
-      );
-
-    return json({
-      ok:
-        true,
-      webhook:
-        configured,
-      endpointPath:
-        `/api/build/projects/${encodeURIComponent(buildProjectId)}/commerce/providers/stripe/webhook/${environment}`,
-    });
-  } catch (
-    error
-  ) {
-    return webhookErrorResponse(
-      error,
-    );
-  }
 }
 
 export async function POST(
@@ -560,7 +300,7 @@ export async function POST(
     }
 
     const {
-      connection,
+      store,connection,
     } =
       await storeAndConnection(
         buildProjectId,
@@ -568,9 +308,7 @@ export async function POST(
       );
 
     const secretStore =
-      createBuildSecretStore({
-        prisma,
-      });
+      storeVault(buildProjectId,store.id);
 
     const {
       apiKey,

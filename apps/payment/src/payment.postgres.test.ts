@@ -171,7 +171,7 @@ describe.runIf(process.env.PAYMENT_TEST_DATABASE === "payment_v18")("isolated Po
     vi.stubGlobal("fetch", fn);
     await sendPayment("web", "/internal/platform/web/billing/checkout", make());
     fn.mockRejectedValueOnce(Error("outage"));
-    expect((await platformRoute("web", "billing/checkout", make(), async () => new Response())).status).toBe(503);
+    expect((await platformRoute("web", "billing/checkout", make())).status).toBe(503);
   });
   test("a stale signed generation cannot consume the nonce or execute", async () => {
     const send = vi.fn(async (url: string, options: RequestInit) => {

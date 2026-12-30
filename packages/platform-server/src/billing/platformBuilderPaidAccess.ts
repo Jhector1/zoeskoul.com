@@ -16,6 +16,7 @@ export type BuilderPaidAccess = Readonly<{
 }>;
 
 type PaidRow = {
+  customerId:string; subscriptionId:string; currentPriceId:string;
   revisionId: string; plans: unknown; packageKey: string; priceId: string;
   periodEnd: Date; amountMinor: bigint; grantedUnits: bigint; storageUnits: bigint;
   periodStart?: Date; upgradePriceId?: string | null; upgradePackageKey?: string | null;
@@ -28,6 +29,8 @@ type PaidRow = {
  * operation readiness, metering and rate-limit checks remain mandatory. */
 export async function readBuilderPaidAccess(input: Readonly<{
   client: Pick<PrismaClient, "$queryRaw">; userId: string; now?: Date;
+  // Payments may require the snapshot to match an independent provider read.
+  expected?: Readonly<{customerId:string;subscriptionId:string;priceId:string;periodEnd:Date}>;
 }>): Promise<BuilderPaidAccess | null> {
   const { client, userId } = input;
   const now = input.now ?? new Date();
@@ -40,7 +43,8 @@ export async function readBuilderPaidAccess(input: Readonly<{
       WHERE "userId"=${userId} AND "billingProduct"='builder_ai'
         AND "status"='active' AND "currentPeriodEnd">${now}
     )
-    SELECT r.id AS "revisionId", r.plans, b."packageKey", p."priceId",
+    SELECT s."stripeCustomerId" AS "customerId", s."stripeSubscriptionId" AS "subscriptionId",
+           s."priceId" AS "currentPriceId", r.id AS "revisionId", r.plans, b."packageKey", p."priceId",
            p."periodEnd", p."periodStart", p."amountMinor", l."grantedUnits", g.units AS "storageUnits",
            up."targetPriceId" AS "upgradePriceId", ub."packageKey" AS "upgradePackageKey",
            ur.id AS "upgradeRevisionId", ur.plans AS "upgradePlans",
@@ -77,6 +81,9 @@ export async function readBuilderPaidAccess(input: Readonly<{
     LIMIT 2`;
   if (rows.length !== 1) return null;
   const row = rows[0]!;
+  const expected = input.expected;
+  if (expected && (row.customerId !== expected.customerId || row.subscriptionId !== expected.subscriptionId ||
+      row.currentPriceId !== expected.priceId || row.periodEnd.getTime() !== expected.periodEnd.getTime())) return null;
   const plans = readReviewedBuilderCatalog({id:row.revisionId,plans:row.plans});
   const plan = plans.find(p => p.key === row.packageKey && p.priceId === row.priceId);
   if (!plan || BigInt(plan.unitAmountMinor) !== row.amountMinor ||

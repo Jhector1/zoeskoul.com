@@ -12,7 +12,7 @@ export async function POST(req: NextRequest) {
   try {
     const input = JSON.parse((await bounded(req, 4096)).toString());
     if (
-      !["options","list", "begin", "moncash", "health", "onboard", "bind", "unbind", "disconnect", "refund"].includes(
+      !["store-key","options","list", "begin", "moncash", "health", "onboard", "bind", "unbind", "disconnect", "refund", "approve-refund"].includes(
         input.action,
       )
     )

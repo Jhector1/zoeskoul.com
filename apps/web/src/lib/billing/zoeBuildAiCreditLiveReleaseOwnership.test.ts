@@ -4,7 +4,7 @@ import {APPROVED_ZOEBUILD_AI_LIVE_CREDIT_PACKS,
   approvedZoeBuildCreditPacks} from "./zoeBuildAiCreditStripeFunding";
 import {ZOEBUILD_REVIEWED_LIVE_RELEASE_RECORDS} from "./zoeBuildAiCreditLiveReleasePolicy";
 
-describe("V12J.26 Web owns live release approval",()=>{
+describe("V12J.26 Payments owns live release approval",()=>{
   it("has no live pack or evidence signoffs",()=>{
     expect(APPROVED_ZOEBUILD_AI_LIVE_CREDIT_PACKS).toHaveLength(0);
     expect(ZOEBUILD_REVIEWED_LIVE_RELEASE_RECORDS).toHaveLength(0);
@@ -27,8 +27,8 @@ describe("V12J.26 Web owns live release approval",()=>{
       else process.env.STRIPE_WEBHOOK_SECRET=webhook;
     }
   });
-  it("enforces evidence signoff in the Web-owned production composition",()=>{
-    const code=readFileSync(new URL("./zoeBuildAiCreditStripeFunding.ts",import.meta.url),"utf8");
+  it("enforces evidence signoff in the Payments production composition",()=>{
+    const code=readFileSync(new URL("../../../../payment/canonical/web/operations/zoeBuildAiCreditStripeFunding.ts",import.meta.url),"utf8");
     expect(code).toContain("assertZoeBuildLivePackReleased({");
     expect(code).toContain("ZOEBUILD_REVIEWED_LIVE_RELEASE_RECORDS");
     expect(code).toContain("assertZoeCommercialPack(pack)");
