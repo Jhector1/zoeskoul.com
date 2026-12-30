@@ -3934,6 +3934,8 @@ model MailLetter {
   sender String
   draftOwner String?
   mime Bytes?
+  mimeObjectKey String?
+  mimeObject MailPrivateObject? @relation("MailLetterPayload", fields:[tenantId,mimeObjectKey], references:[tenantId,objectKey], onDelete:Restrict, onUpdate:Restrict)
   mirror String?
   bcc String @default("")
   recipients String
@@ -3947,6 +3949,7 @@ model MailLetter {
   @@id([tenantId,boxId,id])
   @@index([tenantId,boxId,path,date])
   @@index([tenantId,boxId,messageId])
+  @@index([tenantId,mimeObjectKey])
 }
 
 model MailAction {
@@ -3987,6 +3990,8 @@ model MailInquiry {
   formId String @db.Uuid
   message String
   file Bytes?
+  fileObjectKey String?
+  fileObject MailPrivateObject? @relation("MailInquiryPayload", fields:[tenantId,fileObjectKey], references:[tenantId,objectKey], onDelete:Restrict, onUpdate:Restrict)
   filename String?
   bytes Int
   createdAt DateTime @default(now())
@@ -3994,6 +3999,22 @@ model MailInquiry {
   event MailEvent @relation(fields:[tenantId,eventId],references:[tenantId,id],onDelete:Restrict)
   @@id([tenantId,eventId])
   @@index([tenantId,createdAt])
+  @@index([tenantId,fileObjectKey])
+}
+// Durable immutable byte-object journal. A verified object may outlive its source
+// row until reference-aware retention is implemented. Never cascade deletion.
+model MailPrivateObject {
+  tenantId String
+  objectKey String
+  namespace String
+  kind String
+  sha256 String
+  byteLength Int
+  createdAt DateTime @default(now())
+  verifiedAt DateTime?
+  letters MailLetter[] @relation("MailLetterPayload")
+  inquiries MailInquiry[] @relation("MailInquiryPayload")
+  @@id([tenantId,objectKey])
 }
 model MailDelivery {
   tenantId String

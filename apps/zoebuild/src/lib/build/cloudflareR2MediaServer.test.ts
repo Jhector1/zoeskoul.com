@@ -8,7 +8,7 @@ describe("AI4B2 R2 server secret boundary",()=>{
     expect(source).not.toContain("NEXT_PUBLIC_");
     expect(source).not.toContain("console.log");
     expect(source).not.toContain("process.env.ZOEBUILD_MEDIA_R2_SECRET_ACCESS_KEY");
-    expect(source).toContain("constants.O_NOFOLLOW");
-    expect(source).toContain("stat.mode & 0o777");
+    expect(source).toContain('@zoeskoul/build-application/cloudflare-r2-server-config');
+    expect(source).not.toContain("function readPrivateR2Configuration");
   });
 });

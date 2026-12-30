@@ -4,6 +4,7 @@ set -euo pipefail
 umask 077
 cd "$(dirname "$0")/../../../.."
 unset PGHOST PGHOSTADDR PGUSER PGPORT PGDATABASE PGSERVICE PGSERVICEFILE PGOPTIONS PGPASSWORD DATABASE_URL ADMIN_DATABASE_URL WEB_DATABASE_URL
+unset ZOEMAIL_R2_ARCHIVE ZOEMAIL_R2_ACCOUNT_ID ZOEMAIL_R2_BUCKET ZOEMAIL_R2_ACCESS_KEY_ID ZOEMAIL_R2_SECRET_ACCESS_KEY
 scratch=$(mktemp -d /tmp/zoemail.XXXXXXXX)
 cleanup() {
   if [[ -n "${observer:-}" ]]; then kill "$observer" 2>/dev/null || true; wait "$observer" || true; fi
@@ -55,12 +56,25 @@ SET SESSION AUTHORIZATION mail_b;
 DO $$ DECLARE target text; exposed boolean;
 BEGIN
   FOREACH target IN ARRAY ARRAY['MailBox','MailLetter','MailAction','MailContact','MailDesign','MailProjection',
-    'MailInquiry','MailForm','MailCampaign','MailDelivery','MailSender','MailConsent','MailMembership','MailSuppression']
+    'MailInquiry','MailForm','MailCampaign','MailDelivery','MailSender','MailConsent','MailMembership','MailSuppression','MailPrivateObject']
   LOOP
     EXECUTE format('SELECT EXISTS(SELECT 1 FROM %I WHERE "tenantId" <> ''tenant-b'')',target)
       INTO exposed;
     IF exposed THEN RAISE EXCEPTION 'Cross-tenant visibility for %', target; END IF;
   END LOOP;
+END $$;
+RESET SESSION AUTHORIZATION;
+SET SESSION AUTHORIZATION mail_a;
+DO $$ BEGIN
+  IF (SELECT count(*) FROM "MailPrivateObject" WHERE "verifiedAt" IS NOT NULL)<>2
+    OR has_table_privilege('"MailPrivateObject"','DELETE')
+    OR has_column_privilege('"MailPrivateObject"','namespace','UPDATE')
+    OR has_column_privilege('"MailPrivateObject"','sha256','UPDATE')
+    THEN RAISE EXCEPTION 'Mail object journal custody failure'; END IF;
+  BEGIN
+    UPDATE "MailPrivateObject" SET "verifiedAt"=NULL WHERE "verifiedAt" IS NOT NULL;
+    RAISE EXCEPTION 'Verified object reset admitted';
+  EXCEPTION WHEN check_violation THEN NULL; END;
 END $$;
 RESET SESSION AUTHORIZATION;
 SET SESSION AUTHORIZATION mail_events_a;
@@ -69,7 +83,8 @@ DO $$ BEGIN
     OR EXISTS (SELECT id FROM "MailEvent" WHERE "tenantId"<>'tenant-a')
     OR has_column_privilege('"MailEvent"','fingerprint','SELECT')
     OR has_table_privilege('"MailEvent"','INSERT')
-    OR has_table_privilege('"MailContact"','SELECT') THEN
+    OR has_table_privilege('"MailContact"','SELECT')
+    OR has_table_privilege('"MailPrivateObject"','SELECT') THEN
     RAISE EXCEPTION 'Outbox boundary failure';
   END IF;
 END $$;
@@ -134,7 +149,7 @@ END $$;
 UPDATE "MailTenant" SET enabled=false WHERE id='tenant-a';
 SET SESSION AUTHORIZATION mail_a;
 DO $$ BEGIN
-  IF EXISTS (SELECT FROM "MailContact") OR public.mail_owner_epoch('tenant-a','build-a','owner-a') IS NOT NULL
+  IF EXISTS (SELECT FROM "MailContact") OR EXISTS (SELECT FROM "MailPrivateObject") OR public.mail_owner_epoch('tenant-a','build-a','owner-a') IS NOT NULL
     THEN RAISE EXCEPTION 'Tenant revocation failure'; END IF;
 END $$;
 SQL
@@ -149,6 +164,12 @@ sql -d zoe_mail_restore_test -Atc "$journal" > "$scratch/restored"
 test -s "$scratch/restored"
 diff -u "$scratch/journal" "$scratch/restored"
 echo JOURNAL_RESTORE=PASS
+objects='SELECT "tenantId","objectKey","namespace",kind,sha256,"byteLength","verifiedAt" FROM "MailPrivateObject" ORDER BY 1,2'
+sql -Atc "$objects" > "$scratch/objects"
+sql -d zoe_mail_restore_test -Atc "$objects" > "$scratch/objects-restored"
+test -s "$scratch/objects-restored"
+diff -u "$scratch/objects" "$scratch/objects-restored"
+echo MAIL_OBJECT_REFERENCE_RESTORE=PASS
 if [[ "${ZOEMAIL_BROWSER:-}" == 1 ]]; then
   # Restore only the disposable identity after the direct SQL revocation checks.
   sql <<'SQL'

@@ -1,5 +1,7 @@
 import { campaign, schedule, withdraw, reconcile, type Campaign } from "../src/campaign";
 import { createServer } from "node:http";
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
+import { join } from "node:path";
 import type { AddressInfo } from "node:net";
 import { once } from "node:events";
 import { spawn } from "node:child_process";
@@ -7,7 +9,8 @@ import { proof, webhook, postal } from "../src/engines";
 import { marketing } from "../src/marketing";
 import { recheck, verifySender } from "../src/senders";
 import { digest } from "../src/provider";
-import { submit } from "../src/applications";
+import { submit, storageUsed } from "../src/applications";
+import { archiveMailPayloads } from "../src/payloadStorage";
 import { deliver, type Outgoing } from "../src/delivery";
 import { studio, type Saved } from "../src/studio";
 import { generateKeyPairSync, sign, randomUUID } from "node:crypto";
@@ -237,6 +240,7 @@ describe.skipIf(!dir)("TLS IMAP and SMTP", () => {
         await import("../../zoebuild/src/lib/build/applicationMail");
       const { POST } = await import("../src/app/api/application/route");
       const acceptedMail: Outgoing[] = [];
+      let archivedForm: { input: Record<string, unknown>; eventId: string } | undefined;
       const gateway = vi.spyOn(globalThis, "fetch").mockImplementation(async (url, options) => {
         expect(String(url)).toBe("http://127.0.0.1:3006/api/application");
         const req = new Request(String(url), options);
@@ -354,7 +358,8 @@ describe.skipIf(!dir)("TLS IMAP and SMTP", () => {
             title: kind,
             template: "{{title}} for {{email}} · {{message}}",
           })) as { id: string };
-          const input = { ...request, formId: notice.id, requestKey: randomUUID() };
+          const input = { ...request, formId: notice.id, requestKey: randomUUID(),
+            ...(kind === "receipt" ? { file: { name: "receipt.txt", data: "aGVsbG8=" } } : {}) };
           await expect(sdk.notify(input)).rejects.toThrow("Not admitted");
           const trusted = applicationMail(async (data) =>
             (await forwardApplicationMail(projectId, actor.identity.userId, data, true)).json(),
@@ -363,6 +368,7 @@ describe.skipIf(!dir)("TLS IMAP and SMTP", () => {
             text: kind + " for visitor@example.org · Need a quote",
           });
           const result = (await trusted.notify(input)) as { eventId: string };
+          if (kind === "receipt") archivedForm = { input: { ...input, action: "notify" }, eventId: result.eventId };
           expect(await trusted.notify(input)).toEqual(result);
           await deliver(actor.tenantId, "transactional", async (mail) => {
             expect(mail.recipient).toBe(input.email);
@@ -378,10 +384,79 @@ describe.skipIf(!dir)("TLS IMAP and SMTP", () => {
       }
       const history = await execute(actor, { action: "form.list", projectId });
       expect(JSON.stringify(history)).toContain("Need a quote");
-      const rich = (await call("read", { id })) as unknown as { html: string };
-      expect(rich.html).toContain("<p>Hello there</p>");
-      expect(rich.html).not.toMatch(/script|tracker/);
-      expect(rich).not.toHaveProperty("mime");
+      // Real restricted PostgreSQL rows and real signed R2 port, with an
+      // in-memory HTTP fixture. No Cloudflare account or external calls.
+      if (!archivedForm) throw Error("Missing form attachment fixture");
+      const r2Config = { accountId: "a".repeat(32), bucket: "zoemail-r2-test",
+        accessKeyId: "b".repeat(32), secretAccessKey: "c".repeat(64) };
+      const r2Home = mkdtempSync(join(dir!,"r2-home-"));
+      const secretDir = join(r2Home,".zoeskoul","secrets");
+      mkdirSync(secretDir,{recursive:true,mode:0o700});
+      const secretFile = join(secretDir,"zoemail-r2.json");
+      writeFileSync(secretFile,JSON.stringify(r2Config),{mode:0o600});
+      const priorEnv = { HOME: process.env.HOME, ZOEMAIL_R2_ARCHIVE: process.env.ZOEMAIL_R2_ARCHIVE };
+      vi.stubEnv("HOME",r2Home); vi.stubEnv("ZOEMAIL_R2_ARCHIVE","1");
+      const objects = new Map<string,Uint8Array>();
+      let unavailable = true;
+      const r2 = vi.spyOn(globalThis, "fetch").mockImplementation(async (url, options) => {
+        const u = new URL(String(url));
+        expect(u.origin).toBe("https://" + r2Config.accountId + ".r2.cloudflarestorage.com");
+        expect(u.pathname.startsWith("/zoemail-r2-test/mail-private/v1/")).toBe(true);
+        expect(new Headers(options?.headers).get("authorization")).toMatch(/^AWS4-HMAC-SHA256 /);
+        if (options?.method === "PUT") {
+          if (objects.has(u.pathname)) return new Response(null,{status:412});
+          objects.set(u.pathname,Uint8Array.from(options.body as Uint8Array));
+          return new Response(null,{status:200});
+        }
+        expect(options?.method).toBe("GET");
+        if (unavailable) return new Response(null,{status:503});
+        const bytes = objects.get(u.pathname);
+        return bytes ? new Response(Uint8Array.from(bytes),{status:200}) : new Response(null,{status:404});
+      });
+      try {
+        const usage = await db().$transaction(tx => storageUsed(tx, actor.tenantId));
+        const messageRow = () => db().mailLetter.findFirstOrThrow({ where: { tenantId: actor.tenantId, boxId, id } });
+        const formRow = () => db().mailInquiry.findFirstOrThrow({ where: { tenantId: actor.tenantId, eventId: archivedForm!.eventId } });
+        const originalMime = (await messageRow()).mime;
+        const originalFile = (await formRow()).file;
+        expect(originalMime).toBeTruthy(); expect(originalFile).toBeTruthy();
+        expect(await archiveMailPayloads(actor.tenantId)).toMatchObject({archived:0,deferred:2});
+        expect((await messageRow()).mime).toEqual(originalMime);
+        expect((await formRow()).file).toEqual(originalFile);
+        expect(await db().mailPrivateObject.count({where:{verifiedAt:null}})).toBe(2);
+        unavailable = false;
+        expect(await archiveMailPayloads(actor.tenantId)).toMatchObject({archived:2,deferred:0});
+        const message = await messageRow(), formUpload = await formRow();
+        expect(message.mime).toBeNull(); expect(message.mimeObjectKey).toBeTruthy();
+        expect(formUpload.file).toBeNull(); expect(formUpload.fileObjectKey).toBeTruthy();
+        expect(await db().mailPrivateObject.count({where:{verifiedAt:{not:null}}})).toBe(2);
+        expect(await db().$transaction(tx => storageUsed(tx,actor.tenantId))).toBe(usage);
+        expect(await archiveMailPayloads(actor.tenantId)).toMatchObject({archived:0,deferred:0});
+        expect(objects.size).toBe(2);
+        const rich = (await call("read", { id })) as unknown as { html: string };
+        expect(rich.html).toContain("<p>Hello there</p>");
+        expect(rich.html).not.toMatch(/script|tracker/);
+        expect(rich).not.toHaveProperty("mime"); expect(rich).not.toHaveProperty("mimeObjectKey");
+        const downloads = server.state.reads;
+        expect((await call("download", file) as {content:Buffer}).content.toString()).toBe("hello");
+        expect(server.state.reads).toBe(downloads);
+        expect((await execute(actor,{action:"inquiry.file",projectId,eventId:archivedForm.eventId}) as {content:Buffer}).content.toString()).toBe("hello");
+        expect(await submit(actor.tenantId,projectId,actor.identity.userId,archivedForm.input,true)).toEqual({eventId:archivedForm.eventId});
+        await expect(submit(actor.tenantId,projectId,actor.identity.userId,{...archivedForm.input,file:{name:"receipt.txt",data:"YmFk"}},true)).rejects.toThrow("DUPLICATE");
+        const key = "/zoemail-r2-test/" + message.mimeObjectKey;
+        const good = objects.get(key)!;
+        objects.set(key,new Uint8Array([1,2,3]));
+        await expect(call("read",{id})).rejects.toThrow();
+        objects.set(key,good);
+        writeFileSync(secretFile,JSON.stringify({...r2Config,bucket:"zoemail-r2-other"}));
+        await expect(call("read",{id})).rejects.toThrow("MAIL_R2_NAMESPACE_CHANGED");
+        writeFileSync(secretFile,JSON.stringify(r2Config));
+        expect((await call("read",{id}) as {html:string}).html).toContain("<p>Hello there</p>");
+      } finally {
+        r2.mockRestore();
+        for (const [key,value] of Object.entries(priorEnv)) vi.stubEnv(key,value);
+        rmSync(r2Home,{recursive:true,force:true});
+      }
       const draftDesign = {
         action: "design.save",
         projectId,

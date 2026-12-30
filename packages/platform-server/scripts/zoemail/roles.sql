@@ -13,7 +13,7 @@ BEGIN
       OR EXISTS (SELECT FROM pg_class c JOIN pg_namespace s ON s.oid=c.relnamespace
         WHERE s.nspname='public' AND c.relkind IN ('r','p','v','m','f')
         AND c.relname NOT IN ('MailTenant','MailProject','MailContact','MailContactLink',
-          'MailAudience','MailConsent','MailMembership','MailSuppression','MailEvent','MailBox','MailFolder','MailLetter','MailForm','MailInquiry','MailDelivery','MailDesign','MailSender','MailProjection','MailCampaign','MailAction')
+          'MailAudience','MailConsent','MailMembership','MailSuppression','MailEvent','MailBox','MailFolder','MailLetter','MailForm','MailInquiry','MailDelivery','MailDesign','MailSender','MailProjection','MailCampaign','MailAction','MailPrivateObject')
         AND (has_any_column_privilege(n,c.oid,'SELECT,INSERT,UPDATE,REFERENCES')
           OR has_table_privilege(n,c.oid,'DELETE,TRUNCATE,TRIGGER')))
       THEN RAISE EXCEPTION 'Unsafe existing role %', n;
@@ -48,4 +48,7 @@ REVOKE ALL ON "MailSender","MailProjection" FROM PUBLIC,zoe_mail_runtime,zoe_mai
 GRANT SELECT,INSERT,UPDATE ON "MailSender","MailProjection" TO zoe_mail_runtime;
 REVOKE ALL ON "MailCampaign" FROM PUBLIC,zoe_mail_runtime,zoe_mail_outbox;
 GRANT SELECT,INSERT,UPDATE ON "MailCampaign" TO zoe_mail_runtime;
+REVOKE ALL ON "MailPrivateObject" FROM PUBLIC,zoe_mail_runtime,zoe_mail_outbox;
+GRANT SELECT,INSERT ON "MailPrivateObject" TO zoe_mail_runtime;
+GRANT UPDATE ("verifiedAt") ON "MailPrivateObject" TO zoe_mail_runtime;
 COMMIT;

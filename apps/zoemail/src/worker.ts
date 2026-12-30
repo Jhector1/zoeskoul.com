@@ -4,11 +4,13 @@ import { deliver } from "./delivery";
 import { postal } from "./engines";
 import { recheck } from "./senders";
 import { sync } from "./sync";
+import type { MailPayloadCursor } from "./payloadStorage";
 import { setTimeout as sleep } from "node:timers/promises";
 
 const tenantId = process.env.ZOEMAIL_BUSINESS;
 if (!tenantId) throw Error("MAIL_DISABLED");
 let stopping = false;
+let archiveCursor: MailPayloadCursor = {};
 for (const signal of ["SIGTERM", "SIGINT"])
   process.once(signal, () => {
     stopping = true;
@@ -68,6 +70,12 @@ try {
           });
           console.warn("Mailbox sync deferred");
         });
+      }
+      if (!stopping && process.env.ZOEMAIL_R2_ARCHIVE === "1") {
+        const { archiveMailPayloads } = await import("./payloadStorage");
+        const result = await archiveMailPayloads(tenantId, archiveCursor);
+        archiveCursor = result.cursor;
+        if (result.deferred) console.warn("Mail payload archival deferred");
       }
     } catch {
       console.warn("Mail worker cycle deferred");

@@ -16,6 +16,7 @@ import {
   recipients,
   scan,
 } from "./provider";
+import { payloadPointer, readPayload, payloadMatches } from "./payloadStorage";
 import { renderMessage } from "./render";
 import { sync } from "./sync";
 
@@ -112,7 +113,7 @@ export function snapshot(actor: Actor, input: Input) {
     };
   });
 }
-async function letter(actor: Actor, input: Input) {
+async function letter(actor: Actor, input: Input, auditKind = "read") {
   const tenantId = actor.tenantId,
     boxId = id(input.boxId),
     key = id(input.id);
@@ -120,6 +121,7 @@ async function letter(actor: Actor, input: Input) {
     const ctx = await access(tx, actor);
     permit(ctx, "mail.read", boxId);
     const result = await tx.mailLetter.findFirst({
+      omit: { mime: true, mimeObjectKey: true },
       where: {
         tenantId,
         boxId,
@@ -129,7 +131,7 @@ async function letter(actor: Actor, input: Input) {
       },
     });
     need(result, "NOT_AVAILABLE");
-    await audit(tx, ctx, boxId, "read");
+    await audit(tx, ctx, boxId, auditKind);
     const related = result.uid
       ? await tx.mailLetter.findMany({
           where: { tenantId, boxId, thread: result.thread, id: { not: key }, uid: { not: null } },
@@ -138,9 +140,40 @@ async function letter(actor: Actor, input: Input) {
           select: { boxId: true, id: true, subject: true, date: true, seen: true },
         })
       : [];
-    const { mime, ...safe } = result;
-    return { ...safe, related };
+    return { ...result, related };
   });
+}
+// Read the same authorized cached message for rendering and attachment extraction.
+// A mailbox need not be reachable to read its retained cache; provider mutations
+// still validate the live UID and UIDVALIDITY in providerEdit.
+async function letterPayload(actor: Actor, row: Awaited<ReturnType<typeof letter>>) {
+  return db().$transaction(async tx => {
+    const ctx = await access(tx, actor);
+    permit(ctx, "mail.read", row.boxId);
+    const data = await tx.mailLetter.findFirst({ where: {
+      tenantId: actor.tenantId, boxId: row.boxId, id: row.id, uid: row.uid,
+      validity: row.validity, path: row.path, draftOwner: null, box: { secret: { not: null } },
+    }, select: { mime: true, mimeObjectKey: true } });
+    need(data, "STALE_MESSAGE");
+    return { pointer: await payloadPointer(tx, actor.tenantId, "message", data.mime, data.mimeObjectKey), ctx };
+  });
+}
+async function download(actor: Actor, input: Input) {
+  const row = await letter(actor, input, "download");
+  need(row.uid && row.validity, "READ_ONLY");
+  const index = Number(input.index);
+  need(Number.isSafeInteger(index) && index >= 0 && index < 60);
+  const original = await letterPayload(actor, row);
+  const raw = await readPayload(actor.tenantId, "message", original.pointer);
+  need(raw, "STALE_MESSAGE");
+  const file = (await parse(raw)).files[index];
+  need(file && digest(file.content) === input.hash, "STALE_MESSAGE");
+  const safe = attachment(file.filename ?? "", file.content, allowance(original.ctx, "attachmentBytes"));
+  await scan(safe.content);
+  const latest = await letterPayload(actor, row);
+  need(payloadMatches(latest.pointer, raw), "STALE_MESSAGE");
+  attachment(safe.filename, safe.content, allowance(latest.ctx, "attachmentBytes"));
+  return safe;
 }
 async function providerEdit(actor: Actor, input: Input) {
   const row = await letter(actor, input);
@@ -148,27 +181,14 @@ async function providerEdit(actor: Actor, input: Input) {
   const action = str(input.action, 16),
     target = str(input.target ?? "", 512);
   need(uid && validity, "READ_ONLY");
-  return withBox(tenantId, boxId, actor, action === "download" ? "mail.read" : "mail.manage", async (w) => {
+  return withBox(tenantId, boxId, actor, "mail.manage", async (w) => {
     return imap(w.box, async (c) => {
-      const folder = await c.mailboxOpen(path, { readOnly: action === "download" });
+      const folder = await c.mailboxOpen(path, { readOnly: false });
       need(folder.uidValidity.toString() === validity, "STALE_MESSAGE");
-      const ctx = await db().$transaction(async (tx) => {
+      await db().$transaction(async (tx) => {
         const ctx = await w.fence(tx);
         await audit(tx, ctx, boxId, action, "requested");
-        return ctx;
       });
-      if (action === "download") {
-        const response = await c.fetchOne(String(uid), { uid: true, source: true }, { uid: true });
-        need(response && response.uid === uid && response.source, "STALE_MESSAGE");
-        const index = Number(input.index);
-        need(Number.isSafeInteger(index) && index >= 0 && index < 60);
-        const file = (await parse(response.source)).files[index];
-        need(file && digest(file.content) === input.hash, "STALE_MESSAGE");
-        const safe = attachment(file.filename ?? "", file.content, allowance(ctx, "attachmentBytes"));
-        await scan(safe.content);
-        await db().$transaction((tx) => w.fence(tx));
-        return safe;
-      }
       need(!folder.readOnly, "READ_ONLY");
       if (action === "move") {
         need(
@@ -475,31 +495,25 @@ export async function execute(actor: Actor, input: Input) {
     case "read": {
       const row = await letter(actor, input);
       if (!row.uid) return row;
-      const read = () =>
-        db().$transaction(async (tx) => {
-          const ctx = await access(tx, actor);
-          permit(ctx, "mail.read", row.boxId);
-          const data = await tx.mailLetter.findFirst({
-            where: { tenantId: actor.tenantId, boxId: row.boxId, id: row.id },
-            select: { mime: true },
-          });
-          need(data, "STALE_MESSAGE");
-          return { raw: data.mime, limit: Number(ctx.limits.attachmentBytes ?? 0n) };
-        });
-      const { raw, limit } = await read();
+      const { pointer, ctx } = await letterPayload(actor, row);
+      const raw = await readPayload(actor.tenantId, "message", pointer);
       if (!raw) return row;
-      const render = await renderMessage(Buffer.from(raw), input.action === "images", limit).catch(() => ({
+      const render = await renderMessage(raw, input.action === "images", Number(ctx.limits.attachmentBytes ?? 0n)).catch(() => ({
         html: "",
         blocked: false,
       }));
-      await read();
+      const current = await letterPayload(actor, row);
+      need(payloadMatches(current.pointer, raw), "STALE_MESSAGE");
+      // A concurrent allowance reduction must not release inline attachment data.
+      need((current.ctx.limits.attachmentBytes ?? 0n) >= (ctx.limits.attachmentBytes ?? 0n), "MAIL_DENIED");
       return { ...row, ...render };
     }
     case "seen":
     case "flag":
     case "move":
-    case "download":
       return providerEdit(actor, input);
+    case "download":
+      return download(actor, input);
     case "mirror":
       return mirror(actor, input);
     case "draft":

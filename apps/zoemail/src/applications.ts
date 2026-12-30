@@ -12,6 +12,7 @@ import {
 } from "@zoeskoul/platform-server/mail/policy";
 import { db, local, lock, until, type Actor, type Tx } from "./store";
 import { need, digest, scan, attachment } from "./provider";
+import { FORM_UPLOAD_BYTES, payloadPointer, payloadMatches, readPayload } from "./payloadStorage";
 import { str, header, id, type Input } from "./input";
 
 export async function projectAccess(tx: Tx, actor: Actor, projectId: string, permission: string) {
@@ -37,14 +38,33 @@ export async function website(actor: Actor, input: Input) {
   }else local();
   const projectId = identifier(input.projectId),
     tenantId = actor.tenantId;
+  const formAccess = async (tx: Tx) => {
+    const ctx = await projectAccess(tx, actor, projectId, "mail.forms");
+    const scope = { tenantId, projectId }, owner = ctx.userId;
+    const boxes = ctx.rights.filter(([k,,p]) => k === "mailbox" && p === "mail.read").map(([,key]) => key);
+    return { ctx, scope, owner, where: { ...scope, owner, boxId: { in: boxes } } };
+  };
+  if (input.action === "inquiry.file") {
+    const authorize = () => db().$transaction(async tx => {
+      const { ctx, where } = await formAccess(tx);
+      const inquiry = await tx.mailInquiry.findFirst({ where: { tenantId, eventId: id(input.eventId), form: where } });
+      need(inquiry?.filename);
+      return { filename: inquiry.filename, pointer: await payloadPointer(tx, tenantId, "form-upload", inquiry.file, inquiry.fileObjectKey),
+        limit: allowance(ctx, "attachmentBytes") };
+    });
+    const current = await authorize();
+    const bytes = await readPayload(tenantId, "form-upload", current.pointer);
+    need(bytes);
+    const safe = attachment(current.filename, bytes, current.limit);
+    await scan(safe.content);
+    const latest = await authorize();
+    need(latest.filename === current.filename && payloadMatches(latest.pointer, bytes), "STALE_MESSAGE");
+    attachment(latest.filename, bytes, latest.limit);
+    return safe;
+  }
   return db()
     .$transaction(async (tx) => {
-      const ctx = await projectAccess(tx, actor, projectId, "mail.forms");
-      const scope = { tenantId, projectId },
-        owner = ctx.userId;
-      const boxes = ctx.rights
-        .filter(([k, , p]) => k === "mailbox" && p === "mail.read")
-        .map(([, id]) => id);
+      const { ctx, scope, owner, where } = await formAccess(tx);
       if (input.action === "form.save") {
         const boxId = id(input.boxId),
           title = header(input.title, 90).trim(),
@@ -85,7 +105,6 @@ export async function website(actor: Actor, input: Input) {
         });
         return { id: form.id };
       }
-      const where = { ...scope, owner, boxId: { in: boxes } };
       if (input.action === "form.disable") {
         const result = await tx.mailForm.updateMany({
           where: { ...where, id: id(input.formId) },
@@ -93,13 +112,6 @@ export async function website(actor: Actor, input: Input) {
         });
         need(result.count === 1, "MAIL_DENIED");
         return { disabled: true };
-      }
-      if (input.action === "inquiry.file") {
-        const inquiry = await tx.mailInquiry.findFirst({
-          where: { tenantId, eventId: id(input.eventId), form: where },
-        });
-        need(inquiry?.file && inquiry.filename);
-        return attachment(inquiry.filename, Buffer.from(inquiry.file), allowance(ctx, "attachmentBytes"));
       }
       const forms = await tx.mailForm.findMany({ where, take: 100 });
       const inquiries = await tx.mailInquiry.findMany({
@@ -121,10 +133,6 @@ export async function website(actor: Actor, input: Input) {
         },
       });
       return { forms, inquiries };
-    })
-    .then(async (result) => {
-      if ("content" in result && result.content) await scan(result.content);
-      return result;
     });
 }
 export async function submit(
@@ -145,7 +153,7 @@ export async function submit(
   const file = input.file as Input | undefined;
   const content = file ? Buffer.from(str(file.data, 700000), "base64") : null;
   if (content) {
-    attachment(header(file!.name, 120), content, 500000);
+    attachment(header(file!.name, 120), content, FORM_UPLOAD_BYTES);
     await scan(content);
   }
   return db().$transaction(async (tx) => {
@@ -194,7 +202,7 @@ export async function submit(
         prior.formId === formId &&
           prior.message === message &&
           prior.filename === (file?.name ?? null) &&
-          digest(Buffer.from(prior.file ?? [])) === digest(content ?? ""),
+          payloadMatches(await payloadPointer(tx, tenantId, "form-upload", prior.file, prior.fileObjectKey), content),
         "DUPLICATE",
       );
       return { eventId: event.id };

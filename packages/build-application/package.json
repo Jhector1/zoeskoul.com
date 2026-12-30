@@ -7,7 +7,8 @@
   "exports": {
     ".": "./src/index.ts",
     "./project-file-types": "./src/projectFileTypes.ts",
-    "./cloudflare-r2": "./src/cloudflareR2ObjectStore.ts"
+    "./cloudflare-r2": "./src/cloudflareR2ObjectStore.ts",
+    "./cloudflare-r2-server-config": "./src/cloudflareR2ServerConfig.ts"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json --noEmit",
