@@ -30,6 +30,8 @@ export async function submitFreshZoeEditorCommand(input:{storage:AiBrowserStorag
   const executionId=attempt.id,url=`/api/build/projects/${encodeURIComponent(projectId)}/assistant/submissions`,stopUrl=`/api/build/projects/${encodeURIComponent(projectId)}/assistant/edit`;
   const query=new URLSearchParams({command:"submit",operationId:executionId,executionId,sourceVersion:String(sourceVersion)});
   const lookupUrl=`${url}?${query}`;
+  const lookup=()=>transport(lookupUrl,{method:"GET",credentials:"same-origin",cache:"no-store",
+    signal:AbortSignal.any([control.signal,AbortSignal.timeout(8000)])}).catch(()=>null);
   // Leave the attempt intact until the editor actually acknowledges the
   // receipt. Closing or switching tabs before then retains the same identity.
   const finish=(status:AdmissionStatus)=>({executionId,status});
@@ -37,7 +39,7 @@ export async function submitFreshZoeEditorCommand(input:{storage:AiBrowserStorag
   // Do not turn its uncertain provider operation into a new worker request.
   if(attempt.durableRepairScopeSha256!==scopeSha256)throw new ZoeFreshSubmissionError("GENERATION_PREVIOUS_ATTEMPT_REVIEW_REQUIRED");
   if(attempt.durableAutoApplyVerified===undefined||attempt.conversation===null){
-    const res=await transport(lookupUrl,{method:"GET",credentials:"same-origin",cache:"no-store",signal:control.signal}).catch(()=>null);
+    const res=await lookup();
     const found=res?.ok?receipt(await res.json().catch(()=>null),executionId):null;
     control.check();
     if(found)return finish(found);
@@ -53,7 +55,7 @@ export async function submitFreshZoeEditorCommand(input:{storage:AiBrowserStorag
   if(direct)return finish(direct);
   // A timeout, malformed receipt, or conflicting response never establishes
   // non-admission. Observation is safe and does not execute another command.
-  const observed=await transport(lookupUrl,{credentials:"same-origin",cache:"no-store",signal:control.signal}).catch(()=>null);
+  const observed=await lookup();
   const found=observed?.ok?receipt(await observed.json().catch(()=>null),executionId):null;
   control.check();
   if(found)return finish(found);

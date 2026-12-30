@@ -7,61 +7,60 @@ export const SESSION_RENEW_INTERVAL_MS = 5 * 60 * 1000;
 export const ZOEBUILD_SESSION_EXPIRED_EVENT = "zoebuild:session-expired";
 export const ZOEBUILD_SESSION_RENEWED_EVENT = "zoebuild:session-renewed";
 
-/** Browser never receives the bearer token; Web owns the revocable Redis lease.
- * No redirect/reload on transient failure or actual expiry: authorization stays
- * on the server, and the user controls a fresh handoff if the lease is gone.
- */
+const listeners = new Set<(session: AppSessionResponse) => void>();
+let renewal: Promise<AppSessionResponse | null> | null = null;
+let nextRetryAt = 0;
+let expiredConfirmed = false;
+
+/** Share the central Accounts lease renewal across the heartbeat and protected
+ * reads. Only a definitive 401 signals expiry. An outage leaves identity intact. */
+export function renewBuilderSessionOnce(explicit = false): Promise<AppSessionResponse | null> {
+  if (renewal) return renewal;
+  if (window.location.pathname === "/auth/handoff/error" || Date.now() < nextRetryAt ||
+      (expiredConfirmed && !explicit)) return Promise.resolve(null);
+  renewal = (async (): Promise<AppSessionResponse | null> => {
+    try {
+      const response = await fetch("/api/auth/handoff/renew", {
+        method: "POST", credentials: "same-origin", cache: "no-store", signal: AbortSignal.timeout(8000),
+      });
+      let session: AppSessionResponse;
+      if (response.status === 401) {
+        expiredConfirmed = true;
+        session = { authenticated: false, user: null, roles: [], capabilities: [], onboarding: null };
+      } else {
+        const payload: unknown = response.ok ? await response.json() : null;
+        if (!isAppSessionResponse(payload) || !payload.authenticated) throw Error("Session unavailable");
+        expiredConfirmed = false;
+        session = payload;
+      }
+      nextRetryAt = 0;
+      for (const update of listeners) update(session);
+      window.dispatchEvent(new Event(session.authenticated ? ZOEBUILD_SESSION_RENEWED_EVENT :
+        ZOEBUILD_SESSION_EXPIRED_EVENT));
+      return session;
+    } catch {
+      nextRetryAt = Date.now() + 60_000;
+      return null;
+    }
+  })().finally(() => { renewal = null; });
+  return renewal;
+}
+
 export function useBuilderSessionContinuity(): AppSessionResponse | null {
   const [verifiedSession, setVerifiedSession] = useState<AppSessionResponse | null>(null);
   useEffect(() => {
-    // Authentication failures are terminal until the user explicitly retries.
-    // Do not fire background renewal 401s from the public handoff error page.
     if (window.location.pathname === "/auth/handoff/error") return;
-    let mounted = true;
-    let inFlight = false;
-    let expiredConfirmed = false;
-    let nextRetryAt = 0;
-    async function renew() {
-      // Do not continuously re-POST on every focus while Web/Redis is down.
-      if (document.visibilityState === "hidden" || inFlight || expiredConfirmed || Date.now() < nextRetryAt) return;
-      inFlight = true;
-      try {
-        const response = await fetch("/api/auth/handoff/renew", {
-          method: "POST", credentials: "same-origin", cache: "no-store",
-        });
-        if (!mounted) return;
-        if (response.status === 401) {
-          expiredConfirmed = true;
-          setVerifiedSession({ authenticated: false, user: null, roles: [], capabilities: [], onboarding: null });
-          window.dispatchEvent(new Event(ZOEBUILD_SESSION_EXPIRED_EVENT));
-        } else if (response.ok) {
-          nextRetryAt = 0;
-          const payload: unknown = await response.json();
-          if (mounted && isAppSessionResponse(payload) && payload.authenticated) {
-            setVerifiedSession(payload);
-            window.dispatchEvent(new Event(ZOEBUILD_SESSION_RENEWED_EVENT));
-          }
-        }
-        else {
-          // Server outage or timeout: back off, keep server-side authorization in charge.
-          nextRetryAt = Date.now() + 60_000;
-        }
-        // On timeout/503/network failure leave last confirmed session state
-        // untouched; never impersonate a legitimate logout due to an outage.
-      } catch { nextRetryAt = Date.now() + 60_000; }
-      finally { inFlight = false; }
-    }
-    const onFocus = () => { void renew(); };
-    const onVisibility = () => { if (document.visibilityState === "visible") void renew(); };
+    const onFocus = () => { if (document.visibilityState === "visible") void renewBuilderSessionOnce(); };
     const tick = window.setInterval(onFocus, SESSION_RENEW_INTERVAL_MS);
+    listeners.add(setVerifiedSession);
     window.addEventListener("focus", onFocus);
-    document.addEventListener("visibilitychange", onVisibility);
-    void renew();
+    document.addEventListener("visibilitychange", onFocus);
+    onFocus();
     return () => {
-      mounted = false;
       window.clearInterval(tick);
+      listeners.delete(setVerifiedSession);
       window.removeEventListener("focus", onFocus);
-      document.removeEventListener("visibilitychange", onVisibility);
+      document.removeEventListener("visibilitychange", onFocus);
     };
   }, []);
   return verifiedSession;

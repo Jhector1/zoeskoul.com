@@ -13,7 +13,7 @@ describe("E15B3 Zoe assistant session recovery", () => {
     expect(shell).not.toContain('addMessage("Zoé is checking your current project...")');
   });
   it("handles expired or unverifiable session for context and edit before treating results as proposals", () => {
-    expect(shell).toContain('if(error.status===401)setAssistantAuthNeeded(true)');
+    expect(shell).toContain('const session=await renewBuilderSessionOnce(true)');
     expect(shell).toContain('if(error.code==="SESSION_AUTHORITY_UNAVAILABLE")throw Error(AUTHORITY_UNAVAILABLE_MESSAGE)');
     expect(shell).toContain("/api/auth/handoff/start?returnTo=");
     expect(shell).toContain("Reconnect Zoéskoul session");

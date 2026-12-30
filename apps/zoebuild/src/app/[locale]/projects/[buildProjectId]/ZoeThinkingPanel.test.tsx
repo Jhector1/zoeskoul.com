@@ -96,13 +96,15 @@ it("hands confirmed commands to the existing watcher and preserves explicit erro
   expect(shell).toContain('acknowledgeDurableCommand(projectId,executionId,"approval")');
   expect(shell).toContain('[props.project.buildProjectId,props.project.stackId,watchHandoff]');
   expect(shell).toContain('setObservedWatchHandoff(watchHandoff)');
-  expect(shell).toContain('promptLocked={Boolean(pendingWatchHandoff)||backgroundActive||savedHeadSyncPending');
+  expect(shell).toContain('submissionDisabled={!composer.canSubmit}');
   expect(shell).toContain('pendingWatchHandoff&&!assistantChecking');
   expect(shell).toContain('busy={assistantChecking||Boolean(durableActivityMessage)}');
   expect(shell).toContain('statusMessage={durableActivityMessage??undefined}');
   expect(shell).toContain('summary={durableActivityMessage?"":thinkingSummary}');
   expect(shell).not.toContain('pendingWatchHandoff&&!assistantChecking?<p');
-  expect(shell).toContain('watchUnavailable?"Request receipt confirmed. Reconnecting to server status…"');
+  expect(shell).toContain('const durableActivityMessage=watchUnavailable?null:');
+  expect(shell).not.toContain('Checking saved generation status');
+  expect(shell).toContain('Generation status unavailable.');
   expect(shell).toContain('pendingWatchHandoff.kind==="generation"?"Request receipt confirmed. Synchronizing generation status…"');
   expect(shell).toContain('Verification command confirmed. Synchronizing status; no new AI generation was authorized.');
   expect(shell).toContain('result.status==="failed"||result.status==="canceled"');

@@ -94,16 +94,35 @@ export function ZoeBuildPromptComposer(props: {
   onCancel?: () => void;
   placeholder?: string;
   variant?: "home";
-  promptLocked?: boolean;
+  submissionDisabled?: boolean;
+  draftProjectId?: string;
   projectIdeas?:readonly string[];
   messageDraft?: Readonly<{ text: string; reattachMedia: boolean }>;
 }) {
   const [value, setValue] = useState("");
   const [files, setFiles] = useState<File[]>([]);
+  // The editor is keyed by project, never by revision or watcher state.
+  // Keep unsent text separate from the immutable billing attempt journal.
+  const draftKey = props.draftProjectId ? `zoebuild:unsent:v1:${props.draftProjectId}` : null;
+  const [restoredKey, setRestoredKey] = useState<string | null>(null);
+  useLayoutEffect(() => {
+    if (!draftKey) return;
+    try { setValue(window.sessionStorage.getItem(draftKey) ?? ""); }
+    catch { /* Storage is optional for drafting. */ }
+    setRestoredKey(draftKey);
+  }, [draftKey]);
+  useLayoutEffect(() => {
+    if (!draftKey || draftKey !== restoredKey) return;
+    try {
+      if (value) window.sessionStorage.setItem(draftKey, value);
+      else window.sessionStorage.removeItem(draftKey);
+    } catch { /* Keep the in-memory draft even if storage is unavailable. */ }
+  }, [draftKey, restoredKey, value]);
   const pastedTextFiles=useRef(new WeakSet<File>());
   const [busy, setBusy] = useState(false);
   const [accepted, setAccepted] = useState(false);
   const requestActive = busy || Boolean(props.requestPhase);
+  const sendBlocked = requestActive || props.submissionDisabled;
   const canCancel = props.requestPhase === "generating" && Boolean(props.onCancel);
   // React state updates are asynchronous. Ref blocks same-tick duplicate submits.
   const submitInFlightRef = useRef(false);
@@ -155,7 +174,7 @@ export function ZoeBuildPromptComposer(props: {
     const draft = props.messageDraft;
     if (!draft || consumedMessageDraft.current === draft) return;
     consumedMessageDraft.current = draft;
-    if (submitInFlightRef.current || requestActive || recording || files.length || value.trim()) {
+    if (submitInFlightRef.current || recording || files.length || value.trim()) {
       setPromptError("Finish or clear your current draft before reusing a message.");
       return;
     }
@@ -163,7 +182,7 @@ export function ZoeBuildPromptComposer(props: {
     setValue(draft.text);
     setPromptError(draft.reattachMedia ? "Original attachments are not included. Reattach the original media if needed." : null);
     promptInputRef.current?.focus();
-  }, [props.messageDraft, requestActive, recording, files.length, value]);
+  }, [props.messageDraft, recording, files.length, value]);
   // Measure before paint, at the compact width even when already expanded.
   // Preserve the actual input node, caret, selection and durable draft contract.
   useLayoutEffect(() => {
@@ -327,7 +346,7 @@ export function ZoeBuildPromptComposer(props: {
     event.preventDefault();
 
     if (submitInFlightRef.current) return;
-    if (props.requestPhase || props.promptLocked) return;
+    if (sendBlocked) return;
     const prompt = value.trim() || (files.some(file=>pastedTextFiles.current.has(file))?ZOE_PASTED_TEXT_INSTRUCTION:"");
     if (!prompt && files.length === 0) return;
     const submittedRevision = draftRevisionRef.current;
@@ -387,7 +406,7 @@ export function ZoeBuildPromptComposer(props: {
   const isHome = props.variant === "home";
   const [showIdeas,setShowIdeas]=useState(false);
   const [composing,setComposing]=useState(false);
-  const suggestions=showIdeas&&!composing&&!props.promptLocked&&!requestActive&&!recording&&!files.length
+  const suggestions=showIdeas&&!composing&&!busy&&!recording&&!files.length
     ?(!value&&props.projectIdeas ? props.projectIdeas : promptSuggestions(value,isHome)):[];
   function acceptIdea(idea:string){
     if(!suggestions.includes(idea)||submitInFlightRef.current)return;
@@ -415,12 +434,12 @@ export function ZoeBuildPromptComposer(props: {
       }}
       onPaste={(event) => {
         // The homepage still accepts only its existing multimodal inputs.
-        if(isHome||props.promptLocked||event.clipboardData.files.length)return;
+        if(isHome||event.clipboardData.files.length)return;
         const text=event.clipboardData.getData("text/plain");
-        const result=prepareZoePastedText(text,requestActive?0:ZOEBUILD_COMPOSER_MAX_MEDIA_FILES-files.length);
+        const result=prepareZoePastedText(text,busy?0:ZOEBUILD_COMPOSER_MAX_MEDIA_FILES-files.length);
         if(result.kind==="inline")return;
         event.preventDefault();
-        if(result.kind==="blocked"){setPromptError(requestActive?"Finish the current request before attaching long pasted text. Your clipboard is unchanged.":result.message);return;}
+        if(result.kind==="blocked"){setPromptError(busy?"Finish the current request before attaching long pasted text. Your clipboard is unchanged.":result.message);return;}
         pastedTextFiles.current.add(result.file);
         addFiles([result.file]);
       }}
@@ -442,14 +461,13 @@ export function ZoeBuildPromptComposer(props: {
         })) return;
         event.preventDefault();
         // Reuse the canonical form submit and its duplicate protection.
-        if (props.requestPhase) return;
+        if (sendBlocked) return;
         if (!busy && !submitInFlightRef.current && canSubmit)
           event.currentTarget.form?.requestSubmit();
       }}
       placeholder={props.placeholder ?? ""}
       rows={1}
       aria-label="Tell Zoé what you want to build"
-      readOnly={props.promptLocked}
     />
   );
   const attachedMedia = files.length > 0 ? (
@@ -497,7 +515,7 @@ export function ZoeBuildPromptComposer(props: {
         type="button"
         className="zb-media-button"
         onClick={() => mediaInputRef.current?.click()}
-        disabled={requestActive}
+        disabled={busy}
         aria-label="Add files"
       >
         <svg className="zb-composer-action-icon" viewBox="0 0 24 24" fill="none" aria-hidden="true" focusable="false">
@@ -533,7 +551,7 @@ export function ZoeBuildPromptComposer(props: {
         className={`zb-build-button ${actionButtonStyles.circle}`}
         aria-label={actionLabel}
         aria-busy={requestActive}
-        disabled={!canCancel && (props.promptLocked || requestActive || !canSubmit)}
+        disabled={!canCancel && (sendBlocked || !canSubmit)}
         onClick={canCancel ? props.onCancel : undefined}
       >
         <svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true" focusable="false">

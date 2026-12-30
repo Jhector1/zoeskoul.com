@@ -89,9 +89,9 @@ describe("default local UI approval",()=>{
     const submit=readFileSync(new URL("./zoeFreshEditorSubmission.ts",import.meta.url),"utf8");
     expect(submit).toContain("autoApplyVerified:attempt.durableAutoApplyVerified");
     expect(submit).toContain("GENERATION_PREVIOUS_ATTEMPT_REVIEW_REQUIRED");
-    expect(shell).toContain('if (pendingWatchHandoff || savedHeadSyncPending || (props.project.stackId==="tanstack-start-v1"&&(!preferencesReady||savedExecutionState===undefined))');
+    expect(shell).toContain('const blocked=()=>!composer.canSubmit||historyRestoreInFlightRef.current||');
     expect(shell).toContain("const preferencesReady=generationProject===props.project.buildProjectId;");
-    expect(shell).toContain('if(error.status===401)setAssistantAuthNeeded(true)');
+    expect(shell).toContain('const session=await renewBuilderSessionOnce(true)');
     expect(mayAutoApplyPresentationEdit({...input,enabled:false})).toBe(false);
   });
 });

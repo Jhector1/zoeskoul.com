@@ -43,7 +43,7 @@ describe("V12K3A session-authority distinction",()=>{
   it("never triggers reconnect for transient verification outages",()=>{
     const code=source("../../app/[locale]/projects/[buildProjectId]/ProjectBuilderShell.tsx");
     expect(code).toContain('if(error.code==="SESSION_AUTHORITY_UNAVAILABLE")throw Error(AUTHORITY_UNAVAILABLE_MESSAGE)');
-    expect(code).toContain('if(error.status===401)setAssistantAuthNeeded(true)');
+    expect(code).toContain('const session=await renewBuilderSessionOnce(true)');
     expect(code).toContain('setAssistantAuthNeeded(true)');
     expect(code).toContain('assistantRequestInFlight.current');
     expect(code).toContain('Reconnect Zoéskoul session');

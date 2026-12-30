@@ -66,12 +66,14 @@ export function acquireZoeTaskWatch(key:string):(()=>void)|null {
   const count=open.get(key)??0;if(count>=2)return null;open.set(key,count+1);
   let released=false;return ()=>{if(released)return;released=true;const remaining=(open.get(key)??1)-1;if(remaining<=0)open.delete(key);else open.set(key,remaining);};
 }
-export async function readZoeTaskWatch(response:Response,onSnapshot:(payload:unknown)=>Promise<void>):Promise<void> {
+export async function readZoeTaskWatch(response:Response,onSnapshot:(payload:unknown)=>Promise<void>,signal?:AbortSignal):Promise<void> {
   if(!response.ok||!response.headers.get("Content-Type")?.includes("text/event-stream"))throw Error("TASK_WATCH_UNAVAILABLE");
   const reader=response.body?.getReader();if(!reader)throw Error("TASK_WATCH_UNAVAILABLE");
+  const cancel=()=>{void reader.cancel().catch(()=>{});};
+  signal?.addEventListener("abort",cancel,{once:true});
   const decoder=new TextDecoder();let buffer="",frames=0;
   try{
-    for(;;){const {done,value}=await reader.read();if(done)break;
+    for(;;){signal?.throwIfAborted();const {done,value}=await reader.read();if(done)break;
       buffer+=decoder.decode(value,{stream:true});buffer=buffer.replace(/\r\n/g,"\n");
       let end:number;while((end=buffer.indexOf("\n\n"))>=0){
         const frame=buffer.slice(0,end);buffer=buffer.slice(end+2);
@@ -82,7 +84,7 @@ export async function readZoeTaskWatch(response:Response,onSnapshot:(payload:unk
       if(buffer.length>FRAME_LIMIT)throw Error("TASK_WATCH_INVALID");
     }
     if(buffer.trim()||frames===0)throw Error("TASK_WATCH_INCOMPLETE");
-  }finally{await reader.cancel().catch(()=>{});reader.releaseLock();}
+  }finally{signal?.removeEventListener("abort",cancel);await reader.cancel().catch(()=>{});reader.releaseLock();}
 }
 /** Explicit same-attempt retry is eligible only with evidence that the exact
  * prior attempt stopped after one settled, replayable intent classification. */

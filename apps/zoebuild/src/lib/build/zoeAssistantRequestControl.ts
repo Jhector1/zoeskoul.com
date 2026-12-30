@@ -31,6 +31,20 @@ export function zoeComposerRequestPhase(input:{local:ZoeAssistantRequestPhase|nu
   return input.recoveredState==="running"?"generating":null;
 }
 
+/** Only a current execution or local mutation owns the action button.
+ * Recovery never grants permission to resume or spend. An explicit fresh
+ * instruction still has to pass atomic server admission for this revision. */
+export function zoeComposerAvailability(input: Parameters<typeof zoeComposerRequestPhase>[0] & {
+  recovering: boolean;
+  ready: boolean;
+  submitting: boolean;
+}) {
+  const phase = zoeComposerRequestPhase(input.recovering
+    ? {...input, recoveredState: undefined, receiptPending: false}
+    : input);
+  return {phase, canSubmit: input.ready && !input.submitting && phase === null};
+}
+
 /** Cancellation is valid only before a source mutation is handed off. */
 export function createZoeAssistantRequestControl() {
   const controller = new AbortController();
@@ -71,7 +85,8 @@ export function createZoeAssistantRequestControl() {
       controller.signal.throwIfAborted();
       if(!isZoeOperationUuid(id)||activeEdit)throw Error("GENERATION_COMMAND_ID_INVALID");
       activeEdit={url:stopUrl,id,background:true};
-      return fetch(url,{...init,signal:controller.signal});
+      // A transport timeout is an uncertain receipt, never an explicit Stop.
+      return fetch(url,{...init,signal:AbortSignal.any([controller.signal,AbortSignal.timeout(20_000)])});
     },
     async stopAcknowledged():Promise<boolean> {
       return stopResult!==null && (await stopResult)!=="unavailable";

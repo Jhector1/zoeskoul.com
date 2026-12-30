@@ -71,10 +71,11 @@ import {AI_REPAIR_CREDIT_SHORTAGE_MESSAGE,aiCreditShortageMessage,zoeAiBillingAc
 import ZoeBillingActionLinks from "@/components/builder/ZoeBillingActionLinks";
 import {parseInitialBuildGeneration,type InitialBuildGeneration} from "@/lib/build/initialBuildGenerationContract";
 import {isZoeOperationUuid} from "@/lib/build/aiBillingOperationIdentity";
-import {pendingZoeTaskWatchHandoff, readZoeTaskWatch, zoeTaskWatchRetryAfter, type ZoeTaskWatchHandoff} from "@/lib/build/zoeTaskWatch";
+import {pendingZoeTaskWatchHandoff, type ZoeTaskWatchHandoff} from "@/lib/build/zoeTaskWatch";
+import {observeZoeTasks} from "@/lib/build/zoeTaskObservation";
 import {completeAiBrowserAttempt} from "@/lib/build/aiBrowserAttemptRecovery";
 import {submitFreshZoeEditorCommand,ZoeFreshSubmissionError} from "@/lib/build/zoeFreshEditorSubmission";
-import { ZOEBUILD_SESSION_EXPIRED_EVENT, ZOEBUILD_SESSION_RENEWED_EVENT } from "@/lib/auth/useBuilderSessionContinuity";
+import { renewBuilderSessionOnce, ZOEBUILD_SESSION_EXPIRED_EVENT, ZOEBUILD_SESSION_RENEWED_EVENT } from "@/lib/auth/useBuilderSessionContinuity";
 import type { ZoeSemanticIntent } from "@/lib/build/zoeSemanticIntent";
 import { PublishProjectButton, ProjectPublishingProvider, type PublishedDeploymentView } from "@/components/builder/PublishProjectButton";
 import { useZoeBuildMaintenancePreviewPause } from "@/components/builder/ZoeBuildMaintenance";
@@ -112,7 +113,7 @@ import { describeZoeActionReceipt } from "@/lib/build/zoeConversationV2";
 import { createZoeApplyProgress, ZOE_APPLY_STAGE_LABELS, type ZoeApplyStage } from "@/lib/build/zoeApplyProgress";
 import { ZOE_EDIT_MAX_FILES } from "@/lib/build/zoeSourceEditLimits";
 import { createZoeScopedRead } from "@/lib/build/zoeScopedRead";
-import { createZoeAssistantRequestControl, requestZoeAgentStop, zoeComposerRequestPhase, type ZoeAssistantRequestPhase } from "@/lib/build/zoeAssistantRequestControl";
+import { createZoeAssistantRequestControl, requestZoeAgentStop, zoeComposerAvailability, type ZoeAssistantRequestPhase } from "@/lib/build/zoeAssistantRequestControl";
 import {readZoeAppliedRepairRevision} from "@/lib/build/zoeSavedRepairScope";
 import {canPrepareZoeRepair, hasZoeScopedCompilerEvidence, matchesZoeAppliedRevision, zoeSavedEditNoticeKey, type ZoeAppliedRevision, type ZoeUndoScope} from "@/lib/build/zoeRevisionRecovery";
 import { createZoeRevisionDiagnosticFence, readZoeSavedRevisionDiagnostic, describeZoeSavedRevisionDiagnostic, describeZoeSavedRevisionHttpFailure, type ZoeSavedRevisionDiagnostic } from "@/lib/build/zoeSavedRevisionDiagnostic";
@@ -120,7 +121,7 @@ import { createZoeRevisionDiagnosticFence, readZoeSavedRevisionDiagnostic, descr
 type ZoeMediaSourceEditProposal=ZoeSourceEditProposal & {placementAssetId?:string;placementUsage?:ZoeSemanticIntent["placementUsage"]};
 import {readRetainedGenerationTarget,type RetainedGenerationTarget} from "@/lib/build/zoeRetainedGenerationCommand";
 import {RetainedGenerationReauthorization} from "./RetainedGenerationReauthorization";
-import {groupSavedGenerationTasks,savedDraftPresentation,preferredSavedGenerationTaskId,nextZoeTaskStatusPoll,savedGenerationResumeOptions,readSavedProviderRecovery,initialApplicationPresentation,type SavedGenerationTask} from "@/lib/build/zoeSavedGenerationTasks";
+import {groupSavedGenerationTasks,savedDraftPresentation,preferredSavedGenerationTaskId,savedGenerationResumeOptions,readSavedProviderRecovery,initialApplicationPresentation,type SavedGenerationTask} from "@/lib/build/zoeSavedGenerationTasks";
 
 const BuildWorkspaceClient=lazy(()=>import("./BuildWorkspaceClient"));
 const SiteSettingsWorkspacePanel=lazy(()=>import("./SiteSettingsWorkspacePanel"));
@@ -797,7 +798,7 @@ export default function ProjectBuilderShell(props: {
     return () => { assistantControlRef.current?.release(); };
   }, [props.project.buildProjectId]);
   // Logical retries survive a same-tab refresh in short-lived sessionStorage.
-  // No prompt, media contents, provider output or financial balance is stored.
+  // The attempt journal excludes the current prompt, media, provider output and balance.
   // Preserve the existing, user-instruction-only journal for unresolved attempts.
   const previousAssistantInstructions = useRef<string[]>([]);
   useEffect(() => {
@@ -820,6 +821,16 @@ export default function ProjectBuilderShell(props: {
       window.removeEventListener(ZOEBUILD_SESSION_RENEWED_EVENT, renewed);
     };
   }, []);
+
+  // A 401 may renew the Accounts lease. Never replay an instruction,
+  // verification, or paid recovery command as part of renewal.
+  async function assistantSessionNotice(){
+    const session=await renewBuilderSessionOnce(true);
+    if(!session)return AUTHORITY_UNAVAILABLE_MESSAGE;
+    return session.authenticated
+      ? "Session renewed. Retry your request when ready."
+      : "Reconnect your Zoéskoul session before submitting.";
+  }
 
   const [
     pendingPlan,
@@ -908,8 +919,6 @@ export default function ProjectBuilderShell(props: {
   const [recoveredStop,setRecoveredStop]=useState<RecoveredStop|null>(null);
   const recoveredExecutionId=savedTaskList?.projectId===props.project.buildProjectId?savedTaskList.executionId:null;
   const stopRequested=!!recoveredExecutionId&&recoveredStop?.projectId===props.project.buildProjectId&&recoveredStop.executionId===recoveredExecutionId&&recoveredStop.pending;
-  const composerRequestPhase=zoeComposerRequestPhase({local:assistantRequestPhase,applying:applyingFileEdit||applyingPlan,
-    recoveredState:savedExecutionState,recoveredId:recoveredExecutionId,stopRequested,receiptPending:Boolean(pendingWatchHandoff)});
   async function stopBackgroundGeneration() {
     const active=savedTaskList;
     if(!active?.executionId || active.projectId!==props.project.buildProjectId || active.executionState!=="running" ||
@@ -931,115 +940,94 @@ export default function ProjectBuilderShell(props: {
   }
   function stopComposerRequest(){
     if(assistantRequestPhase==="generating")stopAssistantRequest();
-    else if(!assistantRequestPhase&&!applyingFileEdit&&!applyingPlan&&composerRequestPhase==="generating")void stopBackgroundGeneration();
+    else if(!assistantRequestPhase&&!applyingFileEdit&&!applyingPlan&&composer.phase==="generating")void stopBackgroundGeneration();
   }
   authoritativeRefreshViewRef.current={blocked:applyingFileEdit||applyingPlan||Boolean(pendingFileEdit||pendingPlan||hasDeferredAssistantSubmission),historySwitch:Boolean(historySwitch)};
   const taskWatchInput=useRef({previewSourceVersion,historySwitch,assistantChecking,applyingFileEdit,applyingPlan,reconcileStalePreview,ensureChatHistoryLoaded});
   taskWatchInput.current={previewSourceVersion,historySwitch,assistantChecking,applyingFileEdit,applyingPlan,reconcileStalePreview,ensureChatHistoryLoaded};
-  const wakeTaskWatch=useRef<(()=>void)|null>(null);
+  const wakeTaskWatch=useRef<((explicit?:boolean)=>void)|null>(null);
+  const taskReadLimits=useRef({projectId:"",snapshot:0,watch:0});
   useEffect(()=>{
     if(props.project.stackId!=="tanstack-start-v1")return;
     const projectId=props.project.buildProjectId,controller=new AbortController();
-    let timer:ReturnType<typeof setTimeout>|undefined;
-    let active=false,refreshPending=true,inFlight=false,failures=0,retryAfterMs=0,watchFallback=false;
+    if(taskReadLimits.current.projectId!==projectId)taskReadLimits.current={projectId,snapshot:0,watch:0};
+    let active=false,refreshPending=true;
     let firstSnapshot=!watchHandoff && Boolean(props.initialScope);
     let lastExecutionRevision:string|null|undefined;
-    const statusUrl=`/api/build/projects/${encodeURIComponent(projectId)}/assistant/tasks`;
-    const consume=async(value:unknown)=>{
-      if(controller.signal.aborted||currentChatProjectRef.current!==projectId)return;
-      const payload=value as {working?:WorkingView;ok?:boolean;tasks?:SavedGenerationTask[];sourceVersion?:number;executionState?:"idle"|"running"|"stopping";executionId?:string;executionContinuationRequested?:boolean;executionAutoApplyRequested?:boolean;executionRevision?:string|null;executionStage?:"saving"|"recovering-verification"|"waiting-authorization"|"queued"|null;initialGeneration?:unknown;initialQueued?:boolean;applicationRequested?:boolean;reauthorization?:unknown};
-      if(!payload?.ok||!Array.isArray(payload.tasks)||typeof payload.sourceVersion!=="number"||!Number.isSafeInteger(payload.sourceVersion)||payload.sourceVersion<0||!payload.executionState||!["idle","running","stopping"].includes(payload.executionState))throw Error("Generation status invalid");
-      const tasks=payload.tasks;
-      const target=payload.working;
-      setWorking(payload.executionState==="running"&&isZoeOperationUuid(payload.executionId)&&target&&
-        isWorkingPreviewCursor(target.cursor)&&target.baseVersion===payload.sourceVersion&&Number.isSafeInteger(target.sequence)&&
-        Array.isArray(target.paths)&&target.paths.every(path=>typeof path==="string")
-        ?{...target,projectId,executionId:payload.executionId}:null);
-      if(payload.executionState==="idle"&&!isWorkingPreviewCursor(payload.sourceVersion)&&payload.sourceVersion>previewSourceTokenRef.current){
-        const version=payload.sourceVersion;
-        setObservedSavedHead(prior=>prior?.projectId===projectId&&prior.version>=version?prior:{projectId,version});
-      }
-      if(payload.applicationRequested===true)setApplicationRequested(true);
-      setSavedTaskList({projectId,sourceVersion:payload.sourceVersion,tasks,executionState:payload.executionState,executionId:isZoeOperationUuid(payload.executionId)?payload.executionId:null,continuationRequested:payload.executionContinuationRequested===true,autoApplyRequested:payload.executionAutoApplyRequested===true,stage:payload.executionStage==="saving"?"saving":payload.executionStage==="recovering-verification"?"recovering-verification":payload.executionStage==="queued"?"queued":payload.executionStage==="waiting-authorization"?"waiting-authorization":null,initialGeneration:parseInitialBuildGeneration(payload.initialGeneration),initialQueued:payload.initialQueued===true,reauthorization:payload.executionState==="running"?readRetainedGenerationTarget(payload.reauthorization,payload.executionId,payload.sourceVersion):null});
-      const view=taskWatchInput.current;
-      setSavedTaskId(prior=>tasks.some(task=>task.id===prior&&task.sourceVersion===view.previewSourceVersion)?prior:preferredSavedGenerationTaskId(tasks,view.previewSourceVersion));
-      // Only this watcher instance's valid, post-receipt snapshot may retire
-      // its acknowledgement. An old instance cannot retire a newer command.
-      setUnavailableWatchProject(null);
-      if(watchHandoff?.projectId===projectId)setObservedWatchHandoff(watchHandoff);
-      const initialIdle=firstSnapshot && !failures && payload.executionState==="idle" &&
-        payload.sourceVersion===props.project.sourceVersion && payload.sourceVersion===previewSourceTokenRef.current;
-      firstSnapshot=false;
-      const wasActive=active;
-      active=payload.executionState==="running"||payload.executionState==="stopping";
-      const executionChanged=lastExecutionRevision!==payload.executionRevision;
-      if(!active&&(wasActive||lastExecutionRevision!==undefined&&executionChanged))
-        window.dispatchEvent(new CustomEvent(ZOE_MEDIA_UPDATED,{detail:{buildProjectId:projectId}}));
-      lastExecutionRevision=payload.executionRevision;
-      refreshPending=refreshPending||wasActive!==active||executionChanged;
-      // The initial scoped read already owns this idle snapshot. Reconnects and
-      // later execution revisions still force a fresh authorized transcript.
-      if(initialIdle)refreshPending=false;
-      // A background commit advances the canonical source even without a
-      // browser reply. Adopt only by reading the saved head, never by PATCH.
-      if(view.assistantChecking||view.applyingFileEdit||view.applyingPlan)return;
-      if(!active&&typeof payload.sourceVersion==="number"&&Number.isSafeInteger(payload.sourceVersion)&&payload.sourceVersion>previewSourceTokenRef.current){
-        const observedVersion=payload.sourceVersion;
-        // The canonical saved-head read is also the zero-to-first-revision
-        // handoff. Recheck the actual adopted token (a concurrent preview read
-        // may have joined the same in-flight refresh). Keep retrying on the
-        // existing watch cadence rather than requiring a page reload.
+    const current=()=>!controller.signal.aborted&&currentChatProjectRef.current===projectId;
+    const retry=observeZoeTasks({
+      projectId,signal:controller.signal,limits:taskReadLimits.current,
+      renew:async()=>!!(await renewBuilderSessionOnce())?.authenticated,
+      onUnavailable:()=>{
+        if(!current())return;
+        firstSnapshot=false;
         refreshPending=true;
-        if(!view.historySwitch&&!historyRestoreInFlightRef.current)
-          await view.reconcileStalePreview(previewSourceTokenRef.current,false,{sourceVersion:observedVersion,signal:controller.signal});
-        if(controller.signal.aborted||currentChatProjectRef.current!==projectId)return;
-        if(previewSourceTokenRef.current>=observedVersion){
-          setSavedHeadSyncNotice(null);
-        }else setSavedHeadSyncNotice(codeDirtyRef.current||authoritativeRefreshViewRef.current.blocked||authoritativeRefreshViewRef.current.historySwitch
-          ? "A newer saved revision is available. Finish or discard unsaved work; the editor will synchronize automatically."
-          : "A newer revision is saved. Synchronizing the editor automatically…");
-        return;
-      }
-      if(refreshPending){refreshPending=false;historyLoadRef.current=null;await view.ensureChatHistoryLoaded();}
-    };
-    const refresh=async()=>{
-      if(controller.signal.aborted||inFlight)return;
-      inFlight=true;retryAfterMs=0;
-      let stopUntilFocus=false,watched=false,limited=false;
-      try{
-        const useWatch=!watchFallback;watchFallback=false;
-        const response=await fetch(useWatch?`${statusUrl}?watch=1`:statusUrl,{credentials:"same-origin",cache:"no-store",signal:AbortSignal.any([controller.signal,AbortSignal.timeout(useWatch?55_000:15_000)])});
-        if(controller.signal.aborted)return;
-        if(!response.ok){
-          if([401,403,404].includes(response.status)){stopUntilFocus=true;setUnavailableWatchProject(projectId);return;}
-          if(response.status===429){limited=true;retryAfterMs=zoeTaskWatchRetryAfter(response.headers.get("Retry-After"));}
-          throw Error("Generation status unavailable");
+        setUnavailableWatchProject(projectId);
+      },
+      onSnapshot(payload){
+        if(!current())return;
+        const tasks=payload.tasks;
+        const target=payload.working;
+        setWorking(payload.executionState==="running"&&isZoeOperationUuid(payload.executionId)&&target&&
+          isWorkingPreviewCursor(target.cursor)&&target.baseVersion===payload.sourceVersion&&Number.isSafeInteger(target.sequence)&&
+          Array.isArray(target.paths)&&target.paths.every(path=>typeof path==="string")
+          ?{...target,projectId,executionId:payload.executionId}:null);
+        if(payload.executionState==="idle"&&!isWorkingPreviewCursor(payload.sourceVersion)&&payload.sourceVersion>previewSourceTokenRef.current){
+          const version=payload.sourceVersion;
+          setObservedSavedHead(prior=>prior?.projectId===projectId&&prior.version>=version?prior:{projectId,version});
         }
-        if(useWatch){
-          // Reconnection always reconciles the existing durable timeline before
-          // consuming new snapshots. No execution is ever submitted here.
+        if(payload.applicationRequested===true)setApplicationRequested(true);
+        setSavedTaskList({projectId,sourceVersion:payload.sourceVersion,tasks,executionState:payload.executionState,executionId:isZoeOperationUuid(payload.executionId)?payload.executionId:null,continuationRequested:payload.executionContinuationRequested===true,autoApplyRequested:payload.executionAutoApplyRequested===true,stage:payload.executionStage==="saving"?"saving":payload.executionStage==="recovering-verification"?"recovering-verification":payload.executionStage==="queued"?"queued":payload.executionStage==="waiting-authorization"?"waiting-authorization":null,initialGeneration:parseInitialBuildGeneration(payload.initialGeneration),initialQueued:payload.initialQueued===true,reauthorization:payload.executionState==="running"?readRetainedGenerationTarget(payload.reauthorization,payload.executionId,payload.sourceVersion):null});
+        const view=taskWatchInput.current;
+        setSavedTaskId(prior=>tasks.some(task=>task.id===prior&&task.sourceVersion===view.previewSourceVersion)?prior:preferredSavedGenerationTaskId(tasks,view.previewSourceVersion));
+        // Only this watcher instance's valid, post-receipt snapshot may retire
+        // its acknowledgement. An old instance cannot retire a newer command.
+        setUnavailableWatchProject(null);
+        if(watchHandoff?.projectId===projectId)setObservedWatchHandoff(watchHandoff);
+        const initialIdle=firstSnapshot && payload.executionState==="idle" &&
+          payload.sourceVersion===props.project.sourceVersion && payload.sourceVersion===previewSourceTokenRef.current;
+        firstSnapshot=false;
+        const wasActive=active;
+        active=payload.executionState==="running"||payload.executionState==="stopping";
+        const executionChanged=lastExecutionRevision!==payload.executionRevision;
+        if(!active&&(wasActive||lastExecutionRevision!==undefined&&executionChanged))
+          window.dispatchEvent(new CustomEvent(ZOE_MEDIA_UPDATED,{detail:{buildProjectId:projectId}}));
+        lastExecutionRevision=payload.executionRevision;
+        refreshPending=refreshPending||wasActive!==active||executionChanged;
+        // The initial scoped read already owns this idle snapshot. Reconnects and
+        // later execution revisions still force a fresh authorized transcript.
+        if(initialIdle)refreshPending=false;
+        // A background commit advances the canonical source even without a
+        // browser reply. Adopt only by reading the saved head, never by PATCH.
+        if(view.assistantChecking||view.applyingFileEdit||view.applyingPlan)return;
+        // Neither history nor preview hydration may stall consumption of later
+        // snapshots, or turn a confirmed terminal state into a transport error.
+        if(!active&&payload.sourceVersion>previewSourceTokenRef.current){
           refreshPending=true;
-          await readZoeTaskWatch(response,consume);watched=true;
-        }else await consume(await response.json());
-        failures=0;
-      }catch{if(!controller.signal.aborted&&currentChatProjectRef.current===projectId)setUnavailableWatchProject(projectId);failures+=1;watchFallback=!limited;refreshPending=true;/* Never turn a failed read into idle. */}
-      finally{
-        inFlight=false;
-        if(!controller.signal.aborted&&!stopUntilFocus){
-          // Normal watch rotation reconnects immediately. The existing bounded
-          // HTTP status read remains a recovery lane only, not a competing poll.
-          const delay=watched?250:nextZoeTaskStatusPoll({active,refreshPending,failures,retryAfterMs})??(document.visibilityState==="visible"?20_000:null);
-          if(delay!==null)timer=setTimeout(()=>{timer=undefined;void refresh();},delay);
+          if(!view.historySwitch&&!historyRestoreInFlightRef.current)void adoptHead(payload.sourceVersion);
+        }else if(refreshPending){
+          refreshPending=false;
+          historyLoadRef.current=null;
+          void view.ensureChatHistoryLoaded().catch(()=>{if(current())refreshPending=true;});
         }
-      }
-    };
-    // An idle editor may have missed work completed in another tab. Refresh
-    // on focus without bypassing a pending retry or rate-limit backoff.
-    const onFocus=()=>{
-      if(document.visibilityState!=="visible"||controller.signal.aborted)return;
+      },
+    });
+    async function adoptHead(observedVersion:number){
+      const view=taskWatchInput.current;
+      await view.reconcileStalePreview(previewSourceTokenRef.current,false,{sourceVersion:observedVersion,signal:controller.signal});
+      if(!current())return;
+      if(previewSourceTokenRef.current>=observedVersion)setSavedHeadSyncNotice(null);
+      else setSavedHeadSyncNotice(codeDirtyRef.current||authoritativeRefreshViewRef.current.blocked||authoritativeRefreshViewRef.current.historySwitch
+        ? "A newer saved revision is available. Finish or discard unsaved work; the editor will synchronize automatically."
+        : "A newer revision is saved. Synchronizing the editor automatically…");
+    }
+    const wake=(explicit=false)=>{
+      if(document.visibilityState!=="visible"||!current())return;
       refreshPending=true;
-      if(!timer&&!inFlight)timer=setTimeout(()=>{timer=undefined;void refresh();},0);
+      retry(explicit);
     };
+    const onFocus=()=>wake();
+    const onRecovered=()=>wake(true);
     const onReplacementSaved=(event:Event)=>{
       if(!(event instanceof CustomEvent)||event.detail?.buildProjectId!==projectId)return;
       const version=event.detail.sourceVersion;
@@ -1052,11 +1040,18 @@ export default function ProjectBuilderShell(props: {
     window.addEventListener(ZOE_MEDIA_REPLACEMENT_SAVED,onReplacementSaved);
     document.addEventListener("visibilitychange",onFocus);
     window.addEventListener("focus",onFocus);
-    window.addEventListener(ZOEBUILD_SESSION_RENEWED_EVENT,onFocus);
-    wakeTaskWatch.current=onFocus;
-    // Strict Mode's first discarded mount never opens a request.
-    onFocus();
-    return ()=>{controller.abort();if(timer)clearTimeout(timer);if(wakeTaskWatch.current===onFocus)wakeTaskWatch.current=null;document.removeEventListener("visibilitychange",onFocus);window.removeEventListener("focus",onFocus);window.removeEventListener(ZOEBUILD_SESSION_RENEWED_EVENT,onFocus);window.removeEventListener(ZOE_MEDIA_REPLACEMENT_SAVED,onReplacementSaved);};
+    window.addEventListener(ZOEBUILD_SESSION_RENEWED_EVENT,onRecovered);
+    window.addEventListener("online",onRecovered);
+    wakeTaskWatch.current=wake;
+    return ()=>{
+      controller.abort();
+      if(wakeTaskWatch.current===wake)wakeTaskWatch.current=null;
+      document.removeEventListener("visibilitychange",onFocus);
+      window.removeEventListener("focus",onFocus);
+      window.removeEventListener("online",onRecovered);
+      window.removeEventListener(ZOEBUILD_SESSION_RENEWED_EVENT,onRecovered);
+      window.removeEventListener(ZOE_MEDIA_REPLACEMENT_SAVED,onReplacementSaved);
+    };
   },[props.project.buildProjectId,props.project.stackId,watchHandoff]);
   useEffect(()=>{wakeTaskWatch.current?.();},[savedTaskRefresh]);
   // Review proposals are browser drafts until an authenticated, verified PATCH
@@ -1110,6 +1105,11 @@ export default function ProjectBuilderShell(props: {
   const defaultAutoApply=props.project.stackId === "tanstack-start-v1";
   const [generationProject,setGenerationProject]=useState<string|null>(null);
   const preferencesReady=generationProject===props.project.buildProjectId;
+  const composer=zoeComposerAvailability({
+    local:assistantRequestPhase, applying:applyingFileEdit||applyingPlan, submitting:assistantChecking,
+    ready:preferencesReady, recovering:watchUnavailable, receiptPending:Boolean(pendingWatchHandoff),
+    recoveredState:savedExecutionState, recoveredId:recoveredExecutionId, stopRequested,
+  });
   const autoApplyStyles=defaultAutoApply;
   const backgroundActive=savedExecutionState==="running"||savedExecutionState==="stopping";
   useEffect(()=>{setGenerationProject(props.project.buildProjectId);},[props.project.buildProjectId]);
@@ -1199,7 +1199,7 @@ export default function ProjectBuilderShell(props: {
       const metadata:unknown=await metadataResponse.json().catch(()=>null);
       control.check();
       if(!stillCurrent())throw Error("The saved source changed. Your private draft is preserved.");
-      if(metadataResponse.status===401)setAssistantAuthNeeded(true);
+      if(metadataResponse.status===401)throw Error(await assistantSessionNotice());
       const resumeOptions=metadataResponse.ok?savedGenerationResumeOptions(metadata,task.sourceVersion,{autoContinue:true,autoApply:autoApplyStyles,upgradeExistingMedia}):null;
       if(!resumeOptions)throw Error("This saved task cannot resume with the selected options. Refresh Saved generation work or resume without media upgrade. No generation was started.");
       if(compatibilityRetry&&(!metadata||typeof metadata!=="object"||!("resume" in metadata)||!metadata.resume||typeof metadata.resume!=="object"||
@@ -1211,6 +1211,7 @@ export default function ProjectBuilderShell(props: {
         if(!window.confirm("The previous provider request has an unresolved credit reservation. It will remain under financial review. Continue from the saved draft using a new metered model step? This can use additional AI credits."))return;
         control.check();if(!stillCurrent())throw Error("The source changed. No recovery command was sent.");
         const receipt=await fetch(`/api/build/projects/${encodeURIComponent(projectId)}/assistant/submissions`,{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},signal:control.signal,body:JSON.stringify({command:"recover_provider",confirmed:true,operationId:task.id,sourceVersion:version,...providerRecovery,autoApplyVerified:resumeOptions.autoApplyVerified===true})});
+        if(receipt.status===401)throw Error(await assistantSessionNotice());
         const accepted=await receipt.json().catch(()=>null);
         if(receipt.status!==202||accepted?.ok!==true||accepted.receipt?.state!=="accepted"||!isZoeOperationUuid(accepted.receipt?.executionId)||accepted.receipt.nextStep!==providerRecovery.nextStep+1)throw Error("Provider recovery was not confirmed. Refresh Saved generation work before retrying. The existing reservation and draft remain protected.");
         acknowledgeDurableCommand(projectId,accepted.receipt.executionId,"generation");return;
@@ -1224,6 +1225,7 @@ export default function ProjectBuilderShell(props: {
         if(m&&typeof m==="object"&&"sourceScope" in m&&((m.sourceScope==="ordinary"&&task.phase==="verification-pending")||(m.sourceScope==="standalone-draft"&&"verificationCheckpointSha256" in m))){
           if(!("verificationCheckpointSha256" in m)||typeof m.verificationCheckpointSha256!=="string"||!/^[a-f0-9]{64}$/.test(m.verificationCheckpointSha256))throw Error("This candidate is not eligible for verification-only retry. Refresh Saved generation work.");
           const receipt=await fetch(`/api/build/projects/${encodeURIComponent(projectId)}/assistant/submissions`,{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},signal:control.signal,body:JSON.stringify({command:"retry_verification",confirmed:true,operationId:task.id,sourceVersion:version,checkpointSha256:m.verificationCheckpointSha256,autoApplyVerified:resumeOptions.autoApplyVerified===true})}).catch(()=>null);
+          if(receipt?.status===401)throw Error(await assistantSessionNotice());
           const accepted=await receipt?.json().catch(()=>null);
           if(receipt?.status===202&&accepted?.ok===true&&accepted.receipt?.verificationOnly===true&&isZoeOperationUuid(accepted.receipt.executionId))
             acknowledgeDurableCommand(projectId,accepted.receipt.executionId,"verification");
@@ -1237,6 +1239,7 @@ export default function ProjectBuilderShell(props: {
         const review=await fetch(`/api/build/projects/${encodeURIComponent(projectId)}/assistant/tasks?operationId=${encodeURIComponent(task.id)}&review=1&checkpointSha256=${m.checkpointSha256}`,{credentials:"same-origin",cache:"no-store",signal:control.signal});
         const payload=await review.json().catch(()=>null) as ZoeGenerationReply|null;
         control.check();if(!stillCurrent())throw Error("The editor changed. Reopen the saved task to review its result.");
+        if(review.status===401)throw Error(await assistantSessionNotice());
         if(!review.ok||payload?.ok!==true||payload.proposal?.baseVersion!==version||payload.proposal.savedTaskId!==task.id||!Array.isArray(payload.proposal.edits)||!payload.proposal.edits.length)throw Error("The retained proposal could not be confirmed. Your private draft is preserved.");
         acceptReviewedProposal(payload.proposal);return;
       }
@@ -1256,7 +1259,7 @@ export default function ProjectBuilderShell(props: {
         accepted=receipt?.ok===true&&confirmed(await receipt.json().catch(()=>null));
       }
       control.check();if(!stillCurrent())return;
-      if(response?.status===401)setAssistantAuthNeeded(true);
+      if(response?.status===401)throw Error(await assistantSessionNotice());
       if(accepted)acknowledgeDurableCommand(projectId,executionId,"generation");
       else if(response?.status===402&&isAiCreditShortageCode(payload?.code))setSavedTaskNotice(aiCreditShortageMessage(task.stagedFileCount));
       else if(response?.status===403&&payload?.code==="AI_CREDIT_WALLET_RISK_FROZEN")setSavedTaskNotice("Credit spending is restricted. Resolve your payment status in Billing before resuming. Your draft is preserved.");
@@ -1280,8 +1283,17 @@ export default function ProjectBuilderShell(props: {
 
   async function planChange(submission: ZoeBuildPromptSubmission, resumed = false, onAccepted?: () => void,
     repair?: ZoeAppliedRevision, automaticRepair = false) {
-    if (pendingWatchHandoff || savedHeadSyncPending || (props.project.stackId==="tanstack-start-v1"&&(!preferencesReady||savedExecutionState===undefined)) || historyRestoreInFlightRef.current || assistantRequestInFlight.current || sourceApplyInFlightRef.current || applyingPlan || applyingFileEdit ||
-      savedExecutionState==="running"||savedExecutionState==="stopping") return;
+    const blocked=()=>!composer.canSubmit||historyRestoreInFlightRef.current||
+      assistantRequestInFlight.current||sourceApplyInFlightRef.current||currentChatProjectRef.current!==props.project.buildProjectId;
+    if(blocked())return;
+    // Join adoption of an already confirmed save on Send. Do not wait for
+    // another watcher frame, preview render or HMR acknowledgement.
+    if(savedHeadSyncPending&&!codeDirtyRef.current&&!historySwitch&&!pendingPlan&&!pendingFileEdit){
+      const version=savedTaskList.sourceVersion;
+      await reconcileStalePreview(previewSourceTokenRef.current,false,{sourceVersion:version,signal:AbortSignal.timeout(15_000)});
+      if(blocked())return;
+      if(previewSourceTokenRef.current<version)throw Error("The saved revision is still syncing. Retry this message shortly.");
+    }
     if(repair&&(!matchesZoeAppliedRevision(repair,currentChatProjectRef.current,previewSourceTokenRef.current,chatScopeRef.current?.savedVersion)||repair.repairClosed||submission.files.length||resumed||codeDirtyRef.current))throw Error("Saved revision changed. No repair was admitted.");
     return submitFreshEditorCommand(submission,resumed,onAccepted,repair,automaticRepair);
   }
@@ -1292,6 +1304,7 @@ export default function ProjectBuilderShell(props: {
     if(codeDirty||codeDirtyRef.current)throw Error("Save your current source in Code before submitting this instruction. Your composer draft is preserved.");
     if(historySwitch||pendingPlan||pendingFileEdit)throw Error("Finish or discard the current review before submitting another instruction.");
     const control=createZoeAssistantRequestControl();
+    let staleSource=false;
     const savedRepair=repair?{savedVersion:repair.activeSavedVersion,paths:repair.editedPaths}:undefined;
     const stillCurrent=()=>currentChatProjectRef.current===projectId&&previewSourceTokenRef.current===sourceVersion&&chatScopeRef.current?.sourceVersion===sourceVersion&&!codeDirtyRef.current&&!sourceApplyInFlightRef.current&&!historyRestoreInFlightRef.current&&(!repair||(matchesZoeAppliedRevision(repair,projectId,sourceVersion,chatScopeRef.current?.savedVersion)&&(!automaticRepair||autoRepairEnabledRef.current)));
     assistantRequestInFlight.current=true;assistantControlRef.current=control;
@@ -1313,11 +1326,10 @@ export default function ProjectBuilderShell(props: {
       deferredAssistantSubmission.current=null;deferredHistoryRef.current=null;setHasDeferredAssistantSubmission(false);
       previousAssistantInstructions.current=[...previousAssistantInstructions.current,submission.prompt].slice(-6);
       chatFollowRef.current=true;chatScrollIntentRef.current=null;historyLoadRef.current=null;
-      acknowledgeDurableCommand(projectId,result.executionId,"generation");
       if(result.status==="failed"||result.status==="canceled")
         setSavedTaskNotice("The submitted request ended without completing. Review its saved status.");
-      // Refresh observation only; never save or execute a response in this tab.
-      await ensureChatHistoryLoaded().catch(()=>{});
+      else acknowledgeDurableCommand(projectId,result.executionId,"generation");
+      // The receipt releases local submission immediately. Observation owns history refresh.
     }catch(error){
       if(control.signal.aborted){
         if(currentChatProjectRef.current===projectId){
@@ -1328,13 +1340,16 @@ export default function ProjectBuilderShell(props: {
       }
       if(currentChatProjectRef.current!==projectId)return;
       if(error instanceof ZoeFreshSubmissionError){
-        if(error.status===401)setAssistantAuthNeeded(true);
+        if(error.status===401)throw Error(await assistantSessionNotice());
         if(error.code==="SESSION_AUTHORITY_UNAVAILABLE")throw Error(AUTHORITY_UNAVAILABLE_MESSAGE);
         if(isAiCreditShortageCode(error.code))throw new ZoeAiCreditShortageError();
+        if(error.code==="AI_CREDIT_WALLET_RISK_FROZEN")throw Error("Credit spending is restricted. Check Billing before retrying. Your message is preserved.");
         if(error.code==="GENERATION_PREVIOUS_ATTEMPT_REVIEW_REQUIRED")throw Error("An earlier request needs review. No new AI request was dispatched. Check Saved generation work before retrying.");
-        if(error.code==="GENERATION_SUBMISSION_STALE")throw Error("The saved source changed. Synchronize the editor before submitting again.");
+        if(error.code==="GENERATION_SUBMISSION_STALE"){
+          staleSource=true;
+          throw Error("The saved source changed. Check the latest revision before sending again.");
+        }
         if(error.code==="GENERATION_SUBMISSION_ACTIVE")throw Error("Another request is already in progress. Wait for it to finish or stop it before sending a new message.");
-        if(error.status===401)throw Error("Reconnect your Zoéskoul session before submitting.");
         throw Error(error.status===429?"You are sending messages too quickly. Try again shortly. Your message is preserved.":"Zoé could not confirm your request. Your message is preserved; retrying it will not create a second request.");
       }
       throw error;
@@ -1343,6 +1358,8 @@ export default function ProjectBuilderShell(props: {
         // Submission progress is transient, including lost receipts and rejections.
         setThinkingSummary("");setThinkingCommentary(null);setThinkingPhase("checking");
         assistantRequestInFlight.current=false;assistantControlRef.current=null;setAssistantRequestPhase(null);setAssistantChecking(false);setSavedTaskRefresh(value=>value+1);
+        // Admission can detect a newer source even during a task service outage.
+        if(staleSource&&currentChatProjectRef.current===projectId)void reconcileStalePreview(sourceVersion);
       }
     }
   }
@@ -1370,7 +1387,10 @@ export default function ProjectBuilderShell(props: {
       if(currentChatProjectRef.current!==projectId)return;
       if(response.status===202&&payload?.ok===true&&payload.receipt?.executionId===attempt.executionId){initialRetryRef.current=null;acknowledgeDurableCommand(projectId,attempt.executionId,"generation");}
       else if(response.status===402&&isAiCreditShortageCode(payload?.code))setSavedTaskNotice(aiCreditShortageMessage());
-      else if(response.status===401){setAssistantAuthNeeded(true);setSavedTaskNotice("Reconnect before authorizing generation.");}
+      else if(response.status===401){
+        const notice=await assistantSessionNotice();
+        if(currentChatProjectRef.current===projectId)setSavedTaskNotice(notice);
+      }
       else if(response.status===409){initialRetryRef.current=null;setSavedTaskNotice("The retained generation changed. Review its current status before retrying.");}
       else setSavedTaskNotice("Initial generation submission could not be confirmed. Review the saved task before retrying the same command.");
     }catch{if(currentChatProjectRef.current===projectId)setSavedTaskNotice("Initial generation submission could not be confirmed. Review the saved task before retrying the same command.");}
@@ -1566,7 +1586,7 @@ export default function ProjectBuilderShell(props: {
         !canPrepareZoeRepair({applied,diagnostic:savedBuildResult,
       projectId:currentChatProjectRef.current,sourceVersion:previewSourceTokenRef.current,
       activeSavedVersion:chatScopeRef.current?.savedVersion,
-      blocked:Boolean(pendingWatchHandoff) || backgroundActive || savedExecutionState!=="idle" || codeDirtyRef.current || assistantRequestInFlight.current || sourceApplyInFlightRef.current ||
+      blocked:watchUnavailable || Boolean(pendingWatchHandoff) || backgroundActive || savedExecutionState!=="idle" || codeDirtyRef.current || assistantRequestInFlight.current || sourceApplyInFlightRef.current ||
         applyingFileEdit || applyingPlan || verifyingSavedBuild || diagnosticFenceRef.current.busy() ||
         Boolean(historySwitch || pendingFileEdit || pendingPlan), attempted:repairAttemptsRef.current.has(key)})) return;
     // Explicit repair click or the separate session opt-in authorizes one
@@ -1851,10 +1871,10 @@ export default function ProjectBuilderShell(props: {
     const activity=message.activity;
     return activity?.kind==="step"&&activity.state==="running"&&activity.executionId===savedTaskList?.executionId&&(activity.stage==="web-search"||activity.stage==="source-read");
   });
-  const durableActivityMessage=pendingWatchHandoff&&!assistantChecking
-    ? (watchUnavailable?"Request receipt confirmed. Reconnecting to server status…":pendingWatchHandoff.kind==="generation"?"Request receipt confirmed. Synchronizing generation status…":"Verification command confirmed. Synchronizing status; no new AI generation was authorized.")
+  const durableActivityMessage=watchUnavailable?null:pendingWatchHandoff&&!assistantChecking
+    ? (pendingWatchHandoff.kind==="generation"?"Request receipt confirmed. Synchronizing generation status…":"Verification command confirmed. Synchronizing status; no new AI generation was authorized.")
     : backgroundActive && savedTaskList?.executionId && !assistantChecking && !pendingWatchHandoff
-      ? (watchUnavailable?"Reconnecting…":(savedExecutionState==="stopping"||stopRequested)?"Stopping…":retainedAuthorization?"Waiting for generation authorization…":savedTaskList.stage==="waiting-authorization"?"Waiting for connector authorization…":previewSourceVersion===0?initialPresentation.activity:savedTaskList.stage==="saving"?"Saving verified changes…":savedTaskList.stage==="recovering-verification"?"Recovering verification…":savedTaskList.stage==="queued"?"Queued…":watchHandoff?.projectId===props.project.buildProjectId&&watchHandoff.executionId===savedTaskList.executionId&&watchHandoff.kind!=="generation"?"Verifying…":"Working…")
+      ? ((savedExecutionState==="stopping"||stopRequested)?"Stopping…":retainedAuthorization?"Waiting for generation authorization…":savedTaskList.stage==="waiting-authorization"?"Waiting for connector authorization…":previewSourceVersion===0?initialPresentation.activity:savedTaskList.stage==="saving"?"Saving verified changes…":savedTaskList.stage==="recovering-verification"?"Recovering verification…":savedTaskList.stage==="queued"?"Queued…":watchHandoff?.projectId===props.project.buildProjectId&&watchHandoff.executionId===savedTaskList.executionId&&watchHandoff.kind!=="generation"?"Verifying…":"Working…")
       : null;
 
   return (
@@ -2324,9 +2344,12 @@ export default function ProjectBuilderShell(props: {
             <p>Your previous request is saved. You can retry it if you want to continue.</p>
             <button type="button" className={actionStyles.primary} disabled={Boolean(pendingWatchHandoff)||!preferencesReady||!chatSnapshotReady||savedExecutionState!=="idle"||assistantChecking||codeDirty||applyingPlan||applyingFileEdit||Boolean(historySwitch)} onClick={()=>void launchRetainedInitial()}>Retry request</button>
           </div></details>:null}
-          {props.project.stackId==="tanstack-start-v1"&&savedExecutionState===undefined&&!assistantChecking&&!pendingWatchHandoff?<p role="status" className={activityStyles.shimmer}>Checking saved generation status…</p>:null}
+          {watchUnavailable?<p role="status">
+            {pendingWatchHandoff?"Request received. ":""}Generation status unavailable. Zoé will check when you send.{" "}
+            <button type="button" onClick={()=>{if(assistantAuthNeeded)void renewBuilderSessionOnce(true);else wakeTaskWatch.current?.(true);}}>Retry</button>
+          </p>:null}
           {previewSourceVersion===0&&initialPresentation.recoveryNotice?<p role="status" className={activityStyles.shimmer}>{initialPresentation.recoveryNotice}</p>:null}
-          {retainedAuthorization?<RetainedGenerationReauthorization key={`${props.project.buildProjectId}:${retainedAuthorization.executionId}:${retainedAuthorization.operationId}:${retainedAuthorization.sourceVersion}`} projectId={props.project.buildProjectId} target={retainedAuthorization} disabled={assistantChecking||codeDirty||codeDirtyRef.current||applyingPlan||applyingFileEdit||stopRequested||Boolean(historySwitch)} onRefresh={()=>{if(currentChatProjectRef.current===props.project.buildProjectId)setSavedTaskRefresh(v=>v+1);}} onReconnect={()=>{if(currentChatProjectRef.current===props.project.buildProjectId)setAssistantAuthNeeded(true);}}/>:null}
+          {retainedAuthorization?<RetainedGenerationReauthorization key={`${props.project.buildProjectId}:${retainedAuthorization.executionId}:${retainedAuthorization.operationId}:${retainedAuthorization.sourceVersion}`} projectId={props.project.buildProjectId} target={retainedAuthorization} disabled={assistantChecking||codeDirty||codeDirtyRef.current||applyingPlan||applyingFileEdit||stopRequested||Boolean(historySwitch)} onRefresh={()=>{if(currentChatProjectRef.current===props.project.buildProjectId)setSavedTaskRefresh(v=>v+1);}} onReconnect={()=>{if(currentChatProjectRef.current===props.project.buildProjectId)void renewBuilderSessionOnce(true);}}/>:null}
           {lastAppliedRevision?.projectId === props.project.buildProjectId &&
             lastAppliedRevision.sourceVersion === previewSourceVersion &&
             lastAppliedRevision.activeSavedVersion === chatSavedVersion && !codeDirty && !historySwitch &&
@@ -2400,8 +2423,9 @@ export default function ProjectBuilderShell(props: {
           <ZoeBuildPromptComposer
                     acceptanceManaged
                     projectIdeas={ideas}
-                    promptLocked={Boolean(pendingWatchHandoff)||backgroundActive||savedHeadSyncPending||(props.project.stackId==="tanstack-start-v1"&&(!preferencesReady||savedExecutionState===undefined))}
-                    requestPhase={composerRequestPhase}
+                    draftProjectId={props.project.buildProjectId}
+                    submissionDisabled={!composer.canSubmit}
+                    requestPhase={composer.phase}
                     onCancel={stopComposerRequest}
                     onPrompt={(submission, accept) => planChange(submission, false, accept)}
                     messageDraft={messageDraft}

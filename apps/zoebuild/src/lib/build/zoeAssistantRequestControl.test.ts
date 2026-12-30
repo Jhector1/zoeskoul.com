@@ -77,9 +77,10 @@ describe("assistant cancellation before source mutation", () => {
     const composer = readFileSync(new URL("../../components/builder/ZoeBuildPromptComposer.tsx", import.meta.url), "utf8");
     expect(composer).toContain('props.requestPhase === "generating" && Boolean(props.onCancel)');
     expect(composer).toContain('type={requestActive ? "button" : "submit"}');
-    expect(composer).toContain('disabled={!canCancel && (props.promptLocked || requestActive || !canSubmit)}');
-    expect(composer).toContain('if (props.requestPhase || props.promptLocked) return;');
-    expect(composer).toContain('readOnly={props.promptLocked}');
+    expect(composer).toContain('disabled={!canCancel && (sendBlocked || !canSubmit)}');
+    expect(composer).toContain('if (sendBlocked) return;');
+    expect(composer).not.toContain('readOnly=');
+    expect(composer).toContain('disabled={busy}');
     expect(composer).toContain('onClick={canCancel ? props.onCancel : undefined}');
     expect(composer).toContain('aria-label={actionLabel}');
     expect(composer).toContain('tip={actionLabel} side="top"');
@@ -140,7 +141,7 @@ describe("recovered composer Stop",()=>{
     expect(zoeComposerRequestPhase({...recovered,local:"saving"})).toBe("saving");
     expect(zoeComposerRequestPhase({...recovered,applying:true})).toBe("saving");
   });
-  it("keeps the square busy across a confirmed receipt and unavailable watcher without targeting stale Stop",()=>{
+  it("keeps the square busy during the bounded post-receipt read without targeting stale Stop",()=>{
     for(const recoveredState of [undefined,"idle","running","stopping"] as const){
       expect(zoeComposerRequestPhase({...recovered,recoveredState,receiptPending:true})).toBe("reconnecting");
       expect(zoeComposerRequestPhase({...recovered,recoveredState,recoveredId:null,receiptPending:true})).toBe("reconnecting");
@@ -172,14 +173,14 @@ describe("recovered composer Stop",()=>{
   });
   it("connects recovered execution to the original composer and fences duplicate Stop",()=>{
     const shell=readFileSync(new URL("../../app/[locale]/projects/[buildProjectId]/ProjectBuilderShell.tsx",import.meta.url),"utf8");
-    expect(shell).toContain("requestPhase={composerRequestPhase}");
+    expect(shell).toContain("requestPhase={composer.phase}");
     expect(shell).toContain("receiptPending:Boolean(pendingWatchHandoff)");
     const composer=readFileSync(new URL("../../components/builder/ZoeBuildPromptComposer.tsx",import.meta.url),"utf8");
     expect(composer).toContain('props.requestPhase === "generating" && Boolean(props.onCancel)');
     expect(composer).toContain('props.requestPhase === "reconnecting" ? "Synchronizing server status…"');
     expect(composer).toContain('aria-busy={requestActive}');
     expect(shell).toContain("onCancel={stopComposerRequest}");
-    expect(shell).toContain("promptLocked={Boolean(pendingWatchHandoff)||backgroundActive||");
+    expect(shell).toContain("submissionDisabled={!composer.canSubmit}");
     expect(shell).toContain('if(assistantRequestPhase==="generating")stopAssistantRequest();');
     expect(shell).toContain("recoveredStopRef.current=request;setRecoveredStop(request);");
     expect(shell).toContain("prior?.projectId===active.projectId&&prior.executionId===active.executionId");
