@@ -45,6 +45,16 @@ out=Path('/etc/zoemail')/route/'listmonk.env' if live else Path('fixture'+port)
 profile=dict(tenant=business,database='listmonk_'+route,user="zoemail",
              url='http://listmonk:9000' if live else base,passive=True)
 prefix="ZOEMAIL_LIST_ENGINES='"
+if live:
+    import time
+    for attempt in range(30):
+        try:
+            with socket.create_connection(("127.0.0.1",9000),timeout=1):
+                break
+        except OSError:
+            time.sleep(1)
+    else:
+        raise RuntimeError("Listmonk unavailable")
 if out.exists():
     check(not out.is_symlink() and out.stat().st_mode & 0o777 == 0o600)
     raw=out.read_text()
@@ -59,16 +69,6 @@ else:
     # A crash after creation leaves a fence. Never rotate or duplicate an unknown identity.
     with out.with_suffix('.pending').open('x') as fence:
         fence.write(route)
-    if live:
-        import time
-        for attempt in range(30):
-            try:
-                with socket.create_connection(("127.0.0.1",9000),timeout=1):
-                    break
-            except OSError:
-                time.sleep(1)
-        else:
-            raise RuntimeError("Listmonk unavailable")
     jar=CookieJar()
     client=http.build_opener(http.ProxyHandler({}),LocalRedirect(),http.HTTPCookieProcessor(jar))
     client.open(base+"/admin/login").read(524288)

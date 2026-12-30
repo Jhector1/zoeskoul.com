@@ -230,7 +230,7 @@ def enroll(m,t,mode):
     if mode=='provision' and 'projection' in t['features']:
         db('postgres','-v','name=listmonk_'+route(t),'-v','cluster='+m['cluster'],'-f',str(SQL/'listmonk-db.sql'))
 
-def engine(m,t,cmd,docker):
+def engine(m,t,cmd,docker,query=db):
     key=route(t)
     name='listmonk_'+key
     secret=PRIVATE/key/'installer.password'
@@ -238,14 +238,17 @@ def engine(m,t,cmd,docker):
     require('projection' in t['features'] and not t['suspended'],'PROJECTION_DISABLED')
     protected(secret,0)
     protected(PRIVATE/key/'listmonk.toml')
-    require(db(name,'-c',"SELECT system_identifier::text||':'||current_database() FROM pg_control_system()")==m['cluster']+':'+name,'LIST_DATABASE')
+    require(query(name,'-c',"SELECT system_identifier::text||':'||current_database() FROM pg_control_system()")==m['cluster']+':'+name,'LIST_DATABASE')
     # The bootstrap password is piped into a short-lived installer only.
-    with secret.open('rb') as f:
-        run(cmd+['run','--no-deps','--rm','-T','--entrypoint','/bin/sh','listmonk','-ec',
-            'read -r LISTMONK_ADMIN_PASSWORD; export LISTMONK_ADMIN_PASSWORD LISTMONK_ADMIN_USER=operator; '
-            'exec /listmonk/listmonk --config /run/private/listmonk.toml --install --idempotent --yes'],f)
-    db(name,'-f',str(SQL/'listmonk-role.sql'))
-    role=db(name,'-c',"SELECT id FROM roles WHERE name='ZoeMail projection'")
+    receipt=PRIVATE/key/'listmonk.env'
+    require(not (PRIVATE/key/'listmonk.pending').exists(),'LISTMONK_RECONCILIATION_REQUIRED')
+    if not receipt.exists():
+        with secret.open('rb') as f:
+            run(cmd+['run','--pull','never','--no-deps','--rm','-T','--entrypoint','/bin/sh','listmonk','-ec',
+                'read -r LISTMONK_ADMIN_PASSWORD; export LISTMONK_ADMIN_PASSWORD LISTMONK_ADMIN_USER=operator; '
+                'exec /listmonk/listmonk --config /run/private/listmonk.toml --install --idempotent --yes'],f)
+    query(name,'-f',str(SQL/'listmonk-role.sql'))
+    role=query(name,'-c',"SELECT id FROM roles WHERE name='ZoeMail projection'")
     require(re.fullmatch('[1-9][0-9]*',role),'LIST_ROLE')
     run(cmd+['up','-d','--pull','never','listmonk'])
     cid=run(cmd+['ps','-q','listmonk'])
@@ -331,6 +334,9 @@ def render(controller,m,d,binary):
                                       for t in m['tenants'] if not t['suspended']])
 
 def main(c,argv):
+    if argv[:1]==['first']:
+        import mail_first
+        return mail_first.main(argv[1:])
     parser=argparse.ArgumentParser(prog='deploy.py mail')
     parser.add_argument('action',choices=['plan','prepare','enroll','engines','activate','suspend','rollback','status'])
     parser.add_argument('manifest',type=Path)

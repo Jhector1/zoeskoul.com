@@ -9,6 +9,10 @@
 \set approved_sources '[]'
 \endif
 BEGIN ISOLATION LEVEL SERIALIZABLE;
+\if :{?first_approval}
+-- The canonical resource writer takes account locks at READ COMMITTED.
+SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
+\endif
 SET LOCAL search_path=pg_catalog,public;
 SET LOCAL lock_timeout='5s';
 CREATE TEMP TABLE mail_request ON COMMIT DROP AS
@@ -99,4 +103,7 @@ BEGIN
     END IF;
  END IF;
 END $$;
+\if :{?first_approval}
+\ir first-complimentary.sql
+\endif
 COMMIT;
