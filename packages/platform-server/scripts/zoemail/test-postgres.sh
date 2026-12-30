@@ -4,7 +4,7 @@ set -euo pipefail
 umask 077
 cd "$(dirname "$0")/../../../.."
 unset PGHOST PGHOSTADDR PGUSER PGPORT PGDATABASE PGSERVICE PGSERVICEFILE PGOPTIONS PGPASSWORD DATABASE_URL ADMIN_DATABASE_URL WEB_DATABASE_URL
-unset ZOEMAIL_R2_ARCHIVE ZOEMAIL_R2_ACCOUNT_ID ZOEMAIL_R2_BUCKET ZOEMAIL_R2_ACCESS_KEY_ID ZOEMAIL_R2_SECRET_ACCESS_KEY
+unset ZOEMAIL_SENT_ARCHIVE ZOEMAIL_R2_ARCHIVE ZOEMAIL_R2_ACCOUNT_ID ZOEMAIL_R2_BUCKET ZOEMAIL_R2_ACCESS_KEY_ID ZOEMAIL_R2_SECRET_ACCESS_KEY
 scratch=$(mktemp -d /tmp/zoemail.XXXXXXXX)
 cleanup() {
   if [[ -n "${observer:-}" ]]; then kill "$observer" 2>/dev/null || true; wait "$observer" || true; fi
@@ -56,7 +56,7 @@ SET SESSION AUTHORIZATION mail_b;
 DO $$ DECLARE target text; exposed boolean;
 BEGIN
   FOREACH target IN ARRAY ARRAY['MailBox','MailLetter','MailAction','MailContact','MailDesign','MailProjection',
-    'MailInquiry','MailForm','MailCampaign','MailDelivery','MailSender','MailConsent','MailMembership','MailSuppression','MailPrivateObject']
+    'MailInquiry','MailForm','MailCampaign','MailDelivery','MailSender','MailConsent','MailMembership','MailSuppression','MailPrivateObject','MailSentArchive']
   LOOP
     EXECUTE format('SELECT EXISTS(SELECT 1 FROM %I WHERE "tenantId" <> ''tenant-b'')',target)
       INTO exposed;
@@ -66,7 +66,10 @@ END $$;
 RESET SESSION AUTHORIZATION;
 SET SESSION AUTHORIZATION mail_a;
 DO $$ BEGIN
-  IF (SELECT count(*) FROM "MailPrivateObject" WHERE "verifiedAt" IS NOT NULL)<>2
+  IF (SELECT count(*) FROM "MailPrivateObject" WHERE "verifiedAt" IS NOT NULL)<>3
+    OR NOT EXISTS (SELECT FROM "MailSentArchive" WHERE "mimeObjectKey" IS NOT NULL AND mime IS NULL)
+    OR has_table_privilege('"MailSentArchive"','DELETE')
+    OR has_column_privilege('"MailSentArchive"','bytes','UPDATE')
     OR has_table_privilege('"MailPrivateObject"','DELETE')
     OR has_column_privilege('"MailPrivateObject"','namespace','UPDATE')
     OR has_column_privilege('"MailPrivateObject"','sha256','UPDATE')
@@ -84,7 +87,7 @@ DO $$ BEGIN
     OR has_column_privilege('"MailEvent"','fingerprint','SELECT')
     OR has_table_privilege('"MailEvent"','INSERT')
     OR has_table_privilege('"MailContact"','SELECT')
-    OR has_table_privilege('"MailPrivateObject"','SELECT') THEN
+    OR has_table_privilege('"MailPrivateObject"','SELECT') OR has_table_privilege('"MailSentArchive"','SELECT') THEN
     RAISE EXCEPTION 'Outbox boundary failure';
   END IF;
 END $$;
@@ -170,6 +173,12 @@ sql -d zoe_mail_restore_test -Atc "$objects" > "$scratch/objects-restored"
 test -s "$scratch/objects-restored"
 diff -u "$scratch/objects" "$scratch/objects-restored"
 echo MAIL_OBJECT_REFERENCE_RESTORE=PASS
+archives='SELECT "tenantId","actionId",bytes,"mimeObjectKey" FROM "MailSentArchive" ORDER BY 1,2'
+sql -Atc "$archives" > "$scratch/archives"
+sql -d zoe_mail_restore_test -Atc "$archives" > "$scratch/archives-restored"
+test -s "$scratch/archives-restored"
+diff -u "$scratch/archives" "$scratch/archives-restored"
+echo MAIL_SUBMISSION_ARCHIVE_RESTORE=PASS
 if [[ "${ZOEMAIL_BROWSER:-}" == 1 ]]; then
   # Restore only the disposable identity after the direct SQL revocation checks.
   sql <<'SQL'

@@ -16,7 +16,7 @@ import {
   recipients,
   scan,
 } from "./provider";
-import { payloadPointer, readPayload, payloadMatches } from "./payloadStorage";
+import { payloadPointer, readPayload, payloadMatches, retainedObjectUsage } from "./payloadStorage";
 import { renderMessage } from "./render";
 import { sync } from "./sync";
 
@@ -96,7 +96,7 @@ export function snapshot(actor: Actor, input: Input) {
       where: { tenantId, boxId: { in: visible }, kind: "send" },
       orderBy: { createdAt: "desc" },
       take: 12,
-      select: { id: true, status: true, createdAt: true, boxId: true },
+      select: { id: true, status: true, createdAt: true, boxId: true, actor: true, archive: { select: { actionId: true } } },
     });
     const canConnect = ctx.rights.some(
       ([k, r, p]) => k === "workspace" && r === tenantId && p === "mail.connect",
@@ -107,7 +107,7 @@ export function snapshot(actor: Actor, input: Input) {
         permissions: ctx.rights.filter(([k, r]) => k === "mailbox" && r === b.id).map((x) => x[2]),
       })),
       canConnect,
-      actions,
+      actions: actions.map(({actor: owner, archive, ...row}) => ({...row, archived: owner === ctx.userId && !!archive})),
       more: rows.length > 40,
       letters: rows.slice(0, 40).map(({ body, ...rest }) => ({ ...rest, preview: body.slice(0, 150) })),
     };
@@ -336,6 +336,8 @@ async function performSend(actor: Actor, input: Input) {
         })),
         "MAIL_DENIED",
       );
+      const keepArchive = process.env.ZOEMAIL_SENT_ARCHIVE === "1";
+      if (keepArchive) growth(ctx, "storageBytes", await storageUsed(tx, tenantId), message.raw.length);
       await tx.mailAction.create({
         data: {
           id: key,
@@ -348,6 +350,7 @@ async function performSend(actor: Actor, input: Input) {
           messageId,
         },
       });
+      if (keepArchive) await tx.mailSentArchive.create({ data: { tenantId, actionId: key, bytes: message.raw.length, mime: message.raw } });
     });
     let status = "uncertain";
     try {
@@ -386,6 +389,26 @@ async function performSend(actor: Actor, input: Input) {
   });
 }
 
+// Only the submitting principal, with a current mailbox read grant, can
+// export this private attempt. A submission archive is not proof of delivery.
+async function submissionArchive(actor: Actor, input: Input) {
+  const tenantId = actor.tenantId, boxId = id(input.boxId), actionId = id(input.id);
+  const pointer = () => db().$transaction(async tx => {
+    const ctx = await access(tx, actor);
+    permit(ctx, "mail.read", boxId);
+    need(await tx.mailBox.findFirst({ where: { tenantId, id: boxId, secret: { not: null } }, select: { id: true } }), "DISCONNECTED");
+    const row = await tx.mailSentArchive.findFirst({ where: { tenantId, actionId,
+      action: { kind: "send", boxId, actor: ctx.userId } }, select: { mime: true, mimeObjectKey: true } });
+    need(row, "NOT_AVAILABLE");
+    return payloadPointer(tx, tenantId, "message", row.mime, row.mimeObjectKey);
+  });
+  const original = await pointer();
+  const raw = await readPayload(tenantId, "message", original);
+  need(raw, "NOT_AVAILABLE");
+  await scan(raw);
+  need(payloadMatches(await pointer(), raw), "STALE_MESSAGE");
+  return { filename: "submission.eml", content: raw };
+}
 export async function execute(actor: Actor, input: Input) {
   need(mailActionEnabled(input.action), "MAIL_DISABLED");
   await attestMailRuntime(actor.tenantId);
@@ -411,6 +434,7 @@ export async function execute(actor: Actor, input: Input) {
           rights: ctx.rights
             .filter(([type, , p]) => type === "workspace" && p.startsWith("mail."))
             .map(([, , p]) => p),
+          retainedObjects: await retainedObjectUsage(tx, tenantId),
           scannerConfigured: !!process.env.ZOEMAIL_CLAMD_SOCKET,
         };
       });
@@ -514,6 +538,8 @@ export async function execute(actor: Actor, input: Input) {
       return providerEdit(actor, input);
     case "download":
       return download(actor, input);
+    case "submission.archive":
+      return submissionArchive(actor, input);
     case "mirror":
       return mirror(actor, input);
     case "draft":

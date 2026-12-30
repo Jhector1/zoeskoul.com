@@ -135,7 +135,7 @@ function MailApp({projectId,endpoint="/api/mail",proposal,onProposalConsumed}:Ma
       setConnect(false);
       throw Error(res.status===401?"Sign in with Zoe Accounts to continue.":"Mail access is not authorized for this project or business.");
     }
-    if (res.ok && (action === "download" || action === "inquiry.file")) {
+    if (res.ok && (action === "download" || action === "inquiry.file" || action === "submission.archive")) {
       const blob=await res.blob();
       if(version!==generation.current)throw Error("Session changed.");
       return blob as T;
@@ -582,6 +582,9 @@ function MailApp({projectId,endpoint="/api/mail",proposal,onProposalConsumed}:Ma
               <p key={a.id}>
                 {date(a.createdAt)} · {a.status} · {boxes.find((b) => b.id === a.boxId)?.email} ·{" "}
                 {a.id.slice(0, 8)}
+                {a.archived && <button title="Download submission (not proof of delivery)" disabled={busy} onClick={() => void run(async () => {
+                  download(await call<Blob>("submission.archive", { boxId: a.boxId, id: a.id }), "submission.eml");
+                })}><Archive size={14} /> Archive</button>}
               </p>
             ))}
           </div>

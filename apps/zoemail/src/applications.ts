@@ -236,6 +236,7 @@ export async function storageUsed(tx: Tx, tenantId: string) {
   return (
     ((await tx.mailDesign.aggregate(sum))._sum.bytes ?? 0) +
     ((await tx.mailLetter.aggregate(sum))._sum.bytes ?? 0) +
-    ((await tx.mailInquiry.aggregate(sum))._sum.bytes ?? 0)
+    ((await tx.mailInquiry.aggregate(sum))._sum.bytes ?? 0) +
+    ((await tx.mailSentArchive.aggregate(sum))._sum.bytes ?? 0)
   );
 }

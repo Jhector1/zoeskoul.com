@@ -9,7 +9,7 @@ export function stagingMailboxEnabled(env:Env=process.env) {
 }
 // The inbox shell is admitted separately from live provider access. No default
 // allowance for new actions; forms, campaigns, AI, Postal and remote images stay closed.
-const mailboxActions = new Set(["project.enroll","profile","connect","sync","disconnect","history","read","seen","flag","move","download","draft","discard","signature"]);
+const mailboxActions = new Set(["project.enroll","profile","connect","sync","disconnect","history","read","seen","flag","move","download","submission.archive","draft","discard","signature"]);
 const formsActions=new Set(["form.save","form.list","form.disable","inquiry.file"]);
 const studioActions=new Set(["design.media","design.list","design.get","design.preview","design.save"]);
 export function stagingFormActionEnabled(action:unknown,env:Env=process.env) {

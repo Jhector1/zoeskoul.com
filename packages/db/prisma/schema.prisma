@@ -3963,6 +3963,7 @@ model MailAction {
   fingerprint String?
   createdAt DateTime @default(now())
   @@id([tenantId,id])
+  archive MailSentArchive?
   @@index([tenantId,kind,createdAt])
 }
 
@@ -4014,7 +4015,20 @@ model MailPrivateObject {
   verifiedAt DateTime?
   letters MailLetter[] @relation("MailLetterPayload")
   inquiries MailInquiry[] @relation("MailInquiryPayload")
+  sentArchives MailSentArchive[] @relation("MailSentPayload")
   @@id([tenantId,objectKey])
+}
+// Submission archive is independent of provider Sent folder availability.
+model MailSentArchive {
+  tenantId String
+  actionId String
+  bytes Int
+  mime Bytes?
+  mimeObjectKey String?
+  action MailAction @relation(fields:[tenantId,actionId], references:[tenantId,id], onDelete:Restrict, onUpdate:Restrict)
+  mimeObject MailPrivateObject? @relation("MailSentPayload", fields:[tenantId,mimeObjectKey], references:[tenantId,objectKey], onDelete:Restrict, onUpdate:Restrict)
+  @@id([tenantId,actionId])
+  @@index([tenantId,mimeObjectKey])
 }
 model MailDelivery {
   tenantId String

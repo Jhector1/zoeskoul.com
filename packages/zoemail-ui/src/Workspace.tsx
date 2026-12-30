@@ -256,6 +256,7 @@ function Administration({ busy, run, call }: Tools) {
     rights: string[];
     limits: { key: string; limit: string }[];
     scannerConfigured: boolean;
+    retainedObjects?: { reserved: number; verified: number; unreferenced: number };
   };
   const [report, show] = useState<Report>();
   return (
@@ -288,6 +289,11 @@ function Administration({ busy, run, call }: Tools) {
               ))}
             </tbody>
           </table>
+          {report.retainedObjects && <>
+            <h3>Private object reservations</h3>
+            <p>{report.retainedObjects.reserved.toLocaleString()} bytes reserved · {report.retainedObjects.verified.toLocaleString()} bytes verified</p>
+            <p>{report.retainedObjects.unreferenced.toLocaleString()} bytes awaiting reference or retention review. This is journal accounting, not a live bucket inventory.</p>
+          </>}
           <h3>Your workspace permissions</h3>
           <p>{report.rights.join(" · ")}</p>
           <p>
