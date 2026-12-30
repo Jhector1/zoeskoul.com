@@ -1,7 +1,7 @@
 import { expect, it, vi } from "vitest";
 import { getAccountsExchangeStore } from "@zoeskoul/platform-server/auth/accountsExchangeStore";
 import { exchangeReturnUrl } from "@zoeskoul/platform-server/auth/accountsExchangeProtocol";
-import { newBrowserLogin } from "@zoeskoul/platform-server/auth/browserAuthority";
+import { browserActive, newBrowserLogin } from "@zoeskoul/platform-server/auth/browserAuthority";
 vi.mock("server-only", () => ({}));
 
 // Only the central OAuth result is synthetic. Never navigate to Accounts or an external provider.
@@ -25,6 +25,8 @@ it.skipIf(!process.env.ZOEMAIL_SSO_FIXTURE)(
       expect(await health.json()).toEqual({ ok: true, service: "zoemail" });
       const store = await getAccountsExchangeStore(config);
       let returned = false;
+      let currentProof: Awaited<ReturnType<typeof newBrowserLogin>> | undefined;
+      const independent = await newBrowserLogin("owner-a", "11111111-1111-4111-8111-111111111111", Date.now() + 180000);
       await page.route("**/*", async (route) => {
         const url = new URL(route.request().url());
         if (url.origin !== origin) return route.abort();
@@ -38,7 +40,7 @@ it.skipIf(!process.env.ZOEMAIL_SSO_FIXTURE)(
           const ticket = await store.issue(flow, {
             userId: "owner-a",
             provider: "google",
-            authority: await newBrowserLogin("owner-a", "11111111-1111-4111-8111-111111111111", Date.now() + 180000),
+            authority: (currentProof = await newBrowserLogin("owner-a", "11111111-1111-4111-8111-111111111111", Date.now() + 180000)),
           });
           if (!ticket) return route.abort();
           returned = true;
@@ -116,8 +118,11 @@ it.skipIf(!process.env.ZOEMAIL_SSO_FIXTURE)(
       await page.getByText("marketingSends", { exact: true }).waitFor({ timeout: 9000 });
       const stale = await browser.newContext({ storageState: await page.context().storageState() });
       const logout = page.waitForResponse((r) => r.url() === origin + "/api/auth/logout");
-      await button("Sign out everywhere").click({ noWaitAfter: true });
+      await button("Sign out of Zoe apps").click({ noWaitAfter: true });
       expect((await logout).status()).toBe(303);
+      expect(currentProof).toBeDefined();
+      expect(await browserActive("owner-a", currentProof)).toBe(false);
+      expect(await browserActive("owner-a", independent)).toBe(true);
       const replay = await stale.newPage();
       await replay.route("**/*", (r) =>
         new URL(r.request().url()).origin === origin ? r.continue() : r.abort(),

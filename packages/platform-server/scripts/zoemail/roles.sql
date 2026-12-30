@@ -24,7 +24,8 @@ GRANT USAGE ON SCHEMA public TO zoe_mail_runtime, zoe_mail_outbox;
 REVOKE ALL ON "MailTenant","MailProject","MailContact","MailContactLink","MailAudience",
   "MailConsent","MailMembership","MailSuppression","MailEvent" FROM PUBLIC,zoe_mail_runtime,zoe_mail_outbox;
 GRANT SELECT (id,enabled,"runtimeLogin","outboxLogin") ON "MailTenant" TO zoe_mail_runtime, zoe_mail_outbox;
-GRANT EXECUTE ON FUNCTION public.mail_context(text,text),public.mail_revoke(text,text,uuid) TO zoe_mail_runtime;
+REVOKE EXECUTE ON FUNCTION public.mail_revoke(text,text,uuid) FROM zoe_mail_runtime;
+GRANT EXECUTE ON FUNCTION public.mail_context(text,text),public.mail_revoke_browser(text,text,uuid,jsonb),public.mail_enroll_project(text,text,uuid,text) TO zoe_mail_runtime;
 GRANT EXECUTE ON FUNCTION public.mail_owner_epoch(text,text,text) TO zoe_mail_runtime;
 GRANT SELECT,INSERT ON "MailContact","MailContactLink","MailAudience","MailConsent",
   "MailMembership","MailSuppression","MailEvent" TO zoe_mail_runtime;

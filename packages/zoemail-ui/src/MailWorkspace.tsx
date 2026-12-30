@@ -84,6 +84,7 @@ export function MailWorkspace(props: MailWorkspaceProps) {
 }
 function MailApp({projectId,endpoint="/api/mail",proposal,onProposalConsumed}:MailWorkspaceProps) {
   const [section, open] = useState<Section>();
+  const [offerEnrollment,setOfferEnrollment]=useState(false);
   const [selectedProject,selectProject]=useState("");
   const [reviewDraft,setReviewDraft]=useState<{projectId:string;design:Design}>();
   useEffect(()=>{if(proposal){open("Assistant");showSettings(false);setDrawer(false);}},[proposal]);
@@ -124,6 +125,7 @@ function MailApp({projectId,endpoint="/api/mail",proposal,onProposalConsumed}:Ma
       read.current++;
       stamp.current = "";
       setLogin(res.status === 401);
+      setOfferEnrollment(res.status===403 && !!projectId && action==="list");
       setError("Your business permissions or session have changed.");
       setData(undefined);
       setReviewDraft(undefined);
@@ -131,7 +133,7 @@ function MailApp({projectId,endpoint="/api/mail",proposal,onProposalConsumed}:Ma
       select(undefined);
       setCompose(undefined);
       setConnect(false);
-      throw Error("Sign in with Zoe Accounts to continue.");
+      throw Error(res.status===401?"Sign in with Zoe Accounts to continue.":"Mail access is not authorized for this project or business.");
     }
     if (res.ok && (action === "download" || action === "inquiry.file")) {
       const blob=await res.blob();
@@ -158,6 +160,7 @@ function MailApp({projectId,endpoint="/api/mail",proposal,onProposalConsumed}:Ma
       const next = await call<Data>("list", { boxId, folder, q, page });
       if (n === serial.current) {
         setData(next);
+        setOfferEnrollment(false);
         setLogin(false);
         select((prev) =>
           prev && next.boxes.some((b) => b.id === prev.boxId && b.health !== "disconnected")
@@ -324,7 +327,11 @@ function MailApp({projectId,endpoint="/api/mail",proposal,onProposalConsumed}:Ma
             error && (
               <>
                 <p>{projectId && login ? "Your ZoeBuild session or Mail access has expired. Sign in again." : error}</p>
-                <button
+                {projectId && !login && offerEnrollment && <button className="primary" disabled={busy} onClick={()=>void run(async()=>{
+                  await call("project.enroll");
+                  setOfferEnrollment(false);
+                })}><Plus size={16}/> Enable project email</button>}
+                <button disabled={busy}
                   onClick={() => {
                     go();
                     void refresh();
@@ -433,7 +440,7 @@ function MailApp({projectId,endpoint="/api/mail",proposal,onProposalConsumed}:Ma
         {!projectId && <form method="post" action="/api/auth/logout">
           <button>
             <LogOut />
-            Sign out everywhere
+            Sign out of Zoe apps
           </button>
         </form>}
       </aside>

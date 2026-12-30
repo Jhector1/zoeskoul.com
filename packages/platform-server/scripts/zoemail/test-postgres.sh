@@ -83,14 +83,54 @@ DO $$ BEGIN
 END $$;
 RESET SESSION AUTHORIZATION;
 UPDATE "CodeProject" SET "ownerId"='owner-a' WHERE id='code-a';
+INSERT INTO "CodeProject"(id,"ownerId",title,language,workspace,"updatedAt") VALUES ('code-enroll','owner-a','Enrollment','typescript','{}',now());
+INSERT INTO "BuildProject"(id,"codeProjectId","updatedAt") VALUES ('build-enroll','code-enroll',now());
+CREATE TEMP TABLE enrollment_before AS SELECT (SELECT count(*) FROM "PlatformResourceGrant") AS grants,
+  (SELECT count(*) FROM "PlatformBusinessPermission") AS permissions,
+  (SELECT count(*) FROM "PlatformBusinessAudit") AS audit;
 SET SESSION AUTHORIZATION mail_a;
 DO $$ BEGIN
-  IF NOT public.mail_revoke('tenant-a','owner-a','11111111-1111-4111-8111-111111111111')
-    OR public.mail_revoke('tenant-a','owner-a','11111111-1111-4111-8111-111111111111') IS TRUE
-    OR public.mail_revoke('tenant-b','owner-b','22222222-2222-4222-8222-222222222222') IS TRUE
-    THEN RAISE EXCEPTION 'Scoped logout failure'; END IF;
+  IF has_function_privilege('public.platform_bind_owned_project(text,text,text,text)','EXECUTE')
+    OR has_table_privilege('"MailProject"','INSERT')
+    OR has_table_privilege('"PlatformBusinessResource"','INSERT')
+    OR public.mail_enroll_project('tenant-b','owner-b','22222222-2222-4222-8222-222222222222','build-b') IS TRUE
+    OR public.mail_enroll_project('tenant-a','owner-a','11111111-1111-4111-8111-111111111111','build-b') IS TRUE
+    OR public.mail_enroll_project('tenant-a','owner-a','22222222-2222-4222-8222-222222222222','build-enroll') IS TRUE
+    OR NOT public.mail_enroll_project('tenant-a','owner-a','11111111-1111-4111-8111-111111111111','build-enroll')
+    OR NOT public.mail_enroll_project('tenant-a','owner-a','11111111-1111-4111-8111-111111111111','build-enroll')
+    THEN RAISE EXCEPTION 'Owner project enrollment failure'; END IF;
 END $$;
 RESET SESSION AUTHORIZATION;
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT FROM "MailProject" WHERE "tenantId"='tenant-a' AND "projectId"='build-enroll')
+    OR NOT EXISTS (SELECT FROM "PlatformBusinessResource" WHERE "businessId"='tenant-a' AND kind='project' AND "resourceId"='build-enroll')
+    OR (SELECT count(*) FROM "PlatformResourceGrant")<>(SELECT grants FROM enrollment_before)
+    OR (SELECT count(*) FROM "PlatformBusinessPermission")<>(SELECT permissions FROM enrollment_before)
+    OR (SELECT count(*) FROM "PlatformBusinessAudit")<>(SELECT audit+2 FROM enrollment_before)
+    THEN RAISE EXCEPTION 'Enrollment changed grants or duplicated audits'; END IF;
+END $$;
+INSERT INTO "ZoeBuildGenerationSessionAuthority" ("sessionHash","userId",epoch) VALUES
+ (repeat('a',64),'owner-a','11111111-1111-4111-8111-111111111111'),
+ (repeat('b',64),'owner-a','11111111-1111-4111-8111-111111111111'),
+ (repeat('c',64),'owner-b','22222222-2222-4222-8222-222222222222');
+SET SESSION AUTHORIZATION mail_a;
+DO $$ BEGIN
+  IF has_function_privilege('public.mail_revoke(text,text,uuid)','EXECUTE')
+    OR has_table_privilege('"ZoeBuildGenerationSessionAuthority"','UPDATE')
+    OR has_table_privilege('"ZoeBuildGenerationAccountAuthority"','UPDATE')
+    OR public.mail_revoke_browser('tenant-b','owner-b','22222222-2222-4222-8222-222222222222',jsonb_build_array(repeat('c',64))) IS TRUE
+    OR public.mail_revoke_browser('tenant-a','owner-a','22222222-2222-4222-8222-222222222222',jsonb_build_array(repeat('a',64))) IS TRUE
+    OR public.mail_revoke_browser('tenant-a','owner-a','11111111-1111-4111-8111-111111111111','["bad"]'::jsonb) IS TRUE
+    OR NOT public.mail_revoke_browser('tenant-a','owner-a','11111111-1111-4111-8111-111111111111',jsonb_build_array(repeat('a',64),repeat('c',64)))
+    THEN RAISE EXCEPTION 'Scoped browser logout failure'; END IF;
+END $$;
+RESET SESSION AUTHORIZATION;
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT FROM "ZoeBuildGenerationSessionAuthority" WHERE "sessionHash"=repeat('a',64) AND "revokedAt" IS NOT NULL)
+    OR EXISTS (SELECT FROM "ZoeBuildGenerationSessionAuthority" WHERE "sessionHash" IN (repeat('b',64),repeat('c',64)) AND "revokedAt" IS NOT NULL)
+    OR NOT EXISTS (SELECT FROM "ZoeBuildGenerationAccountAuthority" WHERE "userId"='owner-a' AND epoch='11111111-1111-4111-8111-111111111111')
+    THEN RAISE EXCEPTION 'Browser revocation escaped its scope'; END IF;
+END $$;
 UPDATE "MailTenant" SET enabled=false WHERE id='tenant-a';
 SET SESSION AUTHORIZATION mail_a;
 DO $$ BEGIN

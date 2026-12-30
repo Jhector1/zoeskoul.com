@@ -41,8 +41,11 @@ async function applyBusinessChange(tx:Prisma.TransactionClient,actorId:string,bu
       check(active && (owner || active.role==="admin"));
       if(change.op==="bind") {
         check(owner);
-        if(change.kind==="project") check(await tx.buildProject.findFirst({where:{id:change.resourceId,
-          status:{not:"archived"},codeProject:{ownerId:actorId,archivedAt:null}}}));
+        if(change.kind==="project") {
+          const [row]=await tx.$queryRaw<{ok:boolean}[]>`SELECT public.platform_bind_owned_project(${businessId},${actorId},${change.resourceId},${auditActorId}) AS ok`;
+          check(row?.ok===true);
+          return; // The shared binding routine writes the canonical audit receipt.
+        }
         else if(change.kind==="store") check(await tx.commerceStore.findFirst({where:{id:change.resourceId,
           buildProject:{codeProject:{ownerId:actorId,archivedAt:null}}}}));
         else check(change.kind==="workspace" && change.resourceId===businessId);

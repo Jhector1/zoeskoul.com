@@ -296,8 +296,8 @@ function Administration({ busy, run, call }: Tools) {
               : "Scanner unconfigured. Transfers blocked."}
           </p>
           <p>
-            Local testing only. Review mailbox access in Connections. Sign out everywhere to revoke the
-            current account session.
+            Local testing only. Review mailbox access in Connections. Sign out of Zoe apps to revoke the
+            current browser session.
           </p>
         </>
       )}

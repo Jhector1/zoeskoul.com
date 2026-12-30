@@ -53,7 +53,15 @@ export async function browserActive(userId: string, value: unknown, sessionHash?
   );
 }
 
-export async function endBrowserLogin(userId: string, value: unknown) {
+export type BrowserSessionRevoker = (userId: string, epoch: string, hashes: string[]) => Promise<void>;
+async function revokeSessions(userId: string, epoch: string, hashes: string[]) {
+  await prisma.zoeBuildGenerationSessionAuthority.updateMany({
+    where: { userId, epoch, sessionHash: { in: hashes }, revokedAt: null },
+    data: { revokedAt: new Date() },
+  });
+}
+
+export async function endBrowserLogin(userId: string, value: unknown, revoke: BrowserSessionRevoker = revokeSessions) {
   const proof = activeAccountsSessionProof(value);
   if (!proof?.browser) return false;
   const lease = key(proof.browser);
@@ -63,7 +71,6 @@ export async function endBrowserLogin(userId: string, value: unknown) {
     if redis.call('GET', KEYS[1]) ~= ARGV[1] then return nil end
     redis.call('DEL', KEYS[1])
     local sessions = redis.call('SMEMBERS', KEYS[2])
-    redis.call('DEL', KEYS[2])
     return sessions`,
     2,
     lease,
@@ -71,10 +78,12 @@ export async function endBrowserLogin(userId: string, value: unknown) {
     JSON.stringify([userId, proof.epoch, proof.expiresAt]),
   );
   if (!Array.isArray(hashes) || !hashes.every(valid)) return false;
-  if (hashes.length)
-    await prisma.zoeBuildGenerationSessionAuthority.updateMany({
-      where: { userId, epoch: proof.epoch, sessionHash: { in: hashes }, revokedAt: null },
-      data: { revokedAt: new Date() },
-    });
+  if (hashes.length) {
+    // Keep the index (with its existing expiry) if durable revocation fails.
+    // A failed persistence call must never produce a logout continuation.
+    await revoke(userId, proof.epoch, hashes);
+    try { await redis.del(lease + ":sessions"); }
+    catch { /* Already revoked durably; the index expires with the proof. */ }
+  }
   return true;
 }

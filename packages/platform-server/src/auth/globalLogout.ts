@@ -1,7 +1,7 @@
 import "server-only";
 import {normalizeSupportedLocale} from "@zoeskoul/app-config";
 import {accountsStagingOrigins, accountsStagingMailEnabled, LOGOUT_COMPLETE_PATH, logoutHome, logoutOrigins, type LogoutProduct} from "@zoeskoul/app-config/accounts";
-import {endBrowserLogin} from "./browserAuthority";
+import {endBrowserLogin, type BrowserSessionRevoker} from "./browserAuthority";
 import {accountsExchangeEnvironment, exchangeHash, exchangeOpaque, isExchangeOpaque,
   type AccountsExchangeConfig, type AccountsIdentity} from "./accountsExchangeProtocol";
 import {assertAccountsStagingDatabase} from "./accountsStagingDatabase";
@@ -65,18 +65,10 @@ export async function consumeLogout(config: AccountsExchangeConfig, phase: "logo
 // Only an authenticated POST may call this. Do not expose a continuation
 // unless revocation won the race. An abandoned redirect cannot undo logout.
 export async function beginLogout(config: AccountsExchangeConfig, destination: LogoutDestination,
-  userId: string, epoch: string, binding: string, proof: AccountsIdentity["authority"]) {
+  userId: string, epoch: string, binding: string, proof: AccountsIdentity["authority"], revoke?: BrowserSessionRevoker) {
   if (!/^[a-f0-9]{64}$/.test(binding) || !epoch || proof.epoch !== epoch) throw Error("Invalid logout session");
-  return beginScopedLogout(config,destination,binding,()=>endBrowserLogin(userId,proof));
-}
-
-// Mail's existing restricted tenant role uses its scoped epoch revocation.
-// Do not grant that role the general Builder session-update capability.
-export async function beginScopedLogout(config:AccountsExchangeConfig,destination:LogoutDestination,
-  binding:string,rotate:()=>Promise<boolean>) {
-  if (!/^[a-f0-9]{64}$/.test(binding)) throw Error("Invalid logout session");
   const ticket = await save(config, "logout", destination, binding);
-  return await rotate() ? ticket : null;
+  return await endBrowserLogin(userId,proof,revoke) ? ticket : null;
 }
 
 export async function providerLogout(config: AccountsExchangeConfig, identity: AccountsIdentity, destination: LogoutDestination) {
