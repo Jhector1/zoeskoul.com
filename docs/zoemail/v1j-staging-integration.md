@@ -41,3 +41,9 @@ The existing V1J3 restored clone is the only admitted database for `staging-enro
 - `ZOEMAIL_STAGING_MAILBOX_ENABLED=1` admits reviewed mailbox actions only; existing exact provider/account allowlists, TLS, quotas, encryption and scanner checks remain mandatory. `ZOEMAIL_STAGING_SYNC_ENABLED=1` additionally requires `ZOEMAIL_LANE=sync`.
 - Sending requires `ZOEMAIL_STAGING_SEND_ENABLED=1` plus the existing recipient allowlist, permission and business-send allowance. No send grant is created by this patch.
 - Forms, AI, remote image fetches, provider draft mirroring, marketing, Postal and other worker lanes remain closed in native staging until their own integration gates are implemented.
+
+### V1J5B — private form intake and manual studio
+
+- Use `ZOEMAIL_STAGING_FORMS_ENABLED=1` on the native staging ZoeBuild and Mail runtimes, an independent 64-hex `ZOEMAIL_GATEWAY_SECRET`, and a dedicated private service network with Mail DNS `zoemail`. Mail also needs its mailbox admission flag, bound project, `mail.forms` permission and canonical contact/storage grants. The public Caddy route MUST deny `/api/application`; do not publish port 3006 or share the secret with a runner/customer. No public hosted intake or private application notifications are enabled here; authenticated preview only. No acknowledgment or delivery worker is authorized.
+- `ZOEMAIL_STAGING_STUDIO_ENABLED=1` admits manual text-only design revision operations using existing `mail.studio` and storage grants. No model generation, image publication, test sends, campaign, or Postal activation. A static URL mapping is not a staging publication authority. Existing local acceptance remains available.
+- Next acceptance: real private network/Next ingress, project ownership and permission revocation, scanner, idempotency and quota denial, and explicit staging project enrollment; model pricing approval and canonical immutable publication lookup remain separate gates.

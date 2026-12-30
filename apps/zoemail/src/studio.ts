@@ -1,3 +1,6 @@
+import {mailStagingManualStudioEnabled} from "@zoeskoul/app-config/mail";
+import {attestMailRuntime} from "./runtime";
+import {stagingStudioActionEnabled} from "./runtimePolicy";
 import { bounded } from "./provider";
 import { reviewProposal } from "@zoeskoul/platform-server/mail/sdk";
 import { randomUUID } from "node:crypto";
@@ -5,7 +8,7 @@ import mjml from "mjml";
 import { convert } from "html-to-text";
 import { contactEmail, identifier } from "@zoeskoul/platform-server/mail/contracts";
 import { growth } from "@zoeskoul/platform-server/mail/policy";
-import { db, type Actor } from "./store";
+import { db, local, type Actor } from "./store";
 import { projectAccess, storageUsed } from "./applications";
 import { digest, need } from "./provider";
 import { header, id, str, type Input } from "./input";
@@ -84,6 +87,11 @@ export async function requirePublishedMedia(
 }
 export const studio = bounded(2, performStudio);
 async function performStudio(actor: Actor, input: Input) {
+  const staging=mailStagingManualStudioEnabled();
+  if(staging){
+    await attestMailRuntime(actor.tenantId);
+    need(stagingStudioActionEnabled(input.action),"MAIL_DISABLED");
+  }else local();
   const tenantId = actor.tenantId,
     projectId = identifier(input.projectId),
     scope = { tenantId, projectId };
@@ -162,7 +170,10 @@ async function performStudio(actor: Actor, input: Input) {
     }
     const design = await tx.mailDesign.findFirstOrThrow({ where: { ...scope, id: id(input.designId) } });
     need(artifact(design) === design.hash, "STALE_MESSAGE");
-    if (input.action === "design.get") return design;
+    if (input.action === "design.get") {
+      if(staging)await requirePublishedMedia(tx,tenantId,projectId,auth.userId,design.source);
+      return design;
+    }
     need(input.action === "design.test" && input.hash === design.hash);
     await requirePublishedMedia(tx, tenantId, projectId, auth.userId, design.source);
     const recipient = contactEmail(input.recipient);
@@ -195,6 +206,8 @@ async function publishedMedia(
   owner: string,
   refs?: string[],
 ) {
+  // Staging must not treat an operator URL mapping as publication authority.
+  if(mailStagingManualStudioEnabled())return [];
   const catalog: Record<string, string> =
     JSON.parse(process.env.ZOEMAIL_PUBLISHED_MEDIA ?? "{}")[projectId] ?? {};
   const hashes = Object.keys(catalog).filter((sha) => !refs || refs.includes(catalog[sha]));

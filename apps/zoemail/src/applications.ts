@@ -1,3 +1,6 @@
+import {mailStagingFormsEnabled,mailStagingManualStudioEnabled,stagingInquiryAllowed} from "@zoeskoul/app-config/mail";
+import {attestMailRuntime} from "./runtime";
+import {stagingFormActionEnabled} from "./runtimePolicy";
 import { identifier, contactEmail } from "@zoeskoul/platform-server/mail/contracts";
 import { projectContact } from "@zoeskoul/platform-server/mail/operations";
 import {
@@ -12,7 +15,8 @@ import { need, digest, scan, attachment } from "./provider";
 import { str, header, id, type Input } from "./input";
 
 export async function projectAccess(tx: Tx, actor: Actor, projectId: string, permission: string) {
-  local();
+  if(!(permission==="mail.forms" && mailStagingFormsEnabled()) &&
+     !(permission==="mail.studio" && mailStagingManualStudioEnabled()))local();
   await lock(tx, actor.tenantId);
   const ctx = await businessContext(tx, actor.tenantId, actor.identity);
   await projectAuthority(tx, actor.tenantId, projectId, ctx.userId);
@@ -27,6 +31,10 @@ export function template(text: string, values: Record<string, string>) {
   });
 }
 export async function website(actor: Actor, input: Input) {
+  if(mailStagingFormsEnabled()){
+    need(stagingFormActionEnabled(input.action),"MAIL_DISABLED");
+    await attestMailRuntime(actor.tenantId);
+  }else local();
   const projectId = identifier(input.projectId),
     tenantId = actor.tenantId;
   return db()
@@ -45,6 +53,7 @@ export async function website(actor: Actor, input: Input) {
           title &&
             ["inquiry", "booking", "appointment", "receipt", "registration", "notification"].includes(kind),
         );
+        if(mailStagingFormsEnabled())need(stagingInquiryAllowed(kind,input.acknowledge),"MAIL_DISABLED");
         if (kind !== "inquiry" || input.acknowledge === true) permit(ctx, "mail.applications");
         permit(ctx, "mail.read", boxId);
         permit(ctx, "mail.manage", boxId);
@@ -125,7 +134,11 @@ export async function submit(
   input: Input,
   privateApp = false,
 ) {
-  local();
+  const staging=mailStagingFormsEnabled();
+  if(staging){
+    await attestMailRuntime(tenantId);
+    need(!privateApp && (input.action==="submit" || input.action==="status"),"MAIL_DISABLED");
+  }else local();
   const formId = id(input.formId),
     scope = { tenantId, projectId },
     action = input.action;
@@ -142,6 +155,7 @@ export async function submit(
       include: { box: { select: { email: true } } },
     });
     need(form, "MAIL_DENIED");
+    if(staging)need(stagingInquiryAllowed(form.kind,form.acknowledge,privateApp),"MAIL_DISABLED");
     const ctx = await projectAuthority(tx, tenantId, projectId, owner);
     permit(ctx, "mail.open");
     permit(ctx, "mail.forms");

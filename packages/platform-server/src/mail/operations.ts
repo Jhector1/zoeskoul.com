@@ -1,3 +1,4 @@
+import {mailStagingFormsEnabled} from "@zoeskoul/app-config/mail";
 import {mailLock,projectAuthority} from "./policy";
 type Mutation=Omit<MailAuthorization,"identity"|"expiresAt">&{identity:{userId:string}};
 import { businessContext, permit } from "./policy";
@@ -183,8 +184,11 @@ export function createMailOperations(client: PrismaClient, authorize: AuthorizeM
 // Privileged composition boundary for checked project capabilities and audited consent evidence.
 export async function projectContact(tx:Tx,scope:MailScope,owner:string,source:MailAuthorization["source"],input:unknown,
  permission:string,approvalRef:string,evidence?:string){
-  requireMail(process.env.NODE_ENV==="test"||process.env.NODE_ENV==="development","MAIL_DISABLED");
   const command=parseMailCommand(input);
+  const stage=mailStagingFormsEnabled() && scope.tenantId===process.env.ZOEMAIL_BUSINESS &&
+    source==="contact_form" && permission==="mail.forms" && command.operation==="mail.contacts.capture" &&
+    command.purpose==="inquiry" && !command.audienceId && evidence===undefined;
+  requireMail(process.env.NODE_ENV==="test"||process.env.NODE_ENV==="development"||stage,"MAIL_DISABLED");
   requireMail((mailOperations[command.operation] as readonly string[]).includes(source));
   await mailLock(tx,scope.tenantId);
   const ctx=await projectAuthority(tx,scope.tenantId,scope.projectId,owner);

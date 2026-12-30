@@ -1,3 +1,4 @@
+import {mailApplicationGateway} from "@zoeskoul/app-config/mail";
 import {applicationMailPath} from "@zoeskoul/platform-server/mail/sdk";
 import {isWorkingPreviewCursor} from "@zoeskoul/build-executor-contracts";
 import "server-only";
@@ -134,7 +135,8 @@ export async function serveNativePreviewApplication(request:Request,buildProject
   const started=performance.now();
   const authorizationMs=started-gatewayStarted;
   try{
-    if(pathname===applicationMailPath&&search===""&&process.env.ZOEMAIL_GATEWAY_SECRET&&process.env.NODE_ENV!=="production"){
+    if(pathname===applicationMailPath&&search===""){
+      if(!mailApplicationGateway())return new Response(null,{status:403,headers:{"Cache-Control":"no-store"}});
       const {previewMail}=await import("./applicationMail");
       return previewMail(request,buildProjectId,grant.userId,async()=>{await exactProject(identity);await checkDurablePreviewGrant(token,identity);budget.assert();});
     }

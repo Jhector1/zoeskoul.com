@@ -1,10 +1,17 @@
 import "server-only";
+import {mailApplicationGateway,mailApplicationServicePath} from "@zoeskoul/app-config/mail";
 import {readBoundedRequestBody} from "../commerce/readBoundedRequestBody";
 export async function forwardApplicationMail(projectId:string,owner:string,input:unknown,privateApp=false){
- const secret=process.env.ZOEMAIL_GATEWAY_SECRET;
- if(process.env.NODE_ENV==="production"||!secret||secret.length<40||secret===process.env.ZOEBUILD_PREVIEW_AUTHORITY_SHARED_SECRET)throw Error("MAIL_DISABLED");
- const response=await fetch("http://127.0.0.1:3006/api/application",{method:"POST",redirect:"error",signal:AbortSignal.timeout(15000),
- headers:{"x-zoemail-authority":secret,"content-type":"application/json"},body:JSON.stringify({projectId,owner,input,privateApp})});
+ const gateway=mailApplicationGateway();
+ if(!gateway || (gateway.staging && privateApp))throw Error("MAIL_DISABLED");
+ if(gateway.staging){
+   const {assertAccountsStagingDatabase}=await import("@zoeskoul/platform-server/auth/accountsStagingDatabaseRuntime");
+   await assertAccountsStagingDatabase();
+ }
+ const body=JSON.stringify({projectId,owner,input,privateApp});
+ if(Buffer.byteLength(body)>780000)throw Error("MAIL_REJECTED");
+ const response=await fetch(gateway.origin+mailApplicationServicePath,{method:"POST",redirect:"error",signal:AbortSignal.timeout(15000),
+ headers:{"x-zoemail-authority":gateway.secret,"content-type":"application/json"},body});
  if(!response.ok)throw Error("MAIL_REJECTED");
  return Response.json(await response.json(),{headers:{"Cache-Control":"no-store"}});
 }
