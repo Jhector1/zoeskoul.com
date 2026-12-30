@@ -4,13 +4,13 @@ const m=vi.hoisted(()=>({query:vi.fn(),free:vi.fn(),paid:vi.fn()}));
 vi.mock("@zoeskoul/platform-server/prisma",()=>({prisma:{$queryRaw:m.query}}));
 vi.mock("@zoeskoul/platform-server/ai-credits/ledger",()=>({readBuilderFreeMonth:m.free}));
 vi.mock("@zoeskoul/platform-server/billing/platformBuilderPaidAccess",()=>({readBuilderPaidAccess:m.paid}));
-import {localProjectTextScope,deriveLocalProjectTextPolicy,resolveLocalProjectTextPolicy,LOCAL_PROJECT_TEXT_CANDIDATE} from "./v1LocalProjectTextBilling";
+import {localProjectTextScope,deriveLocalProjectTextPolicy,resolveLocalProjectTextPolicy,LOCAL_PROJECT_TEXT_CANDIDATE,LOCAL_PROJECT_TEXT_APPROVAL} from "./v1LocalProjectTextBilling";
 import {deriveZoeBuildAttemptReservation,ZOEBUILD_VERIFIED_AI_BILLING_PROFILES} from "./verifiedAiCreditReservationPolicy";
 import {ZOEBUILD_APPROVED_BILLING_OPERATIONS} from "./productionAiBillingReadiness";
 const env={NODE_ENV:"development",DATABASE_URL:"postgresql://localhost:55432/learnoir_db?schema=public",LEARNOIR_STRIPE_SECRET_KEY:"sk_test_fixture"};
-import {ZOEBUILD_PUBLISHED_STANDARD_PRICE_REVIEWS} from "./publishedModelPriceReviews";
-const observation=Date.parse(ZOEBUILD_PUBLISHED_STANDARD_PRICE_REVIEWS.find(r=>r.model===LOCAL_PROJECT_TEXT_CANDIDATE.model)!.observedAt);
-const at=new Date(observation+60*60*1000);
+const start=Date.parse(LOCAL_PROJECT_TEXT_APPROVAL.effectiveFrom);
+const end=Date.parse(LOCAL_PROJECT_TEXT_APPROVAL.effectiveUntil);
+const at=new Date(start+60*60*1000);
 const identity={db:"learnoir_db",addr:"127.0.0.1",port:55432,schema:"public",recovery:false};
 const platformDescriptor=Object.getOwnPropertyDescriptor(process,"platform")!;
 const resolve=(userId:string,fundingScope?:"free_generation")=>resolveLocalProjectTextPolicy({userId,fundingScope,candidate:LOCAL_PROJECT_TEXT_CANDIDATE,at});
@@ -32,6 +32,17 @@ describe("FREE7D local project text policy",()=>{
     expect(deriveLocalProjectTextPolicy(LOCAL_PROJECT_TEXT_CANDIDATE,at).maxOutputTokens).toBe(4096);
   });
   it("rejects unreviewed models and expired snapshots",()=>{expect(()=>deriveLocalProjectTextPolicy({...LOCAL_PROJECT_TEXT_CANDIDATE,model:"unknown"},at)).toThrow("AI_LOCAL_TEXT_MODEL_REFUSED");expect(()=>deriveLocalProjectTextPolicy(LOCAL_PROJECT_TEXT_CANDIDATE,new Date("2026-12-14T02:03:00.000Z"))).toThrow();});
+  it("has an explicit 30-day approval with exclusive expiry and no retroactive renewal",()=>{
+    expect(end-start).toBe(30*86400000);
+    for(const instant of [start,end-1]){
+      const policy=deriveLocalProjectTextPolicy(LOCAL_PROJECT_TEXT_CANDIDATE,new Date(instant));
+      expect(policy.pricingVersionId).toBe("v1-local-project-text-20261230");
+      expect(policy.pricingCatalog[0]).toMatchObject({effectiveFrom:LOCAL_PROJECT_TEXT_APPROVAL.effectiveFrom,effectiveUntil:LOCAL_PROJECT_TEXT_APPROVAL.effectiveUntil});
+      expect(policy.evidence.verifiedAt).toBe(LOCAL_PROJECT_TEXT_APPROVAL.effectiveFrom);
+    }
+    expect(()=>deriveLocalProjectTextPolicy(LOCAL_PROJECT_TEXT_CANDIDATE,new Date(start-1))).toThrow();
+    expect(()=>deriveLocalProjectTextPolicy(LOCAL_PROJECT_TEXT_CANDIDATE,new Date(end))).toThrow("AI_BILLING_REVIEW_PRICE_VERSION_MISMATCH");
+  });
   it("requires actual funded Free or paid identity and writer",async()=>{await expect(resolve("free","free_generation")).resolves.toMatchObject({maxCombinedInputTokens:20000});await expect(resolve("paid")).resolves.toMatchObject({maxOutputTokens:4096});expect(m.free).toHaveBeenCalledTimes(1);expect(m.paid).toHaveBeenCalledTimes(1);});
   it("does not authorize another account without independent funding proof",async()=>{m.paid.mockResolvedValue(null);await expect(resolve("other")).rejects.toThrow("AI_LOCAL_TEXT_FUNDING_REQUIRED");expect(m.paid).toHaveBeenCalledWith(expect.objectContaining({userId:"other"}));});
   it("never substitutes a paid wallet for Free or vice versa",async()=>{m.paid.mockResolvedValue(null);await expect(resolve("free")).rejects.toThrow("AI_LOCAL_TEXT_FUNDING_REQUIRED");m.free.mockResolvedValue({kind:"eligible"});await expect(resolve("paid","free_generation")).rejects.toThrow("AI_LOCAL_TEXT_FUNDING_REQUIRED");});

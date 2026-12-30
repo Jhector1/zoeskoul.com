@@ -15,6 +15,16 @@ import {PROJECT_TEXT_CANDIDATE,projectTextBounds,type ProjectTextPurpose} from "
 
 type Env=Readonly<Record<string,string|undefined>>;
 export const LOCAL_PROJECT_TEXT_CANDIDATE=PROJECT_TEXT_CANDIDATE;
+/** Owner-approved local-only renewal, after rechecking the official Standard/global
+ * Luna and Sol model pages on 2026-12-30. The historical compiled rate snapshot
+ * is not rewritten; only Luna is authorized by this local text lane. No rolling
+ * renewal, retroactive approval, environment override or production grant. */
+export const LOCAL_PROJECT_TEXT_APPROVAL=Object.freeze({
+  pricingVersionId:"v1-local-project-text-20261230",
+  reviewedSnapshotAt:"2026-12-07T02:03:00Z",
+  effectiveFrom:"2026-12-30T09:50:22.000Z",
+  effectiveUntil:"2027-01-29T09:50:22.000Z",
+});
 const deny=(code:string):never=>{throw new ZoeBuildPaidEditSelectionError(code);};
 /** Local metered model availability only; funding is proven independently on
  * each request. No production model or cost approval is implied. */
@@ -35,9 +45,12 @@ export function deriveLocalProjectTextPolicy(candidate:BuildModelCandidate,at:Da
   if(candidate.provider!==LOCAL_PROJECT_TEXT_CANDIDATE.provider||candidate.model!==LOCAL_PROJECT_TEXT_CANDIDATE.model)return deny("AI_LOCAL_TEXT_MODEL_REFUSED");
   const reviews=ZOEBUILD_PUBLISHED_STANDARD_PRICE_REVIEWS.filter(r=>r.provider===candidate.provider&&r.model===candidate.model);
   if(reviews.length!==1)return deny("AI_LOCAL_TEXT_PRICE_REQUIRED");
-  const review=reviews[0]!;
-  // Preserve the original end of the local pilot. No rolling approval.
-  const price:AiPricingVersion={id:`v1-local-project-text-${review.observedAt.slice(0,10).replace(/-/g,"")}`,provider:"openai",model:candidate.model,currency:"USD",effectiveFrom:review.observedAt,effectiveUntil:"2026-12-14T02:03:00.000Z",rates:Object.entries(review.rates).map(([category,usdPerMillionTokens])=>({category:category as AiPricingVersion["rates"][number]["category"],usdPerMillionTokens}))};
+  const snapshot=reviews[0]!;
+  const approval=LOCAL_PROJECT_TEXT_APPROVAL;
+  if(snapshot.observedAt!==approval.reviewedSnapshotAt)return deny("AI_LOCAL_TEXT_PRICE_REQUIRED");
+  // Re-observation of the unchanged source rate matrix, not a production review.
+  const review={...snapshot,initialObservedAt:snapshot.initialObservedAt??snapshot.observedAt,observedAt:approval.effectiveFrom};
+  const price:AiPricingVersion={id:approval.pricingVersionId,provider:"openai",model:candidate.model,currency:"USD",effectiveFrom:approval.effectiveFrom,effectiveUntil:approval.effectiveUntil,rates:Object.entries(review.rates).map(([category,usdPerMillionTokens])=>({category:category as AiPricingVersion["rates"][number]["category"],usdPerMillionTokens}))};
   // Keep short text at its original cap. Agent steps can emit whole files and
   // need the existing transport's larger bounded output allowance. This is
   // server-selected, local-only, and priced before any provider dispatch.
@@ -49,7 +62,7 @@ export function deriveLocalProjectTextPolicy(candidate:BuildModelCandidate,at:Da
   // derivation prices this whole worst-case bound and settles actual usage.
   const inputLimit=Math.min(bounds.maxCombinedInputTokens,review.longContextStartsAboveInputTokens);
   const policy:ZoeBuildVerifiedAttemptPolicy={pricingCatalog:[price],pricingVersionId:price.id,conversion:ZOEBUILD_OWNER_APPROVED_COMMERCIAL_TARGET.conversion,maxCombinedInputTokens:inputLimit,maxOutputTokens:outputLimit,maxBillableOutputTokens:outputLimit,evidence:{sourceUrl:review.sourceUrl,verifiedAt:review.observedAt,verifierId:"v1-local-project-text-source-rate-review",provider:"openai",model:candidate.model,pricingVersionId:price.id,inputLimitCoversAllBilledInput:true,outputLimitCoversReasoningTokens:true,noOtherBillableFeatures:true}};
-  assertPublishedZoeBuildStandardPrice({candidate,policy,occurredAt:at});
+  assertPublishedZoeBuildStandardPrice({candidate,policy,occurredAt:at,reviews:[review]});
   deriveZoeBuildAttemptReservation({candidate,policy,occurredAt:at});
   return policy;
 }
