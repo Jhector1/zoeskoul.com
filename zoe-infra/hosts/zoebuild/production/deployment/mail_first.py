@@ -37,6 +37,7 @@ RESOURCES = {'mail_v1_'+k for k in ('storage_bytes','mailboxes','audiences','sub
 PEERS = (services.WEB, services.ACCOUNTS, services.APP)
 D = checks.D
 ADMIN = 'cmm1lyxhq000004l5b2usfqs0'
+MAX_REQUEST_BYTES = 32 * 1024
 LIMITS = dict(mail_v1_mailboxes=5,mail_v1_storage_bytes=5_000_000_000,mail_v1_contacts=5000,
               mail_v1_subscribers=5000,mail_v1_audiences=5)
 
@@ -450,11 +451,36 @@ class MailSite(Edge):
         need(deploy.sha(platform.command(['openssl','x509','-outform','DER'],live))==self.cert,'ORIGIN_LIVE_CERT')
 
 
+def release_proof(binding):
+    # The container records include ordered Compose histories. The file map
+    # binds every input path to its content, including all rollout receipts.
+    proof=dict(binding)
+    proof['containersSha256']=digest(proof.pop('containers'))
+    proof['filesSha256']=digest(proof.pop('files'))
+    return proof
+
+
+def bounded_request(raw):
+    need(0<len(raw)<=MAX_REQUEST_BYTES,'REQUEST_SIZE')
+    return raw
+
+
+def request_bytes(req):
+    raw=json.dumps(req,sort_keys=True,separators=(',',':'),allow_nan=False).encode()+b'\n'
+    return bounded_request(raw)
+
+
+def read_request(path):
+    private(path)
+    with path.open('rb') as stream:
+        return bounded_request(stream.read(MAX_REQUEST_BYTES+1))
+
+
 def admission(raw,signature,signers):
     def unique(items):
         need(len(dict(items))==len(items),'DUPLICATE_SETTING')
         return dict(items)
-    req=json.loads(raw,object_pairs_hook=unique)
+    req=json.loads(bounded_request(raw),object_pairs_hook=unique)
     need(set(req)-{'currentRelease'}=={'approval','source','previous','rollbackSource','mail','listmonk','clamd','caddySha256','certificateSha256',
                     'services','r2','releaseSha256'} and set(req['services'])==set(PEERS),'FIRST_REQUEST')
     tenant=approval(req['approval'])
@@ -508,19 +534,25 @@ def check_release(req,release_path,preparing=False):
     paths=mail.run(git+['diff','--name-only',BASELINE,rev]).splitlines()
     need(all(p.startswith(('docs/zoemail/','zoe-infra/hosts/zoebuild/production/deployment/',
                            'packages/platform-server/scripts/zoemail/')) for p in paths),'APPLICATION_CHANGED')
+    verified=req
     if preparing or 'currentRelease' in req:
         mail.run(git+['merge-base','--is-ancestor',release['SHA'],rev])
         approved_scope(req['approval'])
         directory=deploy.BASE/'mail'/KEY
         resume=not preparing and (directory/'state.json').exists()
         binding,routes=current_binding(req,directory,resume)
+        proof=release_proof(binding)
         if preparing:
-            req.update(currentRelease=binding,services=routes)
-        need(req['currentRelease']==binding and req['services']==routes,'CURRENT_RELEASE_DRIFT')
+            verified=dict(req,currentRelease=proof,services=routes)
+        else:
+            # Previously signed inline requests still require the full live binding.
+            need(req['currentRelease'] in (proof,binding) and req['services']==routes,'CURRENT_RELEASE_DRIFT')
+            # Give recovery the reconstructed inputs without changing the signed request.
+            verified=dict(req,currentRelease=binding)
     else:
         need(release['SHA'] in (rev,BASELINE),'MAIN_SOURCE')
     checks.configure(release)
-    return rev
+    return rev,verified
 
 
 def validate_target(doc,initial):
@@ -757,15 +789,15 @@ def prepare(argv):
         req['approval'].update(administrator=ADMIN,units=LIMITS,paymentGeneration=2,
             expires=(datetime.now(timezone.utc)+timedelta(days=365)).strftime('%Y-%m-%dT%H:%M:%SZ'))
         tenant=approval(req['approval'])
-        check_release(req,args.release,preparing=True)
+        _,req=check_release(req,args.release,preparing=True)
         validate_target(req['approval'],True)
         workspace_spec(req,tenant,D+['compose'])
         site=MailSite(tenant,req,None)
         site.verify_live()
-        raw=(json.dumps(req,indent=2,sort_keys=True)+'\n').encode()
-        need(len(raw)<=32768,'REQUEST_SIZE')
+        raw=request_bytes(req)
         save_once(args.output,raw)
         print('UNSIGNED_REQUEST='+str(args.output))
+        print('REQUEST_BYTES='+str(len(raw)))
         print('REQUEST_SHA256='+deploy.sha(raw))
     finally:
         os.close(fd)
@@ -790,18 +822,17 @@ def main(argv):
     args=parser.parse_args(argv)
     need(os.geteuid()==0 and not os.getenv('DOCKER_HOST') and not os.getenv('DOCKER_CONTEXT'),'WEB_OPERATOR_ONLY')
     os.umask(0o077)
-    private(args.request)
-    raw=args.request.read_bytes()
-    need(len(raw)<=32768 and deploy.sha(raw)==args.approve,'REQUEST_APPROVAL')
+    raw=read_request(args.request)
+    need(deploy.sha(raw)==args.approve,'REQUEST_APPROVAL')
     private(mail.PRIVATE,True)
     req,tenant=admission(raw,Path(str(args.request)+'.sig'),mail.PRIVATE/'administrator_signers')
     fd=deploy.lock(deploy.BASE/'deployment.lock')
     try:
-        revision=check_release(req,args.release)
+        revision,verified=check_release(req,args.release)
         directory=deploy.BASE/'mail'/KEY
         for root in (directory.parent,directory,PRIVATE):
             root.mkdir(mode=0o700,exist_ok=True)
             private(root,True)
-        run_first(req,tenant,directory,revision,args.approve)
+        run_first(verified,tenant,directory,revision,args.approve)
     finally:
         os.close(fd)

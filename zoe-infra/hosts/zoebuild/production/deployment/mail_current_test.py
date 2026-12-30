@@ -1,6 +1,7 @@
 """First enrollment preparation only. All host/Docker/PG observations are synthetic."""
-from contextlib import ExitStack
+from contextlib import ExitStack, redirect_stdout
 from datetime import datetime, timedelta, timezone
+from io import StringIO
 import json
 from copy import deepcopy
 import os
@@ -108,20 +109,50 @@ class CurrentRelease(unittest.TestCase):
         self.assertIn('config',args)
         if '--hash' in args:
             return args[-1]+' '+self.hashes[args[-1]]
-        return json.dumps(dict(services=self.prior if args.count('-f')==1 else self.configs))
+        last=[args[i+1] for i,flag in enumerate(args) if flag=='-f'][-1]
+        return json.dumps(dict(services=self.configs if Path(last).parent==self.roll else self.prior))
+
+    def long_history(self):
+        paths=[]
+        for name,row in self.containers.items():
+            labels=row['Config']['Labels']
+            key='com.docker.compose.project.config_files'
+            base,overlay=labels[key].split(',')
+            history=[]
+            for i in range(50):
+                folder=self.root/'direct-rollouts'/('fast-'+digest(i)[:9]+'-'+digest(name+str(i))[:8])
+                folder.mkdir(parents=True)
+                path=folder/(name+'.json')
+                service=labels['com.docker.compose.service']
+                ref=row['Config']['Image'].split('@')[0]+'@sha256:'+digest(i)
+                path.write_text(json.dumps(dict(services={service:dict(image=ref,pull_policy='never')})))
+                history.append(str(path))
+            labels[key]=','.join([base,*history,overlay])
+            paths.extend(history)
+        # Match the reported input file sizes without relying on host data. The
+        # request measurement below uses the actual generated paths, not padding.
+        inputs=self.root/'inputs.json'
+        inputs.write_bytes(json.dumps(self.containers).encode().ljust(107519))
+        self.assertEqual(inputs.stat().st_size,107519)
+        self.containers.update(json.loads(inputs.read_bytes()))
+        self.raw=self.raw.ljust(8688)
+        self.history.write_bytes(self.raw)
+        self.assertEqual(self.history.stat().st_size,8688)
+        return paths
 
     def request(self):
         req=first.template()
         req.update(releaseSha256=first.deploy.sha(self.raw),**current.installed_images(first.BASELINE,{}))
         req['approval'].update(administrator=first.ADMIN,paymentGeneration=2,units=first.LIMITS,
             expires=(datetime.now(timezone.utc)+timedelta(days=365)).strftime('%Y-%m-%dT%H:%M:%SZ'))
-        first.check_release(req,self.history,preparing=True)
-        return req
+        return first.check_release(req,self.history,preparing=True)[1]
 
     def test_images_compose_and_scope(self):
         req=self.request()
-        self.assertEqual(len(req['currentRelease']['containers']),6)
-        self.assertEqual(first.check_release(req,self.history),'6'*40)
+        rev,verified=first.check_release(req,self.history)
+        self.assertEqual(len(verified['currentRelease']['containers']),6)
+        self.assertEqual(rev,'6'*40)
+        self.assertEqual(first.check_release(verified,self.history),(rev,verified))
         self.assertEqual(self.history.read_bytes(),self.raw)
         name=first.services.WORKER
         row=self.containers[name]
@@ -148,9 +179,10 @@ class CurrentRelease(unittest.TestCase):
                   'zoebuild-web-zoebuild-generation-worker-1','zoebuild-web-zoebuild-1',
                   'zoeskoul-web','zoeskoul-social-challenge-scheduler'}
         req=self.request()
-        self.assertEqual(set(req['currentRelease']['containers']),expected)
+        _,verified=first.check_release(req,self.history)
+        self.assertEqual(set(verified['currentRelease']['containers']),expected)
         files={'intent.json','complete'}|{n+suffix for n in expected for suffix in ('.json','.complete')}
-        self.assertEqual({Path(p).name for p in req['currentRelease']['files'] if Path(p).parent==self.roll},files)
+        self.assertEqual({Path(p).name for p in verified['currentRelease']['files'] if Path(p).parent==self.roll},files)
         for filename in sorted(files):
             with self.subTest(filename=filename):
                 path=self.roll/filename
@@ -197,6 +229,7 @@ class CurrentRelease(unittest.TestCase):
             self.request()
 
     def test_unsigned_command_and_signature(self):
+        paths=self.long_history()
         def edge(tenant,req,directory):
             self.assertIsNone(directory)
             req.update(caddySha256='e'*64,certificateSha256='f'*64)
@@ -209,14 +242,20 @@ class CurrentRelease(unittest.TestCase):
         self.replace(first,'workspace_spec')
         self.replace(first,'run_first',side_effect=AssertionError('activation forbidden'))
         self.replace(mail,'protected')  # fixture has no R2 credentials
-        with patch.object(first.os,'geteuid',side_effect=[0]+[uid]*100):
+        output=StringIO()
+        with patch.object(first.os,'geteuid',side_effect=[0]+[uid]*100),redirect_stdout(output):
             first.main(['--prepare','--release',str(self.history)])
         self.assertFalse(Path(str(self.output)+'.sig').exists())
         self.assertEqual(self.output.stat().st_mode & 0o777,0o600)
-        raw=self.output.read_bytes()
+        raw=first.read_request(self.output)
+        self.assertIn('REQUEST_BYTES='+str(len(raw)),output.getvalue().splitlines())
         self.assertNotIn(b'not-exported',raw)
         self.assertNotIn(b'<',raw)
         req=json.loads(raw)
+        self.assertEqual(first.request_bytes(dict(reversed(list(req.items())))),raw)
+        self.assertEqual(raw,json.dumps(req,sort_keys=True,separators=(',',':')).encode()+b'\n')
+        self.assertNotIn(b'direct-rollouts',raw)
+        self.assertLess(len(raw),first.MAX_REQUEST_BYTES)
         doc=req['approval']
         self.assertEqual(doc['administrator'],'cmm1lyxhq000004l5b2usfqs0')
         self.assertEqual(doc['units'],dict(mail_v1_storage_bytes=5000000000,mail_v1_mailboxes=5,
@@ -227,7 +266,7 @@ class CurrentRelease(unittest.TestCase):
         self.assertEqual(self.history.read_bytes(),self.raw)
         # Only an independent administrator signature on the final bytes works.
         signer=self.root/'synthetic-key'
-        allowed=self.root/'allowed'
+        allowed=self.root/'administrator_signers'
         signature=Path(str(self.output)+'.sig')
         def ssh(*args):
             subprocess.run(['ssh-keygen','-q',*args],check=True,capture_output=True,timeout=10)
@@ -238,11 +277,62 @@ class CurrentRelease(unittest.TestCase):
             first.admission(raw,signature,allowed)
         ssh('-Y','sign','-f',str(signer),'-n','zoemail-first',str(self.output))
         signature.chmod(0o600)
-        self.assertEqual(first.admission(raw,signature,allowed)[0],req)
+        signed,_=first.admission(raw,signature,allowed)
+        self.assertEqual(signed,req)
+        _,verified=first.check_release(signed,self.history)
+        self.assertEqual(signed,req)
+        # Stop at the executor boundary. Only the original bytes may authorize
+        # the expanded recovery record.
+        request_hash=first.deploy.sha(raw)
+        with patch.object(first,'run_first') as executor,patch.object(first,'PRIVATE',self.root/'private'), \
+             patch.object(first.os,'geteuid',side_effect=[0]+[uid]*100):
+            first.main([str(self.output),'--release',str(self.history),'--approve',request_hash,
+                        '--confirm-maintenance','--accept-no-auto-rollback'])
+            executor.assert_called_once_with(verified,first.approval(doc),self.root/'mail'/first.KEY,'6'*40,request_hash)
+        binding=verified['currentRelease']
+        self.assertEqual(req['currentRelease']['filesSha256'],digest(binding['files']))
+        self.assertEqual(req['currentRelease']['containersSha256'],digest(binding['containers']))
+        self.assertTrue(set(paths)<=binding['files'].keys())
+        self.assertTrue(all(len(v['compose_files'])==52 for v in binding['containers'].values()))
+        old=len((json.dumps(verified,indent=2,sort_keys=True)+'\n').encode())
+        compact=lambda value:len(json.dumps(value,sort_keys=True,separators=(',',':')).encode())
+        self.assertGreater(compact(verified),first.MAX_REQUEST_BYTES)
+        print(f"OVERLAYS={len(paths)} PREVIOUS_BYTES={old} INLINE_COMPACT_BYTES={compact(verified)} "
+              f"CONTAINERS_BYTES={compact(binding['containers'])} FILES_BYTES={compact(binding['files'])} "
+              f"REQUEST_BYTES={len(raw)} LIMIT={first.MAX_REQUEST_BYTES}")
+        # Neither a reordered history nor a content change may be hidden by an
+        # unchanged final Compose hash and unchanged image.
+        labels=self.containers[first.services.WEB]['Config']['Labels']
+        key='com.docker.compose.project.config_files'
+        files=labels[key].split(',')
+        files[1],files[2]=files[2],files[1]
+        with patch.dict(labels,{key:','.join(files)}),self.assertRaisesRegex(RuntimeError,'CURRENT_RELEASE_DRIFT'):
+            first.check_release(signed,self.history)
+        Path(paths[-1]).write_text('{}')
+        with self.assertRaisesRegex(RuntimeError,'CURRENT_RELEASE_DRIFT'):
+            first.check_release(signed,self.history)
         with self.assertRaises(subprocess.CalledProcessError):
             first.admission(raw+b' ',signature,allowed)
         with self.assertRaisesRegex(RuntimeError,'APPROVED_ALLOCATION'):
             first.admission(raw.replace(b'5000000000',b'5000000001'),signature,allowed)
+
+    def test_request_size_limit(self):
+        limit=first.MAX_REQUEST_BYTES
+        req={'text':''}
+        req['text']='x'*(limit-len(first.request_bytes(req)))
+        raw=first.request_bytes(req)
+        self.assertEqual(len(raw),limit)
+        self.output.write_bytes(raw)
+        self.output.chmod(0o600)
+        self.assertEqual(first.read_request(self.output),raw)
+        req['text']+='x'
+        self.output.write_bytes(raw+b' ')
+        with self.assertRaisesRegex(RuntimeError,'REQUEST_SIZE'):
+            first.request_bytes(req)
+        with self.assertRaisesRegex(RuntimeError,'REQUEST_SIZE'):
+            first.read_request(self.output)
+        with self.assertRaisesRegex(RuntimeError,'REQUEST_SIZE'):
+            first.admission(raw+b' ',None,None)
 
     def test_recovery_and_history(self):
         req=self.request()
@@ -286,7 +376,10 @@ class CurrentRelease(unittest.TestCase):
         self.assertEqual(self.env.stat().st_mode & 0o777,0o600)
 
     def test_bound_backup(self):
-        req=self.request()
+        paths=self.long_history()
+        compact=self.request()
+        request_hash=first.deploy.sha(first.request_bytes(compact))
+        _,req=first.check_release(compact,self.history)
         directory=self.root/'state'
         directory.mkdir()
         for name in first.PEERS:
@@ -299,6 +392,7 @@ class CurrentRelease(unittest.TestCase):
         def backup(role):
             rows=[dict(source=p,sha256=first.checks.file_digest(Path(p))) for p in first.checks.CONFIGS[role]]
             self.assertIn(str(self.env),{r['source'] for r in rows})
+            self.assertTrue(set(paths)<={r['source'] for r in rows})
             self.assertTrue({str(p) for p in self.roll.iterdir()}<={r['source'] for r in rows})
             if incomplete:
                 rows=[r for r in rows if r['source']!=str(self.roll/'zoeskoul-accounts.complete')]
@@ -306,11 +400,13 @@ class CurrentRelease(unittest.TestCase):
             return str(self.root)
         self.replace(first.checks,'backup',side_effect=backup)
         incomplete=False
-        first.bound_backup(req,directory,'d'*64)
-        self.assertEqual(json.loads((directory/'current-release.json').read_bytes())['release'],req['currentRelease'])
+        first.bound_backup(req,directory,request_hash)
+        receipt=json.loads((directory/'current-release.json').read_bytes())
+        self.assertEqual(receipt['release'],req['currentRelease'])
+        self.assertEqual(receipt['requestSha256'],request_hash)
         first.deploy.verify_backup.assert_called_once_with('web',str(self.root))
         incomplete=True
         with self.assertRaisesRegex(RuntimeError,'CURRENT_BACKUP_COVERAGE'):
-            first.bound_backup(req,directory,'d'*64)
+            first.bound_backup(req,directory,request_hash)
         self.assertIs(first.checks.CONFIGS,configs)
         self.assertEqual(self.history.read_bytes(),self.raw)
