@@ -1,0 +1,85 @@
+# Staging-only overlay for the existing zoeskoul-web Compose project.
+# Do not add to a production invocation. No host port or outbound network.
+services:
+  zoemail:
+    profiles: [zoemail-stage]
+    image: ${ZOEMAIL_STAGE_IMAGE:?reviewed immutable ZoeMail staging digest required}
+    pull_policy: never
+    restart: unless-stopped
+    env_file:
+      - path: ${ZOEMAIL_STAGE_RUNTIME_ENV:?absolute private runtime env file required}
+        format: raw
+    environment:
+      NODE_ENV: production
+      ZOESKOUL_ACCOUNTS_CENTRAL_STAGING: "true"
+      ZOESKOUL_ACCOUNTS_CENTRAL_PROD: "false"
+      ZOESKOUL_ACCOUNTS_CENTRAL_DEV: "false"
+      ZOESKOUL_ACCOUNTS_ENTRY_ENABLED: "true"
+      ZOESKOUL_ACCOUNTS_LEGACY_SESSION_POLICY: reauthenticate
+      ZOESKOUL_ACCOUNTS_ORIGIN: https://accounts.zoeskoul.test
+      ZOESKOUL_ACCOUNTS_WEBSITE_ORIGIN: https://zoeskoul.test
+      KEYCLOAK_ISSUER: https://zoeskoul.test/idp/realms/zoe-staging
+      ZOESKOUL_MAIL_ORIGIN: https://mail.zoeskoul.test
+      ZOESKOUL_TRUSTED_BROWSER_ORIGINS: https://mail.zoeskoul.test
+      AUTH_URL: https://mail.zoeskoul.test
+      NEXTAUTH_URL: https://mail.zoeskoul.test
+      ZOEMAIL_STAGING_ENABLED: "1"
+      ZOEMAIL_LOCAL: "0"
+      PAYMENT_RUNTIME: ""
+      # V1J6B initial inbox shell only. Later reviewed overlays may enable lanes.
+      ZOEMAIL_STAGING_MAILBOX_ENABLED: "0"
+      ZOEMAIL_STAGING_SYNC_ENABLED: "0"
+      ZOEMAIL_STAGING_SEND_ENABLED: "0"
+      ZOEMAIL_STAGING_FORMS_ENABLED: "0"
+      ZOEMAIL_STAGING_STUDIO_ENABLED: "0"
+      ZOEMAIL_AI_ENABLED: "0"
+      ZOEMAIL_POSTAL: ""
+      ZOEMAIL_TRACKING: "0"
+      ZOEMAIL_PUBLISHED_MEDIA: "{}"
+      ZOEMAIL_IMAGE_HOSTS: ""
+      ZOEMAIL_APPROVED_ACCOUNTS: ""
+      ZOEMAIL_APPROVED_RECIPIENTS: ""
+      ZOEMAIL_PROFILES: "{}"
+      ZOEMAIL_GATEWAY_SECRET: ""
+      ZOEMAIL_AI_SECRET: ""
+    expose: ["3006"]
+    networks:
+      mail_stage_ingress:
+        aliases: [zoemail]
+      mail_stage_database: {}
+      mail_stage_identity: {}
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    pids_limit: 256
+    mem_limit: 768m
+    cpus: 1.0
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    healthcheck:
+      # Direct loopback test of the same request contract used by Caddy.
+      # This does not establish SSO, scanner, delivery or external readiness.
+      test:
+        - CMD
+        - node
+        - -e
+        - >-
+          const http=require('node:http');const host='mail.zoeskoul.test';
+          const r=http.get({hostname:'127.0.0.1',port:3006,path:'/api/health',headers:{Host:host,'X-Forwarded-Host':host,'X-Forwarded-Proto':'https','X-Forwarded-Port':'443'}},res=>{let b='';res.on('data',c=>{b+=c;if(b.length>4096)process.exit(1)});res.on('end',()=>{try{const j=JSON.parse(b);process.exit(res.statusCode===200&&j.ok===true&&j.service==='zoemail'?0:1)}catch{process.exit(1)}})});
+          r.setTimeout(5000,()=>r.destroy());r.on('error',()=>process.exit(1));
+      interval: 20s
+      timeout: 8s
+      retries: 6
+      start_period: 45s
+networks:
+  mail_stage_ingress:
+    external: true
+    name: zoeskoul-zoemail-stage-ingress-private
+  mail_stage_database:
+    external: true
+    name: zoeskoul_db_private
+  mail_stage_identity:
+    external: true
+    name: zoeskoul-build-handoff-private

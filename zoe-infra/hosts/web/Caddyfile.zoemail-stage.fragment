@@ -1,0 +1,30 @@
+# Append/import only into the reviewed staging Caddy candidate. Never production.
+mail.zoeskoul.test {
+    tls internal
+    log {
+        output discard
+    }
+    header {
+        -Server
+        Referrer-Policy "no-referrer"
+        X-Content-Type-Options "nosniff"
+    }
+    # Deny-by-default public surface: private /api/application, callbacks and
+    # unsubscribe are NOT ingress routes in the initial acceptance scope.
+    @mailBrowser path / /_next/static/* /favicon.ico /api/health /api/mail /api/auth/start /api/auth/accounts-session/exchange /api/auth/logout
+    handle @mailBrowser {
+        request_body {
+            max_size 1MB
+        }
+        reverse_proxy zoemail:3006 {
+            header_up Host mail.zoeskoul.test
+            header_up -Forwarded
+            header_up X-Forwarded-Host mail.zoeskoul.test
+            header_up X-Forwarded-Proto https
+            header_up X-Forwarded-Port 443
+        }
+    }
+    handle {
+        respond 404
+    }
+}

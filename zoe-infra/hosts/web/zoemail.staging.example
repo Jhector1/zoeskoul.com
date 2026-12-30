@@ -1,0 +1,9 @@
+# Nonsecret template ONLY. Actual runtime file must be absolute and mode 0600.
+# Do not copy the Accounts environment wholesale or reuse its AUTH_SECRET.
+# Fill through reviewed operator enrollment, never commit the resulting file.
+DATABASE_URL=postgresql://zoe_mail_tenant_replace:REPLACE@zoeskoul-postgres17:5432/zoeskoul?schema=public&connection_limit=4
+ZOEMAIL_RUNTIME_LOGIN=zoe_mail_tenant_replace
+ZOEMAIL_BUSINESS=REPLACE
+ZOESKOUL_ACCOUNTS_STAGING_DB_SYSTEM_ID=REPLACE
+ZOESKOUL_BUILD_HANDOFF_REDIS_URL=redis://:REPLACE@zoebuild-handoff-redis:6379/0
+AUTH_SECRET=REPLACE
