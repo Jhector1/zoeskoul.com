@@ -1,7 +1,9 @@
 """Host-only evidence for the completed image-only Mail peer rollout."""
 import json
+import os
 from pathlib import Path
 import re
+import stat
 
 import checks
 import coordinated_services as services
@@ -13,8 +15,7 @@ from deploy import require as need
 
 ROLLOUT = deploy.BASE/'zoemail-peer-wpv63pt4'
 REPOS = {services.WEB:'web',services.SOCIAL:'web',services.ACCOUNTS:'accounts',
-         services.PAYMENT:'payment',services.APP:'zoebuild',services.WORKER:'zoebuild',
-         services.AUTH:'zoebuild',services.RENEWAL:'zoebuild'}
+         services.APP:'zoebuild',services.WORKER:'zoebuild',services.AUTH:'zoebuild'}
 MAIL_REPO = 'ghcr.io/jhector1/zoeskoul-zoemail'
 REVISION = 'org.opencontainers.image.revision'
 HEX = r'[a-f0-9]{64}'
@@ -85,8 +86,31 @@ def config_hash(cmd,service):
     return row[1]
 
 
-def rollout(source,peers,inspect,directory,resume=False):
+def rollout_files(source):
+    """Pin the original run's evidence. Completion markers may be empty files."""
     private(ROLLOUT,True)
+    markers={name+'.complete' for name in REPOS}
+    need({p.name for p in ROLLOUT.glob('*.complete')}==markers,'CURRENT_COMPLETION_SET')
+    expected=markers|{'intent.json','complete'}|{name+'.json' for name in REPOS}
+    pins={}
+    for filename in sorted(expected):
+        path=ROLLOUT/filename
+        need(path.is_file() and not path.is_symlink(),'CURRENT_RECEIPT_MISSING:'+filename)
+        info=path.lstat()
+        need(stat.S_ISREG(info.st_mode) and info.st_uid==os.geteuid() and info.st_nlink==1
+             and not info.st_mode & 0o022 and info.st_size<=4*1024*1024,'CURRENT_RECEIPT_UNSAFE:'+filename)
+        raw=path.read_bytes()
+        if filename=='intent.json':
+            intent=json.loads(raw)
+            need(isinstance(intent,(dict,list)) and intent,'CURRENT_INTENT')
+            if isinstance(intent,dict) and 'revision' in intent:
+                need(intent['revision']==source,'CURRENT_INTENT_REVISION')
+        pins[str(path)]=deploy.sha(raw)
+    return pins
+
+
+def rollout(source,peers,inspect,directory,resume=False):
+    evidence=rollout_files(source)
     version=mail.run(checks.D+['compose','version','--short']).removeprefix('v')
     need(version=='5.5.0','CURRENT_COMPOSE_VERSION')
     # Docker's installed Compose labels identify the actual consumers, even when
@@ -97,7 +121,7 @@ def rollout(source,peers,inspect,directory,resume=False):
         name,_,files=line.partition('\t')
         if any(Path(p).is_relative_to(ROLLOUT) for p in files.split(',')):
             names.add(name)
-    need(len(names)==6 and set(peers)<=names<=REPOS.keys(),'CURRENT_ROLLOUT_SCOPE')
+    need(names==REPOS.keys() and set(peers)<=names,'CURRENT_ROLLOUT_SCOPE')
     bindings={}
     inputs=set()
     routes={}
@@ -113,11 +137,16 @@ def rollout(source,peers,inspect,directory,resume=False):
         if installed:
             need(resume and name in peers,'CURRENT_UNEXPECTED_ROUTE')
             files.pop()
-        need(len(files)>1 and Path(files[-1]).is_relative_to(ROLLOUT) and str(overlay) not in files,
+        need(len(files)>1 and Path(files[-1])==ROLLOUT/(name+'.json') and str(overlay) not in files
+             and not any(Path(p).is_relative_to(ROLLOUT) for p in files[:-1]),
              'CURRENT_ROLLOUT_INPUT')
-        inputs.update(files+env)
+        inputs.update(files[:-1]+env)
         ref=row['Config']['Image']
         need(re.fullmatch('ghcr.io/jhector1/zoeskoul-'+REPOS[name]+'@sha256:'+HEX,ref),'CURRENT_REPOSITORY')
+        raw=Path(files[-1]).read_bytes()
+        need(deploy.sha(raw)==evidence[files[-1]],'CURRENT_RECEIPT_CHANGED')
+        overrides=json.loads(raw)['services']
+        need(set(overrides)=={service} and overrides[service]['image']==ref,'CURRENT_OVERLAY_SERVICE')
         identity,revision=image(ref)
         need(row['Image']==identity and revision==source and labels.get(REVISION,source)==source,
              'CURRENT_SOURCE:'+name)
@@ -139,7 +168,9 @@ def rollout(source,peers,inspect,directory,resume=False):
             routes[name]=dict(image=ref,envFiles=env)
         after=inspect(name)
         need(after['Id']==row['Id'] and services.healthy(after),'CURRENT_PEER_CHANGED')
-    need(len({(b['project'],b['service']) for b in bindings.values()})==6,'CURRENT_DUPLICATE_SERVICE')
+    need(len({(b['project'],b['service']) for b in bindings.values()})==len(REPOS),'CURRENT_DUPLICATE_SERVICE')
     pins={path:checks.file_digest(Path(path)) for path in sorted(inputs)}
     need(all(pins.values()),'CURRENT_INPUT_MISSING')
+    need(rollout_files(source)==evidence,'CURRENT_RECEIPT_CHANGED')
+    pins.update(evidence)
     return dict(rollout=str(ROLLOUT),composeVersion=version,containers=bindings,files=pins),routes

@@ -23,6 +23,8 @@ class CurrentRelease(unittest.TestCase):
         self.root=Path(stack.enter_context(tempfile.TemporaryDirectory())).resolve()
         self.roll=self.root/'zoemail-peer-wpv63pt4'
         self.roll.mkdir(mode=0o700)
+        (self.roll/'intent.json').write_text(json.dumps(dict(revision=first.BASELINE)))
+        (self.roll/'complete').touch()
         self.history=self.root/'historical.json'
         self.output=self.root/'first.json'
         self.host='synthetic-web'
@@ -49,6 +51,7 @@ class CurrentRelease(unittest.TestCase):
             ref='ghcr.io/jhector1/zoeskoul-'+current.REPOS[name]+'@sha256:'+digest(current.REPOS[name])
             overlay=self.roll/(name+'.json')
             overlay.write_text(json.dumps({'services':{service:dict(image=ref)}}))
+            (self.roll/(name+'.complete')).touch()
             self.configs[service]=dict(image=ref,environment={'DUMMY':'not-exported'})
             self.hashes[service]=digest(service)
             labels={'com.docker.compose.'+k:v for k,v in {
@@ -139,6 +142,59 @@ class CurrentRelease(unittest.TestCase):
         del self.containers[name]
         with self.assertRaisesRegex(RuntimeError,'CURRENT_ROLLOUT_SCOPE'):
             first.check_release(req,self.history)
+
+    def test_exact_rollout_files(self):
+        expected={'zoeskoul-accounts','zoebuild-web-zoebuild-private-authority-1',
+                  'zoebuild-web-zoebuild-generation-worker-1','zoebuild-web-zoebuild-1',
+                  'zoeskoul-web','zoeskoul-social-challenge-scheduler'}
+        req=self.request()
+        self.assertEqual(set(req['currentRelease']['containers']),expected)
+        files={'intent.json','complete'}|{n+suffix for n in expected for suffix in ('.json','.complete')}
+        self.assertEqual({Path(p).name for p in req['currentRelease']['files'] if Path(p).parent==self.roll},files)
+        for filename in sorted(files):
+            with self.subTest(filename=filename):
+                path=self.roll/filename
+                held=self.root/'held'
+                path.rename(held)
+                with self.assertRaisesRegex(RuntimeError,'CURRENT_(COMPLETION_SET|RECEIPT_MISSING)'):
+                    first.check_release(req,self.history)
+                held.rename(path)
+        receipt=self.roll/'zoeskoul-accounts.complete'
+        receipt.write_text('changed')
+        with self.assertRaisesRegex(RuntimeError,'CURRENT_RELEASE_DRIFT'):
+            first.check_release(req,self.history)
+        receipt.unlink()
+        receipt.symlink_to(self.roll/'complete')
+        with self.assertRaisesRegex(RuntimeError,'CURRENT_RECEIPT_MISSING'):
+            self.request()
+
+    def test_completion_changed_during_inspection(self):
+        def changed(name):
+            (self.roll/'complete').write_text('changed mid-check')
+            return self.containers[name]
+        with patch.object(first,'inspect',side_effect=changed):
+            with self.assertRaisesRegex(RuntimeError,'CURRENT_RECEIPT_CHANGED'):
+                self.request()
+
+    def test_wrong_rollout_or_overlay(self):
+        intent=self.roll/'intent.json'
+        intent.write_text(json.dumps(dict(revision='2'*40)))
+        with self.assertRaisesRegex(RuntimeError,'CURRENT_INTENT_REVISION'):
+            self.request()
+        intent.write_text(json.dumps(dict(revision=first.BASELINE)))
+        other=self.containers.pop(first.services.SOCIAL)
+        self.containers[first.services.PAYMENT]=other
+        with self.assertRaisesRegex(RuntimeError,'CURRENT_ROLLOUT_SCOPE'):
+            self.request()
+        self.containers[first.services.SOCIAL]=self.containers.pop(first.services.PAYMENT)
+        labels=other['Config']['Labels']
+        key='com.docker.compose.project.config_files'
+        with patch.dict(labels,{key:str(self.base)+','+str(self.roll/'zoeskoul-web.json')}):
+            with self.assertRaisesRegex(RuntimeError,'CURRENT_ROLLOUT_INPUT'):
+                self.request()
+        (self.roll/'zoeskoul-web.json').write_text(json.dumps(dict(services=dict(other={}))))
+        with self.assertRaisesRegex(RuntimeError,'CURRENT_OVERLAY_SERVICE'):
+            self.request()
 
     def test_unsigned_command_and_signature(self):
         def edge(tenant,req,directory):
@@ -243,8 +299,9 @@ class CurrentRelease(unittest.TestCase):
         def backup(role):
             rows=[dict(source=p,sha256=first.checks.file_digest(Path(p))) for p in first.checks.CONFIGS[role]]
             self.assertIn(str(self.env),{r['source'] for r in rows})
+            self.assertTrue({str(p) for p in self.roll.iterdir()}<={r['source'] for r in rows})
             if incomplete:
-                rows.pop()
+                rows=[r for r in rows if r['source']!=str(self.roll/'zoeskoul-accounts.complete')]
             (self.root/'manifest.json').write_text(json.dumps(rows))
             return str(self.root)
         self.replace(first.checks,'backup',side_effect=backup)
