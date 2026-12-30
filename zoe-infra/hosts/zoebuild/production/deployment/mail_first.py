@@ -1,7 +1,7 @@
 """First-tenant, workspace-only admission through the existing Mail controller."""
 import argparse
 from collections import Counter
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
@@ -17,8 +17,8 @@ import coordinated_host_review as review
 import coordinated_services as services
 from coordinated_fence import EDGE_PATH, Edge
 from coordinated_journal import private, digest
-import cutover_operations as ops
 import deploy
+import mail_current as current
 import mail_release as mail
 from deploy import require as need
 
@@ -36,6 +36,9 @@ PRIVATE = mail.PRIVATE / KEY
 RESOURCES = {'mail_v1_'+k for k in ('storage_bytes','mailboxes','audiences','subscribers','contacts')}
 PEERS = (services.WEB, services.ACCOUNTS, services.APP)
 D = checks.D
+ADMIN = 'cmm1lyxhq000004l5b2usfqs0'
+LIMITS = dict(mail_v1_mailboxes=5,mail_v1_storage_bytes=5_000_000_000,mail_v1_contacts=5000,
+              mail_v1_subscribers=5000,mail_v1_audiences=5)
 
 
 def approval(doc):
@@ -180,7 +183,10 @@ max_lifetime="60s"
     # Use the existing PG container network namespace, with no host-published DB port.
     service=f"[{CONTROL}]\nhost=127.0.0.1\nport=5432\ndbname=zoeskoul\nuser={CONTROL}\npassword={values[CONTROL]}\nsslmode=require\n"
     save_once(mail.PRIVATE/'pg_service.conf',service.encode())
-    save_once(mail.PRIVATE/'clamd.conf',(mail.ROOT/'apps/zoemail/clamd.conf').read_bytes().replace(b'User clamav\n',b''))
+    scanner=mail.PRIVATE/'clamd.conf'
+    if not os.path.lexists(scanner):
+        save_once(scanner,mail.scanner_bytes())
+    mail.scanner_config(scanner,install=True)
     socket_dir=Path('/run/zoemail')/KEY
     if not socket_dir.exists():
         socket_dir.mkdir(mode=0o700,parents=True)
@@ -311,18 +317,18 @@ def peer_plan(name,settings,key,directory):
     row=inspect(name)
     need(services.healthy(row),'PEER_UNHEALTHY')
     labels=row['Config']['Labels']
-    spec=dict(project=labels['com.docker.compose.project'],service=labels['com.docker.compose.service'],
-              working_directory=labels['com.docker.compose.project.working_dir'],
-              compose_files=labels['com.docker.compose.project.config_files'].split(','))
+    spec,env_files=current.compose_spec(labels)
     path=directory/(name+'.mail.json')
     installed=spec['compose_files'][-1]==str(path)
     if installed:
         spec['compose_files'].pop()
     files=spec['compose_files']
-    need(files and all(Path(p).is_absolute() and Path(p).is_file() for p in files) and
-         str(path) not in files and set(settings)=={'image','envFile'} and
-         Path(settings['envFile']).is_absolute() and Path(settings['envFile']).is_file(),'PEER_SOURCE')
-    private(Path(settings['envFile']))
+    need(files and str(path) not in files,'PEER_SOURCE')
+    if set(settings)=={'image','envFile'}:  # Original exact-release request.
+        env_files=[settings['envFile']]
+        private(Path(env_files[0]))
+    else:
+        need(set(settings)=={'image','envFiles'} and settings['envFiles']==env_files,'PEER_ENV_SOURCE')
     ref=settings['image']
     repo={services.ACCOUNTS:'accounts',services.WEB:'web',services.APP:'zoebuild'}[name]
     need(re.fullmatch('ghcr.io/jhector1/zoeskoul-'+repo+'@sha256:[0-9a-f]{64}',ref) and
@@ -336,7 +342,7 @@ def peer_plan(name,settings,key,directory):
         overlay['networks']={'zoemail_first':{'external':True,'name':PREFIX+'-mail_ingress'}}
         override['networks']={'zoemail_first':None}
     save_once(path,json.dumps(overlay,sort_keys=True).encode())
-    base=ops.compose_command(checks,spec)+['--env-file',settings['envFile'],'--profile','*']
+    base=current.compose_command(spec,env_files)
     cmd=base+['-f',str(path)]
     def config(args):
         return json.loads(mail.run(args+['config','--format','json']))
@@ -351,12 +357,11 @@ def peer_plan(name,settings,key,directory):
     need(target['services'][service]==expected and not expected.get('build') and not expected.get('privileged'),
          'PEER_CONFIG_DELTA')
     nets={target['networks'][k]['name'] for k in expected['networks']}
-    current=set(row['NetworkSettings']['Networks'])
-    need(nets==current|({PREFIX+'-mail_ingress'} if name==services.WEB else set()),'PEER_NETWORK_DRIFT')
+    attached=set(row['NetworkSettings']['Networks'])
+    need(nets==attached|({PREFIX+'-mail_ingress'} if name==services.WEB else set()),'PEER_NETWORK_DRIFT')
     need(all(env.get(k)==v for k,v in expected['environment'].items() if k not in desired),'PEER_ENV_DRIFT')
     def verify_hash(args,container):
-        result=mail.run(args+['config','--hash',service]).split()
-        need(len(result)==2 and result[0]==service and result[1]==container['Config']['Labels']['com.docker.compose.config-hash'],
+        need(current.config_hash(args,service)==container['Config']['Labels']['com.docker.compose.config-hash'],
              'PEER_COMPOSE_DRIFT')
     verify_hash(cmd if installed else base,row)
     def apply():
@@ -404,12 +409,16 @@ class MailSite(Edge):
         self.args=D+['exec','-i',services.EDGE]
         info=review.edge_file([inspect(services.EDGE)])
         need(info['path']==str(EDGE_PATH),'EDGE_PATH')
-        path=directory/'Caddyfile.before'
-        if not path.exists():
-            need(info['sha256']==request['caddySha256'],'EDGE_ORIGINAL')
-            save_once(path,EDGE_PATH.read_bytes())
-        private(path)
-        original=path.read_bytes()
+        if directory is None:
+            original=EDGE_PATH.read_bytes()
+            request['caddySha256']=info['sha256']
+        else:
+            path=directory/'Caddyfile.before'
+            if not path.exists():
+                need(info['sha256']==request['caddySha256'],'EDGE_ORIGINAL')
+                save_once(path,EDGE_PATH.read_bytes())
+            private(path)
+            original=path.read_bytes()
         need(deploy.sha(original)==request['caddySha256'],'EDGE_BACKUP')
         new,cert=rewrite_site(original,tenant)
         need(new!=original,'EDGE_ALREADY_MANAGED')
@@ -418,9 +427,11 @@ class MailSite(Edge):
         for state,raw in self.raw.items():
             adapted=json.loads(platform.command(self.args+['caddy','adapt','--validate','--adapter','caddyfile','--config','-'],raw))
             self.pins[state]=digest(adapted)
-        self.cert=request['certificateSha256']
         pem=platform.command(self.args+['cat',cert])
         der=platform.command(['openssl','x509','-outform','DER'],pem)
+        if directory is None:
+            request['certificateSha256']=deploy.sha(der)
+        self.cert=request['certificateSha256']
         need(deploy.sha(der)==self.cert,'ORIGIN_CERT_PIN')
         platform.command(['openssl','x509','-checkend','86400','-noout'],pem)
         need(b'does match certificate' in platform.command(['openssl','x509','-checkhost',mail.MAIL,'-noout'],pem),
@@ -431,6 +442,9 @@ class MailSite(Edge):
         if self.state()!=('after','after'):
             self.change('before','after')
         need(self.state()==('after','after'),'EDGE_RELOAD')
+        self.verify_live()
+
+    def verify_live(self):
         live=platform.command(in_network(services.EDGE)+['openssl','s_client','-connect','127.0.0.1:443',
                               '-servername',mail.MAIL,'-showcerts'],timeout=15)
         need(deploy.sha(platform.command(['openssl','x509','-outform','DER'],live))==self.cert,'ORIGIN_LIVE_CERT')
@@ -441,13 +455,15 @@ def admission(raw,signature,signers):
         need(len(dict(items))==len(items),'DUPLICATE_SETTING')
         return dict(items)
     req=json.loads(raw,object_pairs_hook=unique)
-    need(set(req)=={'approval','source','previous','rollbackSource','mail','listmonk','clamd','caddySha256','certificateSha256',
+    need(set(req)-{'currentRelease'}=={'approval','source','previous','rollbackSource','mail','listmonk','clamd','caddySha256','certificateSha256',
                     'services','r2','releaseSha256'} and set(req['services'])==set(PEERS),'FIRST_REQUEST')
     tenant=approval(req['approval'])
     need(re.fullmatch('[0-9a-f]{40}',req['rollbackSource']) and req['source']==BASELINE
          and req['previous']!=req['mail'],'RECOVERY_CANDIDATE')
     for field in ('mail','previous','listmonk','clamd','caddySha256','certificateSha256','releaseSha256'):
         need(re.fullmatch('[0-9a-f]{64}',req[field]),'REVIEWED_DIGEST')
+    if 'currentRelease' in req:
+        approved_scope(req['approval'])
     private(signers)
     private(signature)
     platform.command(['ssh-keygen','-Y','verify','-f',str(signers),'-I',req['approval']['administrator'],
@@ -455,23 +471,55 @@ def admission(raw,signature,signers):
     return req,tenant
 
 
-def check_release(req,release_path):
+def approved_scope(doc):
+    need(doc['units']==LIMITS and doc['administrator']==ADMIN and doc['paymentGeneration']==2 and
+         datetime.strptime(doc['expires'],'%Y-%m-%dT%H:%M:%SZ').replace(tzinfo=timezone.utc)
+         <=datetime.now(timezone.utc)+timedelta(days=365),'APPROVED_ALLOCATION')
+
+
+def current_binding(req,directory,resume):
+    info=review.sql(review.DB_SQL)
+    verify_ledger(info)
+    need(info['version']==170012,'CURRENT_DATABASE_VERSION')
+    need(review.sql("""SELECT json_build_object('payment',EXISTS(
+      SELECT FROM public."PaymentAuthority" WHERE domain='platform' AND owner='payment'
+      AND generation=2 AND environment='live'),'tls',current_setting('ssl')='on')""")
+      ==dict(payment=True,tls=True),'CURRENT_DATABASE_AUTHORITY')
+    binding,routes=current.rollout(BASELINE,PEERS,inspect,directory,resume)
+    binding.update(database=info['database'],cluster=info['system_id'],version=info['version'],
+                   migrations=digest(info['migrations']),source=BASELINE,host=socket.gethostname(),
+                   historicalSha256=req['releaseSha256'])
+    return binding,routes
+
+
+def check_release(req,release_path,preparing=False):
     private(release_path)
     need(deploy.sha(release_path.read_bytes())==req['releaseSha256'],'PLATFORM_RELEASE_PIN')
     release=deploy.manifest(release_path)
-    checks.configure(release)
-    need(release['HOSTS']['web'][1]==socket.gethostname() and checks.PLATFORM_SYSTEM_ID==platform.SYSTEM,'FIRST_HOST')
+    need(release['HOSTS']['web'][1]==socket.gethostname() and release['PLATFORM_SYSTEM_ID']==platform.SYSTEM,'FIRST_HOST')
     git=['git','-C',str(mail.ROOT)]
     rev=mail.run(git+['rev-parse','HEAD'])
     need(mail.run(git+['branch','--show-current'])=='main' and rev==mail.run(git+['rev-parse','refs/remotes/origin/main'])
          and not mail.run(git+['status','--porcelain']),'VERIFIED_MAIN_REQUIRED')
     # A controller-only commit must not invalidate the already installed runtime.
-    need(req['source']==BASELINE and release['SHA'] in (rev,BASELINE),'MAIN_SOURCE')
+    need(req['source']==BASELINE,'MAIN_SOURCE')
     mail.run(git+['merge-base','--is-ancestor',BASELINE,rev])
     mail.run(git+['merge-base','--is-ancestor',req['rollbackSource'],BASELINE])
     paths=mail.run(git+['diff','--name-only',BASELINE,rev]).splitlines()
     need(all(p.startswith(('docs/zoemail/','zoe-infra/hosts/zoebuild/production/deployment/',
                            'packages/platform-server/scripts/zoemail/')) for p in paths),'APPLICATION_CHANGED')
+    if preparing or 'currentRelease' in req:
+        mail.run(git+['merge-base','--is-ancestor',release['SHA'],rev])
+        approved_scope(req['approval'])
+        directory=deploy.BASE/'mail'/KEY
+        resume=not preparing and (directory/'state.json').exists()
+        binding,routes=current_binding(req,directory,resume)
+        if preparing:
+            req.update(currentRelease=binding,services=routes)
+        need(req['currentRelease']==binding and req['services']==routes,'CURRENT_RELEASE_DRIFT')
+    else:
+        need(release['SHA'] in (rev,BASELINE),'MAIN_SOURCE')
+    checks.configure(release)
     return rev
 
 
@@ -510,6 +558,31 @@ def verify_runtime():
           AND (limits->>'mail_v1_storage_bytes')::bigint>0 AND (limits->>'mail_v1_mailboxes')::bigint>0);
     ROLLBACK;"""
     need(platform.psql(sql,True)=='t','FIRST_RUNTIME_SCOPE')
+
+
+def bound_backup(req,directory,request_hash):
+    # This additional file is part of the canonical backup manifest, alongside
+    # the actual Compose inputs and verified PG dump. Never edit the old manifest.
+    binding=req['currentRelease']
+    receipt=directory/'current-release.json'
+    save_once(receipt,json.dumps(dict(requestSha256=request_hash,release=binding),sort_keys=True).encode())
+    pins={**binding['files'],str(receipt):checks.file_digest(receipt)}
+    paths=set(checks.CONFIGS['web'])|set(pins)|{str(EDGE_PATH)}
+    for name in PEERS:
+        paths.add(str(directory/(name+'.mail.json')))
+    pins.update({p:checks.file_digest(Path(p)) for p in paths if p not in pins})
+    need(all(pins.values()),'CURRENT_BACKUP_SOURCE')
+    previous=checks.CONFIGS
+    try:
+        checks.CONFIGS={**previous,'web':pins}
+        result=checks.backup('web')
+        deploy.verify_backup('web',result)
+    finally:
+        checks.CONFIGS=previous
+    records=deploy.read(Path(result)/'manifest.json')
+    need({r['source']:r['sha256'] for r in records if 'source' in r}==pins,'CURRENT_BACKUP_COVERAGE')
+    need(current_binding(req,directory,True)==(binding,req['services']),'CURRENT_RELEASE_CHANGED')
+    return result
 
 
 def run_first(req,tenant,directory,revision,request_hash):
@@ -578,6 +651,8 @@ def run_first(req,tenant,directory,revision,request_hash):
         names=set(mail.run(D+['ps','--filter','label=com.docker.compose.project='+PREFIX,
                               '--format','{{.Names}}']).splitlines())
         need(names=={PREFIX+'-'+n+'-1' for n in spec['services']},'UNEXPECTED_MAIL_SERVICE')
+    if state.get('backups') and 'currentRelease' in req:
+        need(state.get('currentReleaseSha256')==digest(req['currentRelease']),'BACKUP_RELEASE_DRIFT')
     for saved in state.get('backups',[]):
         manifest=Path(saved)/'manifest.json'
         need(deploy.sha(manifest.read_bytes())==state['backupPins'][saved],'BACKUP_MANIFEST_DRIFT')
@@ -602,8 +677,12 @@ def run_first(req,tenant,directory,revision,request_hash):
     # gets a fresh snapshot without overwriting the original recovery point.
     state.update(status='running',action='first',route=KEY,recoveryCandidate=recovery)
     def backup():
-        result=checks.backup('web')
-        deploy.verify_backup('web',result)
+        if 'currentRelease' in req:
+            result=bound_backup(req,directory,request_hash)
+            state['currentReleaseSha256']=digest(req['currentRelease'])
+        else:
+            result=checks.backup('web')
+            deploy.verify_backup('web',result)
         state.setdefault('backupPins',{})[result]=deploy.sha((Path(result)/'manifest.json').read_bytes())
         state.setdefault('backups',[]).append(result)
         return result
@@ -653,7 +732,48 @@ def template():
                           for name,repo in zip(PEERS,('web','accounts','zoebuild'))})
 
 
+def prepare(argv):
+    parser=argparse.ArgumentParser(prog='deploy.py mail first --prepare',
+        description='Write a protected unsigned first-tenant request only. Never sign or apply it.')
+    parser.add_argument('--release',required=True,type=Path,help='unchanged historical platform manifest')
+    parser.add_argument('--output',type=Path,default=mail.PRIVATE/'first.json')
+    parser.add_argument('--r2',type=Path,default=mail.PRIVATE/'zoemail-r2.json')
+    for key in ('mail','previous','listmonk','clamd'):
+        parser.add_argument('--'+key,help='bare installed SHA256 if multiple candidates exist')
+    args=parser.parse_args(argv)
+    need(os.geteuid()==0 and not os.getenv('DOCKER_HOST') and not os.getenv('DOCKER_CONTEXT'),'WEB_OPERATOR_ONLY')
+    os.umask(0o077)
+    private(mail.PRIVATE,True)
+    private(args.release)
+    need(args.output.parent==mail.PRIVATE and args.output.suffix=='.json' and not os.path.lexists(args.output)
+         and not os.path.lexists(str(args.output)+'.sig'),'NEW_UNSIGNED_REQUEST_REQUIRED')
+    need(args.r2.name=='zoemail-r2.json' and args.r2.resolve()==args.r2,'R2_SCOPE')
+    mail.protected(args.r2)
+    fd=deploy.lock(deploy.BASE/'deployment.lock')
+    try:
+        req=template()
+        req.update(current.installed_images(BASELINE,vars(args)))
+        req.update(r2=str(args.r2),releaseSha256=deploy.sha(args.release.read_bytes()))
+        req['approval'].update(administrator=ADMIN,units=LIMITS,paymentGeneration=2,
+            expires=(datetime.now(timezone.utc)+timedelta(days=365)).strftime('%Y-%m-%dT%H:%M:%SZ'))
+        tenant=approval(req['approval'])
+        check_release(req,args.release,preparing=True)
+        validate_target(req['approval'],True)
+        workspace_spec(req,tenant,D+['compose'])
+        site=MailSite(tenant,req,None)
+        site.verify_live()
+        raw=(json.dumps(req,indent=2,sort_keys=True)+'\n').encode()
+        need(len(raw)<=32768,'REQUEST_SIZE')
+        save_once(args.output,raw)
+        print('UNSIGNED_REQUEST='+str(args.output))
+        print('REQUEST_SHA256='+deploy.sha(raw))
+    finally:
+        os.close(fd)
+
+
 def main(argv):
+    if argv[:1]==['--prepare']:
+        return prepare(argv[1:])
     if argv==['--template']:
         print(json.dumps(template(),indent=2))
         return
@@ -675,9 +795,9 @@ def main(argv):
     need(len(raw)<=32768 and deploy.sha(raw)==args.approve,'REQUEST_APPROVAL')
     private(mail.PRIVATE,True)
     req,tenant=admission(raw,Path(str(args.request)+'.sig'),mail.PRIVATE/'administrator_signers')
-    revision=check_release(req,args.release)
     fd=deploy.lock(deploy.BASE/'deployment.lock')
     try:
+        revision=check_release(req,args.release)
         directory=deploy.BASE/'mail'/KEY
         for root in (directory.parent,directory,PRIVATE):
             root.mkdir(mode=0o700,exist_ok=True)

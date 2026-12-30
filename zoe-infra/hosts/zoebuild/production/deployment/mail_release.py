@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[5]
 WEB = ROOT/'zoe-infra/hosts/web'
 SQL = ROOT/'packages/platform-server/scripts/zoemail'
 PRIVATE = Path('/etc/zoemail')
+SCANNER_OWNER, SCANNER_GROUP = 0, 1000
 LANES = ('sync','archive','inventory','projection','dns','transactional','marketing')
 CAPABILITIES = {'mailbox','forms','marketing','studio','ai','campaigns','send','test','delivery','projection','workspace'}
 ID = r'[A-Za-z0-9_-]{1,128}'
@@ -218,6 +219,28 @@ def protected(path,uid=1000):
     require(stat.S_ISREG(info.st_mode) and stat.S_IMODE(info.st_mode)==0o600 and info.st_uid==uid and
             info.st_nlink==1 and 0<info.st_size<=1048576,'MAIL_PRIVATE_FILE:'+path.name)
 
+def scanner_bytes():
+    return (ROOT/'apps/zoemail/clamd.conf').read_bytes().replace(b'User clamav\n',b'')
+
+def scanner_config(path,install=False):
+    # A single non-secret bind mount. Never grant the scanner directory access.
+    require(path==PRIVATE/'clamd.conf' and path.parent.resolve()==PRIVATE,'SCANNER_PATH')
+    parent=PRIVATE.lstat()
+    require(stat.S_ISDIR(parent.st_mode) and parent.st_uid==SCANNER_OWNER and not parent.st_mode & 0o077,'SCANNER_DIRECTORY')
+    with os.fdopen(os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK),'rb') as stream:
+        fd=stream.fileno()
+        data=scanner_bytes()
+        info=os.fstat(fd)
+        require(stat.S_ISREG(info.st_mode) and info.st_nlink==1 and info.st_uid==SCANNER_OWNER and
+                info.st_size==len(data) and stream.read(len(data)+1)==data,'SCANNER_CONFIG')
+        if install and stat.S_IMODE(info.st_mode)==0o600:
+            os.fchown(fd,SCANNER_OWNER,SCANNER_GROUP)
+            os.fchmod(fd,0o640)
+            os.fsync(fd)
+        info=os.fstat(fd)
+        require(os.path.samestat(info,path.lstat()) and info.st_gid==SCANNER_GROUP and
+                stat.S_IMODE(info.st_mode)==0o640,'SCANNER_PERMISSIONS')
+
 def db(name,*args):
     return run(['psql','-XwqAt','-v','ON_ERROR_STOP=1','-d','service=zoemail_control dbname='+name,*args])
 
@@ -292,6 +315,12 @@ def preflight(docker,m,t,spec,selected,rollback):
     images=set()
     for name in selected:
         s=spec['services'][name]
+        if name=='clamd':
+            mounts=[b for b in s['volumes'] if b['target']=='/etc/clamav/clamd.conf']
+            require(s['user']=='1000:1000' and len(mounts)==1 and mounts[0]['type']=='bind' and
+                    mounts[0].get('read_only') is True and mounts[0]['source']==str(PRIVATE/'clamd.conf'),
+                    'SCANNER_MOUNT')
+            scanner_config(PRIVATE/'clamd.conf')
         networks.update(s.get('networks',{}))
         image=s['image']
         if image not in images:
@@ -312,7 +341,7 @@ def preflight(docker,m,t,spec,selected,rollback):
                 st=path.lstat()
                 require(stat.S_ISDIR(st.st_mode) and st.st_uid==1000 and stat.S_IMODE(st.st_mode)==0o700,'SCANNER_SOCKET')
             elif bind['target']=='/etc/clamav/clamd.conf':
-                require(not path.is_symlink() and path.read_bytes()==(ROOT/'apps/zoemail/clamd.conf').read_bytes().replace(b'User clamav\n',b''),'SCANNER_CONFIG')
+                require(name=='clamd','SCANNER_MOUNT')
             else:
                 require(path==Path('/var/lib/zoemail/signatures') and path.is_dir() and not path.is_symlink() and
                         any(0<=time.time()-f.stat().st_mtime<86400 for f in path.glob('daily.c[vl]d') if not f.is_symlink()),'SCANNER_SIGNATURES')

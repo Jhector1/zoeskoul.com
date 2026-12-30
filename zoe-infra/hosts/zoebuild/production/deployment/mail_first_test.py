@@ -167,6 +167,12 @@ class Controller(unittest.TestCase):
             'config','--format','json'],timeout=20))
         self.assertEqual(set(canonical['services']),{'zoemail','zoemail-archive','zoemail-projection','clamd','listmonk'})
         self.assertIn('--passive',canonical['services']['listmonk']['command'])
+        scanner=canonical['services']['clamd']
+        self.assertEqual(scanner['user'],'1000:1000')
+        binds=[v for v in scanner['volumes'] if v['target']=='/etc/clamav/clamd.conf']
+        self.assertEqual(len(binds),1)
+        self.assertEqual(binds[0]['source'],'/etc/zoemail/clamd.conf')
+        self.assertIs(binds[0]['read_only'],True)
         for name,svc in canonical['services'].items():
             self.assertNotIn('ports',svc)
             self.assertIn('@sha256:',svc['image'])
@@ -220,14 +226,15 @@ class Controller(unittest.TestCase):
         compose=self.root/'compose.json'
         compose.write_text(json.dumps(dict(services=dict(web=dict(image=ref,networks=['web'],env_file=[str(env)])),
                                           networks=dict(web=dict(external=True,name='web')))))
-        settings.update(image=ref,envFile=str(env))
+        settings=dict(image=ref,envFiles=[str(env)])
         args=[os.environ['ZOEMAIL_COMPOSE'],'--project-name','fixture','--project-directory',str(self.root),
               '-f',str(compose),'--env-file',str(env),'--profile','*']
         def config_hash(cmd):
             return mail.run(cmd+['config','--hash','web']).split()[1]
         labels={'com.docker.compose.'+k:v for k,v in {
             'project':'fixture','service':'web','project.working_dir':str(self.root),
-            'project.config_files':str(compose),'config-hash':config_hash(args)}.items()}
+            'project.config_files':str(compose),'project.environment_file':str(env),
+            'config-hash':config_hash(args)}.items()}
         row=dict(Image='image',Id='first',State=dict(Running=True,Restarting=False,OOMKilled=False),
                  Config=dict(Labels=labels,Env=env.read_text().splitlines()),NetworkSettings=dict(Networks={'web':{}}))
         original=mail.run
@@ -251,7 +258,7 @@ class Controller(unittest.TestCase):
             row['NetworkSettings']['Networks'][first.PREFIX+'-mail_ingress']={}
         save=first.save_once
         with patch.object(first,'inspect',return_value=row),patch.object(mail,'run',side_effect=run), \
-             patch.object(first.ops,'compose_command',return_value=args[:7]), \
+             patch.object(first.current.ops,'compose_command',return_value=args[:7]), \
              patch.object(first,'save_once',lambda path,data:save(path,data,os.geteuid())):
             for replay in (False,True):
                 apply,prior,installed=first.peer_plan(name,settings,'d'*64,self.root)
