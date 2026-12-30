@@ -24,6 +24,12 @@ export async function changeBusiness(client:PrismaClient, actor:Principal, busin
       const [row]=await tx.$queryRaw<{epoch:string}[]>`SELECT epoch::text FROM "ZoeBuildGenerationAccountAuthority" WHERE "userId"=${userId} FOR SHARE`;
       return row?.epoch??null;
     }));
+    await applyBusinessChange(tx,actorId,businessId,change,actorId);
+  });
+}
+
+// The existing owner and operator enrollment paths share every graph mutation.
+async function applyBusinessChange(tx:Prisma.TransactionClient,actorId:string,businessId:string,change:Change,auditActorId:string) {
     if(change.op==="create") {
       await tx.platformBusiness.create({data:{id:businessId,ownerId:actorId,members:{create:{userId:actorId,role:"owner"}}}});
     } else {
@@ -63,8 +69,27 @@ export async function changeBusiness(client:PrismaClient, actor:Principal, busin
         }
       }
     }
-    await tx.platformBusinessAudit.create({data:{businessId,actorId,operation:change.op,detail:change as Prisma.InputJsonValue}});
-  });
+    await tx.platformBusinessAudit.create({data:{businessId,actorId:auditActorId,operation:change.op,detail:change as Prisma.InputJsonValue}});
+}
+
+// Operator-only, one-shot enrollment on the restored V1J3 clone. Never mint
+// an Accounts proof from the epoch. The operator is explicitly audited, and
+// the selected owner must already have a real Keycloak account and epoch.
+export async function enrollRehearsalMailWorkspace(tx:Prisma.TransactionClient,ownerId:string,businessId:string,operator:string) {
+  check(/^[A-Za-z0-9_-]{1,128}$/.test(ownerId) && businessId==="zoemail-stage-rehearsal" && /^[A-Za-z0-9_-]{1,48}$/.test(operator));
+  const [target]=await tx.$queryRaw<{ok:boolean}[]>`SELECT system_identifier::text='7724924809030197291' AND current_database()='zoeskoul'
+    AND current_user='postgres' AND session_user='postgres' AND NOT pg_is_in_recovery() AS ok FROM pg_control_system()`;
+  check(target?.ok===true);
+  const owner=await tx.user.findFirst({where:{id:ownerId,accounts:{some:{provider:"keycloak"}}},select:{id:true}});
+  check(owner);
+  const [epoch]=await tx.$queryRaw<{present:boolean}[]>`SELECT true AS present FROM "ZoeBuildGenerationAccountAuthority" WHERE "userId"=${ownerId} FOR SHARE`;
+  check(epoch?.present===true);
+  const auditActor="operator:"+operator;
+  await applyBusinessChange(tx,ownerId,businessId,{op:"create"},auditActor);
+  const workspace={kind:"workspace",resourceId:businessId} as const;
+  await applyBusinessChange(tx,ownerId,businessId,{op:"bind",...workspace},auditActor);
+  for(const permission of ["mail.open","mail.connect"])
+    await applyBusinessChange(tx,ownerId,businessId,{op:"grant",...workspace,userId:ownerId,permission},auditActor);
 }
 
 export type Rights = [string,string,string][];
