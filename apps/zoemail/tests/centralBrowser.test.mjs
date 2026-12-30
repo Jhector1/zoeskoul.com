@@ -33,7 +33,7 @@ import {GET as callback} from "../../accounts/src/app/api/auth/[...nextauth]/rou
 import Authenticate from "../../accounts/src/app/[locale]/authenticate/page";
 import {POST as mailStart} from "../src/app/api/auth/start/route";
 import {GET as mailReturn} from "../src/app/api/auth/accounts-session/exchange/route";
-import {session} from "../src/session";
+import {POST as mailCommand} from "../src/app/api/mail/route";
 import {tenantSelector} from "../src/runtime";
 
 const f=vi.hoisted(()=>({}));
@@ -56,8 +56,16 @@ vi.mock("@zoeskoul/platform-server/prisma",()=>({prisma:{
 vi.mock("@zoeskoul/db",()=>({getPrismaClient:()=>({$transaction:fn=>fn({}),$queryRaw:async()=>[{ok:true}]})}));
 vi.mock("@zoeskoul/db/zoe-generation-authority",()=>({ensureGenerationAuthorityEpoch:vi.fn()}));
 vi.mock("@zoeskoul/platform-server/mail/policy",()=>({businessContext:async(_,tenant,identity)=>{
-  if(f.denied || tenant!=="fixture" || identity.userId!=="owner")throw Error("DENIED");
+  if(f.denied || tenant!=="fixture" || identity.userId!=="owner")throw Error("MAIL_DENIED");
 }}));
+vi.mock("../src/provider",()=>({need:(condition)=>{if(!condition)throw Error("INVALID_REQUEST");}}));
+vi.mock("../src/workspaceCommand",()=>({
+  workspaceCommand:async actor=>{
+    f.mailIdentity=actor.identity;
+    return Response.json({stamp:"fixture",result:{boxes:[],actions:[],letters:[]}});
+  },
+  workspaceError:error=>new Response(null,{status:error.message==="MAIL_SESSION_EXPIRED"?401:503}),
+}));
 vi.mock("../src/runtime",async original=>({...await original(),attestMailRuntime:async()=>{}}));
 vi.mock("@zoeskoul/platform-auth",()=>({ACCOUNTS_EXCHANGE_PROVIDER:"zoe-accounts-exchange",readPlatformToken:opts=>getToken(opts),createPlatformAuth:options=>({
   signOut:async()=>{f.clear=true;},
@@ -228,11 +236,7 @@ async function serve(req,url){
       return mailStart(req);
     }
     if(pathname==="/api/auth/accounts-session/exchange")return mailReturn(req);
-    if(pathname==="/api/mail"){
-      try { f.mailIdentity=await session(req); }
-      catch {return new Response(null,{status:401});}
-      return Response.json({stamp:"fixture",result:{boxes:[],actions:[],letters:[]}});
-    }
+    if(pathname==="/api/mail")return mailCommand(req);
   }
   if(origin===website){
     if(pathname==="/api/auth/synchronize")return webStart(req);
@@ -324,11 +328,15 @@ it("provider conflict retains Mail branding and permits only explicit retry",asy
   expect(f.providers).toEqual(["google","keycloak"]);
   expect((await context.cookies()).some(c=>c.name===cookie+".0")).toBe(false);
 });
-it("tenant denial ends on the forbidden exchange without another login",async()=>{
+it("authenticated nonmembers see an access request and can recheck without another login",async()=>{
   await existing("google");
   f.denied=true;
   await page.goto(mail);
-  await page.getByText(/business access unavailable/).waitFor();
+  await page.getByText("Request access to ZoeMail").waitFor();
+  expect(await page.getByText("Continue with Zoe Accounts").count()).toBe(0);
+  f.denied=false;
+  await page.getByRole("button",{name:"Check access again"}).click();
+  await inbox();
   expect(f.starts).toBe(1);
   expect(f.providers).toEqual([]);
 });

@@ -1,7 +1,7 @@
 import { websiteSessionApplication } from "@zoeskoul/app-config/accounts";
 import { NextRequest, NextResponse } from "next/server";
 import { accountsExchangeConfig, accountsWebsiteRequestAllowed, accountsAuthHostConfigured,
-  accountsExchangeCookieOptions, ACCOUNTS_START_PATH, flowUrl, WEB_EXCHANGE_COOKIE,
+  accountsExchangeCookieOptions, ACCOUNTS_START_PATH, flowUrl, exchangeStateCookie,
   ACCOUNTS_FLOW_SECONDS } from "@zoeskoul/platform-server/auth/accountsExchangeProtocol";
 import { getAccountsExchangeStore } from "@zoeskoul/platform-server/auth/accountsExchangeStore";
 
@@ -24,7 +24,7 @@ export async function GET(req: NextRequest) {
     // Silent flows never invoke a provider. Only the existing Accounts lease can select one.
     const flow = await store.begin({ silent: true, locale, callbackUrl:target.href, provider:"keycloak" });
     const response = NextResponse.redirect(flowUrl(config,ACCOUNTS_START_PATH,flow.flowId),{status:303,headers});
-    response.cookies.set(WEB_EXCHANGE_COOKIE+"-"+flow.flowId,flow.browserState,
+    response.cookies.set(exchangeStateCookie(flow.flowId),flow.browserState,
       {...accountsExchangeCookieOptions(config),maxAge:ACCOUNTS_FLOW_SECONDS});
     return response;
   } catch { return new Response(null,{status:503,headers}); }

@@ -2,10 +2,23 @@
 # New local cluster only. No application credentials or external services.
 set -euo pipefail
 umask 077
+if [[ "${1:-}" == exchange ]]; then
+  exec env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" CI=1 NEXT_TELEMETRY_DISABLED=1 LC_ALL=C \
+    ZOEMAIL_CHROMIUM="${ZOEMAIL_CHROMIUM:?Local Chromium executable required}" ZOEMAIL_PG17_BIN="${ZOEMAIL_PG17_BIN:-}" bash "$0" --isolated-exchange
+fi
 pgbin=${ZOEMAIL_PG17_BIN:-$(dirname "$(command -v postgres)")}
 [[ "$pgbin" == /* && -x "$pgbin/initdb" && -x "$pgbin/pg_ctl" && "$("$pgbin/postgres" --version)" == "postgres (PostgreSQL) 17."* ]] || { echo 'PG17=BLOCKED'; exit 2; }
 export PATH="$pgbin:$PATH"
 cd "$(dirname "$0")/../../../.."
+if [[ "${1:-}" == --isolated-exchange ]]; then
+  for file in .env* apps/zoemail/.env* packages/db/.env*; do
+    case "$file" in *.example|*.sample) continue;; esac
+    [[ ! -f "$file" ]] || { echo 'Clean checkout required'; exit 1; }
+  done
+  node -e 'if(process.versions.node.split(".")[0]!=="22")process.exit(1)'
+  (cd apps/zoemail && DATABASE_URL=postgresql://unused@127.0.0.1:1/zoemail_invalid \
+    node node_modules/next/dist/bin/next build --webpack)
+fi
 unset PGHOST PGHOSTADDR PGUSER PGPORT PGDATABASE PGSERVICE PGSERVICEFILE PGOPTIONS PGPASSWORD DATABASE_URL ADMIN_DATABASE_URL WEB_DATABASE_URL
 unset ZOEMAIL_PUBLICATION ZOEMAIL_DELIVERY_ARCHIVE ZOEMAIL_SENT_ARCHIVE ZOEMAIL_R2_ARCHIVE ZOEMAIL_R2_ACCOUNT_ID ZOEMAIL_R2_BUCKET ZOEMAIL_R2_ACCESS_KEY_ID ZOEMAIL_R2_SECRET_ACCESS_KEY
 scratch=$(mktemp -d /tmp/zoemail.XXXXXXXX)
@@ -37,6 +50,10 @@ sql -f "$base/fixtures.sql"
 (unset PGUSER PGDATABASE PGHOST PGPORT
  ZOEMAIL_ADMIN_FIXTURE="$scratch" DATABASE_URL="postgresql://fixture@localhost:55439/zoe_fresh_mail_test?host=$scratch" \
    pnpm exec vitest run packages/platform-server/src/access/business.postgres.test.ts)
+if [[ "${1:-}" == --isolated-exchange ]]; then
+  (source "$base/exchange-local.sh")
+  exit 0
+fi
 export DATABASE_URL="postgresql://mail_a@localhost:55439/zoe_fresh_mail_test?host=$scratch"
 export ZOEMAIL_TEST_SOCKET="$scratch"
 (unset PGUSER PGDATABASE PGHOST PGPORT DATABASE_URL

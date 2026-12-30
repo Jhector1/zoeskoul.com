@@ -4,7 +4,8 @@
   "private": true,
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./accounts-exchange": "./src/accountsExchange.ts"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json --noEmit"

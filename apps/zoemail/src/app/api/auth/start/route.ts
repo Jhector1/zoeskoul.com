@@ -5,7 +5,8 @@ import { getAccountsExchangeStore } from "@zoeskoul/platform-server/auth/account
 import {
   ACCOUNTS_START_PATH,
   ACCOUNTS_FLOW_SECONDS,
-  WEB_EXCHANGE_COOKIE,
+  exchangeStateCookie,
+  exchangeHash,
   accountsExchangeCookieOptions,
   flowUrl,
   isAccountsProvider,
@@ -35,7 +36,7 @@ export async function POST(req: NextRequest) {
       status: 303,
       headers,
     });
-    res.cookies.set(WEB_EXCHANGE_COOKIE, browserState, {
+    res.cookies.set(exchangeStateCookie(exchangeHash(browserState)), browserState, {
       ...accountsExchangeCookieOptions(config),
       maxAge: ACCOUNTS_FLOW_SECONDS,
     });

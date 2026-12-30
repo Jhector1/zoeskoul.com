@@ -85,6 +85,7 @@ export function MailWorkspace(props: MailWorkspaceProps) {
 }
 function MailApp({projectId,endpoint="/api/mail",proposal,onProposalConsumed}:MailWorkspaceProps) {
   const [section, open] = useState<Section>();
+  const [needsWorkspace,setNeedsWorkspace]=useState(false);
   const [offerEnrollment,setOfferEnrollment]=useState(false);
   const [selectedProject,selectProject]=useState("");
   const [reviewDraft,setReviewDraft]=useState<{projectId:string;design:Design}>();
@@ -121,6 +122,10 @@ function MailApp({projectId,endpoint="/api/mail",proposal,onProposalConsumed}:Ma
     });
     if (version !== generation.current) throw Error("Session changed.");
     if (res.status === 401 || res.status === 403) {
+      const unavailable = res.status === 403 && !projectId &&
+        (await res.json().catch(() => null))?.error === "MAIL_WORKSPACE_REQUIRED";
+      if (version !== generation.current) throw Error("Session changed.");
+      setNeedsWorkspace(unavailable);
       generation.current++;
       serial.current++;
       read.current++;
@@ -160,6 +165,7 @@ function MailApp({projectId,endpoint="/api/mail",proposal,onProposalConsumed}:Ma
     try {
       const next = await call<Data>("list", { boxId, folder, q, page });
       if (n === serial.current) {
+        setNeedsWorkspace(false);
         setData(next);
         setOfferEnrollment(false);
         setLogin(false);
@@ -320,6 +326,20 @@ function MailApp({projectId,endpoint="/api/mail",proposal,onProposalConsumed}:Ma
       form.requestSubmit();
     } catch { /* Storage unavailable. Keep the same explicit continuation. */ }
   }, [login, projectId]);
+  if (needsWorkspace && !projectId)
+    return (
+      <main className="sign">
+        <section>
+          {logo}
+          <h1>Request access to ZoeMail</h1>
+          <p>You’re signed in. Ask your business administrator to enable Mail access for this account.</p>
+          <button className="primary" onClick={() => void refresh()}>Check access again</button>
+          <form method="post" action="/api/auth/logout">
+            <button>Sign out of Zoe apps</button>
+          </form>
+        </section>
+      </main>
+    );
   if (login || !data)
     return (
       <main className="sign">

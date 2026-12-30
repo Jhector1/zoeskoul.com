@@ -4,8 +4,9 @@ import Google from "next-auth/providers/google";
 import Credentials from "next-auth/providers/credentials";
 import { PrismaAdapter } from "@auth/prisma-adapter";
 
+import {ACCOUNTS_EXCHANGE_PROVIDER} from "./accountsExchange";
 export { getToken as readPlatformToken } from "next-auth/jwt";
-export const ACCOUNTS_EXCHANGE_PROVIDER = "zoe-accounts-exchange";
+export {ACCOUNTS_EXCHANGE_PROVIDER};
 export type AccountsSessionProof = Readonly<{epoch:string;expiresAt:number;browser?:string}>;
 export type VerifiedAccountsIdentity = Readonly<{id:string; name:string|null; email:string|null; image:string|null; provider:"google"|"keycloak"; keycloakIdToken?:string; authority:AccountsSessionProof}>;
 export type AccountsSessionAuthority = Readonly<{
@@ -184,6 +185,9 @@ export function createPlatformAuth(options: PlatformAuthFactoryOptions) {
   return NextAuth({
     adapter,
     session: { strategy: "jwt" },
+    // Auth.js may otherwise include provider details in error causes. The
+    // exchange reports only its own fixed failure categories.
+    ...(options.verifiedAccountsIdentity ? {logger:{error:()=>console.error("Accounts Auth.js session error")}} : {}),
 
     pages: {
       signIn: signInPath,
@@ -260,7 +264,7 @@ export function createPlatformAuth(options: PlatformAuthFactoryOptions) {
           try {
             if(account?.provider===ACCOUNTS_EXCHANGE_PROVIDER){
               const verified=options.verifiedAccountsIdentity?.();
-              if(!verified || user?.id!==verified.id || !await authority.verify(verified.id,verified.authority))return null;
+              if(!verified || user?.id!==verified.id)throw Error("ACCOUNTS_SESSION_REJECTED");
               profile.accounts_authority=verified.authority;
               profile.accounts_audience=authority.audience;
             } else if(account){
@@ -270,7 +274,10 @@ export function createPlatformAuth(options: PlatformAuthFactoryOptions) {
               profile.accounts_authority=proof;
               profile.accounts_audience=authority.audience;
             } else if(profile.accounts_audience!==authority.audience || !await authority.verify(profile.uid,profile.accounts_authority))return null;
-          } catch {return null;}
+          } catch {
+            if(account?.provider===ACCOUNTS_EXCHANGE_PROVIDER)throw Error("ACCOUNTS_SESSION_REJECTED");
+            return null;
+          }
         }
         const originalUserId=profile.uid;
         if (user) applyUserProfileToToken(token, user);
@@ -292,11 +299,18 @@ export function createPlatformAuth(options: PlatformAuthFactoryOptions) {
         if(authority){
           // Profile refresh may never switch a central session to another UID.
           if(!account && profile.uid!==originalUserId)return null;
-          try {if(!await authority.verify(profile.uid,profile.accounts_authority))return null;}catch{return null;}
+          // Check the final UID and proof immediately before issuing the JWT.
+          // Returning null during credentials sign-in can still produce a success redirect.
+          let active=false;
+          try { active=await authority.verify(profile.uid,profile.accounts_authority); } catch { /* fail closed */ }
+          if(!active){
+            if(account?.provider===ACCOUNTS_EXCHANGE_PROVIDER)throw Error("ACCOUNTS_SESSION_REJECTED");
+            return null;
+          }
         }
         if (account?.provider === ACCOUNTS_EXCHANGE_PROVIDER) {
           const verified = options.verifiedAccountsIdentity?.();
-          if (!verified || !user || user.id !== verified.id) return null;
+          if (!verified || !user || user.id !== verified.id || profile.uid!==verified.id) throw Error("ACCOUNTS_SESSION_REJECTED");
           (token as SessionProfileToken).provider = verified.provider;
           if (verified.provider === "keycloak" && verified.keycloakIdToken) (token as SessionProfileToken).kc_id_token = verified.keycloakIdToken;
           else delete (token as SessionProfileToken).kc_id_token;

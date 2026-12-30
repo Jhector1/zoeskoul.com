@@ -1,8 +1,9 @@
 import "server-only";
+import {verifiedAccountsIdentity} from "@zoeskoul/platform-auth/accounts-exchange";
 import type {NextRequest} from "next/server";
 import {mailApplication,explicitLogoutPost,mailStagingRuntimeConfigured,mailProductionRuntimeConfigured} from "@zoeskoul/app-config/accounts";
 import {attestMailRuntime,publicSelector} from "./runtime";
-import {createPlatformAuth,readPlatformToken,type VerifiedAccountsIdentity} from "@zoeskoul/platform-auth";
+import {createPlatformAuth,readPlatformToken,type AccountsSessionProof} from "@zoeskoul/platform-auth";
 import {accountsExchangeConfig,accountsExchangeEnvironment,accountsMailExchangeOrigin,accountsCanonicalRequestUrl,accountsTokenSecureCookie} from "@zoeskoul/platform-server/auth/accountsExchangeProtocol";
 import {accountsClaims} from "@zoeskoul/platform-server/auth/accountsSessionAuthority";
 import {browserActive} from "@zoeskoul/platform-server/auth/browserAuthority";
@@ -33,23 +34,33 @@ export function configuration(req:NextRequest) {
   scope();
   return c;
 }
-export async function verify(userId:unknown,proof:unknown) {
-  if(typeof userId!=="string") return false;
+export async function authorizeWorkspace(userId:string,authority:AccountsSessionProof) {
+  return getPrismaClient().$transaction(tx=>businessContext(tx,scope(),{userId,authority}));
+}
+// The embedded gateway requires both authentication and workspace access.
+export async function verify(userId:string,proof:AccountsSessionProof) {
   try {
-    await attestMailRuntime(scope());
-    await getPrismaClient().$transaction(tx=>businessContext(tx,scope(),{userId,authority:proof as VerifiedAccountsIdentity["authority"]}));
-    return await browserActive(userId,proof);
+    if(!await verifySession(userId,proof))return false;
+    await authorizeWorkspace(userId,proof);
+    return true;
   } catch {return false;}
 }
-export function auth(verified?:VerifiedAccountsIdentity) {
+// The single-use Accounts grant and live browser lease authenticate this
+// browser. Only the restricted tenant projection can authorize workspace data.
+export async function verifySession(userId:unknown,proof:unknown) {
+  if(typeof userId!=="string")return false;
+  await attestMailRuntime(scope());
+  return browserActive(userId,proof);
+}
+export function auth() {
   return createPlatformAuth({prisma:getPrismaClient() as Parameters<typeof createPlatformAuth>[0]["prisma"],
-    accountsSessionAuthority:{audience:"zoemail",verify},verifiedAccountsIdentity:()=>verified??null,
+    accountsSessionAuthority:{audience:"zoemail",verify:verifySession},verifiedAccountsIdentity,
     resolveRedirect:async()=>origin()+"/"});
 }
 export async function session(req:NextRequest) {
   const c=configuration(req);
   const token=await readPlatformToken({req,secret:process.env.AUTH_SECRET!,secureCookie:accountsTokenSecureCookie(c)});
   const claims=accountsClaims(token,"zoemail");
-  if(!claims || (accountsExchangeEnvironment(c)==="staging" && claims.provider!=="keycloak") || !await verify(claims.userId,claims.authority)) throw Error("MAIL_SESSION_EXPIRED");
+  if(!claims || (accountsExchangeEnvironment(c)==="staging" && claims.provider!=="keycloak") || !await verifySession(claims.userId,claims.authority)) throw Error("MAIL_SESSION_EXPIRED");
   return claims;
 }

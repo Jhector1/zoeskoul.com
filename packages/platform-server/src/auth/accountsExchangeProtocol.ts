@@ -1,6 +1,7 @@
 import "server-only";
 import {createHash, randomBytes, timingSafeEqual} from "node:crypto";
 import {resolveAccountsEntry} from "@zoeskoul/app-config/accounts-entry";
+import {isExchangeOpaque,type RedemptionFailure} from "@zoeskoul/platform-auth/accounts-exchange";
 import type {AccountsSessionProof} from "@zoeskoul/platform-auth";
 import {activeAccountsSessionProof} from "./accountsSessionProof";
 import {accountsApplication, ACCOUNTS_START_PATH, accountsExchangeRequested, accountsProductionRequested, accountsStagingRequested, accountsStagingConfigured, accountsStagingOrigins, accountsStagingCallbackAllowed, WEB_EXCHANGE_PATH} from "@zoeskoul/app-config/accounts";
@@ -11,7 +12,7 @@ export {WEB_EXCHANGE_PATH,accountsExchangeRequested};
 
 export {ACCOUNTS_START_PATH};
 export const ACCOUNTS_ISSUE_PATH = "/api/auth/central/issue";
-export const WEB_EXCHANGE_COOKIE = "zoe-accounts-exchange-state";
+export {WEB_EXCHANGE_COOKIE,isExchangeOpaque,exchangeStateCookie} from "@zoeskoul/platform-auth/accounts-exchange";
 export const ACCOUNTS_FLOW_SECONDS = 600;
 export const ACCOUNTS_TICKET_SECONDS = 60;
 export type AccountsProvider = "google" | "keycloak";
@@ -46,6 +47,11 @@ export function accountsExchangeCookieOptions(config:AccountsExchangeConfig) {
   const environment=accountsExchangeEnvironment(config);
   if(!environment)throw Error("ACCOUNTS_TRANSPORT_INVALID");
   return {httpOnly:true,sameSite:"lax" as const,secure:environment!=="development",path:WEB_EXCHANGE_PATH};
+}
+// Next merges Auth.js mutations into the route response. During this merge
+// Max-Age=0 alone can be dropped. Preserve a past expiry on the same path.
+export function expiredExchangeCookie(config:AccountsExchangeConfig) {
+  return {...accountsExchangeCookieOptions(config),maxAge:0,expires:new Date(0)};
 }
 export function accountsTokenSecureCookie(config:AccountsExchangeConfig):boolean {
   return accountsExchangeCookieOptions(config).secure;
@@ -120,7 +126,7 @@ export function accountsAuthHostConfigured(config:AccountsExchangeConfig, host:"
 }
 export const exchangeOpaque = () => randomBytes(32).toString("base64url");
 export const exchangeHash = (value:string) => createHash("sha256").update(value,"utf8").digest("hex");
-export const isExchangeOpaque = (value:unknown):value is string => typeof value === "string" && /^[A-Za-z0-9_-]{43}$/.test(value);
+
 const isHash = (value:unknown):value is string => typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
 export function isAccountsProvider(value:unknown):value is AccountsProvider {return value === "google" || value === "keycloak";}
 function sameHash(a:string,b:string) {return isHash(a) && isHash(b) && timingSafeEqual(Buffer.from(a,"hex"),Buffer.from(b,"hex"));}
@@ -220,12 +226,23 @@ export function createAccountsExchangeStore(redis:AccountsExchangeRedis, config:
       if(await redis.set(ticketKey(ticket),JSON.stringify({...flow,...verified,flowId}),"EX",ACCOUNTS_TICKET_SECONDS,"NX")!=="OK")throw Error("ACCOUNTS_TICKET_UNAVAILABLE");
       return ticket;
     },
-    async redeem(flowId:string,ticket:string,browserState:string,audience?:AccountsFlow["audience"]):Promise<AccountsTicket|null> {
-      if(!isExchangeOpaque(flowId)||!isExchangeOpaque(ticket)||!isExchangeOpaque(browserState))return null;
-      // Atomically consume the ticket even on a failed binding check.
-      const raw=record(await redis.getdel(ticketKey(ticket)));
+    async redeem(flowId:string,ticket:string,browserState:string|((hash:string)=>string|undefined),
+      audience?:AccountsFlow["audience"],failed?:(category:RedemptionFailure)=>void):Promise<AccountsTicket|null> {
+      const reject=(reason:RedemptionFailure)=>{failed?.(reason);return null;};
+      if(!isExchangeOpaque(flowId)||!isExchangeOpaque(ticket))return reject("ticket_invalid");
+      // Consume exactly once, including on wrong audience or browser binding.
+      const saved=await redis.getdel(ticketKey(ticket));
+      if(!saved)return reject("ticket_missing");
+      const raw=record(saved);
+      if(!raw)return reject("ticket_invalid");
+      if(raw.audience!==audience)return reject("audience");
+      if(raw.flowId!==flowId)return reject("flow_binding");
       const flow=flowRecord(raw,config),identity=identityRecord(raw);
-      if(!raw||!flow||flow.audience!==audience||!identity||raw.flowId!==flowId||!sameHash(flow.stateHash,exchangeHash(browserState)))return null;
+      if(!flow)return reject("ticket_invalid");
+      if(!identity)return reject("identity_proof");
+      const state=typeof browserState==="function"?browserState(flow.stateHash):browserState;
+      if(!isExchangeOpaque(state))return reject("state_missing");
+      if(!sameHash(flow.stateHash,exchangeHash(state)))return reject("state_binding");
       return {...flow,...identity,flowId};
     },
   };
