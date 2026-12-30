@@ -4,6 +4,16 @@ set -Eeuo pipefail
 umask 077
 HERE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 case "${1:-}" in
+  coordinated-accounts-payment)
+    shift
+    exec python3 -B "$HERE/production/deployment/coordinated_candidate.py" "$@"
+    ;;
+  coordinated-accounts-payment-self-test)
+    shift
+    test "$#" -eq 0
+    cd "$HERE/production/deployment"
+    exec python3 -B -m unittest -v coordinated_activation_test coordinated_postgres_test coordinated_host_review_test release_accounts_candidate_test release_accounts_preflight_test release_candidate_review_test release_preflight_test
+    ;;
   release)
     shift
     exec python3 -B "$HERE/production/deployment/release_automation.py" "$@"

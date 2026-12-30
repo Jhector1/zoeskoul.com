@@ -38,11 +38,29 @@ describe("canonical Accounts request origin",()=>{
       expect(accountsCanonicalRequestUrl(request(`https://0.0.0.0:${audience==="website"?3005:3000}/api/auth`,audience),stage,audience)).toBeNull();
       expect(accountsCanonicalRequestUrl(request(`https://evil.test/api/auth`,audience),stage,audience)).toBeNull();
     });
-    it(`does not widen production ${audience} admission`,()=>{
+    it(`admits only the trusted production ${audience} bind transport`,()=>{
       const h=new URL(prod[audience]).host;
-      const headers={host:h,"x-forwarded-host":h,"x-forwarded-proto":"https"};
-      expect(accountsCanonicalRequestUrl(new Request(prod[audience]+"/api/auth",{headers}),prod,audience)?.origin).toBe(prod[audience]);
-      expect(accountsCanonicalRequestUrl(new Request(`https://0.0.0.0:${port}/api/auth`,{headers}),prod,audience)).toBeNull();
+      const headers={host:h,"x-forwarded-host":h,"x-forwarded-proto":"https","x-forwarded-port":"443"};
+      const raw=`https://0.0.0.0:${port}/api/auth`;
+      const check=(url:string,extra:Record<string,string>={})=>accountsCanonicalRequestUrl(new Request(url,{headers:{...headers,...extra}}),prod,audience);
+      expect(check(prod[audience]+"/api/auth")?.origin).toBe(prod[audience]);
+      for(const bind of ["0.0.0.0","localhost","127.0.0.1","[::]","[::1]"]) {
+        const url=check(`https://${bind}:${port}//other.test/path?flow=test`);
+        expect(url?.origin).toBe(prod[audience]);
+        expect(url?.pathname).toBe("//other.test/path");
+        expect(url?.search).toBe("?flow=test");
+      }
+      const spoofed:Record<string,string>[]=[{host:"evil.test"},{"x-forwarded-host":"evil.test"},{"x-forwarded-host":h+", evil.test"},{"x-forwarded-proto":"http"},{"x-forwarded-proto":"https,http"},{"x-forwarded-port":"80"},{"x-forwarded-port":"443, 443"},{forwarded:"host=evil.test;proto=https"}];
+      for(const overrides of spoofed) {
+        expect(check(raw,overrides)).toBeNull();
+      }
+      for(const key of Object.keys(headers)) {
+        const missing=new Headers(headers);missing.delete(key);
+        expect(accountsCanonicalRequestUrl(new Request(raw,{headers:missing}),prod,audience)).toBeNull();
+      }
+      for(const url of [`http://0.0.0.0:${port}/api/auth`,`https://evil.test:${port}/api/auth`,`https://0.0.0.0:${audience==="website"?3005:3000}/api/auth`,"https://localhost/api/auth",raw+"#fragment"])expect(check(url)).toBeNull();
+      expect(accountsCanonicalRequestUrl(new Request(raw,{headers}),stage,audience)).toBeNull();
+      if(audience==="website")expect(accountsWebsiteRequestAllowed(new Request(raw,{headers}),prod)).toBe(true);
     });
   }
   it("retains the development loopback normalization",()=>{

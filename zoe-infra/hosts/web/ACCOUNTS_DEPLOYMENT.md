@@ -377,3 +377,17 @@ commands. They do not create networks, provision the relay or credentials,
 modify the public edge, enroll database authority, or change live product
 configuration. The Accounts public auth gate remains closed until the coordinated
 executor validates provider registration, identity/session exchange and rollback.
+
+### Production Next.js request-origin admission
+
+The shared Accounts/Web origin guard also accepts the known Next.js HTTPS
+bind URL (Web port 3000, Accounts port 3005), only with exact configured
+Host, matching X-Forwarded-Host, X-Forwarded-Proto=https, explicit
+X-Forwarded-Port=443 and no Forwarded header. This does not authenticate
+a request or authorize production activation. Before opening auth routes,
+verify the actual loaded edge configuration overwrites these headers,
+strips Forwarded and prevents untrusted direct access to the listeners.
+Run isolated candidate HTTP probes (valid ingress reaches the bearer
+rejection, foreign host and malformed forwarding remain denied) and
+verify Web exchange and Accounts login/logout end-to-end. Do not enable
+staging mode in production to work around origin rejection.

@@ -40,7 +40,7 @@ describe("persistent central session routes",()=>{
     const r=flowRequest(ACCOUNTS_START_PATH);
     expect(accountsRequestUrl(r,m.config)?.href).toBe(`${m.config.accounts}${ACCOUNTS_START_PATH}?flow=${flowId}`);
   });
-  it("requires exact HTTPS host and URL without loopback normalization in production transport",()=>{
+  it("rejects production loopback without exact trusted ingress headers",()=>{
     const config={website:"https://zoeskoul.com",accounts:"https://accounts.zoeskoul.com"};
     const path=ACCOUNTS_START_PATH+"?flow="+flowId;
     const req=(origin:string,host:string)=>new NextRequest(origin+path,{headers:{Host:host}});
@@ -78,6 +78,17 @@ describe("persistent central session routes",()=>{
     expect(m.signIn).not.toHaveBeenCalled();
     vi.stubEnv("ZOESKOUL_ACCOUNTS_LEGACY_SESSION_POLICY","upgrade");
     expect((await start(request)).status).toBe(404);
+  });
+  it("admits the production Next.js bind URL before rejecting bearer credentials",async()=>{
+    vi.stubEnv("NODE_ENV","production");vi.stubEnv("ZOESKOUL_ACCOUNTS_CENTRAL_DEV","false");vi.stubEnv("ZOESKOUL_ACCOUNTS_CENTRAL_PROD","true");
+    vi.stubEnv("ZOESKOUL_ACCOUNTS_CENTRAL_STAGING","false");
+    vi.stubEnv("ZOESKOUL_ACCOUNTS_ENTRY_ENABLED","true");vi.stubEnv("ZOESKOUL_ACCOUNTS_LEGACY_SESSION_POLICY","reauthenticate");
+    vi.stubEnv("ZOESKOUL_ACCOUNTS_WEBSITE_ORIGIN","https://zoeskoul.com");vi.stubEnv("ZOESKOUL_ACCOUNTS_ORIGIN","https://accounts.zoeskoul.com");vi.stubEnv("AUTH_URL","https://accounts.zoeskoul.com");
+    const headers={host:"accounts.zoeskoul.com","x-forwarded-host":"accounts.zoeskoul.com","x-forwarded-proto":"https","x-forwarded-port":"443",authorization:"Bearer synthetic-probe"};
+    const url=`https://0.0.0.0:3005${ACCOUNTS_START_PATH}`;
+    expect((await start(new NextRequest(url,{headers}))).status).toBe(403);
+    expect((await start(new NextRequest(url,{headers:{...headers,host:"evil.example"}}))).status).toBe(404);
+    expect(m.read).not.toHaveBeenCalled();expect(m.signIn).not.toHaveBeenCalled();
   });
   it("reuses a valid same-provider SSO session without another OAuth request",async()=>{
     const r=await start(flowRequest(ACCOUNTS_START_PATH));expect(r.status).toBe(303);
