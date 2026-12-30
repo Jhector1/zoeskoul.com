@@ -1,0 +1,443 @@
+{
+  "release": "BLOCKED",
+  "activation": "NOT_PERFORMED",
+  "gates": {
+    "ledger": {
+      "command": [
+        "python3",
+        "packages/platform-server/scripts/zoemail/staging-ledger.py",
+        "--self-test"
+      ],
+      "state": "PASS",
+      "exit": 0,
+      "sha256": "05cb4d6bc559790eabc6c65330ac1729d28fbb2d525b2d3f663d8efea9c72e33",
+      "tests": {
+        "passed": 0,
+        "failed": 0,
+        "skipped": 0
+      }
+    },
+    "bootstrap": {
+      "command": [
+        "python3",
+        "packages/db/scripts/bootstrap-fresh-database.py",
+        "--self-test"
+      ],
+      "state": "PASS",
+      "exit": 0,
+      "sha256": "915ddf4f0fc3a4d7bf99d81d10064366f66e65e3842436ad3549b69697fb3847",
+      "tests": {
+        "passed": 0,
+        "failed": 0,
+        "skipped": 0
+      }
+    },
+    "selector": {
+      "command": [
+        "python3",
+        "-B",
+        "scripts/ci/test-select-production-images.py"
+      ],
+      "state": "PASS",
+      "exit": 0,
+      "sha256": "55df81c03b1fc09a739803668e8b10b1a1cd87ac7e716666dddb1c968f87bb76",
+      "tests": {
+        "passed": 0,
+        "failed": 0,
+        "skipped": 0
+      }
+    },
+    "staging-preflight": {
+      "command": [
+        "python3",
+        "packages/platform-server/scripts/zoemail/staging-compose-preflight.py",
+        "--self-test"
+      ],
+      "state": "PASS",
+      "exit": 0,
+      "sha256": "e4edb81436e466df8c6905cd2494944cbed58cb224339a155517af39ecdcae54",
+      "tests": {
+        "passed": 0,
+        "failed": 0,
+        "skipped": 0
+      }
+    },
+    "contracts": {
+      "command": [
+        "pnpm",
+        "exec",
+        "vitest",
+        "run",
+        "packages/platform-server/src/auth",
+        "packages/app-config/src",
+        "packages/build-application/src/cloudflareR2",
+        "--maxWorkers=2"
+      ],
+      "state": "PASS",
+      "exit": 0,
+      "sha256": "8eda7ab447d307e853c2ba9309c1c8f4f3d1418600dc2b2685a0c309a783c9e5",
+      "tests": {
+        "passed": 236,
+        "failed": 0,
+        "skipped": 0
+      }
+    },
+    "stack": {
+      "command": [
+        "bash",
+        "packages/platform-server/scripts/zoemail/acceptance.sh",
+        "run"
+      ],
+      "exit": 0,
+      "state": "PASS",
+      "sha256": "3dfbd899c30b81c1bcfa1003fbffdd303b2b9face15310ae80e570c87b393a2b",
+      "tests": {
+        "passed": 139,
+        "failed": 0,
+        "skipped": 3
+      }
+    },
+    "types-db": {
+      "command": [
+        "pnpm",
+        "--filter",
+        "@zoeskoul/db",
+        "typecheck"
+      ],
+      "state": "PASS",
+      "exit": 0,
+      "sha256": "0ca4768b67be61074b0a06a531e75130daaad13524615dd0cecef291b6ee2a56",
+      "tests": {
+        "passed": 0,
+        "failed": 0,
+        "skipped": 0
+      }
+    },
+    "types-app-config": {
+      "command": [
+        "pnpm",
+        "--filter",
+        "@zoeskoul/app-config",
+        "typecheck"
+      ],
+      "state": "PASS",
+      "exit": 0,
+      "sha256": "8057483617711b6363e751d8160196b1cf460674367c61010085af1db8ee75dd",
+      "tests": {
+        "passed": 0,
+        "failed": 0,
+        "skipped": 0
+      }
+    },
+    "types-build-application": {
+      "command": [
+        "pnpm",
+        "--filter",
+        "@zoeskoul/build-application",
+        "typecheck"
+      ],
+      "state": "PASS",
+      "exit": 0,
+      "sha256": "b5cb966570b9e372d8d7216287df68303a1251f15710ab60d767707b9eeeebde",
+      "tests": {
+        "passed": 0,
+        "failed": 0,
+        "skipped": 0
+      }
+    },
+    "types-zoemail-ui": {
+      "command": [
+        "pnpm",
+        "--filter",
+        "@zoeskoul/zoemail-ui",
+        "typecheck"
+      ],
+      "state": "PASS",
+      "exit": 0,
+      "sha256": "1a1037331766b55d412057b71d3b0d86d30d3604a58d6bad661446295619c301",
+      "tests": {
+        "passed": 0,
+        "failed": 0,
+        "skipped": 0
+      }
+    },
+    "types-zoemail": {
+      "command": [
+        "pnpm",
+        "--filter",
+        "@zoeskoul/zoemail",
+        "typecheck"
+      ],
+      "state": "PASS",
+      "exit": 0,
+      "sha256": "98a3ce21bf3c668f98f4fdb0ff719f67c1313a7a7751e92162efd3b28774cc31",
+      "tests": {
+        "passed": 0,
+        "failed": 0,
+        "skipped": 0
+      }
+    },
+    "types-platform-server": {
+      "command": [
+        "pnpm",
+        "--filter",
+        "@zoeskoul/platform-server",
+        "typecheck"
+      ],
+      "state": "PASS",
+      "exit": 0,
+      "sha256": "518e616830ca8b044f58e4b20a74a2f3de43b8767c6c298300b4ac9e117d6684",
+      "tests": {
+        "passed": 0,
+        "failed": 0,
+        "skipped": 0
+      }
+    },
+    "types-zoebuild": {
+      "command": [
+        "pnpm",
+        "--filter",
+        "@zoeskoul/zoebuild",
+        "exec",
+        "tsc",
+        "--noEmit",
+        "--pretty",
+        "false"
+      ],
+      "state": "PASS",
+      "exit": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "tests": {
+        "passed": 0,
+        "failed": 0,
+        "skipped": 0
+      }
+    },
+    "types-web": {
+      "command": [
+        "pnpm",
+        "--filter",
+        "@zoeskoul/web",
+        "exec",
+        "tsc",
+        "--noEmit",
+        "--pretty",
+        "false"
+      ],
+      "state": "PASS",
+      "exit": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "tests": {
+        "passed": 0,
+        "failed": 0,
+        "skipped": 0
+      }
+    },
+    "web-handoff": {
+      "command": [
+        "pnpm",
+        "--filter",
+        "@zoeskoul/web",
+        "exec",
+        "vitest",
+        "run",
+        "src/app/api/auth/build-handoff/mail/route.test.ts",
+        "src/lib/auth/buildHandoffProtocol.test.ts",
+        "src/lib/auth/buildHandoffStore.test.ts",
+        "--maxWorkers=2"
+      ],
+      "state": "PASS",
+      "exit": 0,
+      "sha256": "10972c4d201f818f34bc9504bfbca88e48451ae7e17404c50737c3b9ddc068a9",
+      "tests": {
+        "passed": 21,
+        "failed": 0,
+        "skipped": 0
+      }
+    },
+    "controller": {
+      "command": [
+        "python3",
+        "-B",
+        "zoe-infra/hosts/zoebuild/production/deployment/mail_release_test.py"
+      ],
+      "exit": 0,
+      "state": "PASS",
+      "sha256": "73d847e68ad7e534d40a34a731c753baf35b1e299ce68821b7aa20db42bfe750",
+      "tests": {
+        "passed": 6,
+        "failed": 0,
+        "skipped": 0
+      }
+    },
+    "builder-pricing": {
+      "command": [
+        "env",
+        "ZOEMAIL_CHECK_PRICING=1",
+        "DATABASE_URL=postgresql://unused@127.0.0.1:1/zoemail_invalid",
+        "pnpm",
+        "--filter",
+        "@zoeskoul/zoebuild",
+        "exec",
+        "vitest",
+        "run",
+        "zoeMailAgent.test.ts",
+        "apps/zoebuild/src/app/api/zoemail/route.test.ts",
+        "--maxWorkers=2"
+      ],
+      "state": "PASS",
+      "exit": 0,
+      "sha256": "3125836d2a4094ae64c2f2627d5b7af631b19bf32babc0bb1ec3fbb4c9f41606",
+      "tests": {
+        "passed": 5,
+        "failed": 0,
+        "skipped": 0
+      }
+    },
+    "source": {
+      "command": [
+        "python3",
+        "packages/platform-server/scripts/zoemail/release.py"
+      ],
+      "state": "PASS",
+      "exit": 0,
+      "sha256": "3490732b44da46aca5b12efcaedb4f0c0c15d8ae48eb798eda19aebe23f26eb7",
+      "tests": {
+        "passed": 0,
+        "failed": 0,
+        "skipped": 0
+      }
+    },
+    "candidate": {
+      "command": [
+        "python3",
+        "packages/platform-server/scripts/zoemail/candidate-check.py"
+      ],
+      "state": "PASS",
+      "exit": 0,
+      "sha256": "cddc536a206006fb1cf75efa47e8502f5f8dac2732eac27d4e73c64504d66b92",
+      "tests": {
+        "passed": 0,
+        "failed": 0,
+        "skipped": 0
+      }
+    },
+    "postal-config": {
+      "command": [
+        "bash",
+        "packages/platform-server/scripts/zoemail/postal-local.sh",
+        "offline-check"
+      ],
+      "state": "PASS",
+      "exit": 0,
+      "sha256": "d786cfc5d68fd9b692a42e4f5f991fd928a1dfd37fbe620be869c6877b117897",
+      "tests": {
+        "passed": 0,
+        "failed": 0,
+        "skipped": 0
+      }
+    },
+    "postal-stack": {
+      "state": "BLOCKED",
+      "reason": "Requires isolated non-relaying Docker lab"
+    },
+    "billing-lab": {
+      "state": "BLOCKED",
+      "reason": "Existing payment lab contains independent credentials and is outside the clean checkout"
+    },
+    "live-storage": {
+      "state": "BLOCKED",
+      "reason": "This revision has no live recovery or deletion acceptance"
+    },
+    "live-identity": {
+      "state": "BLOCKED",
+      "reason": "Production SSO, ingress and tenant isolation not authorized"
+    },
+    "live-engines": {
+      "state": "BLOCKED",
+      "reason": "Private engine, sender and delivery acceptance not authorized"
+    },
+    "images": {
+      "state": "BLOCKED",
+      "reason": "Verified main builds and registry receipts required"
+    },
+    "build-db": {
+      "command": [
+        "pnpm",
+        "--filter",
+        "@zoeskoul/db",
+        "build"
+      ],
+      "state": "PASS",
+      "exit": 0,
+      "sha256": "727e3828895f05a0134cfea4859f9d0695f9e1bc28eb736a71786bbc4ddc652f",
+      "tests": {
+        "passed": 0,
+        "failed": 0,
+        "skipped": 0
+      }
+    }
+  },
+  "versions": {
+    "python": "3.14.6",
+    "node": "v22.23.1",
+    "pnpm": "10.33.0",
+    "redis": "Redis server v=7.2.6 sha=00000000:0 malloc=libc bits=64 build=9bb279ad39b0d83e",
+    "postgres": "postgres (PostgreSQL) 17.12",
+    "client": "psql (PostgreSQL) 18.3 (Homebrew)",
+    "dump": "pg_dump (PostgreSQL) 18.3 (Homebrew)",
+    "listmonk": "v6.2.0 (ef0a7587 2026-06-26T10:21:29Z, darwin/amd64)",
+    "clamd": "ClamAV 1.5.5",
+    "compose": "2.39.4",
+    "openssl": "OpenSSL 3.6.1 27 Jan 2026 (Library: OpenSSL 3.6.1 27 Jan 2026)",
+    "ZOEMAIL_CHROMIUM_sha256": "e0c92936cb30387f11e6e008f8b488c32fdc806ca8b322ad3860b0c6eec2c468",
+    "LISTMONK_BIN_sha256": "fc37f98e42e526730c5a9d2ec84736b812a8fe89887f17c150ac0d772a8ae585",
+    "ZOEMAIL_CLAMD_BIN_sha256": "790b2e434ebd7ef9b2325d870e7fda5400d743b6fc90f0d46234d01873df4751",
+    "ZOEMAIL_COMPOSE_sha256": "ec56a48c47ff30db7626f980f36e48d9573114626c2beb6b76b47dd6ff4aa63c"
+  },
+  "tests": {
+    "passed": 407,
+    "failed": 0,
+    "skipped": 3
+  },
+  "local": "PASS",
+  "initialIntegratedRun": {
+    "command": [
+      "bash",
+      "packages/platform-server/scripts/zoemail/acceptance.sh",
+      "production"
+    ],
+    "exit": 2,
+    "receiptSha256": "5df5483c2a37d5a8ac1ded51c0680db102c4a93bca44615d15cb2537575a2651",
+    "counts": {
+      "passed": 394,
+      "failed": 0,
+      "skipped": 3
+    }
+  },
+  "method": "Latest successful execution per gate. Replaced affected checks after final source changes. Earlier invocations are not added to counts. Counts cover Vitest and Mail controller tests. Selector and command probes are separate.",
+  "markers": [
+    "BOOTSTRAP_SELF_TEST=PASS (URL and name guards, migration manifest; no database access)",
+    "LISTMONK_API_ISOLATION=PASS",
+    "LISTMONK_API_ISOLATION=PASS",
+    "LISTMONK_DATABASE_ISOLATION=PASS",
+    "HISTORICAL_PRECONDITIONS=PASS",
+    "MIGRATION_CHECKSUMS=PASS (203/203)",
+    "CANONICAL_MIGRATION_NAMES=PASS",
+    "FRESH_BOOTSTRAP=PASS",
+    "OUTBOX_ISOLATION_AND_REVOCATION=PASS",
+    "TENANT_PROVISIONING=PASS",
+    "MAIL_PAIRED_OBJECTS=PASS count=5",
+    "MAIL_STAGING_RESTORE=PASS",
+    "MAIL_PAIRED_OBJECTS=PASS count=5",
+    "MAIL_APPROVED_PIN_RESTORE=PASS",
+    "JOURNAL_RESTORE=PASS",
+    "MAIL_OBJECT_REFERENCE_RESTORE=PASS",
+    "MAIL_SUBMISSION_ARCHIVE_RESTORE=PASS",
+    "PASS 1360 anonymous API, connect, read, reply all, connections, expiry",
+    "PASS 390 anonymous API, connect, read, reply all, connections, expiry",
+    "MAIL_BROWSER=PASS",
+    "MAIL_BROWSER_REDIS_RESTART=PASS"
+  ],
+  "skips": "Accounts browser and logout fence were executed in dedicated phases. The skipped policy assertion ran in builder-pricing."
+}
