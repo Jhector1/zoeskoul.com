@@ -458,6 +458,8 @@ export async function execute(actor: Actor, input: Input) {
     case "subscribers.unsubscribe":
     case "subscribers.block":
       return (await import("./marketing")).marketing(actor, input);
+    case "design.reviewImage":
+    case "design.publishImage":
     case "design.media":
     case "assistant.plan":
     case "design.ai":

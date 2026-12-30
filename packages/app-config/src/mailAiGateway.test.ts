@@ -14,7 +14,8 @@ describe("private metered Mail AI transport",()=>{
     const gateway=mailAiGateway(env)!;
     const request=(change:Record<string,string>={},path=mailAiServicePath)=>new Request(gateway.origin+path,{method:"POST",headers:{host:"127.0.0.1:3004","content-type":"application/json",...change},body:"{}"});
     expect(mailApplicationRequestAllowed(request(),gateway,mailAiServicePath)).toBe(true);
-    for(const headers of [{origin:"http://localhost:3004"},{cookie:"x=y"},{authorization:"Bearer x"},{"x-forwarded-host":"public.invalid"},{"content-type":"text/plain"}])expect(mailApplicationRequestAllowed(request(headers as Record<string,string>),gateway,mailAiServicePath)).toBe(false);
+    const badHeaders:Record<string,string>[]=[{origin:"http://localhost:3004"},{cookie:"x=y"},{authorization:"Bearer x"},{"x-forwarded-host":"public.invalid"},{"content-type":"text/plain"}];
+    for(const headers of badHeaders)expect(mailApplicationRequestAllowed(request(headers),gateway,mailAiServicePath)).toBe(false);
     expect(mailApplicationRequestAllowed(request({},"/api/other"),gateway,mailAiServicePath)).toBe(false);
   });
 });

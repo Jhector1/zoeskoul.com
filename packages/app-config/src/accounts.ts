@@ -73,6 +73,33 @@ export function mailStagingRuntimeConfigured(env:Env=process.env):boolean {
     accountsStagingMailEnabled(env) && (env.AUTH_SECRET?.length??0)>=32 &&
     (!env.NEXTAUTH_URL || env.NEXTAUTH_URL===mailApplication.stagingOrigin);
 }
+// One dedicated business per deployment. No tenant identifier from Host,
+// headers, URLs or cookies participates in selecting database credentials.
+export function accountsProductionMailEnabled(env:Env=process.env) {
+  return env.NODE_ENV==="production" && env.VERCEL_ENV!=="preview" &&
+    env.ZOEMAIL_PRODUCTION_ENABLED==="1" && env.ZOEMAIL_STAGING_ENABLED!=="1" && env.ZOEMAIL_LOCAL!=="1" &&
+    env.ZOESKOUL_ACCOUNTS_CENTRAL_PROD==="true" && env.ZOESKOUL_ACCOUNTS_CENTRAL_STAGING==="false" &&
+    env.ZOESKOUL_ACCOUNTS_CENTRAL_DEV!=="true" && env.ZOESKOUL_ACCOUNTS_ENTRY_ENABLED==="true" &&
+    env.ZOESKOUL_ACCOUNTS_LEGACY_SESSION_POLICY==="reauthenticate" &&
+    env.ZOESKOUL_ACCOUNTS_WEBSITE_ORIGIN===getProductionAppOrigin("website") &&
+    env.ZOESKOUL_ACCOUNTS_ORIGIN===accountsApplication.productionOrigin &&
+    env.ZOESKOUL_MAIL_ORIGIN===mailApplication.productionOrigin &&
+    parseConfiguredBrowserOrigins(env.ZOESKOUL_TRUSTED_BROWSER_ORIGINS).has(mailApplication.productionOrigin);
+}
+export function mailProductionRuntimeConfigured(env:Env=process.env) {
+  if(!accountsProductionMailEnabled(env) || env.PAYMENT_RUNTIME==="canonical" ||
+     env.AUTH_URL!==mailApplication.productionOrigin || (env.NEXTAUTH_URL && env.NEXTAUTH_URL!==env.AUTH_URL) ||
+     !/^[a-f0-9]{64}$/.test(env.AUTH_SECRET??"") || !/^[1-9][0-9]{15,19}$/.test(env.ZOEMAIL_DB_SYSTEM_ID??"") ||
+     !/^[a-zA-Z0-9_-]{1,128}$/.test(env.ZOEMAIL_BUSINESS??"") ||
+     !/^zoe_mail_tenant_[a-f0-9]{32}$/.test(env.ZOEMAIL_RUNTIME_LOGIN??"")) return false;
+  try {
+    const db=new URL(env.DATABASE_URL??""), redis=new URL(env.ZOESKOUL_BUILD_HANDOFF_REDIS_URL??"");
+    return db.protocol==="postgresql:" && db.host==="zoeskoul-postgres17:5432" && db.pathname==="/zoeskoul" &&
+      db.username===env.ZOEMAIL_RUNTIME_LOGIN && !!db.password && !db.search && !db.hash &&
+      redis.protocol==="redis:" && redis.host==="zoebuild-handoff-redis:6379" && redis.pathname==="/0" &&
+      !!redis.password && !redis.hash && !redis.search;
+  } catch {return false;}
+}
 export function accountsStagingCallbackAllowed(url:URL):boolean {
   return !url.username && !url.password &&
     (url.origin===accountsStagingOrigins.website || url.origin===accountsStagingOrigins.builder ||
@@ -125,6 +152,8 @@ export function logoutOrigins(website: string) {
 export function logoutHome(website: string, product: LogoutProduct, locale: string) {
   const origins = logoutOrigins(website);
   if (product === "website") return new URL("/" + websiteRoutingLocale(locale), origins.website);
+  if (product === "zoemail" && website===getProductionAppOrigin("website") && accountsProductionMailEnabled())
+    return new URL("/",mailApplication.productionOrigin);
   if (product === "zoemail" && website===accountsStagingOrigins.website && accountsStagingMailEnabled())
     return new URL("/",mailApplication.stagingOrigin);
   if (product !== "builder") throw Error("Invalid logout product");

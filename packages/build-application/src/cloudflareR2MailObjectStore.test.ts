@@ -71,3 +71,28 @@ describe("private Mail R2 references",()=>{
     await assert.rejects(f.store.readVerified(ref),/MAIL_R2_INTEGRITY_FAILURE/);
   });
 });
+
+it("signs only an exact tenant inventory and refuses truncated or foreign listings", async () => {
+  const ref=await fixture().store.referenceFor(bytes);
+  const prefix=ref.objectKey.split("/").slice(0,3).join("/")+"/";
+  let key=ref.objectKey, truncated=false;
+  const port=createCloudflareR2MailObjectStore(config,{tenantId:"business-a",kind:"message",maxBytes:64},{
+    fetchImpl:async (url,init)=>{
+      const u=new URL(String(url));
+      assert.equal(u.pathname,"/"+config.bucket);
+      assert.equal(u.searchParams.get("prefix"),prefix);
+      assert.equal(u.searchParams.get("max-keys"),"128");
+      assert.equal(init?.redirect,"error");
+      assert.match(new Headers(init?.headers).get("authorization")??"",/^AWS4-HMAC-SHA256 /);
+      return new Response("<ListBucketResult><Name>"+config.bucket+"</Name><Prefix>"+prefix+
+        "</Prefix><IsTruncated>"+truncated+"</IsTruncated><KeyCount>1</KeyCount><Contents><Key>"+key+
+        "</Key><Size>12</Size></Contents></ListBucketResult>");
+    },
+  });
+  assert.deepEqual(await port.inventory(),[{key,bytes:12}]);
+  truncated=true;
+  await assert.rejects(port.inventory(),/INCOMPLETE/);
+  truncated=false;
+  key=(await fixture("foreign").store.referenceFor(bytes)).objectKey;
+  await assert.rejects(port.inventory(),/INVALID/);
+});

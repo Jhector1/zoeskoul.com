@@ -154,3 +154,32 @@ describe("restricted native Mail runtime",()=>{
     vi.stubEnv("ZOEMAIL_STAGING_ENABLED","0");expect(()=>logoutHome(config.website,"zoemail","en")).toThrow();
   });
 });
+
+describe("Mail production exchange",()=>{
+  it("requires independent exact-origin admission and single-use Keycloak audience",async()=>{
+    const prod={website:"https://zoeskoul.com",accounts:"https://accounts.zoeskoul.com"};
+    const origin="https://mail.zoeskoul.com";
+    for(const [key,value] of Object.entries({ZOESKOUL_ACCOUNTS_CENTRAL_STAGING:"false",ZOESKOUL_ACCOUNTS_CENTRAL_PROD:"true",
+      ZOESKOUL_ACCOUNTS_WEBSITE_ORIGIN:prod.website,ZOESKOUL_ACCOUNTS_ORIGIN:prod.accounts,
+      ZOESKOUL_MAIL_ORIGIN:origin,ZOESKOUL_TRUSTED_BROWSER_ORIGINS:origin})) vi.stubEnv(key,value);
+    expect(accountsMailExchangeOrigin(prod)).toBeNull();
+    vi.stubEnv("ZOEMAIL_PRODUCTION_ENABLED","1");
+    expect(accountsMailExchangeOrigin(prod)).toBe(origin);
+    const records=new Map<string,string>();
+    const store=createAccountsExchangeStore({
+      async get(k){return records.get(k)??null;},
+      async getdel(k){const v=records.get(k);records.delete(k);return v??null;},
+      async set(k,v){if(records.has(k))return null;records.set(k,v);return "OK";}
+    },prod);
+    const input={provider:"keycloak",locale:"en",audience:"zoemail",callbackUrl:origin+"/",silent:true} as const;
+    for(const override of [{provider:"google" as const},{callbackUrl:origin+"/other"},{audience:undefined}])
+      await expect(store.begin({...input,...override})).rejects.toThrow();
+    const {flowId,browserState}=await store.begin(input);
+    expect((await store.read(flowId))?.silent).toBe(true);
+    const authority={epoch:"11111111-1111-4111-8111-111111111111",expiresAt:Date.now()+60000,browser:"d".repeat(64)};
+    expect(await store.issue(flowId,{userId:"owner",provider:"google",authority})).toBeNull();
+    const ticket=await store.issue(flowId,{userId:"owner",provider:"keycloak",authority});
+    expect((await store.redeem(flowId,ticket!,browserState,"zoemail"))?.userId).toBe("owner");
+    expect(await store.redeem(flowId,ticket!,browserState,"zoemail")).toBeNull();
+  });
+});

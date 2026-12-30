@@ -1,6 +1,6 @@
 import "server-only";
 import {normalizeSupportedLocale} from "@zoeskoul/app-config";
-import {accountsStagingOrigins, accountsStagingMailEnabled, LOGOUT_COMPLETE_PATH, logoutHome, logoutOrigins, type LogoutProduct} from "@zoeskoul/app-config/accounts";
+import {accountsProductionMailEnabled,accountsStagingOrigins, accountsStagingMailEnabled, LOGOUT_COMPLETE_PATH, logoutHome, logoutOrigins, type LogoutProduct} from "@zoeskoul/app-config/accounts";
 import {endBrowserLogin, type BrowserSessionRevoker} from "./browserAuthority";
 import {accountsExchangeEnvironment, exchangeHash, exchangeOpaque, isExchangeOpaque,
   type AccountsExchangeConfig, type AccountsIdentity} from "./accountsExchangeProtocol";
@@ -30,7 +30,8 @@ function key(config: AccountsExchangeConfig, phase: "logout" | "complete", ticke
 }
 
 function mailLogoutAllowed(config:AccountsExchangeConfig) {
-  return accountsExchangeEnvironment(config)==="staging" && accountsStagingMailEnabled();
+  return accountsExchangeEnvironment(config)==="staging" && accountsStagingMailEnabled() ||
+    accountsExchangeEnvironment(config)==="production" && accountsProductionMailEnabled();
 }
 
 async function save(config: AccountsExchangeConfig, phase: "logout" | "complete", destination: LogoutDestination, binding: string) {

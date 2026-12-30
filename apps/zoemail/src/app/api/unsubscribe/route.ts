@@ -1,4 +1,3 @@
-import {local} from "../../../store";
 import { scope, headers } from "../../../session";
 import { withdraw } from "../../../campaign";
 export function GET() {
@@ -9,8 +8,8 @@ export function GET() {
 }
 export async function POST(req: Request) {
   try {
-    local();
     const q = new URL(req.url).searchParams;
+    if(q.size!==2 || !q.has("id") || !q.has("sig")) throw Error();
     await withdraw(scope(), q.get("id") ?? "", q.get("sig") ?? "");
     return new Response("Marketing emails stopped. Messages already submitted may still arrive.", {
       headers,

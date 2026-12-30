@@ -12,9 +12,20 @@ mail.zoeskoul.test {
     # Deny-by-default public surface: private /api/application, callbacks and
     # unsubscribe are NOT ingress routes in the initial acceptance scope.
     @mailBrowser path / /_next/static/* /favicon.ico /api/health /api/mail /api/auth/start /api/auth/accounts-session/exchange /api/auth/logout
+    @published {
+        method GET HEAD
+        path_regexp pin ^/images/[a-f0-9-]{36}\.png$
+    }
+    handle @published {
+        reverse_proxy zoemail:3006 {
+            header_up Host mail.zoeskoul.test
+            header_up -Cookie
+            header_up -Forwarded
+        }
+    }
     handle @mailBrowser {
         request_body {
-            max_size 1MB
+            max_size 3MB
         }
         reverse_proxy zoemail:3006 {
             header_up Host mail.zoeskoul.test

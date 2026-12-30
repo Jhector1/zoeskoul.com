@@ -1,6 +1,6 @@
 import "server-only";
 import type {NextRequest} from "next/server";
-import {mailApplication,explicitLogoutPost,mailStagingRuntimeConfigured} from "@zoeskoul/app-config/accounts";
+import {mailApplication,explicitLogoutPost,mailStagingRuntimeConfigured,mailProductionRuntimeConfigured} from "@zoeskoul/app-config/accounts";
 import {assertAccountsStagingDatabase} from "@zoeskoul/platform-server/auth/accountsStagingDatabase";
 import {createPlatformAuth,readPlatformToken,type VerifiedAccountsIdentity} from "@zoeskoul/platform-auth";
 import {accountsExchangeConfig,accountsExchangeEnvironment,accountsMailExchangeOrigin,accountsCanonicalRequestUrl,accountsTokenSecureCookie} from "@zoeskoul/platform-server/auth/accountsExchangeProtocol";
@@ -10,12 +10,12 @@ import {businessContext} from "@zoeskoul/platform-server/mail/policy";
 import {getPrismaClient} from "@zoeskoul/db";
 
 export function origin() {
-  return mailStagingRuntimeConfigured()?mailApplication.stagingOrigin:mailApplication.localOrigin;
+  return mailProductionRuntimeConfigured()?mailApplication.productionOrigin:mailStagingRuntimeConfigured()?mailApplication.stagingOrigin:mailApplication.localOrigin;
 }
 export const headers={"Cache-Control":"private, no-store","Referrer-Policy":"no-referrer"};
 export function scope() {
   const business=process.env.ZOEMAIL_BUSINESS;
-  if(!business || !(mailStagingRuntimeConfigured() ||
+  if(!business || !(mailProductionRuntimeConfigured() || mailStagingRuntimeConfigured() ||
     (process.env.NODE_ENV==="development" && process.env.ZOEMAIL_LOCAL==="1"))) throw Error("MAIL_DISABLED");
   return business;
 }
@@ -25,7 +25,7 @@ export function configuration(req:NextRequest) {
   if(!c || accountsMailExchangeOrigin(c)!==expected ||
      process.env.AUTH_URL!==expected || (process.env.AUTH_SECRET?.length??0)<32 ||
      req.headers.get("host")!==new URL(expected).host || req.headers.has("authorization") ||
-     (accountsExchangeEnvironment(c)==="staging" && (!mailStagingRuntimeConfigured() ||
+     (accountsExchangeEnvironment(c)!=="development" && (!(mailStagingRuntimeConfigured() || mailProductionRuntimeConfigured()) ||
        !accountsCanonicalRequestUrl(req,c,"zoemail"))) ||
      (req.method!=="GET" && !explicitLogoutPost(req,expected))) throw Error("MAIL_DISABLED");
   scope();
@@ -48,6 +48,6 @@ export async function session(req:NextRequest) {
   const c=configuration(req);
   const token=await readPlatformToken({req,secret:process.env.AUTH_SECRET!,secureCookie:accountsTokenSecureCookie(c)});
   const claims=accountsClaims(token,"zoemail");
-  if(!claims || (accountsExchangeEnvironment(c)==="staging" && claims.provider!=="keycloak") || !await verify(claims.userId,claims.authority)) throw Error("MAIL_SESSION_EXPIRED");
+  if(!claims || (accountsExchangeEnvironment(c)!=="development" && claims.provider!=="keycloak") || !await verify(claims.userId,claims.authority)) throw Error("MAIL_SESSION_EXPIRED");
   return claims;
 }

@@ -1,0 +1,169 @@
+# Operator-only template. One isolated project per business. No host ports.
+# Supply bare digest hex from reviewed receipts. No Compose env_file expansion.
+x-mail: &mail
+  image: ghcr.io/jhector1/zoeskoul-zoemail@sha256:${MAIL_IMAGE_SHA256:?verified main digest}
+  pull_policy: never
+  user: "1000:1000"
+  read_only: true
+  tmpfs: ["/tmp:rw,noexec,nosuid,size=32m"]
+  security_opt: [no-new-privileges:true]
+  cap_drop: [ALL]
+  pids_limit: 192
+  cpus: 1.0
+  mem_limit: 768m
+  restart: "no"
+  stop_grace_period: 120s
+  command: [node, --env-file=/run/private/mail.env, --import, tsx, src/worker.ts]
+  environment: &defaults
+    NODE_ENV: production
+    HOME: /home/node
+    ZOEMAIL_PRODUCTION_ENABLED: "0"
+    ZOEMAIL_STAGING_ENABLED: "0"
+    ZOEMAIL_LOCAL: "0"
+    ZOEMAIL_CLAMD_SOCKET: /run/zoemail/clamd.sock
+    ZOEMAIL_R2_ARCHIVE: "0"
+    ZOEMAIL_INVENTORY_RESERVE: "0"
+    ZOEMAIL_DELIVERY_ENABLED: "0"
+    ZOEMAIL_DELIVERY_ARCHIVE: "0"
+    ZOEMAIL_SENT_ARCHIVE: "0"
+    ZOEMAIL_PUBLICATION: "0"
+    ZOEMAIL_WORKER_ENABLED: "0"
+    ZOEMAIL_PRODUCTION_STUDIO: "0"
+    ZOEMAIL_PROJECTION_ENABLED: "0"
+  volumes:
+    - &mailEnv
+      type: bind
+      source: ${MAIL_PRIVATE_DIR:?private directory}/mail.env
+      target: /run/private/mail.env
+      read_only: true
+      bind: {create_host_path: false}
+    - &r2
+      type: bind
+      source: ${MAIL_PRIVATE_DIR:?private directory}/zoemail-r2.json
+      target: /home/node/.zoeskoul/secrets/zoemail-r2.json
+      read_only: true
+      bind: {create_host_path: false}
+    - &socket
+      type: bind
+      source: ${MAIL_SOCKET_DIR:?private socket directory}
+      target: /run/zoemail
+      read_only: true
+      bind: {create_host_path: false}
+  networks: [mail_db]
+services:
+  zoemail:
+    <<: *mail
+    profiles: [mail-shell]
+    command: [node, --env-file=/run/private/mail.env, node_modules/next/dist/bin/next, start, --hostname, 0.0.0.0, --port, "3006"]
+    networks: [mail_db, mail_identity, mail_ingress]
+    healthcheck:
+      test: ["CMD","node","-e","fetch('http://127.0.0.1:3006/api/health',{signal:AbortSignal.timeout(3000)}).then(async r=>{if((await r.json()).service!=='zoemail')process.exit(1)})"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+  zoemail-archive:
+    <<: *mail
+    profiles: [mail-archive]
+    volumes:
+      - <<: *mailEnv
+        source: ${MAIL_PRIVATE_DIR:?private directory}/archive.env
+      - *r2
+    environment: {<<: *defaults, ZOEMAIL_LANE: archive}
+  zoemail-inventory:
+    <<: *mail
+    profiles: [mail-inventory]
+    volumes:
+      - <<: *mailEnv
+        source: ${MAIL_PRIVATE_DIR:?private directory}/inventory.env
+      - *r2
+    environment: {<<: *defaults, ZOEMAIL_LANE: inventory}
+  zoemail-sync:
+    <<: *mail
+    profiles: [mail-sync]
+    volumes:
+      - <<: *mailEnv
+        source: ${MAIL_PRIVATE_DIR:?private directory}/sync.env
+      - *r2
+      - *socket
+    environment: {<<: *defaults, ZOEMAIL_LANE: sync}
+  zoemail-projection:
+    <<: *mail
+    profiles: [mail-projection]
+    volumes:
+      - <<: *mailEnv
+        source: ${MAIL_PRIVATE_DIR:?private directory}/projection.env
+    environment: {<<: *defaults, ZOEMAIL_LANE: projection}
+    networks: [mail_db, mail_projection]
+  zoemail-dns:
+    <<: *mail
+    profiles: [mail-dns]
+    volumes:
+      - <<: *mailEnv
+        source: ${MAIL_PRIVATE_DIR:?private directory}/dns.env
+    environment: {<<: *defaults, ZOEMAIL_LANE: dns}
+  zoemail-transactional:
+    <<: *mail
+    profiles: [mail-transactional]
+    volumes:
+      - <<: *mailEnv
+        source: ${MAIL_PRIVATE_DIR:?private directory}/transactional.env
+    environment: {<<: *defaults, ZOEMAIL_LANE: transactional}
+    networks: [mail_db, mail_transactional]
+  zoemail-marketing:
+    <<: *mail
+    profiles: [mail-marketing]
+    volumes:
+      - <<: *mailEnv
+        source: ${MAIL_PRIVATE_DIR:?private directory}/marketing.env
+    environment: {<<: *defaults, ZOEMAIL_LANE: marketing}
+    networks: [mail_db, mail_marketing]
+  listmonk:
+    profiles: [mail-projection]
+    image: listmonk/listmonk@sha256:${LISTMONK_SHA256:?reviewed 6.2.0 digest}
+    pull_policy: never
+    entrypoint: [/listmonk/listmonk]
+    command: [--config, /run/private/listmonk.toml, --passive]
+    user: "1000:1000"
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 256m
+    cpus: 0.5
+    pids_limit: 96
+    networks: [mail_projection, list_db]
+    volumes:
+      - type: bind
+        source: ${MAIL_PRIVATE_DIR:?private directory}/listmonk.toml
+        target: /run/private/listmonk.toml
+        read_only: true
+        bind: {create_host_path: false}
+  clamd:
+    profiles: [mail-scanner]
+    image: clamav/clamav@sha256:${CLAMD_SHA256:?reviewed scanner digest}
+    pull_policy: never
+    network_mode: none
+    entrypoint: [clamd, --config-file=/etc/clamav/clamd.conf]
+    user: "1000:1000"
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    read_only: true
+    tmpfs: ["/tmp:rw,noexec,nosuid,size=128m"]
+    mem_limit: 2g
+    pids_limit: 64
+    cpus: 1.0
+    volumes:
+      - ${MAIL_SCANNER_CONFIG:?reviewed scanner config}:/etc/clamav/clamd.conf:ro
+      - ${MAIL_SIGNATURES:?verified signatures}:/var/lib/clamav:ro
+      - ${MAIL_SOCKET_DIR:?private socket directory}:/run/zoemail:rw
+    healthcheck:
+      test: [CMD, clamdscan, --config-file=/etc/clamav/clamd.conf, --ping=1]
+      interval: 30s
+      timeout: 5s
+      start_period: 90s
+networks:
+  mail_db: {internal: true}
+  mail_identity: {internal: true}
+  mail_ingress: {internal: true}
+  mail_projection: {internal: true}
+  list_db: {internal: true}
+  mail_transactional: {internal: true}
+  mail_marketing: {internal: true}

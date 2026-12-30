@@ -4,7 +4,7 @@ import {resolveAccountsEntry} from "@zoeskoul/app-config/accounts-entry";
 import type {AccountsSessionProof} from "@zoeskoul/platform-auth";
 import {activeAccountsSessionProof} from "./accountsSessionProof";
 import {accountsApplication, accountsExchangeRequested, accountsProductionRequested, accountsStagingRequested, accountsStagingConfigured, accountsStagingOrigins, accountsStagingCallbackAllowed, WEB_EXCHANGE_PATH} from "@zoeskoul/app-config/accounts";
-import { accountsStagingMailEnabled, mailApplication } from "@zoeskoul/app-config/accounts";
+import { accountsProductionMailEnabled, accountsStagingMailEnabled, mailApplication } from "@zoeskoul/app-config/accounts";
 import { signupProductOrigin } from "@zoeskoul/app-config/signup-product";
 import {getProductionAppOrigin} from "@zoeskoul/app-config";
 export {WEB_EXCHANGE_PATH,accountsExchangeRequested};
@@ -34,11 +34,12 @@ export function accountsExchangeEnvironment(config:AccountsExchangeConfig):"deve
   return null;
 }
 /** One origin decision shared by flow creation, redemption and return URL.
- * Live production remains explicitly outside the Mail exchange contract. */
+ * Production requires independent admission by both ends of the exchange. */
 export function accountsMailExchangeOrigin(config:AccountsExchangeConfig):string|null {
   const environment=accountsExchangeEnvironment(config);
   const origin=environment==="development" ? mailApplication.localOrigin :
-    environment==="staging" && accountsStagingMailEnabled() ? mailApplication.stagingOrigin : null;
+    environment==="staging" && accountsStagingMailEnabled() ? mailApplication.stagingOrigin :
+    environment==="production" && accountsProductionMailEnabled() ? mailApplication.productionOrigin : null;
   return origin && signupProductOrigin("zoemail")===origin ? origin:null;
 }
 export function accountsExchangeCookieOptions(config:AccountsExchangeConfig) {
@@ -75,12 +76,12 @@ export function accountsCanonicalRequestUrl(request:Request,config:AccountsExcha
     const environment=accountsExchangeEnvironment(config);
     if(!environment)return null;
     const mailOrigin=audience==="zoemail" ? accountsMailExchangeOrigin(config):null;
-    if(audience==="zoemail" && (!mailOrigin || environment!=="staging"))return null;
+    if(audience==="zoemail" && (!mailOrigin || environment==="development"))return null;
     const expected=new URL(audience==="zoemail" ? mailOrigin! : config[audience]);
     const actual=new URL(request.url);
     if(actual.username || actual.password || actual.hash)return null;
     if((audience==="accounts" || environment!=="development") && request.headers.get("host")!==expected.host)return null;
-    // Mail's staging listener is private and always behind the reviewed TLS ingress.
+    // Mail's HTTPS listener is private and always behind the reviewed TLS ingress.
     if(audience==="zoemail" && (request.headers.get("x-forwarded-host")!==expected.host ||
       request.headers.get("x-forwarded-proto")!=="https" || request.headers.get("x-forwarded-port")!=="443" ||
       request.headers.has("forwarded")))return null;
@@ -147,12 +148,12 @@ function flowRecord(value:Record<string,unknown>|null, config:AccountsExchangeCo
   // ticket may return only to its exact admitted origin and root path.
   const mailOrigin=accountsMailExchangeOrigin(config);
   if(value.audience!==undefined) {
-    if(value.audience!=="zoemail" || !mailOrigin || value.callbackUrl!==mailOrigin+"/")return null;
+    if((environment==="production" && value.provider!=="keycloak") || value.audience!=="zoemail" || !mailOrigin || value.callbackUrl!==mailOrigin+"/")return null;
   } else {
     const destination=new URL(value.callbackUrl);
     if([mailApplication.localOrigin,mailApplication.stagingOrigin,mailApplication.productionOrigin].some(origin=>origin===destination.origin))return null;
   }
-  return {...(value.audience==="zoemail" ? {audience:"zoemail" as const} : {}),website:config.website,accounts:config.accounts,callbackUrl:value.callbackUrl,locale:value.locale,provider:value.provider,...(value.silent===true && value.switchAccount!==true && value.audience===undefined?{silent:true}:{}),...(value.switchAccount===true?{switchAccount:true}:{}),stateHash:value.stateHash};
+  return {...(value.audience==="zoemail" ? {audience:"zoemail" as const} : {}),website:config.website,accounts:config.accounts,callbackUrl:value.callbackUrl,locale:value.locale,provider:value.provider,...(value.silent===true && value.switchAccount!==true && (value.audience===undefined || environment==="production")?{silent:true}:{}),...(value.switchAccount===true?{switchAccount:true}:{}),stateHash:value.stateHash};
 }
 function identityRecord(value:Record<string,unknown>|null):AccountsIdentity|null {
   if (!value || typeof value.userId!=="string" || !value.userId.trim() || value.userId.length>128 || !isAccountsProvider(value.provider)) return null;
@@ -193,7 +194,7 @@ export function createAccountsExchangeStore(redis:AccountsExchangeRedis, config:
       if(!isExchangeOpaque(flowId))return null;
       const verified=identityRecord({...identity});if(!verified)return null;
       const observed=flowRecord(record(await redis.get(flowKey(flowId))),config);
-      if(!observed || (observed.provider!==verified.provider && (!observed.silent || accountsExchangeEnvironment(config)==="staging")))return null;
+      if(!observed || (observed.provider!==verified.provider && (!observed.silent || observed.audience==="zoemail" || accountsExchangeEnvironment(config)==="staging")))return null;
       const flow=flowRecord(record(await redis.getdel(flowKey(flowId))),config);
       if(!flow || JSON.stringify(flow)!==JSON.stringify(observed))return null;
       const ticket=exchangeOpaque();

@@ -1,7 +1,8 @@
+import { readFileSync } from "node:fs";
 import { expect, it, vi } from "vitest";
 import { getAccountsExchangeStore } from "@zoeskoul/platform-server/auth/accountsExchangeStore";
 import { exchangeReturnUrl } from "@zoeskoul/platform-server/auth/accountsExchangeProtocol";
-import { browserActive, newBrowserLogin } from "@zoeskoul/platform-server/auth/browserAuthority";
+import { retryBrowserRevocation, browserActive, newBrowserLogin } from "@zoeskoul/platform-server/auth/browserAuthority";
 vi.mock("server-only", () => ({}));
 
 // Only the central OAuth result is synthetic. Never navigate to Accounts or an external provider.
@@ -26,7 +27,22 @@ it.skipIf(!process.env.ZOEMAIL_SSO_FIXTURE)(
       const store = await getAccountsExchangeStore(config);
       let returned = false;
       let currentProof: Awaited<ReturnType<typeof newBrowserLogin>> | undefined;
-      const independent = await newBrowserLogin("owner-a", "11111111-1111-4111-8111-111111111111", Date.now() + 180000);
+      // Both browser bindings were made by a previous process before Redis restarted.
+      const { independent, interrupted } = JSON.parse(readFileSync(dir + "/fixture-browsers","utf8"));
+      const linked = "d".repeat(64);
+      expect(await browserActive("owner-a",independent)).toBe(true);
+      expect(await browserActive("owner-a",interrupted)).toBe(false);
+      const retry = vi.fn(async (user:string,epoch:string,hashes:string[])=>{
+        const { getPrismaClient } = await import("@zoeskoul/db");
+        const [row] = await getPrismaClient().$queryRaw<{ok:boolean}[]>`SELECT public.mail_revoke_browser('tenant-a',${user},${epoch}::uuid,${JSON.stringify(hashes)}::jsonb) AS ok`;
+        expect(row.ok).toBe(true);
+      });
+      expect(await retryBrowserRevocation("owner-b",interrupted,retry)).toBe(false);
+      expect(await retryBrowserRevocation("owner-a",independent,retry)).toBe(false);
+      expect(await retryBrowserRevocation("owner-a",interrupted,retry)).toBe(true);
+      expect(await retryBrowserRevocation("owner-a",interrupted,retry)).toBe(false);
+      expect(retry).toHaveBeenCalledExactlyOnceWith("owner-a",interrupted.epoch,[linked]);
+      expect(await browserActive("owner-a",interrupted)).toBe(false);
       await page.route("**/*", async (route) => {
         const url = new URL(route.request().url());
         if (url.origin !== origin) return route.abort();
@@ -68,7 +84,11 @@ it.skipIf(!process.env.ZOEMAIL_SSO_FIXTURE)(
       await button("Email Studio").click();
       await page.getByLabel("Project ID").fill("build-a");
       await button("Open project").click();
+      await page.getByText("No approved published project images yet.", {exact:true}).waitFor({timeout:45000});
+      const previewRequest = page.waitForResponse(r=>r.url()===origin+"/api/mail" &&
+        r.request().postDataJSON().action==="design.preview",{timeout:45000});
       await button("Desktop preview").click();
+      expect((await previewRequest).status()).toBe(200);
       const preview = page.frameLocator('iframe[title="Email preview"]');
       await preview.getByText("Explore the collection").first().waitFor({ timeout: 16000 });
       await button("Mobile preview").click();
@@ -133,5 +153,5 @@ it.skipIf(!process.env.ZOEMAIL_SSO_FIXTURE)(
       await browser.close();
     }
   },
-  135000,
+  210000,
 );

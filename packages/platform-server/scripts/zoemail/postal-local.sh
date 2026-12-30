@@ -3,6 +3,14 @@
 set -euo pipefail
 umask 077
 cd "$(dirname "$0")"
+if [[ "${1:-}" == offline-check ]]; then
+ [[ -x "$ZOEMAIL_COMPOSE" && "$ZOEMAIL_COMPOSE" == /* ]]
+ # Parse with an empty synthetic bind directory. Never contact a daemon.
+ d=$(mktemp -d /tmp/zoemail-postal.XXXXXXXX)
+ trap 'rmdir "$d"' EXIT
+ ZOEMAIL_LAB="$d" bash ./postal-local.sh check
+ exit
+fi
 if [[ "${1:-}" == prepare ]]; then
  d=$(mktemp -d /tmp/zoemail-postal.XXXXXXXX)
  mkdir "$d/config"

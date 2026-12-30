@@ -1,0 +1,38 @@
+# Disabled candidate. Import only after operator approval.
+mail.zoeskoul.com {
+    log {
+        output discard
+    }
+    header {
+        -Server
+        Referrer-Policy "no-referrer"
+        X-Content-Type-Options "nosniff"
+    }
+    @mailBrowser path / /_next/static/* /favicon.ico /api/health /api/unsubscribe /api/mail /api/auth/start /api/auth/accounts-session/exchange /api/auth/logout
+    @published {
+        method GET HEAD
+        path_regexp pin ^/images/[a-f0-9-]{36}\.png$
+    }
+    handle @published {
+        reverse_proxy zoemail:3006 {
+            header_up Host mail.zoeskoul.com
+            header_up -Cookie
+            header_up -Forwarded
+        }
+    }
+    handle @mailBrowser {
+        request_body {
+            max_size 3MB
+        }
+        reverse_proxy zoemail:3006 {
+            header_up Host mail.zoeskoul.com
+            header_up -Forwarded
+            header_up X-Forwarded-Host mail.zoeskoul.com
+            header_up X-Forwarded-Proto https
+            header_up X-Forwarded-Port 443
+        }
+    }
+    handle {
+        respond 404
+    }
+}

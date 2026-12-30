@@ -14,12 +14,18 @@ export function Studio({ projectId, call, busy, run, embedded, initialDraft, onD
     [mobile, toggle] = useState(false);
   const [list, history] = useState<Pick<Saved, "id" | "subject" | "revision">[]>([]),
     [assets, media] = useState<{ name: string; url: string; id: string }[]>([]);
+  const [review, setReview] = useState<{ projectId: string; image: string; preview: string; name: string; approval: string }>();
   const [mediaNotice,setMediaNotice]=useState("");
   useEffect(()=>{
     let live=true;
-    void call<{name:string;url:string;id:string}[]>("design.media",{projectId}).then(items=>{
-      if(live){media(items);setMediaNotice(items.length?"Published project images ready.":"No approved published project images yet.");}
-    }).catch(()=>{if(live)setMediaNotice("Project media unavailable. Retry using Project media.");});
+    // React can tear down the first mount immediately. Avoid issuing a
+    // duplicate catalog request that would take the second Studio slot.
+    queueMicrotask(()=>{
+      if(!live)return;
+      void call<{name:string;url:string;id:string}[]>("design.media",{projectId}).then(items=>{
+        if(live){media(items);setMediaNotice(items.length?"Published project images ready.":"No approved published project images yet.");}
+      }).catch(()=>{if(live)setMediaNotice("Project media unavailable. Retry using Project media.");});
+    });
     return ()=>{live=false;};
   },[projectId]);
   const [prompt, ask] = useState(""),
@@ -199,6 +205,39 @@ export function Studio({ projectId, call, busy, run, embedded, initialDraft, onD
           </select>
         )}
         {mediaNotice && <p role="status">{mediaNotice}</p>}
+        <details>
+          <summary>Publish a Builder image</summary>
+          <label>Choose the original PNG or JPEG from this project (up to 2 MB)
+            <input type="file" accept="image/png,image/jpeg" onChange={event => {
+              const file = event.target.files?.[0];
+              event.target.value = "";
+              setReview(undefined);
+              if (!file) return;
+              if (file.size > 2_000_000) return setMediaNotice("Choose an image under 2 MB.");
+              void run(async () => {
+                const image = await new Promise<string>((resolve,reject) => {
+                  const reader = new FileReader();
+                  reader.onerror = () => reject(new Error("Unable to read image"));
+                  reader.onload = () => resolve(String(reader.result).split(",")[1]);
+                  reader.readAsDataURL(file);
+                });
+                const result = await call<{name:string; approval:string; preview:string}>("design.reviewImage",{projectId,image});
+                setReview({ ...result, projectId, image });
+              });
+            }} />
+          </label>
+          {review && review.projectId === projectId && <>
+            <img alt={review.name} style={{maxWidth:"100%",maxHeight:220}} src={"data:image/png;base64," + review.preview} />
+            <p>Anyone with the link can view this copy permanently, even if you delete the original.</p>
+            <button type="button" onClick={() => run(async () => {
+              const item = await call<{id:string;name:string;url:string}>("design.publishImage",
+                { projectId, image:review.image, approval:review.approval, publicConsent:true });
+              media(previous => [item, ...previous.filter(a => a.id !== item.id)]);
+              setMediaNotice("Published. Insert the image below.");
+              setReview(undefined);
+            })}>Publish this copy publicly</button>
+          </>}
+        </details>
         {assets.map((a) => (
           <button
             key={a.id}

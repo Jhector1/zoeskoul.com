@@ -1,4 +1,4 @@
-import {mailStagingRuntimeConfigured} from "@zoeskoul/app-config/accounts";
+import {mailStagingRuntimeConfigured,mailProductionRuntimeConfigured} from "@zoeskoul/app-config/accounts";
 import {localMailEnabled} from "./runtimePolicy";
 import {attestMailboxRuntime} from "./runtime";
 import { randomUUID } from "node:crypto";
@@ -32,7 +32,7 @@ export function local() {
 }
 export const lock = mailLock;
 export async function access(tx: Tx, actor: Actor) {
-  if(!mailStagingRuntimeConfigured())local();
+  if(!mailStagingRuntimeConfigured() && !mailProductionRuntimeConfigured())local();
   const ctx = await businessContext(tx, actor.tenantId, actor.identity);
   permit(ctx, "mail.open");
   allowance(ctx, "mailboxes");

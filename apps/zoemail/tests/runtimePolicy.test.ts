@@ -45,3 +45,42 @@ describe("native project forms and manual studio admission",()=>{
  it.each(badHeaders)("denies external or ambiguous ingress %j",change=>expect(mailApplicationRequestAllowed(req(change),gateway)).toBe(false));
  it("rejects GET and non-inquiry delivery capabilities",()=>{expect(mailApplicationRequestAllowed(req({},"GET"),gateway)).toBe(false);expect(mailApplicationRequestAllowed(new Request(gateway.origin+"/api/application?other=1",{method:"POST",headers:{host:"zoemail:3006","content-type":"application/json"}}),gateway)).toBe(false);expect(stagingInquiryAllowed("inquiry",false)).toBe(true);expect(stagingInquiryAllowed("inquiry",true)).toBe(false);expect(stagingInquiryAllowed("booking",false)).toBe(false);expect(stagingInquiryAllowed("inquiry",false,true)).toBe(false);});
 });
+
+describe("production Mail capability boundaries",()=>{
+ const login="zoe_mail_tenant_"+"a".repeat(32), origin=mailApplication.productionOrigin;
+ const live={...stage,ZOEMAIL_STAGING_ENABLED:"0",ZOEMAIL_PRODUCTION_ENABLED:"1",ZOESKOUL_ACCOUNTS_CENTRAL_PROD:"true",
+  ZOESKOUL_ACCOUNTS_CENTRAL_STAGING:"false",ZOESKOUL_ACCOUNTS_WEBSITE_ORIGIN:"https://zoeskoul.com",
+  ZOESKOUL_ACCOUNTS_ORIGIN:"https://accounts.zoeskoul.com",ZOESKOUL_TRUSTED_BROWSER_ORIGINS:origin,ZOESKOUL_MAIL_ORIGIN:origin,
+  ZOEMAIL_RUNTIME_LOGIN:login,ZOEMAIL_DB_SYSTEM_ID:"1234567890123456789",AUTH_URL:origin,AUTH_SECRET:"b".repeat(64),
+  DATABASE_URL:"postgresql://"+login+":fixture@zoeskoul-postgres17:5432/zoeskoul"};
+ it("requires the isolated Postal endpoint and one channel credential",async()=>{
+   const url="http://postal-marketing:5000",key="d".repeat(40);
+   const profile=(endpoint=url,tenant="fixture")=>JSON.stringify({[tenant]:{marketing:{url:endpoint,key}}});
+   const worker={...live,ZOEMAIL_WORKER_ENABLED:"1",ZOEMAIL_LANE:"marketing",ZOEMAIL_DELIVERY_ENABLED:"1",
+     ZOEMAIL_DELIVERY_ARCHIVE:"1",ZOEMAIL_R2_ARCHIVE:"1",ZOEMAIL_UNSUBSCRIBE_SECRET:"c".repeat(64),
+     ZOEMAIL_POSTAL_PUBLIC_KEY:"invalid",ZOEMAIL_POSTAL:profile()};
+   expect(mailWorkerEnabled(worker)).toBe(true);
+   const {attestMailWorker}=await import("../src/runtime");
+   const {vi}=await import("vitest");
+   try {
+     for(const [k,v] of Object.entries(worker))vi.stubEnv(k,v);
+     await expect(attestMailWorker("fixture")).rejects.toThrow("MAIL_DISABLED");
+   } finally {vi.unstubAllEnvs();}
+   for(const change of [{ZOEMAIL_POSTAL:profile(url+"/")},{ZOEMAIL_POSTAL:profile(url,"other")},
+    {ZOEMAIL_POSTAL:profile("http://127.0.0.1:5000")},{ZOEMAIL_LANE:"transactional"},
+    {ZOEMAIL_HOOK_SECRET:key},{ZOEMAIL_DELIVERY_ARCHIVE:"0"},{ZOEMAIL_R2_ARCHIVE:"0"}])
+     expect(mailWorkerEnabled({...worker,...change})).toBe(false);
+ });
+ it("keeps sending and projection closed by default",()=>{
+   expect(mailActionEnabled("list",live)).toBe(true);
+   for(const action of ["send","design.save","design.publishImage","campaign.schedule","design.ai"])expect(mailActionEnabled(action,live)).toBe(false);
+   expect(mailWorkerEnabled({...live,ZOEMAIL_LANE:"projection"})).toBe(false);
+   expect(mailWorkerEnabled({...live,ZOEMAIL_LANE:"projection",ZOEMAIL_WORKER_ENABLED:"1",ZOEMAIL_PROJECTION_ENABLED:"1"})).toBe(true);
+   for(const lane of ["marketing","transactional","unknown","sync","dns"])
+     expect(mailWorkerEnabled({...live,ZOEMAIL_LANE:lane,ZOEMAIL_WORKER_ENABLED:"1"})).toBe(false);
+ });
+ it.each([{ZOEMAIL_LOCAL:"1"},{ZOEMAIL_PRODUCTION_ENABLED:"0"},{ZOEMAIL_RUNTIME_LOGIN:"zoeskoul_app"},
+    {AUTH_URL:mailApplication.stagingOrigin},{ZOEMAIL_DB_SYSTEM_ID:""},{ZOEMAIL_BUSINESS:"../other"}])("rejects mixed tuple %j",change=>{
+      expect(mailActionEnabled("list",{...live,...change})).toBe(false);
+ });
+});

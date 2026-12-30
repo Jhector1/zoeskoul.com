@@ -1,4 +1,4 @@
-import {mailStagingFormsEnabled,mailStagingManualStudioEnabled,stagingInquiryAllowed} from "@zoeskoul/app-config/mail";
+import {mailStagingFormsEnabled,mailManualStudioEnabled,stagingInquiryAllowed} from "@zoeskoul/app-config/mail";
 import {attestMailRuntime} from "./runtime";
 import {stagingFormActionEnabled} from "./runtimePolicy";
 import { identifier, contactEmail } from "@zoeskoul/platform-server/mail/contracts";
@@ -17,7 +17,7 @@ import { str, header, id, type Input } from "./input";
 
 export async function projectAccess(tx: Tx, actor: Actor, projectId: string, permission: string) {
   if(!(permission==="mail.forms" && mailStagingFormsEnabled()) &&
-     !(permission==="mail.studio" && mailStagingManualStudioEnabled()))local();
+     !(permission==="mail.studio" && mailManualStudioEnabled()))local();
   await lock(tx, actor.tenantId);
   const ctx = await businessContext(tx, actor.tenantId, actor.identity);
   await projectAuthority(tx, actor.tenantId, projectId, ctx.userId);
@@ -237,6 +237,8 @@ export async function storageUsed(tx: Tx, tenantId: string) {
     ((await tx.mailDesign.aggregate(sum))._sum.bytes ?? 0) +
     ((await tx.mailLetter.aggregate(sum))._sum.bytes ?? 0) +
     ((await tx.mailInquiry.aggregate(sum))._sum.bytes ?? 0) +
+    ((await tx.mailDeliveryArtifact.aggregate(sum))._sum.bytes ?? 0) +
+    ((await tx.mailPrivateObject.aggregate({ where: { tenantId, kind: "media" }, _sum: { byteLength: true } }))._sum.byteLength ?? 0) +
     ((await tx.mailSentArchive.aggregate(sum))._sum.bytes ?? 0)
   );
 }

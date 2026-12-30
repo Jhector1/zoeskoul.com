@@ -1,11 +1,24 @@
+import { productionWorkerLane } from "./runtimePolicy";
+import { attestMailWorker } from "./runtime";
 import { db, local } from "./store";
 import { digest, need } from "./provider";
 import { internal } from "./engines";
 import { projectAuthority, permit } from "@zoeskoul/platform-server/mail/policy";
+async function projectionAuthority(tenantId: string) {
+  if (productionWorkerLane() === "projection") return attestMailWorker(tenantId);
+  local();
+}
 // The passive campaign engine has no send credential and never starts a schedule.
 export function listEngine(tenantId: string) {
   const profiles = JSON.parse(process.env.ZOEMAIL_LIST_ENGINES ?? "{}");
   const cfg = profiles[tenantId];
+  if (productionWorkerLane() === "projection") {
+    need(tenantId === process.env.ZOEMAIL_BUSINESS && Object.keys(profiles).length === 1 &&
+      cfg?.url === "http://listmonk:9000" && cfg.user === "zoemail" &&
+      cfg.database === "listmonk_" + digest(tenantId).slice(0,32) &&
+      typeof cfg.token === "string" && cfg.token.length >= 16 && cfg.token.length <= 256 &&
+      !/[\s:]/.test(cfg.token), "MAIL_DENIED");
+  }
   need(
     cfg && cfg.tenant === tenantId && cfg.passive === true && cfg.token && cfg.user && cfg.database,
     "MAIL_DISABLED",
@@ -16,14 +29,19 @@ export function listEngine(tenantId: string) {
         other.url !== cfg.url && other.database !== cfg.database && other.token !== cfg.token,
         "MAIL_DENIED",
       );
-  return async (path: string, payload?: unknown, method?: string) =>
-    internal(
+  return async (path: string, payload?: unknown, method?: string) => {
+    const verb = method ?? (payload ? "POST" : "GET");
+    need((verb === "POST" && /^(lists|campaigns|subscribers)$/.test(path)) ||
+      (["GET","PUT"].includes(verb) && /^(lists|campaigns|subscribers)\/[1-9][0-9]*$/.test(path)) ||
+      (verb === "PUT" && /^subscribers\/[1-9][0-9]*\/blocklist$/.test(path)), "HOST_DENIED");
+    return internal(
       cfg.url,
       "/api/" + path,
       { Authorization: "Basic " + Buffer.from(cfg.user + ":" + cfg.token).toString("base64") },
       payload,
-      method,
+      verb,
     );
+  };
 }
 export async function projectRecord(
   tenantId: string,
@@ -31,7 +49,7 @@ export async function projectRecord(
   localId: string,
   data: Record<string, unknown>,
 ) {
-  local();
+  await projectionAuthority(tenantId);
   const api = listEngine(tenantId);
   const key = { tenantId, kind, localId },
     where = { tenantId_kind_localId: key };
@@ -59,7 +77,12 @@ export async function projectRecord(
   );
   const externalId = result.data?.id;
   need(Number.isInteger(externalId) && externalId > 0);
-  await db().mailProjection.update({ where, data: { externalId, status: "ready" } });
+  need(!old?.externalId || old.externalId === externalId, "MAIL_DENIED");
+  const saved = await db().mailProjection.updateMany({
+    where: { ...key, status: "pending", stamp, externalId: old?.externalId ?? null },
+    data: { externalId, status: "ready" },
+  });
+  need(saved.count === 1, "BUSY");
   return externalId as number;
 }
 export async function syncAudience(tenantId: string, projectId: string, owner: string, audienceId: string) {
@@ -146,6 +169,9 @@ export async function reconcileProjection(
   externalId: number,
 ) {
   need(Number.isSafeInteger(externalId) && externalId > 0);
+  await projectionAuthority(tenantId);
+  const pending = await db().mailProjection.findFirstOrThrow({where:{ tenantId,kind,localId,status:"pending" }});
+  need(!pending.externalId || pending.externalId === externalId, "MAIL_DENIED");
   const result = await listEngine(tenantId)(kind + "/" + externalId);
   const row = result.data;
   need(
@@ -157,14 +183,14 @@ export async function reconcileProjection(
           : row.name === "Review " + localId && row.status === "draft"),
   );
   return db().mailProjection.updateMany({
-    where: { tenantId, kind, localId, status: "pending" },
+    where: { tenantId, kind, localId, status: "pending", stamp:pending.stamp, externalId:pending.externalId },
     data: { status: "ready", externalId, stamp: "reconciled" },
   });
 }
 
 // Explicit single-campaign passive projection. A scheduler must never call an engine start endpoint.
 export async function projectCampaign(tenantId: string, id: string) {
-  local();
+  await projectionAuthority(tenantId);
   const load = () =>
     db().$transaction(async (tx) => {
       const c = await tx.mailCampaign.findFirstOrThrow({
@@ -188,7 +214,7 @@ export async function projectCampaign(tenantId: string, id: string) {
 // Project one canonical withdrawal per tick. A crash after the PUT is harmless.
 // Re-read the provider identity and status before checkpointing or retrying.
 export async function projectWithdrawal(tenantId: string) {
-  local();
+  await projectionAuthority(tenantId);
   const [row] = await db().$queryRaw<
     { localId: string; externalId: number; stamp: string; email: string }[]
   >`SELECT p."localId",p."externalId",p.stamp,c.email FROM "MailProjection" p

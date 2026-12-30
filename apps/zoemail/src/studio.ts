@@ -1,4 +1,5 @@
-import {mailStagingManualStudioEnabled,mailAiGateway,mailAiServicePath} from "@zoeskoul/app-config/mail";
+import { catalog as currentCatalog, publicationId, publish } from "./publication";
+import {mailManualStudioEnabled,mailAiGateway,mailAiServicePath} from "@zoeskoul/app-config/mail";
 import {attestMailRuntime} from "./runtime";
 import {stagingStudioActionEnabled} from "./runtimePolicy";
 import { bounded } from "./provider";
@@ -22,6 +23,8 @@ export function artifact(doc: Design & { html: string; text: string }) {
 }
 function approvedImage(value: unknown): value is string {
   if (typeof value !== "string" || value.length>2048 || !/^(?:https:\/\/)[a-z0-9.-]+\/[^\s"<>?#\\]*$/.test(value)) return false;
+  if (publicationId(value)) return true;
+  if (process.env.NODE_ENV !== "test") return false;
   try {
     return !!process.env.ZOEMAIL_IMAGE_HOSTS?.split(",").includes(new URL(value).hostname);
   } catch {
@@ -89,8 +92,8 @@ export async function requirePublishedMedia(
 }
 export const studio = bounded(2, performStudio);
 async function performStudio(actor: Actor, input: Input) {
-  const staging=mailStagingManualStudioEnabled();
-  if(staging){
+  const hosted=mailManualStudioEnabled();
+  if(hosted){
     await attestMailRuntime(actor.tenantId);
     need(stagingStudioActionEnabled(input.action),"MAIL_DISABLED");
   }else local();
@@ -99,6 +102,7 @@ async function performStudio(actor: Actor, input: Input) {
     scope = { tenantId, projectId };
   const access = () => db().$transaction((tx) => projectAccess(tx, actor, projectId, "mail.studio"));
   const ctx = await access();
+  if (input.action === "design.reviewImage" || input.action === "design.publishImage") return publish(actor, projectId, input);
   if (input.action === "design.ai" || input.action === "assistant.plan") {
     const plan = input.action === "assistant.plan";
     const gateway=mailAiGateway();
@@ -171,7 +175,7 @@ async function performStudio(actor: Actor, input: Input) {
     const design = await tx.mailDesign.findFirstOrThrow({ where: { ...scope, id: id(input.designId) } });
     need(artifact(design) === design.hash, "STALE_MESSAGE");
     if (input.action === "design.get") {
-      if(staging)await requirePublishedMedia(tx,tenantId,projectId,auth.userId,design.source);
+      if(hosted)await requirePublishedMedia(tx,tenantId,projectId,auth.userId,design.source);
       return design;
     }
     need(input.action === "design.test" && input.hash === design.hash);
@@ -207,7 +211,7 @@ async function publishedMedia(
   refs?: string[],
 ) {
   // Staging must not treat an operator URL mapping as publication authority.
-  if(mailStagingManualStudioEnabled())return [];
+  if(process.env.NODE_ENV !== "test" || process.env.ZOEMAIL_PUBLICATION === "1") return currentCatalog(tx,tenantId,projectId,owner,refs);
   const catalog: Record<string, string> =
     JSON.parse(process.env.ZOEMAIL_PUBLISHED_MEDIA ?? "{}")[projectId] ?? {};
   const hashes = Object.keys(catalog).filter((sha) => !refs || refs.includes(catalog[sha]));

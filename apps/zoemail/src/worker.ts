@@ -8,7 +8,8 @@ import type { MailPayloadCursor } from "./payloadStorage";
 import { setTimeout as sleep } from "node:timers/promises";
 
 const tenantId = process.env.ZOEMAIL_BUSINESS;
-if (!tenantId) throw Error("MAIL_DISABLED");
+const lane = process.env.ZOEMAIL_LANE;
+if (!tenantId || !lane || !["sync","archive","inventory","projection","marketing","transactional","dns"].includes(lane)) throw Error("MAIL_DISABLED");
 let stopping = false;
 let archiveCursor: MailPayloadCursor = {};
 for (const signal of ["SIGTERM", "SIGINT"])
@@ -17,6 +18,13 @@ for (const signal of ["SIGTERM", "SIGINT"])
   });
 try {
   await attestMailWorker(tenantId);
+  if (lane === "inventory") {
+    const { auditInventory } = await import("./inventory");
+    const report = await auditInventory(tenantId);
+    console.log(JSON.stringify(report));
+    if (report.quarantined || report.pending) process.exitCode = 2;
+    stopping = true;
+  }
   if (process.env.ZOEMAIL_LANE === "projection" && process.env.ZOEMAIL_REVIEW_ID) {
     const { projectCampaign } = await import("./projection");
     await projectCampaign(tenantId, process.env.ZOEMAIL_REVIEW_ID ?? "");
@@ -48,7 +56,7 @@ try {
         await sleep(1000);
         continue;
       }
-      const due = await db().mailBox.findMany({
+      const due = lane === "archive" ? [] : await db().mailBox.findMany({
         where: {
           tenantId,
           secret: { not: null },

@@ -54,6 +54,14 @@ def closure(packages, image):
             todo.extend(by_name[d] for d in packages[root][1] if d in by_name)
     return roots
 
+def manual_candidates(paths, old, new):
+    # Dedicated manual workflows stay out of the automatic push matrix.
+    # One Mail image supplies both web and worker.
+    changed = {'/'.join(p.split('/')[:2]) for p in paths}
+    global_change = bool(set(paths) & {'package.json','pnpm-workspace.yaml','pnpm-lock.yaml','.dockerignore','tsconfig.base.json'})
+    return {app for app in ('zoemail','zoebuild')
+            if global_change or changed & (closure(old, app) | closure(new, app) | {'packages/ui-styles'})}
+
 def select(paths, old, new):
     result = set()
     closures = {i: closure(old, i) | closure(new, i) for i in APP_IMAGES}
@@ -90,6 +98,7 @@ def main():
     ap.add_argument('--images', default='')
     ap.add_argument('--legacy-web', default='false')
     a = ap.parse_args()
+    manual = set()
     if a.event == 'workflow_dispatch':
         requested = a.images.strip()
         if requested:
@@ -103,13 +112,18 @@ def main():
             if not a.base or not a.base.strip('0'):
                 raise ValueError('missing push base')
             paths = git('diff', '--name-only', '-z', '--no-renames', a.base, a.head).decode().strip('\0').split('\0')
-            chosen = select([p for p in paths if p], graph(a.base), graph(a.head))
+            old, new = graph(a.base), graph(a.head)
+            chosen = select([p for p in paths if p], old, new)
+            manual = manual_candidates(paths, old, new)
         except (subprocess.CalledProcessError, ValueError, OSError) as error:
             print(f'Cannot classify push safely; building all images: {type(error).__name__}', file=sys.stderr)
             chosen = set(IMAGES)
+            manual = {'zoemail','zoebuild'}
     else:
         ap.error('unsupported event')
     matrix = {'include': [{'image': i, 'repository': IMAGES[i][0], 'dockerfile': IMAGES[i][1]} for i in IMAGES if i in chosen]}
+    if manual:
+        print('::notice::Manual candidate builds required for ' + ', '.join(sorted(manual)))
     print('Selected:', ', '.join(sorted(chosen)) or 'none')
     with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
         out.write('matrix=' + json.dumps(matrix, separators=(',', ':')) + '\n')

@@ -1,7 +1,10 @@
+import { attestLane } from "./runtime";
+import { localMailEnabled } from "./runtimePolicy";
 import { randomUUID } from "node:crypto";
 import { growth, permit, projectAuthority } from "@zoeskoul/platform-server/mail/policy";
-import { db, deliveryUsage, local, lock, until, type Tx } from "./store";
-import { template } from "./applications";
+import { db, deliveryUsage, lock, until, type Tx } from "./store";
+import { deliveryLimit } from "./payloadStorage";
+import { storageUsed, template } from "./applications";
 import { need } from "./provider";
 
 export type Outgoing = {
@@ -18,7 +21,7 @@ export type Outgoing = {
   unsubscribe?: string;
 };
 export type Submit = (
-  mail: Outgoing,
+  mail: Outgoing, lease?: string,
 ) => Promise<{ status: "accepted" | "retry" | "failed" | "uncertain"; externalId?: string }>;
 type Channel = "transactional" | "marketing";
 async function prepareDelivery(tx: Tx, tenantId: string, channel: Channel, lease: string) {
@@ -72,6 +75,9 @@ async function prepareDelivery(tx: Tx, tenantId: string, channel: Channel, lease
       if (form.kind !== "inquiry" || form.acknowledge) permit(ctx, "mail.applications");
       if (!form.active || form.box.health === "disconnected") return stop("cancelled");
       const email = event.contact!.email;
+      const acknowledgment = row.purpose === "acknowledgment" && form.kind === "inquiry" && form.acknowledge;
+      need((acknowledgment || row.purpose === form.kind) &&
+        recipient === (row.purpose === "inquiry" ? form.box.email : email), "MAIL_DENIED");
       mail = {
         ...base,
         subject: form.title,
@@ -82,6 +88,7 @@ async function prepareDelivery(tx: Tx, tenantId: string, channel: Channel, lease
         replyTo: row.purpose === "inquiry" && form.reply ? email : undefined,
       };
     } else if (event.operation === "mail.design.test") {
+      need(row.purpose === "test" && process.env.ZOEMAIL_APPROVED_RECIPIENTS?.split(",").includes(recipient), "MAIL_DENIED");
       permit(ctx, "mail.studio");
       const design = await tx.mailDesign.findFirstOrThrow({
         where: { tenantId, projectId, id: event.approvalRef },
@@ -97,6 +104,15 @@ async function prepareDelivery(tx: Tx, tenantId: string, channel: Channel, lease
       used,
       row.attempts ? 0 : 1,
     );
+    // Freeze exactly the authorized adapter input before transport. This
+    // records attempts, including lost responses, never a delivery receipt.
+    const payload = process.env.ZOEMAIL_DELIVERY_ARCHIVE === "1"
+      ? Buffer.from(JSON.stringify({ version: 1, purpose: row.purpose, fingerprint: event.fingerprint, mail }))
+      : null;
+    if (payload) {
+      need(payload.length <= deliveryLimit, "TOO_LARGE");
+      growth(ctx, "storageBytes", await storageUsed(tx, tenantId), payload.length);
+    }
     await tx.mailDelivery.updateMany({
       where: key,
       data: {
@@ -107,12 +123,17 @@ async function prepareDelivery(tx: Tx, tenantId: string, channel: Channel, lease
         status: "submitting",
       },
     });
+    if (payload) await tx.mailDeliveryArtifact.create({ data: {
+      tenantId, deliveryId: id, attempt: row.attempts + 1, payload, bytes: payload.length,
+    } });
     return { mail, attempt: row.attempts + 1 };
   } catch (error) {
     // A suspended sender cannot block unrelated authorized work behind it.
     if (
       error instanceof Error &&
       ([
+        "TOO_LARGE",
+        "MAIL_CAPACITY_REACHED",
         "MAIL_DENIED",
         "MAIL_POLICY_UNAVAILABLE",
         "INVALID_REQUEST",
@@ -127,14 +148,15 @@ async function prepareDelivery(tx: Tx, tenantId: string, channel: Channel, lease
 }
 // Only a definitive refusal before acceptance is retryable. A lost response is terminal until reconciled.
 export async function deliver(tenantId: string, channel: Channel, transport: Submit) {
-  local();
+  await attestLane(tenantId,channel);
+  if(!localMailEnabled()) need(transport === (await import("./engines")).postal, "MAIL_DISABLED");
   const lease = randomUUID();
   const work = await db().$transaction((tx) => prepareDelivery(tx, tenantId, channel, lease));
   if (!work) return;
   const { mail, attempt } = work;
   let result: Awaited<ReturnType<Submit>>;
   try {
-    result = await transport(mail);
+    result = await transport(mail, lease);
   } catch {
     result = { status: "uncertain" };
   }

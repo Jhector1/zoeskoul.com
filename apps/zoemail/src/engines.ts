@@ -1,3 +1,5 @@
+import { productionWorkerLane, productionDeliveryConfigured, localMailEnabled, postalEndpoint } from "./runtimePolicy";
+import { attestMailWorker, attestMailRuntime, attestLane } from "./runtime";
 import { bounded } from "./provider";
 import { createHmac, timingSafeEqual, verify } from "node:crypto";
 import { readBoundedRequestBody } from "@zoeskoul/platform-server/server/readBoundedRequestBody";
@@ -14,8 +16,19 @@ export async function internal(
   data?: unknown,
   method = data ? "POST" : "GET",
 ) {
-  local();
-  need(/^http:\/\/127\.0\.0\.1:[1-9][0-9]{3,4}$/.test(base) && /^\/api\//.test(path), "HOST_DENIED");
+  const lane=productionWorkerLane();
+  const projection = lane === "projection";
+  const dispatch = lane === "transactional" || lane === "marketing";
+  if (projection) {
+    await attestMailWorker(process.env.ZOEMAIL_BUSINESS!);
+    need(base === "http://listmonk:9000" && !path.startsWith("/api/v1/") &&
+      Object.keys(headers).join() === "Authorization", "HOST_DENIED");
+  } else if(dispatch) {
+    await attestMailWorker(process.env.ZOEMAIL_BUSINESS!);
+    need(base === postalEndpoint(lane) && path === "/api/v1/send/message" && method === "POST" &&
+      Object.keys(headers).join() === "X-Server-API-Key", "HOST_DENIED");
+  } else local();
+  need((projection || dispatch || /^http:\/\/127\.0\.0\.1:[1-9][0-9]{3,4}$/.test(base)) && /^\/api\/(?:v1\/send\/message|(?:lists|campaigns|subscribers)(?:\/[1-9][0-9]*(?:\/blocklist)?)?)$/.test(path), "HOST_DENIED");
   const res = await fetch(base + path, {
     method,
     headers: { ...headers, "Content-Type": "application/json" },
@@ -27,8 +40,26 @@ export async function internal(
   need(res.ok && bytes);
   return JSON.parse(Buffer.from(bytes).toString());
 }
-// Local adapter endpoints only. The host must bind one tenant and a non-relaying test server.
-export const postal: Submit = async (mail) => {
+// Only the canonical outbox supplies a lease. Never turn archive access
+// or an arbitrary caller-supplied recipient into permission to submit.
+export const postal: Submit = async (mail, lease) => {
+  const localFixture = localMailEnabled();
+  if (!localFixture) {
+    await attestLane(mail.tenantId,mail.channel);
+    need(lease && (mail.channel==="marketing" || mail.channel==="transactional"), "MAIL_DENIED");
+    const row = await db().mailDelivery.findFirstOrThrow({
+      where:{tenantId:mail.tenantId,id:mail.id,channel:mail.channel,recipient:mail.recipient,
+        lease,status:"submitting",leaseUntil:{gt:until(10)}},
+      select:{attempts:true,purpose:true,event:{select:{fingerprint:true,projectId:true}},
+        artifacts:{orderBy:{attempt:"desc"},take:1,select:{payload:true,attempt:true}}},
+    });
+    const frozen = row.artifacts[0];
+    need(row.event.projectId===mail.projectId && frozen?.attempt===row.attempts && frozen.payload &&
+      Buffer.from(frozen.payload).equals(Buffer.from(JSON.stringify({version:1,purpose:row.purpose,
+        fingerprint:row.event.fingerprint,mail}))),"MAIL_DENIED");
+    if(mail.channel==="marketing")need(row.purpose==="campaign" && mail.sender && mail.unsubscribe,"MAIL_DENIED");
+    if(row.purpose==="test")need(process.env.ZOEMAIL_APPROVED_RECIPIENTS?.split(",").includes(mail.recipient),"SEND_DISABLED");
+  }
   const profiles = JSON.parse(process.env.ZOEMAIL_POSTAL ?? "{}");
   const cfg = profiles[mail.tenantId]?.[mail.channel];
   if (cfg?.key) {
@@ -38,7 +69,7 @@ export const postal: Submit = async (mail) => {
     if (keys.filter((key) => key === cfg.key).length !== 1) return { status: "failed" };
   }
   const sender = mail.sender ?? cfg?.sender;
-  if (!cfg?.key || !sender || !process.env.ZOEMAIL_APPROVED_RECIPIENTS?.split(",").includes(mail.recipient))
+  if (!cfg?.key || !sender || (localFixture && !process.env.ZOEMAIL_APPROVED_RECIPIENTS?.split(",").includes(mail.recipient)))
     return { status: "failed" };
   const verified = await db().mailSender.findFirst({
     where: {
@@ -49,6 +80,9 @@ export const postal: Submit = async (mail) => {
     },
   });
   if (!verified) return { status: "failed" };
+  if(!localFixture && await db().mailSuppression.findFirst({where:{
+    tenantId:mail.tenantId,channel:mail.channel,contact:{email:mail.recipient},
+  }})) return {status:"failed"};
   const response = await internal(
     cfg.url,
     "/api/v1/send/message",
@@ -104,7 +138,10 @@ async function performWebhook(
   signature: string,
   nativeSignature = "",
 ) {
-  local();
+  if (!localMailEnabled()) {
+    need(productionDeliveryConfigured(),"MAIL_DISABLED");
+    await attestMailRuntime(tenantId);
+  }
   const key = process.env.ZOEMAIL_POSTAL_PUBLIC_KEY;
   if (key) {
     need(

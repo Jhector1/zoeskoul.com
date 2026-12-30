@@ -27,9 +27,21 @@ def canonical():
     bootstrap = runpy.run_path(str(ROOT / 'packages/db/scripts/bootstrap-fresh-database.py'))
     files, names = bootstrap['migrations'](ROOT / 'packages/db')
     checks = {name: bootstrap['digest'](files[name + '/migration.sql']) for name in names}
-    pending = names[-8:]
-    require(len(names) == 199 and pending[0] == '20261229120000_zoemail_foundation'
-            and pending[-1] == '20261229190000_zoemail_media_ready', 'Review candidate migration boundary')
+    pending = names[191:]
+    require(names[190] == '20261229090000_payment_fence' and pending == [
+        '20261229120000_zoemail_foundation',
+        '20261229130000_platform_business_access',
+        '20261229140000_zoemail_business_inbox',
+        '20261229150000_zoemail_applications',
+        '20261229160000_zoemail_studio',
+        '20261229170000_zoemail_marketing',
+        '20261229180000_zoemail_campaigns',
+        '20261229190000_zoemail_media_ready',
+        '20261230120000_zoemail_project_and_browser_authority',
+        '20261230130000_zoemail_private_payload_refs',
+        '20261230140000_zoemail_submission_archive',
+        '20261230150000_zoemail_publication_and_delivery',
+    ], 'Review candidate migration boundary')
     return checks, pending, bootstrap['FAILED']
 
 
@@ -50,17 +62,19 @@ def verify(report, system_id, phase, checks, pending, historical):
         name, checksum, finished, rolled_back = match.groups()
         require(checks.get(name) == checksum, f'Unknown migration or checksum mismatch: {name}')
         observed[(name, finished, rolled_back)] += 1
-    completed = set(checks) - (set(pending) if phase == 'before' else set())
+    require(phase in ('before', 'baseline', 'after'), 'Unknown phase')
+    missing = pending if phase == 'before' else pending[11:] if phase == 'baseline' else []
+    completed = set(checks) - set(missing)
     expected = Counter((name, 't', 'f') for name in completed)
     expected[(historical, 'f', 't')] = 1
     require(observed == expected, 'Unexpected migration set, duplicate, failed or rolled-back entry; stop and review')
-    return len(completed), pending if phase == 'before' else []
+    return len(completed), missing
 
 
 def self_test(checks, pending, historical):
     system_id = '1234567890123456789'
     def report(phase):
-        completed = sorted(set(checks) - (set(pending) if phase == 'before' else set()))
+        completed = sorted(set(checks) - (set(pending) if phase == 'before' else set(pending[11:]) if phase == 'baseline' else set()))
         rows = [f'{name}|{checks[name]}|t|f' for name in completed]
         rows.append(f'{historical}|{checks[historical]}|f|t')
         return '\n'.join([HEADER, 'DATABASE_CONTAINER=/zoeskoul-postgres17 STATUS=running',
@@ -68,7 +82,12 @@ def self_test(checks, pending, historical):
                           *rows, 'COMMIT', MARKER])
     before = report('before')
     assert verify(before, system_id, 'before', checks, pending, historical)[0] == 191
-    assert verify(report('after'), system_id, 'after', checks, pending, historical)[0] == 199
+    assert verify(report('after'), system_id, 'after', checks, pending, historical)[0] == 203
+    assert verify(report('baseline'), system_id, 'baseline', checks, pending, historical)[0] == 202
+    for phase in ['before','after']:
+        try: verify(report('baseline'), system_id, phase, checks, pending, historical)
+        except ValueError: continue
+        raise AssertionError('Stale baseline receipt')
     invalid = [before.replace(system_id, '9999999999999999999', 1),
                before.replace('PostgreSQL 17.', 'PostgreSQL 18.', 1),
                before.replace(MARKER, 'FAIL'),
@@ -82,7 +101,7 @@ def self_test(checks, pending, historical):
         except ValueError:
             continue
         raise AssertionError('Invalid ledger was accepted')
-    print('STAGING_LEDGER_SELF_TEST=PASS (2 accepted, 8 rejected)')
+    print('STAGING_LEDGER_SELF_TEST=PASS (3 accepted, 10 rejected)')
 
 
 def main():
@@ -91,7 +110,7 @@ def main():
     group.add_argument('--self-test', action='store_true')
     group.add_argument('--report', type=Path)
     parser.add_argument('--expected-system-id')
-    parser.add_argument('--phase', choices=['before', 'after'], default='before')
+    parser.add_argument('--phase', choices=['before', 'baseline', 'after'], default='before')
     args = parser.parse_args()
     checks, pending, historical = canonical()
     if args.self_test:

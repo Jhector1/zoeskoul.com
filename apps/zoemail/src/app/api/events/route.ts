@@ -1,10 +1,8 @@
-import {local} from "../../../store";
 import { scope } from "../../../session";
 import { webhook } from "../../../engines";
 import { readBoundedRequestBody } from "@zoeskoul/platform-server/server/readBoundedRequestBody";
 export async function POST(req: Request) {
   try {
-    local();
     const bytes = await readBoundedRequestBody(req, 64000);
     if (!bytes || req.headers.has("origin")) throw Error();
     return Response.json(

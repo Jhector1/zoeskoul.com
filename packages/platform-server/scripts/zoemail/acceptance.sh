@@ -2,8 +2,12 @@
 # One bounded acceptance run. No user DB, storage, identity, mail or provider credentials.
 set -euo pipefail
 umask 077
+if [[ "${1:-}" == final ]]; then exec python3 "$(dirname "$0")/final-acceptance.py"; fi
+pgbin=${ZOEMAIL_PG17_BIN:-$(dirname "$(command -v postgres)")}
+[[ "$pgbin" == /* && -x "$pgbin/initdb" && -x "$pgbin/pg_ctl" && "$("$pgbin/postgres" --version)" == "postgres (PostgreSQL) 17."* ]] || { echo 'PG17=BLOCKED'; exit 2; }
+export PATH="$pgbin:$PATH"
 cd "$(dirname "$0")/../../../.."
-for tool in pnpm node pg_ctl postgres pg_dump pg_restore psql initdb createdb pg_controldata openssl python3 redis-server; do
+for tool in pnpm node pg_ctl postgres pg_dump pg_restore psql initdb createdb openssl python3 redis-server; do
  command -v "$tool" >/dev/null || { echo "Missing $tool" >&2; exit 1; }
 done
 for binary in "${ZOEMAIL_CHROMIUM:?Chromium executable}" "${LISTMONK_BIN:?Listmonk 6.2.0 executable}" "${ZOEMAIL_CLAMD_BIN:?clamd executable}"; do

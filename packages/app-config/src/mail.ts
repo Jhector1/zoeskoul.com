@@ -1,4 +1,4 @@
-import {accountsStagingMailEnabled,mailStagingRuntimeConfigured} from "./accounts";
+import {mailProductionRuntimeConfigured,accountsStagingMailEnabled,mailStagingRuntimeConfigured} from "./accounts";
 type Env=Readonly<Record<string,string|undefined>>;
 export const mailApplicationServicePath="/api/application";
 const localOrigin="http://127.0.0.1:3006";
@@ -16,6 +16,10 @@ export function mailApplicationGateway(env:Env=process.env) {
 export function mailStagingFormsEnabled(env:Env=process.env) {
   return mailStagingRuntimeConfigured(env) && env.ZOEMAIL_STAGING_MAILBOX_ENABLED==="1" &&
     mailApplicationGateway(env)?.staging===true;
+}
+export function mailManualStudioEnabled(env:Env=process.env) {
+  return mailStagingManualStudioEnabled(env) ||
+    (mailProductionRuntimeConfigured(env) && env.ZOEMAIL_PRODUCTION_STUDIO==="1");
 }
 export function mailStagingManualStudioEnabled(env:Env=process.env) {
   return mailStagingRuntimeConfigured(env) && env.ZOEMAIL_STAGING_STUDIO_ENABLED==="1";

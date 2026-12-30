@@ -1,3 +1,5 @@
+import { attestLane, attestMailRuntime } from "./runtime";
+import { localMailEnabled, productionDeliveryConfigured, productionWorkerLane } from "./runtimePolicy";
 import {mailApplication} from "@zoeskoul/app-config/mail-application";
 import {hasMailUnsubscribeLink} from "@zoeskoul/platform-server/mail/sdk";
 import { randomUUID } from "node:crypto";
@@ -11,7 +13,7 @@ import {
   growth,
   type Context,
 } from "@zoeskoul/platform-server/mail/policy";
-import { local, db, lock, until, type Actor, type Tx } from "./store";
+import { db, lock, until, type Actor, type Tx } from "./store";
 import { projectAccess } from "./applications";
 import { proof, matches } from "./engines";
 import { artifact, requirePublishedMedia } from "./studio";
@@ -273,7 +275,7 @@ async function capacity(tx: Tx, ctx: Context) {
 // The scheduled row is the registration. One serialized transaction materializes
 // the approved cohort and checkpoints it on the existing immutable outbox.
 export async function schedule(tenantId: string) {
-  local();
+  await attestLane(tenantId,"marketing");
   return db().$transaction(async (tx) => {
     await lock(tx, tenantId);
     const c = await tx.mailCampaign.findFirst({
@@ -342,9 +344,8 @@ export async function marketingMail(
   });
   if (!member) return;
   const sig = proof(process.env.ZOEMAIL_UNSUBSCRIBE_SECRET ?? "", tenantId + "." + deliveryId);
-  // Production delivery is still disabled. This is the canonical local acceptance origin.
-  local();
-  const link = new URL("/api/unsubscribe",mailApplication.localOrigin);
+  need(localMailEnabled() || productionWorkerLane()==="marketing","MAIL_DISABLED");
+  const link = new URL("/api/unsubscribe",localMailEnabled()?mailApplication.localOrigin:mailApplication.productionOrigin);
   link.searchParams.set("id",deliveryId);
   link.searchParams.set("sig",sig);
   const unsubscribe=link.href;
@@ -363,7 +364,10 @@ export async function marketingMail(
   };
 }
 export async function withdraw(tenantId: string, deliveryId: string, sig: string) {
-  local();
+  if(!localMailEnabled()) {
+    need(productionDeliveryConfigured(),"MAIL_DISABLED");
+    await attestMailRuntime(tenantId);
+  }
   need(matches(process.env.ZOEMAIL_UNSUBSCRIBE_SECRET ?? "", tenantId + "." + deliveryId, sig));
   return db().$transaction(async (tx) => {
     await lock(tx, tenantId);
@@ -371,7 +375,7 @@ export async function withdraw(tenantId: string, deliveryId: string, sig: string
   });
 }
 export async function reconcile(tenantId: string) {
-  local();
+  await attestLane(tenantId,"marketing");
   await db().$transaction(async (tx) => {
     await lock(tx, tenantId);
     const rows = await tx.mailCampaign.findMany({

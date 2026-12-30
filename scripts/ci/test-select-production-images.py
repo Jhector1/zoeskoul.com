@@ -21,6 +21,13 @@ class Selection(unittest.TestCase):
         self.assertEqual(self.choose('packages/ledger/src/index.ts'), {'web'})
     def test_deleted_dependency(self):
         self.assertEqual(s.select(['packages/ledger/src/index.ts'], self.graph, {**self.graph,'apps/payment':('payment',set())}), {'web'})
+    def test_manual_candidates(self):
+        graph = {**self.graph, 'apps/zoemail':('mail',{'server','mail-ui'}),
+                 'apps/zoebuild':('builder',{'server','mail-ui'}),'packages/zoemail-ui':('mail-ui',set())}
+        for path in ['packages/shared/src/index.ts','packages/zoemail-ui/src/Studio.tsx','pnpm-lock.yaml']:
+            self.assertEqual(s.manual_candidates([path], graph, graph), {'zoemail','zoebuild'})
+        self.assertEqual(s.manual_candidates(['apps/zoemail/src/worker.ts'],graph,graph),{'zoemail'})
+        self.assertNotIn('zoemail',s.select(['apps/zoemail/src/worker.ts'],graph,graph))
     def test_runtime(self):
         self.assertEqual(self.choose('apps/runner/runtime/Dockerfile'), {'runtime'})
         self.assertEqual(self.choose('apps/runner/pty-runner.py'), {'runtime','runner'})

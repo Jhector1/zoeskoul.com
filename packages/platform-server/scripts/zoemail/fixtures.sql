@@ -35,3 +35,7 @@ RESET SESSION AUTHORIZATION;
 INSERT INTO "BuildMediaAsset"(id,"buildProjectId","ownerId","objectKey",sha256,kind,origin,visibility,state,"mimeType","byteLength","displayName","updatedAt")
 SELECT 'brand-'||v,'build-a','owner-a','project-media/owner-a/build-a/brand-'||v,repeat(v,64),'image','uploaded','private',s,'image/png',200,'Logo',now()
 FROM (VALUES ('a','ready'),('b','pending')) AS fixture(v,s);
+
+WITH fixture AS (SELECT decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC','base64') AS raw)
+INSERT INTO "BuildMediaAsset"(id,"buildProjectId","ownerId","objectKey",sha256,kind,origin,visibility,state,"mimeType","byteLength","displayName","updatedAt")
+SELECT 'pixel','build-a','owner-a','project-media/owner-a/build-a/pixel',encode(sha256(raw),'hex'),'image','uploaded','private','ready','image/png',octet_length(raw),'Pixel',now() FROM fixture;

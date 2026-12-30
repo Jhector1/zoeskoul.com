@@ -1,3 +1,5 @@
+import { auditInventory } from "../src/inventory";
+import { recipientImage } from "../src/publication";
 import { campaign, schedule, withdraw, reconcile, type Campaign } from "../src/campaign";
 import { createServer } from "node:http";
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
@@ -326,6 +328,7 @@ describe.skipIf(!dir)("TLS IMAP and SMTP", () => {
         expect(await submitForm(request)).toEqual(receipt);
         await expect(submitForm({ ...request, message: "Different" })).rejects.toThrow("DUPLICATE");
         await expect(submit("tenant-b", projectId, actor.identity.userId, request)).rejects.toThrow();
+        vi.stubEnv("ZOEMAIL_DELIVERY_ARCHIVE","1");
         expect(await deliver(actor.tenantId, "transactional", async () => ({ status: "retry" }))).toBe(
           "queued",
         );
@@ -337,6 +340,10 @@ describe.skipIf(!dir)("TLS IMAP and SMTP", () => {
             return { status: "accepted" };
           }),
         ).toBe("accepted");
+        vi.stubEnv("ZOEMAIL_DELIVERY_ARCHIVE",undefined);
+        const retries = await db().mailDeliveryArtifact.findMany({ orderBy: { attempt: "asc" } });
+        expect(retries.map(r => r.attempt)).toEqual([1,2]);
+        expect(retries[0].payload).toEqual(retries[1].payload);
         expect(acceptedMail[0]).toMatchObject({
           recipient: address,
           replyTo: request.email,
@@ -396,11 +403,21 @@ describe.skipIf(!dir)("TLS IMAP and SMTP", () => {
       writeFileSync(secretFile,JSON.stringify(r2Config),{mode:0o600});
       const priorEnv = { HOME: process.env.HOME, ZOEMAIL_R2_ARCHIVE: process.env.ZOEMAIL_R2_ARCHIVE, ZOEMAIL_SENT_ARCHIVE: process.env.ZOEMAIL_SENT_ARCHIVE };
       vi.stubEnv("HOME",r2Home); vi.stubEnv("ZOEMAIL_R2_ARCHIVE","1");
+      let approvedUrl = "";
       const objects = new Map<string,Uint8Array>();
       let unavailable = true;
       const r2 = vi.spyOn(globalThis, "fetch").mockImplementation(async (url, options) => {
         const u = new URL(String(url));
         expect(u.origin).toBe("https://" + r2Config.accountId + ".r2.cloudflarestorage.com");
+        if (u.pathname === "/zoemail-r2-test") {
+          expect(options?.method).toBe("GET");
+          const prefix = "mail-private/v1/" + digest(actor.tenantId) + "/";
+          expect(u.searchParams.get("prefix")).toBe(prefix);
+          const contents = Array.from(objects,([path,bytes]) =>
+            "<Contents><Key>"+path.slice("/zoemail-r2-test/".length)+"</Key><Size>"+bytes.length+"</Size></Contents>").join("");
+          return new Response("<ListBucketResult><Name>zoemail-r2-test</Name><Prefix>"+prefix+"</Prefix><KeyCount>"+
+            objects.size+"</KeyCount><IsTruncated>false</IsTruncated>"+contents+"</ListBucketResult>");
+        }
         expect(u.pathname.startsWith("/zoemail-r2-test/mail-private/v1/")).toBe(true);
         expect(new Headers(options?.headers).get("authorization")).toMatch(/^AWS4-HMAC-SHA256 /);
         if (options?.method === "PUT") {
@@ -435,16 +452,17 @@ describe.skipIf(!dir)("TLS IMAP and SMTP", () => {
         const originalMime = (await messageRow()).mime;
         const originalFile = (await formRow()).file;
         expect(originalMime).toBeTruthy(); expect(originalFile).toBeTruthy();
-        expect(await archiveMailPayloads(actor.tenantId)).toMatchObject({archived:0,deferred:3});
+        const artifact = await db().mailDeliveryArtifact.findFirstOrThrow();
+        expect(await archiveMailPayloads(actor.tenantId)).toMatchObject({archived:0,deferred:5});
         expect((await messageRow()).mime).toEqual(originalMime);
         expect((await formRow()).file).toEqual(originalFile);
-        expect(await db().mailPrivateObject.count({where:{verifiedAt:null}})).toBe(3);
+        expect(await db().mailPrivateObject.count({where:{verifiedAt:null}})).toBe(4);
         expect((await submitted()).mime).toEqual(rawSubmission);
         const journal = () => db().$transaction(tx=>retainedObjectUsage(tx,actor.tenantId));
-        const reserved = rawSubmission.length + originalMime!.length + originalFile!.length;
+        const reserved = rawSubmission.length + originalMime!.length + originalFile!.length + artifact.bytes;
         expect(await journal()).toEqual({reserved,verified:0,unreferenced:reserved});
         unavailable = false;
-        expect(await archiveMailPayloads(actor.tenantId)).toMatchObject({archived:3,deferred:0});
+        expect(await archiveMailPayloads(actor.tenantId)).toMatchObject({archived:5,deferred:0});
         expect(await journal()).toEqual({reserved,verified:reserved,unreferenced:0});
         expect((await submitted()).mime).toBeNull();
         expect((await submitted()).mimeObjectKey).toBeTruthy();
@@ -455,10 +473,70 @@ describe.skipIf(!dir)("TLS IMAP and SMTP", () => {
         const message = await messageRow(), formUpload = await formRow();
         expect(message.mime).toBeNull(); expect(message.mimeObjectKey).toBeTruthy();
         expect(formUpload.file).toBeNull(); expect(formUpload.fileObjectKey).toBeTruthy();
-        expect(await db().mailPrivateObject.count({where:{verifiedAt:{not:null}}})).toBe(3);
+        expect(await db().mailPrivateObject.count({where:{verifiedAt:{not:null}}})).toBe(4);
         expect(await db().$transaction(tx => storageUsed(tx,actor.tenantId))).toBe(usage);
         expect(await archiveMailPayloads(actor.tenantId)).toMatchObject({archived:0,deferred:0});
-        expect(objects.size).toBe(3);
+        expect(objects.size).toBe(4);
+        const copies = await db().mailDeliveryArtifact.findMany();
+        expect(copies.every(a => !a.payload && a.objectKey === copies[0].objectKey)).toBe(true);
+        expect(objects.get("/zoemail-r2-test/" + copies[0].objectKey)).toEqual(artifact.payload);
+        vi.stubEnv("ZOEMAIL_BUSINESS",actor.tenantId);
+        vi.stubEnv("ZOEMAIL_PUBLICATION","1");
+        const image = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC";
+        const review = { action:"design.reviewImage", projectId, image };
+        await expect(studio({...actor, tenantId:"tenant-b"},review)).rejects.toThrow();
+        await expect(studio(actor,{...review,image:"PHN2Zy8+"})).rejects.toThrow();
+        server.state.scanOk = false;
+        await expect(studio(actor,review)).rejects.toThrow();
+        server.state.scanOk = true;
+        const proposal = await studio(actor,review) as {approval:string;preview:string};
+        expect(await db().mailPublication.count()).toBe(0);
+        const publish = { ...review, action:"design.publishImage", approval:proposal.approval };
+        await expect(studio(actor,publish)).rejects.toThrow("MAIL_DENIED");
+        const approved = {...publish,publicConsent:true};
+        // Restore gap: an object exists before its local journal row. It is
+        // billed once, with no right to expose it until a new verified publish.
+        const pixel = Buffer.from(proposal.preview,"base64");
+        const restoredKey = "/zoemail-r2-test/mail-private/v1/"+digest(actor.tenantId)+"/media/"+digest(pixel);
+        objects.set(restoredKey,pixel);
+        const beforeHold = (await journal()).reserved;
+        expect(await auditInventory(actor.tenantId)).toMatchObject({quarantined:1,dryRun:true});
+        expect((await journal()).reserved).toBe(beforeHold);
+        vi.stubEnv("ZOEMAIL_INVENTORY_RESERVE","1");
+        try {
+          const results = await Promise.allSettled([auditInventory(actor.tenantId),auditInventory(actor.tenantId)]);
+          expect(results.some(result=>result.status==="fulfilled")).toBe(true);
+          for(const result of results) if(result.status==="rejected")expect(result.reason.message).toBe("MAIL_INVENTORY_CHANGED");
+          expect(await auditInventory(actor.tenantId)).toMatchObject({held:beforeHold+pixel.length,pending:1,quarantined:0});
+          expect((await journal()).reserved).toBe(beforeHold+pixel.length);
+          expect(await db().mailPublication.count()).toBe(0);
+        } finally {vi.stubEnv("ZOEMAIL_INVENTORY_RESERVE",undefined);}
+
+        unavailable = true;
+        await expect(studio(actor,approved)).rejects.toThrow();
+        expect(await db().mailPublication.count()).toBe(0);
+        unavailable = false;
+        const pin = await studio(actor,approved) as {url:string};
+        approvedUrl = pin.url;
+        expect(await studio(actor,approved)).toEqual(pin);
+        expect(await studio(actor,{action:"design.media",projectId})).toEqual([pin]);
+        expect((await recipientImage(actor.tenantId,pin.url)).toString("base64")).toBe(proposal.preview);
+        await expect(recipientImage("tenant-b",pin.url)).rejects.toThrow();
+        await expect(recipientImage(actor.tenantId,pin.url+"?other")).rejects.toThrow();
+        expect(await db().mailPublication.count()).toBe(1);
+        expect(objects.size).toBe(5);
+        const report = await auditInventory(actor.tenantId);
+        expect(report).toMatchObject({pending:0,pinned:1,quarantined:0,dryRun:true,deletionEnabled:false});
+        expect(report.held).toBe((await journal()).reserved);
+        const orphan = "/zoemail-r2-test/mail-private/v1/"+digest(actor.tenantId)+"/media/"+digest("orphan");
+        objects.set(orphan,Buffer.from("orphan"));
+        expect(await auditInventory(actor.tenantId)).toMatchObject({held:report.held+6,quarantined:1});
+        expect(objects.delete(orphan)).toBe(true);
+        for (const [path,bytes] of objects) {
+          const key = path.slice("/zoemail-r2-test/".length);
+          writeFileSync(join(dir!,digest(key)),bytes,{mode:0o600,flag:"wx"});
+        }
+        vi.stubEnv("ZOEMAIL_PUBLICATION",undefined);
         const rich = (await call("read", { id })) as unknown as { html: string };
         expect(rich.html).toContain("<p>Hello there</p>");
         expect(rich.html).not.toMatch(/script|tracker/);
@@ -471,6 +549,8 @@ describe.skipIf(!dir)("TLS IMAP and SMTP", () => {
         await expect(submit(actor.tenantId,projectId,actor.identity.userId,{...archivedForm.input,file:{name:"receipt.txt",data:"YmFk"}},true)).rejects.toThrow("DUPLICATE");
         const key = "/zoemail-r2-test/" + message.mimeObjectKey;
         const good = objects.get(key)!;
+        objects.delete(key);
+        await expect(auditInventory(actor.tenantId)).rejects.toThrow("MAIL_R2_INTEGRITY_FAILURE");
         objects.set(key,new Uint8Array([1,2,3]));
         await expect(call("read",{id})).rejects.toThrow();
         objects.set(key,good);
@@ -579,7 +659,13 @@ describe.skipIf(!dir)("TLS IMAP and SMTP", () => {
           ),
         }),
       ).rejects.toThrow("HOST_NOT_APPROVED");
+      // A reviewed suggestion using the legacy test origin cannot be saved
+      // as a published campaign. Use the explicitly approved derivative.
+      vi.stubEnv("ZOEMAIL_PUBLICATION","1");
+      await expect(studio(actor,draftDesign)).rejects.toThrow("HOST_NOT_APPROVED");
+      draftDesign.source = draftDesign.source.replace("https://img.example.org/logo.png",approvedUrl);
       const doc = (await studio(actor, draftDesign)) as Saved;
+      expect(doc.html).toContain(approvedUrl);
       const render = () => studio(actor, { ...draftDesign, action: "design.preview" }) as Promise<Saved>;
       const [again, parallel] = await measure("render", () => Promise.all([render(), render()]));
       expect(again.hash).toBe(parallel.hash);
@@ -885,10 +971,26 @@ describe.skipIf(!dir)("TLS IMAP and SMTP", () => {
       const secondCampaign = await create();
       expect(secondCampaign.selected).toHaveLength(1);
       await schedule(actor.tenantId);
+      let skippedDuringSubmission = false;
       const lost = async () => {
+        vi.stubEnv("HOME",dir!);
+        vi.stubEnv("ZOEMAIL_R2_ARCHIVE","1");
+        try {
+          const result = await archiveMailPayloads(actor.tenantId);
+          skippedDuringSubmission = result.deferred === 0 && result.archived === 0;
+        } finally {
+          vi.stubEnv("HOME",priorEnv.HOME);
+          vi.stubEnv("ZOEMAIL_R2_ARCHIVE",priorEnv.ZOEMAIL_R2_ARCHIVE);
+        }
         throw Error("timeout");
       };
+      vi.stubEnv("ZOEMAIL_DELIVERY_ARCHIVE","1");
       expect(await deliver(actor.tenantId, "marketing", lost)).toBe("uncertain");
+      vi.stubEnv("ZOEMAIL_DELIVERY_ARCHIVE",undefined);
+      expect(skippedDuringSubmission).toBe(true);
+      const frozen = await db().mailDeliveryArtifact.findFirstOrThrow({where:{delivery:{channel:"marketing"}}});
+      expect(JSON.parse(Buffer.from(frozen.payload!).toString()).mail.unsubscribe).toBeTruthy();
+      expect(JSON.parse(Buffer.from(frozen.payload!).toString()).mail.html).toContain(approvedUrl);
       await reconcile(actor.tenantId);
       expect(await deliver(actor.tenantId, "marketing", lost)).toBeUndefined();
       const unknown = await db().mailDelivery.findFirstOrThrow({

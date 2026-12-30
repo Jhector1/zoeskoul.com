@@ -4015,6 +4015,8 @@ model MailPrivateObject {
   verifiedAt DateTime?
   letters MailLetter[] @relation("MailLetterPayload")
   inquiries MailInquiry[] @relation("MailInquiryPayload")
+  publications MailPublication[]
+  deliveryArtifacts MailDeliveryArtifact[]
   sentArchives MailSentArchive[] @relation("MailSentPayload")
   @@id([tenantId,objectKey])
 }
@@ -4030,7 +4032,34 @@ model MailSentArchive {
   @@id([tenantId,actionId])
   @@index([tenantId,mimeObjectKey])
 }
+model MailPublication {
+  tenantId String
+  id String @default(uuid()) @db.Uuid
+  projectId String
+  actor String
+  assetId String
+  sourceHash String
+  objectKey String
+  createdAt DateTime @default(now())
+  object MailPrivateObject @relation(fields:[tenantId,objectKey], references:[tenantId,objectKey], onDelete:Restrict, onUpdate:Restrict)
+  @@id([tenantId,id])
+  @@unique([tenantId,projectId,assetId,sourceHash,objectKey])
+  @@index([tenantId,objectKey])
+}
+model MailDeliveryArtifact {
+  tenantId String
+  deliveryId String @db.Uuid
+  attempt Int
+  bytes Int
+  payload Bytes?
+  objectKey String?
+  delivery MailDelivery @relation(fields:[tenantId,deliveryId], references:[tenantId,id], onDelete:Restrict, onUpdate:Restrict)
+  object MailPrivateObject? @relation(fields:[tenantId,objectKey], references:[tenantId,objectKey], onDelete:Restrict, onUpdate:Restrict)
+  @@id([tenantId,deliveryId,attempt])
+  @@index([tenantId,objectKey])
+}
 model MailDelivery {
+  artifacts MailDeliveryArtifact[]
   tenantId String
   id String @default(uuid()) @db.Uuid
   eventId String @db.Uuid

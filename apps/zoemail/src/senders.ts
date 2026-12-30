@@ -1,6 +1,7 @@
+import { attestLane } from "./runtime";
 import { bounded } from "./provider";
 import { resolveTxt, resolveCname } from "node:dns/promises";
-import { db, until, local } from "./store";
+import { db, until } from "./store";
 import { need } from "./provider";
 
 type Sender = { domain: string; challenge: string; tenantId: string; email: string };
@@ -17,7 +18,7 @@ export function instructions(s: Sender) {
 export type Lookup = (host: string, expected: string, type: string) => Promise<string[]>;
 export const verifySender = bounded(2, performVerifySender);
 async function performVerifySender(tenantId: string, id: string, fixture?: Lookup) {
-  local();
+  await attestLane(tenantId,"dns");
   need(!fixture || process.env.NODE_ENV === "test");
   const sender = await db().mailSender.findFirstOrThrow({ where: { tenantId, id } });
   const records = instructions(sender);

@@ -315,7 +315,7 @@ function MailApp({projectId,endpoint="/api/mail",proposal,onProposalConsumed}:Ma
           {login && !projectId ? (
             <>
               <p>Use your Zoe Accounts identity to access business email.</p>
-              {(typeof window!=="undefined" && window.location.origin===mailApplication.stagingOrigin ? ["keycloak"] : ["google", "keycloak"]).map((p) => (
+              {(typeof window!=="undefined" && (window.location.origin===mailApplication.stagingOrigin || window.location.origin===mailApplication.productionOrigin) ? ["keycloak"] : ["google", "keycloak"]).map((p) => (
                 <form key={p} method="post" action={"/api/auth/start?provider=" + p}>
                   <button className="primary">
                     Continue with {p === "google" ? "Google" : "Zoe Accounts"}

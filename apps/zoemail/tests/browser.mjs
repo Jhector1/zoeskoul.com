@@ -77,7 +77,7 @@ try {
     await expect(page.getByLabel("To", { exact: true })).toHaveValue(letter.sender);
     await button("Close").click();
     await button("Back").click();
-    if (width === 390) await button("Menu").click();
+    if (width === 390) await button("Email navigation").click();
     await button("Connections").click();
     await expect(page.getByText(/Partial sync/)).toBeVisible();
     expired = true;

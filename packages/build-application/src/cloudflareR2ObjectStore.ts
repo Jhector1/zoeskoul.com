@@ -202,7 +202,7 @@ export function createCloudflareR2MailObjectStore(rawConfig: BuildMediaR2Configu
       !MAIL_PRIVATE_KINDS.has(scope.kind) || !Number.isSafeInteger(scope.maxBytes) || scope.maxBytes < 1 ||
       scope.maxBytes > 0x7fffffff) refuse("MAIL_R2_SCOPE_INVALID");
   const {tenantId, kind, maxBytes} = scope;
-  const {store} = createPrivateStore(rawConfig, options, MAIL_PRIVATE_KEY, maxBytes, new Set(["application/octet-stream"]));
+  const {store, listMail} = createPrivateStore(rawConfig, options, MAIL_PRIVATE_KEY, maxBytes, new Set(["application/octet-stream"]));
   // Do not embed customer email addresses or other identifiers in remote keys.
   const prefix = async () => `mail-private/v1/${await sha256(encoder.encode(tenantId))}/${kind}/`;
   function size(bytes: Uint8Array) {
@@ -233,6 +233,11 @@ export function createCloudflareR2MailObjectStore(rawConfig: BuildMediaR2Configu
   }
   return {
     referenceFor,
+    // Only the exact tenant namespace, with an explicit upper bound. Never
+    // expose generic bucket or IDE enumeration through the Mail port.
+    async inventory() {
+      return listMail((await prefix()).slice(0, -(kind.length + 1)));
+    },
     async putVerified(input: MailPrivateObjectReference, bytes: Uint8Array): Promise<"created" | "already-exists"> {
       size(bytes);
       const snapshot = Uint8Array.from(bytes);
@@ -273,6 +278,7 @@ function createPrivateStore(rawConfig: BuildMediaR2Configuration, options: R2Opt
     multipart?: Readonly<{query:Readonly<Record<string,string>>;createOnly?:boolean;writeId?:string}>;
     range?: string;
     listExactMultipart?: true;
+    mailInventory?: true;
     inventory?: true;
     signal?: AbortSignal;
   }>): Promise<Response> {
@@ -281,11 +287,15 @@ function createPrivateStore(rawConfig: BuildMediaR2Configuration, options: R2Opt
     const timeout=AbortSignal.timeout(timeoutMs);
     const signal=input.signal?AbortSignal.any([input.signal,timeout]):timeout;
     if(signal.aborted)throw new BuildMediaR2Error("BUILD_MEDIA_R2_NETWORK_UNAVAILABLE");
-    const key = safeKey(input.key, keyPattern);
+    const key = input.mailInventory ? input.key : safeKey(input.key, keyPattern);
+    if(input.mailInventory && (keyPattern!==MAIL_PRIVATE_KEY || input.method!=="GET" ||
+        !/^mail-private\/v1\/[a-f0-9]{64}\/$/.test(key) || input.multipart?.query.prefix!==key ||
+        input.multipart.query["list-type"]!=="2" || input.multipart.query["max-keys"]!=="128"))
+      refuse("MAIL_R2_SCOPE_INVALID");
     // ListMultipartUploads is bucket-scoped, but the only allowed listing is
     // a signed exact original-key prefix. No generic bucket listing surface.
     if(input.listExactMultipart&&(keyPattern!==KEY||input.method!=="GET"||input.multipart?.query.prefix!==key||input.multipart.query.uploads!==""||input.multipart.query["max-uploads"]!=="2"))refuse("BUILD_MEDIA_R2_MULTIPART_ID_INVALID");
-    const path = input.listExactMultipart?`/${config.bucket}`:`/${config.bucket}/${key}`; // Strict ASCII key grammar.
+    const path = input.listExactMultipart || input.mailInventory?`/${config.bucket}`:`/${config.bucket}/${key}`; // Strict ASCII key grammar.
     // Encode each query name/value exactly once using AWS's RFC3986 rules.
     const encode=(value:string)=>encodeURIComponent(value).replace(/[!'()*]/g,c=>`%${c.charCodeAt(0).toString(16).toUpperCase()}`);
     const query=Object.entries(input.multipart?.query??{}).map(([k,v])=>[encode(k),encode(v)] as const)
@@ -715,5 +725,32 @@ function createPrivateStore(rawConfig: BuildMediaR2Configuration, options: R2Opt
     finally{await response.body?.cancel().catch(()=>{});}
     if(await stat(key)!==null)refuse("BUILD_MEDIA_R2_DELETE_UNVERIFIED");
   }
-  return {store, readChunks, putPublishChunks, stat, removeNative, removeThumbnail, multipart, async replace(input: Parameters<BuildMediaPrivateObjectStore["putIfAbsent"]>[0]) { await put(input, true); }};
+  async function listMail(prefix:string) {
+    const response = await signedRequest({ method:"GET", key:prefix, mailInventory:true,
+      multipart:{query:{"list-type":"2",prefix,"max-keys":"128"}} });
+    try {
+      if (response.status!==200) refuse("MAIL_INVENTORY_UNAVAILABLE");
+      const body=await xml(response,131072);
+      const rows=[...body.matchAll(/<Contents>([\s\S]*?)<\/Contents>/g)];
+      const one=(raw:string,field:string) => {
+        const matches=[...raw.matchAll(new RegExp("<"+field+">([^<]*)</"+field+">","g"))];
+        if(matches.length!==1)refuse("MAIL_INVENTORY_INCOMPLETE");
+        return matches[0][1];
+      };
+      if (!/<ListBucketResult(?:\s[^>]*)?>/.test(body) || !/<\/ListBucketResult>\s*$/.test(body) ||
+          /<!|<Error|<CommonPrefixes|NextContinuationToken/.test(body) || one(body,"IsTruncated")!=="false" ||
+          one(body,"Prefix")!==prefix || one(body,"Name")!==config.bucket || one(body,"KeyCount")!==String(rows.length) ||
+          rows.length>128 || rows.length!==(body.match(/<Key>/g)??[]).length)
+        refuse("MAIL_INVENTORY_INCOMPLETE");
+      const seen=new Set<string>();
+      return rows.map(([,raw])=>{
+        const key=one(raw,"Key"),size=one(raw,"Size");
+        if (!MAIL_PRIVATE_KEY.test(key) || !key.startsWith(prefix) || seen.has(key) ||
+            !/^[1-9][0-9]{0,15}$/.test(size) || !Number.isSafeInteger(Number(size))) refuse("MAIL_INVENTORY_INVALID");
+        seen.add(key);
+        return {key,bytes:Number(size)};
+      });
+    } finally {await response.body?.cancel().catch(()=>{});}
+  }
+  return {store, listMail, readChunks, putPublishChunks, stat, removeNative, removeThumbnail, multipart, async replace(input: Parameters<BuildMediaPrivateObjectStore["putIfAbsent"]>[0]) { await put(input, true); }};
 }

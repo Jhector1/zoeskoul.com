@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 set -eu
 umask 077
+pgbin=${ZOEMAIL_PG17_BIN:-$(dirname "$(command -v postgres)")}
+[[ "$pgbin" == /* && -x "$pgbin/initdb" && -x "$pgbin/pg_ctl" && "$("$pgbin/postgres" --version)" == "postgres (PostgreSQL) 17."* ]] || { echo 'PG17=BLOCKED'; exit 2; }
+export PATH="$pgbin:$PATH"
 bin="${LISTMONK_BIN:?path to the verified Listmonk 6.2.0 binary}"
 root=$(cd "$(dirname "$0")/../../../.." && pwd)
 scratch=$(mktemp -d /tmp/zoemail-list.XXXXXXXX)
@@ -43,6 +46,8 @@ max_lifetime="60s"
 TOML
  export LISTMONK_ADMIN_USER=operator LISTMONK_ADMIN_PASSWORD="$(openssl rand -hex 24)"
  for i in 1 2; do "$bin" --config "$name.toml" --install --idempotent --yes >"$name.install" 2>&1; done
+ for i in 1 2; do psql -Xq -v ON_ERROR_STOP=1 "$name" -f "$root/packages/platform-server/scripts/zoemail/listmonk-role.sql"; done
+ role_id=$(psql -XAt "$name" -c "SELECT id FROM roles WHERE name='ZoeMail projection'")
  "$bin" --config "$name.toml" --passive >"$name.log" 2>&1 &
  pid=$!
  pids="$pids $pid"
@@ -58,7 +63,7 @@ TOML
  echo "unauthenticated API $(curl --noproxy "*" -s -o /dev/null -w '%{http_code}' http://127.0.0.1:$port/api/lists)"
  echo "operator API $(curl --noproxy "*" -s -o /dev/null -w '%{http_code}' -K - http://127.0.0.1:$port/api/lists <<<"user=operator:$LISTMONK_ADMIN_PASSWORD")"
 # Test-only bootstrap. Never provision an administrator-level API user for a customer.
-python3 - "$port" <<'PY'
+python3 - "$port" "$role_id" <<'PY'
 from http.cookiejar import CookieJar
 import json,sys,os,base64,urllib.request as http,urllib.parse as url
 base='http://127.0.0.1:'+sys.argv[1]
@@ -75,19 +80,20 @@ def api(path,payload=None):
  except http.HTTPError as e:
   print('Fixture API rejected',path,e.code);raise
 assert any(x.name=="session" for x in jar)
-result=api("users")
-role=result[0]
-acct=api("users",dict(username="zoemail",type="api",name="ZoeMail test",status="enabled",user_role_id=role["user_role"]["id"]))
+acct=api("users",dict(username="zoemail",type="api",name="ZoeMail test",status="enabled",user_role_id=int(sys.argv[2])))
 assert acct["password"]
 client=http.build_opener(http.ProxyHandler({}))
 client.addheaders=[('Authorization','Basic '+base64.b64encode(('zoemail:'+acct['password']).encode()).decode())]
 assert api("lists") is not None
+try:client.open(base+"/api/users")
+except http.HTTPError as e:assert e.code in (401,403)
+else:raise RuntimeError("Projection user may administer accounts")
 if sys.argv[1]=="15542":
  try:client.open('http://127.0.0.1:15541/api/lists')
  except http.HTTPError as e:assert e.code in (401,403)
  else:raise RuntimeError("Cross-instance API accepted")
  print("LISTMONK_API_ISOLATION=PASS")
-with open('fixture'+sys.argv[1],'w') as f:json.dump(dict(tenant="tenant-a",database="mailtest1",token=acct["password"],user="zoemail",url=base,passive=True),f)
+with open('fixture'+sys.argv[1],'w') as f:json.dump(dict(tenant="tenant-a" if sys.argv[1]=="15541" else "tenant-b",database="mailtest"+sys.argv[1][-1],token=acct["password"],user="zoemail",url=base,passive=True),f)
 PY
 done
 test "$(psql -XAt postgres -c "SELECT has_database_privilege('mailtest1','mailtest2','CONNECT') OR has_database_privilege('mailtest2','mailtest1','CONNECT')")" = f

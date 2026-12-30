@@ -2,9 +2,12 @@
 # New local cluster only. No application credentials or external services.
 set -euo pipefail
 umask 077
+pgbin=${ZOEMAIL_PG17_BIN:-$(dirname "$(command -v postgres)")}
+[[ "$pgbin" == /* && -x "$pgbin/initdb" && -x "$pgbin/pg_ctl" && "$("$pgbin/postgres" --version)" == "postgres (PostgreSQL) 17."* ]] || { echo 'PG17=BLOCKED'; exit 2; }
+export PATH="$pgbin:$PATH"
 cd "$(dirname "$0")/../../../.."
 unset PGHOST PGHOSTADDR PGUSER PGPORT PGDATABASE PGSERVICE PGSERVICEFILE PGOPTIONS PGPASSWORD DATABASE_URL ADMIN_DATABASE_URL WEB_DATABASE_URL
-unset ZOEMAIL_SENT_ARCHIVE ZOEMAIL_R2_ARCHIVE ZOEMAIL_R2_ACCOUNT_ID ZOEMAIL_R2_BUCKET ZOEMAIL_R2_ACCESS_KEY_ID ZOEMAIL_R2_SECRET_ACCESS_KEY
+unset ZOEMAIL_PUBLICATION ZOEMAIL_DELIVERY_ARCHIVE ZOEMAIL_SENT_ARCHIVE ZOEMAIL_R2_ARCHIVE ZOEMAIL_R2_ACCOUNT_ID ZOEMAIL_R2_BUCKET ZOEMAIL_R2_ACCESS_KEY_ID ZOEMAIL_R2_SECRET_ACCESS_KEY
 scratch=$(mktemp -d /tmp/zoemail.XXXXXXXX)
 cleanup() {
   if [[ -n "${observer:-}" ]]; then kill "$observer" 2>/dev/null || true; wait "$observer" || true; fi
@@ -18,7 +21,9 @@ openssl rand -hex 32 > "$scratch/password"
 initdb -D "$scratch/db" --no-locale -E UTF8 -U fixture --auth-local=trust --auth-host=scram-sha-256 --pwfile="$scratch/password" >/dev/null
 export PGPORT=55439 PGHOST="$scratch" PGUSER=fixture PGDATABASE=zoe_fresh_mail_test
 pg_ctl -D "$scratch/db" -l "$scratch/log" -o "-k $scratch -h 127.0.0.1 -p $PGPORT" -w start
-system_id=$(LC_ALL=C pg_controldata "$scratch/db" | awk '/Database system identifier/ {print $NF}')
+test "$(psql -XAt postgres -c "SELECT current_setting('server_version_num')::int/10000")" = 17
+test "$(psql -XAt postgres -c 'SHOW data_directory')" = "$(cd "$scratch/db" && pwd -P)" || test "$(psql -XAt postgres -c 'SHOW data_directory')" = "$scratch/db"
+system_id=$(psql -XAt postgres -c 'SELECT system_identifier FROM pg_control_system()')
 ZOE_FRESH_POSTGRES_ADMIN_URL="postgresql://fixture:$(cat "$scratch/password")@127.0.0.1:$PGPORT/postgres" \
   python3 packages/db/scripts/bootstrap-fresh-database.py --new-database "$PGDATABASE" --expected-system-id "$system_id"
 sql() { psql -Xq -v ON_ERROR_STOP=1 "$@"; }
@@ -56,7 +61,7 @@ SET SESSION AUTHORIZATION mail_b;
 DO $$ DECLARE target text; exposed boolean;
 BEGIN
   FOREACH target IN ARRAY ARRAY['MailBox','MailLetter','MailAction','MailContact','MailDesign','MailProjection',
-    'MailInquiry','MailForm','MailCampaign','MailDelivery','MailSender','MailConsent','MailMembership','MailSuppression','MailPrivateObject','MailSentArchive']
+    'MailInquiry','MailForm','MailCampaign','MailDelivery','MailSender','MailConsent','MailMembership','MailSuppression','MailPrivateObject','MailSentArchive','MailPublication','MailDeliveryArtifact']
   LOOP
     EXECUTE format('SELECT EXISTS(SELECT 1 FROM %I WHERE "tenantId" <> ''tenant-b'')',target)
       INTO exposed;
@@ -66,8 +71,12 @@ END $$;
 RESET SESSION AUTHORIZATION;
 SET SESSION AUTHORIZATION mail_a;
 DO $$ BEGIN
-  IF (SELECT count(*) FROM "MailPrivateObject" WHERE "verifiedAt" IS NOT NULL)<>3
+  IF (SELECT count(*) FROM "MailPrivateObject" WHERE "verifiedAt" IS NOT NULL)<>5
     OR NOT EXISTS (SELECT FROM "MailSentArchive" WHERE "mimeObjectKey" IS NOT NULL AND mime IS NULL)
+    OR has_table_privilege('"MailPublication"','DELETE,UPDATE')
+    OR has_table_privilege('"MailDeliveryArtifact"','DELETE')
+    OR has_any_column_privilege('"User"','SELECT,UPDATE')
+    OR has_any_column_privilege('"PlatformResourceGrant"','SELECT,UPDATE,INSERT')
     OR has_table_privilege('"MailSentArchive"','DELETE')
     OR has_column_privilege('"MailSentArchive"','bytes','UPDATE')
     OR has_table_privilege('"MailPrivateObject"','DELETE')
@@ -92,7 +101,14 @@ DO $$ BEGIN
   END IF;
 END $$;
 RESET SESSION AUTHORIZATION;
-UPDATE "CodeProject" SET "ownerId"='owner-b' WHERE id='code-a';
+UPDATE "BuildMediaAsset" SET "trashedAt"=now() WHERE id='pixel';
+SET SESSION AUTHORIZATION mail_a;
+DO $$ BEGIN
+ IF EXISTS (SELECT FROM public.mail_media('tenant-a','build-a','owner-a') WHERE id='pixel')
+    OR (SELECT count(*) FROM "MailPublication")<>1 THEN RAISE EXCEPTION 'Publication pin or source eligibility invalid'; END IF;
+END $$;
+RESET SESSION AUTHORIZATION;
+UPDATE "CodeProject" SET "ownerId"='owner-b'  WHERE id='code-a';
 SET SESSION AUTHORIZATION mail_a;
 DO $$ BEGIN
   IF public.mail_owner_epoch('tenant-a','build-a','owner-a') IS NOT NULL
@@ -157,10 +173,79 @@ DO $$ BEGIN
 END $$;
 SQL
 echo "OUTBOX_ISOLATION_AND_REVOCATION=PASS"
+sql <<'SQL'
+INSERT INTO "PlatformBusiness"(id,"ownerId") VALUES('tenant-c','owner-a');
+INSERT INTO "PlatformBusinessMember" ("businessId","userId",role) VALUES('tenant-c','owner-a','owner');
+INSERT INTO "CodeProject"(id,"ownerId",title,language,workspace,"updatedAt") VALUES ('code-c','owner-a','Enrollment','typescript','{}',now());
+INSERT INTO "BuildProject"(id,"codeProjectId","updatedAt") VALUES ('build-c','code-c',now());
+INSERT INTO "PlatformBusinessResource" ("businessId",kind,"resourceId") VALUES('tenant-c','workspace','tenant-c');
+INSERT INTO "PlatformBusinessPermission" ("businessId","userId",kind,"resourceId",permission) VALUES ('tenant-c','owner-a','workspace','tenant-c','mail.open');
+SQL
+provision_fixture() {
+ sql -v cluster="$system_id" -v database="$PGDATABASE" -v operator=fixture -v business=tenant-c -v owner=owner-a -v project="$1" -f "$base/provision.sql"
+}
+if provision_fixture build-c 2>/dev/null; then exit 1; fi
+sql <<'SQL'
+INSERT INTO "PlatformResourceGrant"(id,"businessId","userId",resource,"sourceKey",units,"startsAt","endsAt")
+ SELECT gen_random_uuid()::text,'tenant-c',"userId",resource,'tenant-c-'||resource,units,"startsAt","endsAt"
+ FROM "PlatformResourceGrant" WHERE "businessId"='tenant-a' AND resource IN ('mail_v1_storage_bytes','mail_v1_mailboxes');
+SQL
+if provision_fixture build-b 2>/dev/null; then exit 1; fi
+provision_fixture build-c
+provision_fixture build-c
+test "$(sql -Atc "SELECT count(*) FROM \"MailTenant\" WHERE id='tenant-c' AND NOT enabled AND \"outboxLogin\"<>\"runtimeLogin\"")" = 1
+echo TENANT_PROVISIONING=PASS
 # Exercise full restore with the same disposable roles, never the operator database.
+# All fixture writers have stopped. Export both sides of the cutoff, seal the
+# fixture with a throwaway recipient, and restore only the decrypted copy.
+sql -Atf "$base/object-manifest.sql" > "$scratch/manifest.jsonl"
 pg_dump -Fc -f "$scratch/acceptance.dump" "$PGDATABASE"
+(
+ cd "$scratch"
+ mkdir clone
+ openssl req -new -newkey rsa:2048 -nodes -x509 -days 1 -subj '/CN=fixture-recovery' -keyout recovery.key -out recovery.crt 2>/dev/null
+ tar -cf - acceptance.dump manifest.jsonl ???????????????????????????????????????????????????????????????? |
+   openssl cms -encrypt -binary -aes-256-gcm -outform DER -out pair.cms recovery.crt
+ openssl cms -decrypt -binary -inform DER -in pair.cms -recip recovery.crt -inkey recovery.key -out restored.tar
+ tar -xf restored.tar -C clone
+ cmp acceptance.dump clone/acceptance.dump
+ cmp manifest.jsonl clone/manifest.jsonl
+)
 createdb zoe_mail_restore_test
-pg_restore --exit-on-error -d zoe_mail_restore_test "$scratch/acceptance.dump"
+pg_restore --exit-on-error -d zoe_mail_restore_test "$scratch/clone/acceptance.dump"
+sql -d zoe_mail_restore_test -Atf "$base/object-manifest.sql" > "$scratch/clone/restored.jsonl"
+cmp "$scratch/manifest.jsonl" "$scratch/clone/restored.jsonl"
+namespace=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/zoemail-r2-test
+python3 "$base/verify-objects.py" "$scratch/clone/restored.jsonl" "$scratch/clone" "$namespace" --fixture
+staging='SELECT "tenantId","deliveryId",attempt,encode(sha256(payload),$$hex$$) FROM "MailDeliveryArtifact" WHERE payload IS NOT NULL ORDER BY 1,2,3'
+sql -Atc "$staging" > "$scratch/staged"
+test -s "$scratch/staged"
+sql -d zoe_mail_restore_test -Atc "$staging" > "$scratch/staged-copy"
+cmp "$scratch/staged" "$scratch/staged-copy"
+echo MAIL_STAGING_RESTORE=PASS
+# Exercise the pin on the clone only. The original Builder asset is synthetic.
+sql -d zoe_mail_restore_test <<'SQL'
+DO $$ BEGIN
+ IF current_database()<>'zoe_mail_restore_test' OR current_user<>'fixture' OR inet_server_addr() IS NOT NULL
+   OR NOT EXISTS (SELECT FROM "MailPublication" p JOIN "MailDesign" d USING ("tenantId","projectId")
+     JOIN "MailCampaign" c ON c."tenantId"=d."tenantId" AND c."designId"=d.id AND c.artifact=d.hash
+     WHERE p."assetId"='pixel' AND c."approvedAt" IS NOT NULL AND d.html LIKE '%/images/'||p.id::text||'.png%')
+ THEN RAISE EXCEPTION 'Missing approved fixture campaign'; END IF;
+END $$;
+UPDATE "BuildMediaAsset" SET sha256=repeat('f',64),"trashedAt"=now() WHERE id='pixel';
+UPDATE "MailTenant" SET enabled=true WHERE id='tenant-a';
+SET SESSION AUTHORIZATION mail_a;
+DO $$ BEGIN
+ IF EXISTS (SELECT FROM public.mail_media('tenant-a','build-a','owner-a') WHERE id='pixel')
+ THEN RAISE EXCEPTION 'Stale media reused'; END IF;
+END $$;
+RESET SESSION AUTHORIZATION;
+DELETE FROM "BuildMediaAsset" WHERE id='pixel';
+SQL
+sql -d zoe_mail_restore_test -Atf "$base/object-manifest.sql" > "$scratch/clone/after-source-removal.jsonl"
+cmp "$scratch/manifest.jsonl" "$scratch/clone/after-source-removal.jsonl"
+python3 "$base/verify-objects.py" "$scratch/clone/after-source-removal.jsonl" "$scratch/clone" "$namespace" --fixture
+echo MAIL_APPROVED_PIN_RESTORE=PASS
 journal='SELECT "tenantId",id,status,attempts,"externalId" FROM "MailDelivery" ORDER BY 1,2'
 sql -Atc "$journal" > "$scratch/journal"
 sql -d zoe_mail_restore_test -Atc "$journal" > "$scratch/restored"
@@ -183,6 +268,9 @@ if [[ "${ZOEMAIL_BROWSER:-}" == 1 ]]; then
   # Restore only the disposable identity after the direct SQL revocation checks.
   sql <<'SQL'
 UPDATE "MailTenant" SET enabled=true WHERE id='tenant-a';
+INSERT INTO "ZoeBuildGenerationSessionAuthority" ("sessionHash","userId",epoch) VALUES
+ (repeat('d',64),'owner-a','11111111-1111-4111-8111-111111111111'),
+ (repeat('e',64),'owner-a','11111111-1111-4111-8111-111111111111');
 UPDATE "ZoeBuildGenerationAccountAuthority" SET epoch='11111111-1111-4111-8111-111111111111' WHERE "userId"='owner-a';
 SQL
   (
@@ -194,9 +282,24 @@ SQL
     export ZOESKOUL_ACCOUNTS_ORIGIN=http://127.0.0.1:3005 NEXT_TELEMETRY_DISABLED=1
     export ZOESKOUL_BUILD_HANDOFF_REDIS_URL=redis://127.0.0.1:55440/0
     cd apps/zoemail
-    redis-server --port 55440 --bind 127.0.0.1 --dir "$scratch" --save "" --appendonly no >"$scratch/redis" 2>&1 &
-    redis_pid=$!
+    start_fixture_redis() {
+      redis-server --port 55440 --bind 127.0.0.1 --dir "$scratch" --save "" --appendonly yes --appendfsync always >"$scratch/redis" 2>&1 &
+      redis_pid=$!
+      for _ in {1..50}; do
+        kill -0 "$redis_pid"
+        if grep -q 'Ready to accept connections' "$scratch/redis"; then return; fi
+        sleep 0.1
+      done
+      return 1
+    }
+    redis_pid=""
     trap 'kill "$redis_pid" ${app_pid:+"$app_pid"} 2>/dev/null || true; wait || true' EXIT
+    start_fixture_redis
+    pnpm exec vitest run tests/logoutFence.test.ts
+    kill -TERM "$redis_pid"
+    wait "$redis_pid"
+    redis_pid=""
+    start_fixture_redis
     node node_modules/next/dist/bin/next dev --webpack --hostname 127.0.0.1 --port 3006 >"$scratch/next" 2>&1 &
     app_pid=$!
     for _ in {1..100}; do
@@ -210,5 +313,14 @@ SQL
       exit 1
     }
     node tests/browser.mjs
+    echo MAIL_BROWSER=PASS
   )
+  sql <<'SQL'
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT FROM "ZoeBuildGenerationSessionAuthority" WHERE "sessionHash"=repeat('d',64) AND "revokedAt" IS NOT NULL)
+   OR NOT EXISTS (SELECT FROM "ZoeBuildGenerationSessionAuthority" WHERE "sessionHash"=repeat('e',64) AND "revokedAt" IS NULL)
+  THEN RAISE EXCEPTION 'Browser recovery changed the wrong sessions'; END IF;
+END $$;
+SQL
+  echo MAIL_BROWSER_REDIS_RESTART=PASS
 fi

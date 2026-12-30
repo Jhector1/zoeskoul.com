@@ -8,15 +8,18 @@ import { db, lock, type Tx } from "./store";
 import { digest, MAX_SOURCE, need } from "./provider";
 
 export const FORM_UPLOAD_BYTES = 500000;
-type Kind = "message" | "form-upload";
+export const mediaLimit = 1_000_000;
+export const deliveryLimit = 2_000_000;
+export type Kind = "message" | "form-upload" | "media" | "campaign-artifact";
+type DeliveryKey = { deliveryId: string; attempt: number };
 type Pointer = { bytes: Uint8Array | null; ref: (MailPrivateObjectReference & { namespace: string }) | null };
-type Target = { kind: "message"; boxId: string; id: string } | { kind: "form-upload"; eventId: string } | { kind: "submission"; actionId: string };
-function storage(tenantId: string, kind: Kind) {
+type Target = ({ kind: "campaign-artifact" } & DeliveryKey) | { kind: "message"; boxId: string; id: string } | { kind: "form-upload"; eventId: string } | { kind: "submission"; actionId: string };
+export function storage(tenantId: string, kind: Kind) {
   // Distinct Mail credentials. Never fall back to the IDE account or bucket.
   const config = readPrivateR2Configuration("mail");
   const namespace = `${config.accountId}/${config.bucket}`;
   const port = createCloudflareR2MailObjectStore(config,
-    { tenantId, kind, maxBytes: kind === "message" ? MAX_SOURCE : FORM_UPLOAD_BYTES });
+    { tenantId, kind, maxBytes: ({"message": MAX_SOURCE, "form-upload": FORM_UPLOAD_BYTES, media: mediaLimit, "campaign-artifact": deliveryLimit})[kind] });
   return { namespace, port };
 }
 export async function payloadPointer(tx: Tx, tenantId: string, kind: Kind,
@@ -41,6 +44,21 @@ export async function readPayload(tenantId: string, kind: Kind, pointer: Pointer
 // Recheck the original mailbox or project authority in both transactions. Do
 // not expand the worker's scope, create grants, or charge the same bytes twice.
 async function source(tx: Tx, tenantId: string, target: Target) {
+  if (target.kind === "campaign-artifact") {
+    const row = await tx.mailDeliveryArtifact.findFirst({
+      // The transport still needs the frozen bytes while it proves its lease.
+      where: { tenantId, deliveryId: target.deliveryId, attempt: target.attempt, objectKey: null,
+        delivery: { status: { not: "submitting" } } },
+      select: { payload: true, delivery: { select: { channel: true, event: { select: { projectId: true, actorId: true, operation: true } } } } },
+    });
+    if (!row?.payload) return null;
+    const { channel, event } = row.delivery;
+    const ctx = await projectAuthority(tx, tenantId, event.projectId, event.actorId);
+    permit(ctx, "mail.open");
+    permit(ctx, channel === "marketing" ? "mail.marketing" : event.operation === "mail.design.test" ? "mail.studio" : "mail.forms");
+    allowance(ctx, "storageBytes");
+    return { bytes: row.payload, ctx };
+  }
   if (target.kind === "submission") {
     const row = await tx.mailSentArchive.findFirst({ where: { tenantId, actionId: target.actionId, mimeObjectKey: null },
       select: { mime: true, action: { select: { boxId: true, kind: true } } } });
@@ -76,26 +94,38 @@ export async function retainedObjectUsage(tx: Tx, tenantId: string) {
       COALESCE(sum(o."byteLength") FILTER (WHERE o."verifiedAt" IS NOT NULL),0)::bigint AS verified,
       COALESCE(sum(o."byteLength") FILTER (WHERE NOT EXISTS (SELECT FROM "MailLetter" l WHERE l."tenantId"=o."tenantId" AND l."mimeObjectKey"=o."objectKey")
         AND NOT EXISTS (SELECT FROM "MailInquiry" i WHERE i."tenantId"=o."tenantId" AND i."fileObjectKey"=o."objectKey")
+        AND NOT EXISTS (SELECT FROM "MailPublication" p WHERE p."tenantId"=o."tenantId" AND p."objectKey"=o."objectKey")
+        AND NOT EXISTS (SELECT FROM "MailDeliveryArtifact" d WHERE d."tenantId"=o."tenantId" AND d."objectKey"=o."objectKey")
         AND NOT EXISTS (SELECT FROM "MailSentArchive" a WHERE a."tenantId"=o."tenantId" AND a."mimeObjectKey"=o."objectKey")),0)::bigint AS unreferenced
     FROM "MailPrivateObject" o WHERE o."tenantId"=${tenantId}`;
   const reserved = Number(row.reserved), verified = Number(row.verified), unreferenced = Number(row.unreferenced);
   need([reserved, verified, unreferenced].every(n => Number.isSafeInteger(n) && n >= 0), "MAIL_POLICY_UNAVAILABLE");
   return { reserved, verified, unreferenced };
 }
-async function archiveOne(tenantId: string, target: Target) {
-  const kind: Kind = target.kind === "submission" ? "message" : target.kind;
+// A single reserve, upload, verify and attach protocol for staged payloads
+// and reviewed derivatives. Both callbacks run under the tenant lock.
+export async function persistObject(
+  tenantId: string, kind: Kind,
+  load: (tx: Tx) => Promise<Awaited<ReturnType<typeof source>>>,
+  attach: (tx: Tx, objectKey: string, bytes: Uint8Array<ArrayBuffer>) => Promise<void>,
+) {
   const { namespace, port } = storage(tenantId, kind);
   const pending = await db().$transaction(async tx => {
     await lock(tx, tenantId);
-    const original = await source(tx, tenantId, target);
+    const original = await load(tx);
     if (!original) return null;
-    const { bytes, ctx } = original;
+    const { ctx } = original;
+    const bytes = Uint8Array.from(original.bytes);
     const ref = await port.referenceFor(bytes);
     const where = { tenantId_objectKey: { tenantId, objectKey: ref.objectKey } };
     const prior = await tx.mailPrivateObject.findUnique({ where });
     if (prior) need(prior.kind === kind && prior.namespace === namespace && prior.sha256 === ref.sha256 &&
       prior.byteLength === ref.byteLength, "MAIL_R2_REFERENCE_INVALID");
     else {
+      if (kind === "media") {
+        const { storageUsed } = await import("./applications");
+        growth(ctx, "storageBytes", await storageUsed(tx, tenantId), ref.byteLength);
+      }
       growth(ctx, "storageBytes", (await retainedObjectUsage(tx, tenantId)).reserved, ref.byteLength);
       await tx.mailPrivateObject.create({ data: { tenantId, objectKey: ref.objectKey, namespace,
         kind, sha256: ref.sha256, byteLength: ref.byteLength } });
@@ -108,7 +138,7 @@ async function archiveOne(tenantId: string, target: Target) {
   await port.putVerified(pending.ref, pending.bytes);
   return db().$transaction(async tx => {
     await lock(tx, tenantId);
-    const current = await source(tx, tenantId, target);
+    const current = await load(tx);
     if (!current || !Buffer.from(current.bytes).equals(Buffer.from(pending.bytes))) return false;
     const objectKey = pending.ref.objectKey;
     const where = { tenantId_objectKey: { tenantId, objectKey } };
@@ -116,22 +146,32 @@ async function archiveOne(tenantId: string, target: Target) {
     need(entry.namespace === namespace && entry.kind === kind && entry.sha256 === pending.ref.sha256 &&
       entry.byteLength === pending.ref.byteLength, "MAIL_R2_REFERENCE_INVALID");
     await tx.mailPrivateObject.update({ where, data: { verifiedAt: entry.verifiedAt ?? new Date() } });
-    const changed = target.kind === "message"
+    await attach(tx, objectKey, pending.bytes);
+    return true;
+  });
+}
+async function archiveOne(tenantId: string, target: Target) {
+  const kind = target.kind === "submission" ? "message" : target.kind;
+  return persistObject(tenantId, kind, tx => source(tx, tenantId, target), async (tx, objectKey, bytes) => {
+    const changed = target.kind === "campaign-artifact"
+      ? await tx.mailDeliveryArtifact.updateMany({ where: { tenantId, deliveryId: target.deliveryId,
+          attempt: target.attempt, objectKey: null, payload: { equals: bytes } }, data: { payload: null, objectKey } })
+      : target.kind === "message"
       ? await tx.mailLetter.updateMany({ where: { tenantId, boxId: target.boxId, id: target.id, mimeObjectKey: null,
-          mime: { equals: pending.bytes } }, data: { mime: null, mimeObjectKey: objectKey } })
+          mime: { equals: bytes } }, data: { mime: null, mimeObjectKey: objectKey } })
       : target.kind === "submission"
       ? await tx.mailSentArchive.updateMany({ where: { tenantId, actionId: target.actionId, mimeObjectKey: null,
-          mime: { equals: pending.bytes } }, data: { mime: null, mimeObjectKey: objectKey } })
+          mime: { equals: bytes } }, data: { mime: null, mimeObjectKey: objectKey } })
       : await tx.mailInquiry.updateMany({ where: { tenantId, eventId: target.eventId, fileObjectKey: null,
-          file: { equals: pending.bytes } }, data: { file: null, fileObjectKey: objectKey } });
+          file: { equals: bytes } }, data: { file: null, fileObjectKey: objectKey } });
     need(changed.count === 1, "MAIL_R2_SOURCE_CHANGED");
-    return true;
+
   });
 }
 // Explicit opt-in; leave staged bytes available if storage is unavailable. The
 // existing tenant sync worker runs a bounded batch. No automatic deletion of
 // journal objects (even unreferenced ones) until reclamation is implemented.
-export type MailPayloadCursor = { message?: { boxId: string; id: string }; inquiry?: string; submission?: string };
+export type MailPayloadCursor = { message?: { boxId: string; id: string }; inquiry?: string; submission?: string; delivery?: DeliveryKey };
 export async function archiveMailPayloads(tenantId: string, cursor: MailPayloadCursor = {}) {
   if (process.env.ZOEMAIL_R2_ARCHIVE !== "1") return { archived: 0, deferred: 0, cursor: {} as MailPayloadCursor };
   await attestMailWorker(tenantId);
@@ -144,7 +184,13 @@ export async function archiveMailPayloads(tenantId: string, cursor: MailPayloadC
     select: { eventId: true }, orderBy: { eventId: "asc" }, take: 4 });
   const submissions = await db().mailSentArchive.findMany({ where: { tenantId, mime: { not: null }, mimeObjectKey: null,
     ...(cursor.submission ? { actionId: { gt: cursor.submission } } : {}) }, select: { actionId: true }, orderBy: { actionId: "asc" }, take: 4 });
-  const targets: Target[] = [...messages.map(row => ({ kind: "message" as const, ...row })),
+  const deliveries = await db().mailDeliveryArtifact.findMany({
+    where: { tenantId, payload: { not: null }, objectKey: null, delivery: { status: { not: "submitting" } }, ...(cursor.delivery ? { OR: [
+      { deliveryId: { gt: cursor.delivery.deliveryId } },
+      { deliveryId: cursor.delivery.deliveryId, attempt: { gt: cursor.delivery.attempt } },
+    ] } : {}) }, select: { deliveryId: true, attempt: true }, orderBy: [{ deliveryId: "asc" }, { attempt: "asc" }], take: 4 });
+  const targets: Target[] = [...deliveries.map(row => ({ kind: "campaign-artifact" as const, ...row })),
+    ...messages.map(row => ({ kind: "message" as const, ...row })),
     ...forms.map(row => ({ kind: "form-upload" as const, ...row })),
     ...submissions.map(row => ({ kind: "submission" as const, ...row }))];
   let archived = 0, deferred = 0;
@@ -154,7 +200,7 @@ export async function archiveMailPayloads(tenantId: string, cursor: MailPayloadC
   }
   // Keyset traversal prevents one unavailable or revoked row from starving the
   // others. Reset at the end of each pass; pending bytes are retried next pass.
-  const next: MailPayloadCursor = { message: messages.length === 4 ? messages.at(-1) : undefined,
+  const next: MailPayloadCursor = { delivery: deliveries.length === 4 ? deliveries.at(-1) : undefined, message: messages.length === 4 ? messages.at(-1) : undefined,
     inquiry: forms.length === 4 ? forms.at(-1)?.eventId : undefined,
     submission: submissions.length === 4 ? submissions.at(-1)?.actionId : undefined };
   return { archived, deferred, cursor: next };
