@@ -26,6 +26,9 @@ export function signature(
     path,
     ...["x-service", "x-nonce", "x-time", "x-payment-generation", ...signedHeaders].map((f) => h.get(f)),
   ];
+  // Optional extension: legacy/worker envelopes without an identity are unchanged.
+  const webUser = h.get("x-payment-web-user");
+  if (webUser !== null) meta.push("payment-web-user.v1", webUser);
   return createHmac("sha256", Buffer.from(key, "hex")).update(JSON.stringify(meta)).update(raw).digest("hex");
 }
 export async function bounded(req: Pick<Request, "body">, max = 65536) {
@@ -56,6 +59,7 @@ export async function sendPayment(
   caller: "web" | "zoebuild" | "commerce" | "worker",
   path: string,
   req: Request,
+  verifiedWebUser?: string,
 ) {
   const origin = process.env.PAYMENT_INTERNAL_ORIGIN;
   const mode = process.env.PAYMENT_ENVIRONMENT;
@@ -75,6 +79,13 @@ export async function sendPayment(
     "x-time": String(Date.now()),
   });
   for (const f of signedHeaders) if (req.headers.has(f)) h.set(f, req.headers.get(f)!);
+  // Never copy this header from a browser request. Only the server-side Web
+  // adapter supplies it after the canonical session and user lookup succeed.
+  if (verifiedWebUser !== undefined) {
+    if (caller !== "web" || !path.startsWith("/internal/platform/web/") ||
+        !/^[A-Za-z0-9_-]{3,191}$/.test(verifiedWebUser)) throw Error("PAYMENT_WEB_IDENTITY");
+    h.set("x-payment-web-user", verifiedWebUser);
+  }
   const raw = await bounded(req, path.endsWith("stripe/webhook") ? 1048576 : 65536);
   const target = path + new URL(req.url).search;
   h.set(
@@ -110,13 +121,14 @@ export async function platformRoute<S extends "web" | "zoebuild">(
   path: PlatformPath<S>,
   req: Request | undefined,
   target?: URL,
+  verifiedWebUser?: string,
 ) {
   try {
     return await withAuthority("platform", "product", async (owner) => {
       if (owner !== "delegate" || !req) return unavailable();
       platformOperation(caller, path, req.method);
       const request = target ? new Request(target, req) : req;
-      return sendPayment(caller, "/internal/platform/" + caller + "/" + path, request);
+      return sendPayment(caller, "/internal/platform/" + caller + "/" + path, request, verifiedWebUser);
     });
   } catch {
     return unavailable();

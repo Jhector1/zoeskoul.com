@@ -24,6 +24,19 @@ describe("canonical platform billing webhook delivery",()=>{
     expect((await processPlatformBillingWebhook(input)).body).toMatchObject({duplicate:true,outcome:"processed"});
     expect(input.reconcile).not.toHaveBeenCalled();
   });
+  it("allows verified processed duplicate recovery without rewriting the receipt",async()=>{
+    const input=deps();input.claim.mockResolvedValue({kind:"duplicate",status:"processed"});
+    const recover=vi.fn().mockResolvedValue(undefined);
+    expect((await processPlatformBillingWebhook({...input,reconcileProcessedDuplicate:recover})).status).toBe(200);
+    expect(recover).toHaveBeenCalledWith(event);
+    expect(input.reconcile).not.toHaveBeenCalled();expect(input.markProcessed).not.toHaveBeenCalled();
+    input.claim.mockResolvedValue({kind:"duplicate",status:"ignored"});
+    await processPlatformBillingWebhook({...input,reconcileProcessedDuplicate:recover});
+    expect(recover).toHaveBeenCalledTimes(1);
+    input.claim.mockResolvedValue({kind:"duplicate",status:"processed"});recover.mockRejectedValueOnce(Error("temporary"));
+    expect((await processPlatformBillingWebhook({...input,reconcileProcessedDuplicate:recover})).status).toBe(500);
+    expect(input.markFailed).not.toHaveBeenCalled();
+  });
   it("refuses simultaneous processing without reconciling",async()=>{
     const input=deps();input.claim.mockResolvedValue({kind:"in_progress"});
     expect((await processPlatformBillingWebhook(input)).status).toBe(409);

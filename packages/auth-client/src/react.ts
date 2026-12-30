@@ -61,7 +61,8 @@ export function useAppSession(args: {
   });
 
   useEffect(() => {
-    const controller = new AbortController();
+    let controller: AbortController | null = null;
+    let disposed = false;
 
     setState({
       status: "loading",
@@ -69,10 +70,14 @@ export function useAppSession(args: {
       error: null,
     });
 
-    void client
-      .fetchSession(controller.signal)
+    function refresh() {
+      if (disposed || controller) return;
+      const active = new AbortController();
+      controller = active;
+      void client
+      .fetchSession(active.signal)
       .then((session) => {
-        if (controller.signal.aborted) return;
+        if (disposed || active.signal.aborted) return;
 
         if (session.authenticated) {
           setState({
@@ -90,7 +95,7 @@ export function useAppSession(args: {
         });
       })
       .catch((error: unknown) => {
-        if (controller.signal.aborted) return;
+        if (disposed || active.signal.aborted) return;
 
         setState({
           status: "error",
@@ -110,9 +115,20 @@ export function useAppSession(args: {
                   kind: "network",
                 },
         });
-      });
-
-    return () => controller.abort();
+      }).finally(() => { if (controller === active) controller = null; });
+    }
+    const onVisible = () => { if (document.visibilityState === "visible") refresh(); };
+    refresh();
+    window.addEventListener("focus", refresh);
+    window.addEventListener("pageshow", refresh);
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      disposed = true;
+      controller?.abort();
+      window.removeEventListener("focus", refresh);
+      window.removeEventListener("pageshow", refresh);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
   }, [client]);
 
   return state;

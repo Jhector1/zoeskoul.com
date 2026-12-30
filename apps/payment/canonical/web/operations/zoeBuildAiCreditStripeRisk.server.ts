@@ -117,3 +117,20 @@ export async function reconcileHistoricalBuilderRefund(input:Readonly<{userId:st
   if(result.kind!=="reconciled" && result.kind!=="frozen")throw Error("BUILDER_REFUND_REPLAY_NOT_FULL");
   return {kind:result.kind};
 }
+
+/** Called only for a signature-verified, mode-checked processed webhook.
+ * Never sweep all wallets or modify the existing event receipt. */
+export async function reconcileProcessedBuilderRefund(event: Stripe.Event): Promise<void> {
+  if (event.type !== "charge.refunded" && !event.type.startsWith("refund.")) return;
+  const risk = await prisma.aiCreditPaymentRiskEvent.findUnique({where:{eventKey:`stripe:zoebuild:risk:${event.id}`}});
+  if (!risk || risk.kind !== "refund") return;
+  const wallet = await prisma.aiCreditWallet.findUnique({where:{userId:risk.userId},select:{riskFrozenAt:true}});
+  if (!wallet?.riskFrozenAt) return;
+  try {
+    await reconcileHistoricalBuilderRefund({userId:risk.userId,eventId:event.id});
+  } catch (error) {
+    const code = error instanceof Error && "code" in error ? error.code : error instanceof Error ? error.message : null;
+    if (code === "BUILDER_REFUND_REPLAY_CONFLICT" || code === "BUILDER_REFUND_REPLAY_NOT_FULL" || code === "STRIPE_HISTORICAL_REFUND_REPLAY_CONFLICT") return;
+    throw error; // retryable failures do not rewrite the already processed receipt
+  }
+}

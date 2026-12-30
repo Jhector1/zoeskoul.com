@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./payment/webIdentity": "./src/payment/webIdentity.ts",
     "./payment/admission": "./src/payment/admission.ts",
     "./payment": "./src/payment/transport.ts",
     "./http": "./src/http.ts",

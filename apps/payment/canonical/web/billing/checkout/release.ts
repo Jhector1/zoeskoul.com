@@ -1,7 +1,7 @@
 
 import { NextResponse } from "next/server";
 
-import { auth } from "@/lib/auth";
+import { requestAuth as auth } from "@/lib/auth/requestAuth";
 import { isCheckoutAttemptId } from "@/lib/billing/checkoutAttempt";
 import { releaseBillingCheckoutReservation } from "@/lib/billing/billingCheckoutReservation";
 import {

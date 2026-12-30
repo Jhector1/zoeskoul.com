@@ -1,3 +1,4 @@
+import { buildWebsiteLogoutConfirmationUrl } from "@zoeskoul/auth-client";
 import {BuilderCustomerSupport} from "./BuilderCustomerSupport";
 import { AdminLink } from "@/app/navigation";
 import { adminApplications } from "@/app/adminApplicationNavigation";
@@ -7,12 +8,13 @@ import { useEffect, useState } from "react";
 import { adminApi } from "@/lib/adminApi";
 import "./adminCenters.css";
 
-export function AdminApplicationsPage() {
+export function AdminApplicationsPage({websiteOrigin}:{websiteOrigin:string}) {
   return (
     <main className="admin-app-launcher">
       <header className="admin-launcher-brand">
         <div className="brand-mark" aria-hidden="true">Z</div>
         <strong>ZoeSkoul Admin</strong>
+        <a className="button button-secondary" href={buildWebsiteLogoutConfirmationUrl({websiteOrigin})}>Sign out</a>
       </header>
       <div className="admin-launcher-content">
         <PageHeader eyebrow="ZoeSkoul Admin" title="Applications"

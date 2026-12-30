@@ -2,7 +2,7 @@
 import { NextResponse } from "next/server";
 
 import { resolveRoleCapabilities } from "@/lib/access/roleCapabilities";
-import { auth } from "@/lib/auth";
+import { requestAuth as auth } from "@/lib/auth/requestAuth";
 import { isCheckoutAttemptId } from "@/lib/billing/checkoutAttempt";
 import {
   BILLING_CHECKOUT_SESSION_LIFETIME_MS,

@@ -19,7 +19,7 @@ describe("Student logout navigation", () => {
     );
 
     expect(logoutUrl.toString()).toBe(
-      "http://localhost:3000/api/auth/logout?postLogoutRedirect=http%3A%2F%2Flocalhost%3A3000%2Fen&locale=en",
+      "http://localhost:3000/api/auth/logout/confirm?postLogoutRedirect=http%3A%2F%2Flocalhost%3A3000%2Fen&locale=en",
     );
     expect(logoutUrl.searchParams.has(
       "provider",

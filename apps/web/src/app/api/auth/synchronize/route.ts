@@ -1,3 +1,4 @@
+import { websiteSessionApplication } from "@zoeskoul/app-config/accounts";
 import { NextRequest, NextResponse } from "next/server";
 import { accountsExchangeConfig, accountsWebsiteRequestAllowed, accountsAuthHostConfigured,
   accountsExchangeCookieOptions, ACCOUNTS_START_PATH, flowUrl, WEB_EXCHANGE_COOKIE,
@@ -14,8 +15,10 @@ export async function GET(req: NextRequest) {
   try {
     const target = new URL(req.nextUrl.searchParams.get("callbackUrl") ?? "",config.website);
     const locale = req.nextUrl.searchParams.get("locale") ?? "en";
-    if (target.origin !== config.website || target.username || target.password || target.hash ||
-       (!/^\/(en|fr|ht|es)\//.test(target.pathname) && target.pathname !== "/api/auth/build-handoff/issue"))
+    const product = websiteSessionApplication(target, config.website);
+    const website = target.origin === config.website && !target.hash &&
+      (/^\/(en|fr|ht|es)\//.test(target.pathname) || target.pathname === "/api/auth/build-handoff/issue");
+    if (target.username || target.password || (!product && !website))
       throw Error("Invalid target");
     const store = await getAccountsExchangeStore(config);
     // Silent flows never invoke a provider. Only the existing Accounts lease can select one.

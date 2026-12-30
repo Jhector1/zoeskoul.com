@@ -1,5 +1,5 @@
 import {authorizeSubscription} from "./consent";
-import {auth} from "../../../web/src/lib/auth";
+import {requestAuth as auth} from "../../../web/src/lib/auth/requestAuth";
 import {NextRequest} from "next/server";
 import {readBuildHandoffSession} from "../../../web/src/lib/auth/buildHandoffStore";
 import {createHash} from "node:crypto";

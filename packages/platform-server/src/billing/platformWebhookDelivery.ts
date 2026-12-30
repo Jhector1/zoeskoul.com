@@ -31,6 +31,7 @@ export async function processPlatformBillingWebhook<E extends PlatformBillingWeb
   relevant: (type: string) => boolean;
   references: (event: E) => PlatformBillingWebhookReferences;
   claim: (evidence: PlatformBillingWebhookEvent & PlatformBillingWebhookReferences) => Promise<PlatformBillingEventClaim>;
+  reconcileProcessedDuplicate?: (event: E) => Promise<void>;
   reconcile: (event: E) => Promise<PlatformBillingReconciliationResult>;
   markIgnored: (id: string, attemptCount: number, reason: string) => Promise<boolean>;
   markProcessed: (id: string, attemptCount: number) => Promise<boolean>;
@@ -47,6 +48,7 @@ export async function processPlatformBillingWebhook<E extends PlatformBillingWeb
       ...input.references(event),
     });
     if (claim.kind === "duplicate") {
+      if (claim.status === "processed") await input.reconcileProcessedDuplicate?.(event);
       return {status: 200, body: {received: true, duplicate: true, outcome: claim.status}};
     }
     if (claim.kind === "in_progress") {

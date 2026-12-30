@@ -1,3 +1,4 @@
+import { websiteSessionApplication } from "@zoeskoul/app-config/accounts";
 import { redirect } from "next/navigation";
 
 import { auth } from "@/lib/auth";
@@ -46,6 +47,15 @@ export default async function AuthenticatePage({
     if(entry.href) {
       const destination=new URL(entry.href).searchParams.get("callbackUrl");
       if(session?.user && destination)redirect(destination);
+      // SPA shells do not own cookies or run the Website document proxy. If
+      // their Web session is absent, try the existing Accounts lease first.
+      // A missing lease falls back to the Accounts login page, not a loop.
+      if(destination && !query.error && websiteSessionApplication(new URL(destination),pilot.website)) {
+        const synchronize = new URL("/api/auth/synchronize",pilot.website);
+        synchronize.searchParams.set("callbackUrl",destination);
+        synchronize.searchParams.set("locale",entry.locale);
+        redirect(synchronize.toString());
+      }
       const target=new URL(`/${entry.locale}/authenticate`,pilot.accounts);
       target.search=new URL(entry.href).search;
       if(typeof query.error==="string" && query.error.length<=80)target.searchParams.set("error",query.error);

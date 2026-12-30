@@ -2,7 +2,7 @@
 import { NextResponse } from "next/server";
 import type Stripe from "stripe";
 
-import { auth } from "@/lib/auth";
+import { requestAuth as auth } from "@/lib/auth/requestAuth";
 import { isCheckoutSessionId } from "@/lib/billing/checkoutAttempt";
 import { upsertFromStripeSubscription } from "@/lib/billing/stripeService";
 import {

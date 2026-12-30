@@ -3,7 +3,7 @@ import "server-only";
 import { cache } from "react";
 
 import type { AppOnboardingState } from "@zoeskoul/api-contracts";
-import { auth } from "@/lib/auth";
+import { requestAuth } from "@/lib/auth/requestAuth";
 import { prisma } from "@/lib/prisma";
 import { appOnboardingProfileSelect, projectAppOnboarding } from "@/lib/access/appOnboardingProjection";
 import {
@@ -34,7 +34,7 @@ const EMPTY_CAPABILITIES = resolveRoleCapabilities([]);
  */
 export const getCurrentUserAccess = cache(
   async (): Promise<CurrentUserAccess> => {
-    const session = await auth();
+    const session = await requestAuth();
     const userId = session?.user?.id?.trim() || null;
     const email = session?.user?.email?.trim().toLowerCase() || null;
 

@@ -1,4 +1,4 @@
-import type { AppSessionResponse } from "@zoeskoul/auth-client";
+import { buildWebsiteLogoutConfirmationUrl, type AppSessionResponse } from "@zoeskoul/auth-client";
 import { useEffect, useState } from "react";
 
 import type { AdminAppAccess } from "@/app/AdminAccessGate";
@@ -60,7 +60,7 @@ export function AdminShell(props: {
   }
 
   if (route.kind === "applications") {
-    return <AdminApplicationsPage />;
+    return <AdminApplicationsPage websiteOrigin={props.websiteOrigin}/>;
   }
 
   const center = adminRouteCenter(route);
@@ -126,10 +126,12 @@ export function AdminShell(props: {
           >
             Open ZoeSkoul
           </a>
+          <a className="sidebar-external-link" href={buildWebsiteLogoutConfirmationUrl({websiteOrigin:props.websiteOrigin})}>Sign out</a>
         </div>
       </aside>
 
       <div className="admin-mobile-nav">
+        <a className="mobile-nav-link" href={buildWebsiteLogoutConfirmationUrl({websiteOrigin:props.websiteOrigin})}>Sign out</a>
         {props.access.isAdmin ? (
           <AdminLink className="mobile-nav-link" href="/">← Applications</AdminLink>
         ) : null}

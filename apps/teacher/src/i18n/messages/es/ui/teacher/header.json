@@ -5,6 +5,7 @@
       "tagline": "Espacio de enseñanza",
       "navLabel": "Navegación del profesor",
       "mainSite": "Sitio principal",
+      "logout": "Cerrar sesión",
       "nav": {
         "home": "Inicio",
         "classes": "Clases",

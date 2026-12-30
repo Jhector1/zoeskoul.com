@@ -1,3 +1,4 @@
+import { buildWebsiteLogoutConfirmationUrl } from "@zoeskoul/auth-client";
 import {
   HeaderChrome,
 } from "@zoeskoul/learner-ui";
@@ -144,12 +145,15 @@ export function TeacherHeader(props: {
   );
 
   const topRowActions = (
+    <div className="flex items-center gap-2">
     <a
       href={props.websiteOrigin}
       className="ui-btn-secondary h-8 whitespace-nowrap"
     >
       {t("mainSite")}
     </a>
+    <a className="ui-btn-secondary h-8 whitespace-nowrap" href={buildWebsiteLogoutConfirmationUrl({websiteOrigin:props.websiteOrigin,locale:props.locale})}>{t("logout")}</a>
+    </div>
   );
 
   const mobileMenu = (

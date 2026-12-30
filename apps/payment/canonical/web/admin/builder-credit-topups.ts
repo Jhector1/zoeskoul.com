@@ -1,5 +1,5 @@
 import {requireAdmin} from "@/lib/admin/requireAdmin";
-import {auth} from "@/lib/auth";
+import { requestAuth as auth } from "@/lib/auth/requestAuth";
 import {prisma} from "@/lib/prisma";
 import {verifyBuilderLivePlatformDatabase} from "@/lib/billing/builderPlatformDatabaseIdentity";
 import {appCorsJson,appCorsPreflight,applyAppCorsHeaders,isAppOriginAllowed,isAppMutationOriginAllowed} from "@/lib/http/appCors";

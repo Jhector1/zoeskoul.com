@@ -1,6 +1,6 @@
 // src/app/api/billing/status/route.ts
 import { NextResponse } from "next/server";
-import { auth } from "@/lib/auth";
+import { requestAuth as auth } from "@/lib/auth/requestAuth";
 import { prisma } from "@/lib/prisma";
 import {
   billingConfig,

@@ -79,6 +79,11 @@ export async function POST(req: Request) {
     references: extractStripeBillingEventReferences,
     claim: claimStripeEvent,
     reconcile: reconcileStripeBillingEvent,
+    reconcileProcessedDuplicate: async event => {
+      if (event.type !== "charge.refunded" && !event.type.startsWith("refund.")) return;
+      const {reconcileProcessedBuilderRefund} = await import("@/lib/billing/zoeBuildAiCreditStripeRisk.server");
+      await reconcileProcessedBuilderRefund(event);
+    },
     markIgnored: markStripeEventIgnored,
     markProcessed: markStripeEventProcessed,
     markFailed: markStripeEventFailed,

@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 
-import { auth } from "@/lib/auth";
+import { requestAuth as auth } from "@/lib/auth/requestAuth";
 import { getEntitlementForUser } from "@/lib/billing/entitlement";
 import {
   resumeScheduledSubscriptionForUser,

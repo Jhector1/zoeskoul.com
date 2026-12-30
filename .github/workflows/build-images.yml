@@ -7,6 +7,11 @@ on:
 
   workflow_dispatch:
     inputs:
+      images:
+        description: "Optional explicit images: all or comma-separated web,accounts,runner,runtime"
+        required: false
+        default: ""
+        type: string
       build_web:
         description: "Also build and push the web Docker image"
         required: false
@@ -21,8 +26,29 @@ permissions:
   packages: write
 
 jobs:
-  prepare-node-base:
+  selection:
     if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.select.outputs.matrix }}
+      has_images: ${{ steps.select.outputs.has_images }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Select changed production images
+        id: select
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.before }}
+          HEAD_SHA: ${{ github.sha }}
+          IMAGES: ${{ inputs.images }}
+          LEGACY_WEB: ${{ inputs.build_web }}
+        run: python3 scripts/ci/select-production-images.py --event "$EVENT" --base "$BASE_SHA" --head "$HEAD_SHA" --images "$IMAGES" --legacy-web "$LEGACY_WEB"
+
+  prepare-node-base:
+    needs: selection
+    if: needs.selection.outputs.has_images == 'true'
     name: Prepare shared Node base mirror
     runs-on: ubuntu-latest
     steps:
@@ -55,24 +81,12 @@ jobs:
 
   build:
     name: Build ${{ matrix.image }} image
-    needs: prepare-node-base
+    needs: [selection, prepare-node-base]
+    if: needs.selection.outputs.has_images == 'true'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - image: web
-            repository: zoeskoul-web
-            dockerfile: apps/web/Dockerfile
-          - image: accounts
-            repository: zoeskoul-accounts
-            dockerfile: apps/accounts/Dockerfile
-          - image: runner
-            repository: zoeskoul-runner
-            dockerfile: apps/runner/Dockerfile
-          - image: runtime
-            repository: zoeskoul-runtime
-            dockerfile: apps/runner/runtime/Dockerfile
+      matrix: ${{ fromJSON(needs.selection.outputs.matrix) }}
     steps:
       - name: Check out repo
         uses: actions/checkout@v4
@@ -93,14 +107,10 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
-      # Manual dispatch retains the old build_web choice. Pushes always build all 4.
+      # Selection already validated above; do not create unused matrix jobs.
       # Build candidates use SHA-only tags; 'prod' is updated ONLY by promotion.
       - name: Build and publish immutable image
         id: publish
-        if: >-
-          matrix.image != 'web' ||
-          github.event_name == 'push' ||
-          inputs.build_web == 'true'
         uses: docker/build-push-action@v6
         with:
           context: .

@@ -109,3 +109,14 @@ export function explicitLogoutPost(request: Request, origin: string) {
   return request.method === "POST" && !request.headers.has("authorization") &&
     request.headers.get("origin") === origin && (site === null || site === "same-origin");
 }
+
+/** Admin, Student and Teacher are browser shells of the Website identity.
+ * Only canonical application origins in the same deployment may initiate a
+ * silent exchange. Builder retains its separate, centrally revocable handoff. */
+export function websiteSessionApplication(url: URL, website: string): boolean {
+  if (url.username || url.password || url.href.length > 4096) return false;
+  const origins = website === getProductionAppOrigin("website") ? getProductionAppOrigin :
+    website === getLocalAppOrigin("website") ? getLocalAppOrigin : null;
+  if (!origins) return false;
+  return (["admin", "student", "teacher"] as const).some(app => origins(app) === url.origin);
+}

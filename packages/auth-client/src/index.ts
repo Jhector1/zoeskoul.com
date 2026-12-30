@@ -155,6 +155,14 @@ export function buildLogoutUrl(
   return url.toString();
 }
 
+/** Browser shells navigate to Web before confirming the same-origin POST.
+ * Never turn a cross-origin GET or an embedded frame into a logout mutation. */
+export function buildWebsiteLogoutConfirmationUrl(options: LogoutUrlOptions): string {
+  const url = new URL(buildLogoutUrl(options));
+  url.pathname = "/api/auth/logout/confirm";
+  return url.toString();
+}
+
 export function createAuthClient(options: AuthClientOptions) {
   const baseOrigin = new URL(options.apiOrigin).origin;
   const fetchImpl =

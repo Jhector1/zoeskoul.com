@@ -5,7 +5,8 @@ vi.mock("@/lib/prisma",()=>({prisma:{stripeEvent:{findUnique:m.receipt},aiCredit
 vi.mock("@/lib/stripe",()=>({getStripe:()=>({refunds:{retrieve:m.refund,list:m.refunds},charges:{retrieve:m.charge}})}));
 vi.mock("@zoeskoul/platform-server/ai-credits/ledger",()=>({freezeAiCreditWalletForVerifiedStripeRisk:m.freeze}));
 vi.mock("@zoeskoul/platform-server/billing/platformBuilderPaymentRiskBarrier",()=>({recordVerifiedBuilderPaymentRisk:m.record}));
-import {reconcileHistoricalBuilderRefund} from "./zoeBuildAiCreditStripeRisk.server";
+import type Stripe from "stripe";
+import {reconcileProcessedBuilderRefund,reconcileHistoricalBuilderRefund} from "./zoeBuildAiCreditStripeRisk.server";
 const input={userId:"owner",eventId:"evt_historical"};
 const frozenAt=new Date("2026-12-27T06:39:32Z");
 const receipt={id:input.eventId,status:"processed",processedAt:frozenAt,objectId:"re_original",type:"refund.updated",livemode:true};
@@ -51,5 +52,25 @@ describe("historical Builder refund recovery",()=>{
   m.wallet.mockResolvedValueOnce({riskFrozenAt:null});await expect(reconcileHistoricalBuilderRefund(input)).resolves.toEqual({kind:"not_restricted"});
   expect(m.refund).not.toHaveBeenCalled();expect(m.freeze).not.toHaveBeenCalled();
   m.freeze.mockResolvedValueOnce({kind:"frozen",created:false});await expect(reconcileHistoricalBuilderRefund(input)).resolves.toEqual({kind:"frozen"});
+ });
+});
+
+describe("processed verified refund redelivery",()=>{
+ const event={id:input.eventId,type:"refund.updated",livemode:true} as Stripe.Event;
+ it("reuses the exact existing refund recovery, not a new payment or receipt",async()=>{
+  await reconcileProcessedBuilderRefund(event);
+  expect(m.freeze).toHaveBeenCalledOnce();expect(m.record).not.toHaveBeenCalled();
+ });
+ it("does not sweep unrelated, unowned or unrestricted payments",async()=>{
+  await reconcileProcessedBuilderRefund({...event,type:"invoice.paid"} as Stripe.Event);
+  expect(m.risk).not.toHaveBeenCalled();
+  m.risk.mockResolvedValueOnce(null);await reconcileProcessedBuilderRefund(event);
+  m.wallet.mockResolvedValueOnce({riskFrozenAt:null});await reconcileProcessedBuilderRefund(event);
+  expect(m.freeze).not.toHaveBeenCalled();
+ });
+ it("retains partial refund restrictions and surfaces temporary provider failures",async()=>{
+  m.charge.mockResolvedValueOnce({...charge,amount_refunded:1500});await reconcileProcessedBuilderRefund(event);
+  expect(m.freeze).not.toHaveBeenCalled();
+  m.charge.mockRejectedValueOnce(Error("temporary"));await expect(reconcileProcessedBuilderRefund(event)).rejects.toThrow("temporary");
  });
 });

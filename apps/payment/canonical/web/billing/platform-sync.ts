@@ -8,7 +8,7 @@
  */
 import {NextResponse} from "next/server";
 import {FeatureKey} from "@zoeskoul/db";
-import {auth} from "@/lib/auth";
+import { requestAuth as auth } from "@/lib/auth/requestAuth";
 import {prisma} from "@/lib/prisma";
 import {syncSubscriptionsForUser} from "@/lib/billing/stripeService";
 import {resolvePlatformBillingCatalog} from "@zoeskoul/platform-server/billing/productCatalog";

@@ -5,6 +5,7 @@
       "tagline": "Espace d’enseignement",
       "navLabel": "Navigation enseignant",
       "mainSite": "Site principal",
+      "logout": "Se déconnecter",
       "nav": {
         "home": "Accueil",
         "classes": "Classes",

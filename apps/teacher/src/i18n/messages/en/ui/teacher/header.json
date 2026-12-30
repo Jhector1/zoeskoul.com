@@ -5,6 +5,7 @@
       "tagline": "Teaching workspace",
       "navLabel": "Teacher navigation",
       "mainSite": "Main site",
+      "logout": "Sign out",
       "nav": {
         "home": "Home",
         "classes": "Classes",
