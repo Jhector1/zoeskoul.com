@@ -1,8 +1,9 @@
-import {mailStagingManualStudioEnabled} from "@zoeskoul/app-config/mail";
+import {mailStagingManualStudioEnabled,mailAiGateway,mailAiServicePath} from "@zoeskoul/app-config/mail";
 import {attestMailRuntime} from "./runtime";
 import {stagingStudioActionEnabled} from "./runtimePolicy";
 import { bounded } from "./provider";
-import { reviewProposal } from "@zoeskoul/platform-server/mail/sdk";
+import {readBoundedRequestBody} from "@zoeskoul/platform-server/server/readBoundedRequestBody";
+import { reviewProposal, mailDesignLimits, mailDesignStarter, mailUnsubscribeToken, parseMailAiRequest } from "@zoeskoul/platform-server/mail/sdk";
 import { randomUUID } from "node:crypto";
 import mjml from "mjml";
 import { convert } from "html-to-text";
@@ -20,7 +21,7 @@ export function artifact(doc: Design & { html: string; text: string }) {
   );
 }
 function approvedImage(value: unknown): value is string {
-  if (typeof value !== "string" || !/^(?:https:\/\/)[a-z0-9.-]+\/[^\s"<>?#\\]*$/.test(value)) return false;
+  if (typeof value !== "string" || value.length>2048 || !/^(?:https:\/\/)[a-z0-9.-]+\/[^\s"<>?#\\]*$/.test(value)) return false;
   try {
     return !!process.env.ZOEMAIL_IMAGE_HOSTS?.split(",").includes(new URL(value).hostname);
   } catch {
@@ -28,9 +29,9 @@ function approvedImage(value: unknown): value is string {
   }
 }
 export function compile(input: Input) {
-  const subject = header(input.subject, 200),
-    preheader = header(input.preheader, 250),
-    source = str(input.source, 64000).trim();
+  const subject = header(input.subject, mailDesignLimits.subject),
+    preheader = header(input.preheader, mailDesignLimits.preheader),
+    source = str(input.source, mailDesignLimits.source).trim();
   need(subject.trim() && source.startsWith("<mjml>") && source.endsWith("</mjml>"));
   // No raw HTML extension, custom fonts, includes, arbitrary CSS, external entities or JS.
   need(
@@ -43,6 +44,7 @@ export function compile(input: Input) {
     need(/^<\/?[a-z-]+(?:\s+[a-z-]+\s*=\s*"[^"<>]*")*\s*\/?\s*>$/.test(tag));
     for (const [, k, v] of tag.matchAll(/([a-z-]+)\s*=\s*"([^"]*)"/g)) {
       if (k === "href" || k === "src") {
+        if(k==="href" && v===mailUnsubscribeToken && /^<(?:a|mj-button)\b/.test(tag))continue;
         const url = new URL(v);
         need(url.protocol === "https:" && !url.username && !url.password && !v.includes("{{"));
         if (k === "src") need(approvedImage(v), "HOST_NOT_APPROVED");
@@ -99,39 +101,37 @@ async function performStudio(actor: Actor, input: Input) {
   const ctx = await access();
   if (input.action === "design.ai" || input.action === "assistant.plan") {
     const plan = input.action === "assistant.plan";
-    const secret = process.env.ZOEMAIL_AI_SECRET;
-    need(
-      secret &&
-        secret.length >= 40 &&
-        process.env.ZOEMAIL_AI_ENABLED === "1" &&
-        secret !== process.env.ZOEMAIL_GATEWAY_SECRET,
-      "MAIL_DISABLED",
-    );
-    const r = await fetch("http://127.0.0.1:3004/api/zoemail", {
-      method: "POST",
-      redirect: "error",
-      signal: AbortSignal.timeout(90000),
-      headers: { "x-zoemail-ai": secret, "Content-Type": "application/json" },
-      body: JSON.stringify({
-        projectId,
-        identity: actor.identity,
-        requestId: id(input.requestId),
-        prompt: str(input.prompt, 4000),
-        plan,
-        subject: plan ? undefined : header(input.subject ?? "", 200),
-        preheader: plan ? undefined : header(input.preheader ?? "", 250),
-        source: plan ? undefined : str(input.source, 30000),
-        media: plan
-          ? undefined
-          : await db().$transaction((tx) => publishedMedia(tx, tenantId, projectId, ctx.userId)),
+    const gateway=mailAiGateway();
+    need(gateway,"MAIL_DISABLED");
+    const signal=AbortSignal.timeout(90000);
+    const payload=parseMailAiRequest({
+      projectId,
+      identity:{userId:actor.identity.userId,authority:actor.identity.authority},
+      requestId:id(input.requestId),
+      prompt:str(input.prompt,mailDesignLimits.prompt),
+      plan,
+      ...(plan?{}:{
+        subject:header(input.subject??mailDesignStarter.subject,mailDesignLimits.subject),
+        preheader:header(input.preheader??mailDesignStarter.preheader,mailDesignLimits.preheader),
+        source:str(input.source??mailDesignStarter.source,mailDesignLimits.source),
+        media:await db().$transaction((tx)=>publishedMedia(tx,tenantId,projectId,ctx.userId)),
       }),
     });
+    const body=JSON.stringify(payload);
+    need(Buffer.byteLength(body)<=mailDesignLimits.wireBytes,"TOO_LARGE");
+    const r=await fetch(gateway.origin+mailAiServicePath,{
+      method:"POST",redirect:"error",signal,
+      headers:{"x-zoemail-ai":gateway.secret,"Content-Type":"application/json"},body,
+    });
     need(r.ok, "MAIL_POLICY_UNAVAILABLE");
-    const proposed = await r.json();
+    const bytes=await readBoundedRequestBody(r,mailDesignLimits.wireBytes,{signal});
+    need(bytes,"TOO_LARGE");
+    const proposed=JSON.parse(Buffer.from(bytes).toString());
     if (plan) {
       await access();
       return reviewProposal(proposed.action, proposed.fields);
     }
+    need(proposed && Object.keys(proposed).sort().join(",")==="preheader,source,subject");
     input = {
       action: "design.preview",
       projectId,
@@ -215,7 +215,7 @@ async function publishedMedia(
   const assets = await tx.$queryRaw<
     { id: string; name: string; sha: string }[]
   >`SELECT * FROM public.mail_media(${tenantId},${projectId},${owner},${hashes}::text[])`;
-  return (refs ? assets : assets.slice(0, 24)).flatMap((a) => {
+  return (refs ? assets : assets.slice(0, mailDesignLimits.media)).flatMap((a) => {
     const url = catalog[a.sha];
     return approvedImage(url) ? [{ id: a.id, name: a.name, url }] : [];
   });

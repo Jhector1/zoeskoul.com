@@ -45,3 +45,14 @@ export function mailApplicationRequestAllowed(req:Request,gateway:NonNullable<Re
   return ([["x-forwarded-host",u.host],["x-forwarded-proto","http"],["x-forwarded-port",u.port]] as const)
     .every(([key,expected])=>!req.headers.has(key)||req.headers.get(key)===expected);
 }
+
+/** Mail AI is a local acceptance bridge, never a browser API or a provider client. */
+export const mailAiServicePath="/api/zoemail";
+export function mailAiGateway(env:Env=process.env) {
+  const secret=env.ZOEMAIL_AI_SECRET;
+  if(env.ZOEMAIL_AI_ENABLED!=="1" || !secret || secret.length<40 ||
+    [env.AUTH_SECRET,env.NEXTAUTH_SECRET,env.ZOEMAIL_GATEWAY_SECRET,env.ZOEMAIL_WORKSPACE_SECRET,
+      env.ZOESKOUL_BUILD_HANDOFF_SECRET,env.ZOEBUILD_PREVIEW_AUTHORITY_SHARED_SECRET,env.ZOEBUILD_FLY_RECEIVER_AUTHORITY_SECRET].includes(secret))return null;
+  if(env.NODE_ENV==="development" || env.NODE_ENV==="test")return {origin:"http://127.0.0.1:3004",secret,staging:false};
+  return null;
+}

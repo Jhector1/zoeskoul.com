@@ -4,24 +4,29 @@ import type { Editor } from "grapesjs";
 import type { Saved, Design } from "./types";
 import { MessageFrame } from "./MessageFrame";
 import { download, type Tools } from "./Workspace";
-const initial =
-  '<mjml><mj-body background-color="#eff5f2"><mj-section background-color="#103931"><mj-column><mj-text color="#ffffff" font-size="22px">Your brand</mj-text></mj-column></mj-section><mj-section background-color="#ffffff"><mj-column><mj-text font-size="30px" font-weight="bold">A new collection</mj-text><mj-text font-size="16px">Hello {{email}}, discover our latest work.</mj-text><mj-button href="https://example.org" background-color="#04694f">Explore the collection</mj-button></mj-column></mj-section><mj-section><mj-column><mj-text>Our newsletter · {{unsubscribe}}</mj-text></mj-column></mj-section></mj-body></mjml>';
+import {mailDesignStarter} from "@zoeskoul/platform-server/mail/sdk";
 type Fields = Pick<Saved, "subject" | "source" | "preheader">;
-export function Studio({ projectId, call, busy, run, embedded }: Tools & {embedded?:boolean}) {
-  const [doc, set] = useState<Fields>({
-    subject: "A new collection",
-    preheader: "See the latest",
-    source: initial,
-  });
+export function Studio({ projectId, call, busy, run, embedded, initialDraft, onDraftConsumed }: Tools & {embedded?:boolean;initialDraft?:Design;onDraftConsumed?:()=>void}) {
+  const [doc, set] = useState<Fields>(()=>initialDraft?{subject:initialDraft.subject,preheader:initialDraft.preheader,source:initialDraft.source}:{...mailDesignStarter});
+  useEffect(()=>{if(initialDraft)onDraftConsumed?.();},[]);
   const [saved, commit] = useState<Saved>(),
-    [preview, show] = useState<Design>(),
+    [preview, show] = useState<Design|undefined>(initialDraft),
     [mobile, toggle] = useState(false);
   const [list, history] = useState<Pick<Saved, "id" | "subject" | "revision">[]>([]),
     [assets, media] = useState<{ name: string; url: string; id: string }[]>([]);
+  const [mediaNotice,setMediaNotice]=useState("");
+  useEffect(()=>{
+    let live=true;
+    void call<{name:string;url:string;id:string}[]>("design.media",{projectId}).then(items=>{
+      if(live){media(items);setMediaNotice(items.length?"Published project images ready.":"No approved published project images yet.");}
+    }).catch(()=>{if(live)setMediaNotice("Project media unavailable. Retry using Project media.");});
+    return ()=>{live=false;};
+  },[projectId]);
   const [prompt, ask] = useState(""),
     [recipient, to] = useState(""),
     [visual, enable] = useState(false),
-    [dirty, mark] = useState(false);
+    [dirty, mark] = useState(!!initialDraft),
+    [requiresReview, requireReview]=useState(!!initialDraft);
   const container = useRef<HTMLDivElement>(null),
     editor = useRef<Editor | null>(null),
     writing = useRef(false);
@@ -43,6 +48,7 @@ export function Studio({ projectId, call, busy, run, embedded }: Tools & {embedd
         parent: copy ? undefined : saved?.id,
       });
       commit(result);
+      requireReview(false);
       set((current) => {
         if (current === doc) {
           mark(false);
@@ -55,10 +61,10 @@ export function Studio({ projectId, call, busy, run, embedded }: Tools & {embedd
     }
   }
   useEffect(() => {
-    if (!dirty || busy || writing.current) return;
+    if (!dirty || !saved || requiresReview || busy || writing.current) return;
     const timer = setTimeout(() => void run(() => save(), "Revision saved."), 4000);
     return () => clearTimeout(timer);
-  }, [doc, dirty, busy && !writing.current]);
+  }, [doc, dirty, saved, requiresReview, busy && !writing.current]);
   useEffect(() => {
     if (!visual) return;
     let active = true;
@@ -114,7 +120,7 @@ export function Studio({ projectId, call, busy, run, embedded }: Tools & {embedd
     <>
       <h2>Email Studio</h2>
       <p>
-        {saved ? "Revision " + saved.revision : "New design"} · {dirty ? "Unsaved changes" : "Ready"}
+        {saved ? "Revision " + saved.revision : "New design"} · {requiresReview ? "Review draft · save explicitly" : dirty ? "Unsaved changes" : "Ready"}
       </p>
       <fieldset disabled={busy}>
         <label>
@@ -145,6 +151,7 @@ export function Studio({ projectId, call, busy, run, embedded }: Tools & {embedd
                   requestId: crypto.randomUUID(),
                 });
                 enable(false);
+                requireReview(true);
                 update({ subject: result.subject, preheader: result.preheader, source: result.source });
                 show(result);
               }, "Review the generated draft.")
@@ -155,7 +162,8 @@ export function Studio({ projectId, call, busy, run, embedded }: Tools & {embedd
           <button
             onClick={() =>
               run(async () => {
-                media(await call("design.media", { projectId }));
+                const items=await call<{name:string;url:string;id:string}[]>("design.media", { projectId });
+                media(items);setMediaNotice(items.length?"Published project images ready.":"No approved published project images yet.");
               }, "Only approved published media can be used.")
             }
           >
@@ -176,6 +184,7 @@ export function Studio({ projectId, call, busy, run, embedded }: Tools & {embedd
                 enable(false);
                 set(result);
                 commit(result);
+                requireReview(false);
                 mark(false);
                 show(result);
               });
@@ -189,6 +198,7 @@ export function Studio({ projectId, call, busy, run, embedded }: Tools & {embedd
             ))}
           </select>
         )}
+        {mediaNotice && <p role="status">{mediaNotice}</p>}
         {assets.map((a) => (
           <button
             key={a.id}

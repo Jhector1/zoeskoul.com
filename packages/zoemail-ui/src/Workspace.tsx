@@ -2,7 +2,7 @@
 import { useEffect, useState } from "react";
 import type { Box, Call } from "./types";
 import type { Composition } from "./dialogs";
-import type { History, Campaign } from "./types";
+import type { History, Campaign, Design } from "./types";
 
 import { Studio } from "./Studio";
 import { Marketing, Domains } from "./Marketing";
@@ -28,16 +28,16 @@ export function Workspace({
   section,
   boxes,
   call,
-  compose, fixedProjectId, proposal, onProposalConsumed,
+  compose, fixedProjectId, proposal, onProposalConsumed, selectedProject, onProjectSelected, initialDraft, onDraftConsumed, onDesignReview,
 }: {
   section: Section;
   boxes: Box[];
   call: Call;
   compose: (c: Composition) => void;
   fixedProjectId?:string; proposal?:string; onProposalConsumed?:()=>void;
+  selectedProject:string;onProjectSelected:(projectId:string)=>void;initialDraft?:Design;onDraftConsumed:()=>void;onDesignReview:(design:Design)=>void;
 }) {
-  const [project, set] = useState(""),
-    [selectedProject, open] = useState(""),
+  const [project, set] = useState(selectedProject),
     [message, show] = useState(""),
     [busy, working] = useState(false);
   const run: Tools["run"] = async (task, success = "") => {
@@ -66,7 +66,7 @@ export function Workspace({
           onSubmit={(e) => {
             e.preventDefault();
             show("");
-            open(project.trim());
+            onProjectSelected(project.trim());
           }}
         >
           <input
@@ -88,11 +88,11 @@ export function Workspace({
           <h3>
             {projectId} / {section}
           </h3>
-          {section === "Assistant" && <Assistant {...tools} boxes={boxes} embedded={!!fixedProjectId} initialProposal={proposal} onProposalConsumed={onProposalConsumed} />}
+          {section === "Assistant" && <Assistant {...tools} boxes={boxes} embedded={!!fixedProjectId} initialProposal={proposal} onProposalConsumed={onProposalConsumed} onDesignReview={onDesignReview} />}
           {section === "Campaigns" && <Campaigns {...tools} />}
           {section === "Subscribers" && <Marketing {...tools} />}
           {section === "Domains" && <Domains {...tools} />}
-          {section === "Email Studio" && <Studio {...tools} embedded={!!fixedProjectId} />}
+          {section === "Email Studio" && <Studio {...tools} embedded={!!fixedProjectId} initialDraft={initialDraft} onDraftConsumed={onDraftConsumed} />}
           {section === "Website" && <Site {...tools} boxes={boxes} compose={compose} />}
         </section>
       )}
@@ -304,7 +304,7 @@ function Administration({ busy, run, call }: Tools) {
     </>
   );
 }
-function Assistant({ projectId, call, run, busy, boxes, embedded, initialProposal, onProposalConsumed }: Tools & { boxes: Box[];embedded?:boolean;initialProposal?:string;onProposalConsumed?:()=>void }) {
+function Assistant({ projectId, call, run, busy, boxes, embedded, initialProposal, onProposalConsumed, onDesignReview }: Tools & { boxes: Box[];embedded?:boolean;initialProposal?:string;onProposalConsumed?:()=>void;onDesignReview:(design:Design)=>void }) {
   const [proposal, edit] = useState(initialProposal??""),
     [prompt, ask] = useState(""),
     [boxId, choose] = useState(""),
@@ -336,7 +336,14 @@ function Assistant({ projectId, call, run, busy, boxes, embedded, initialProposa
         "\n" + c.selected.length + " selected · " + c.scheduledAt + " · " + c.timezone + " · " + c.artifact;
       payload.approval = c.approval;
     }
-    if (!confirm("Apply " + action + " to " + projectId + "?\n" + detail)) return;
+    const designAction=action==="design.ai"||action==="design.preview"||action==="design.save";
+    if (!confirm((designAction?"Preview ":"Apply ") + action + " for " + projectId + "?\n" + detail)) return;
+    if(designAction){
+      const draft=await call<Design>(action==="design.ai"?action:"design.preview",payload);
+      edit("");
+      onDesignReview(draft);
+      return;
+    }
     const response = await call(action, payload);
     show(JSON.stringify(response, null, 2));
     edit("");

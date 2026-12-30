@@ -1,3 +1,5 @@
+import {mailApplication} from "@zoeskoul/app-config/mail-application";
+import {hasMailUnsubscribeLink} from "@zoeskoul/platform-server/mail/sdk";
 import { randomUUID } from "node:crypto";
 import type { Prisma } from "@zoeskoul/db";
 import { identifier } from "@zoeskoul/platform-server/mail/contracts";
@@ -68,7 +70,7 @@ async function scope(tx: Tx, c: Campaign, ctx: Context) {
       design.hash === c.artifact &&
       c.budget <= allowance(ctx, "marketingSends"),
   );
-  need(design.text.includes("{{unsubscribe}}") && design.html.includes("{{unsubscribe}}"));
+  need(hasMailUnsubscribeLink(design.html,design.text));
   if (c.approval) {
     permit(ctx, "mail.approve");
     need(c.policy === policy && c.approvedBy === ctx.userId && binding(c) === c.approval, "STALE_MESSAGE");
@@ -340,7 +342,12 @@ export async function marketingMail(
   });
   if (!member) return;
   const sig = proof(process.env.ZOEMAIL_UNSUBSCRIBE_SECRET ?? "", tenantId + "." + deliveryId);
-  const unsubscribe = "http://mail.localhost:3006/api/unsubscribe?id=" + deliveryId + "&sig=" + sig;
+  // Production delivery is still disabled. This is the canonical local acceptance origin.
+  local();
+  const link = new URL("/api/unsubscribe",mailApplication.localOrigin);
+  link.searchParams.set("id",deliveryId);
+  link.searchParams.set("sig",sig);
+  const unsubscribe=link.href;
   const personalize = (s: string, html = false) =>
     s.replace(/{{(email|unsubscribe)}}/g, (_, k) => {
       const v = k === "email" ? recipient : unsubscribe;

@@ -29,7 +29,7 @@ import {
 import { Workspace, sections, type Section, download } from "./Workspace";
 import { Body } from "./MessageFrame";
 import { Compose, Connect, type Composition } from "./dialogs";
-import type {Box, Call, Data, Row, Letter, FileMeta, WireDate} from "./types";
+import type {Box, Call, Data, Row, Letter, FileMeta, WireDate, Design} from "./types";
 import "./mail.css";
 import "grapesjs/dist/css/grapes.min.css";
 const errors: Record<string, string> = {
@@ -84,6 +84,8 @@ export function MailWorkspace(props: MailWorkspaceProps) {
 }
 function MailApp({projectId,endpoint="/api/mail",proposal,onProposalConsumed}:MailWorkspaceProps) {
   const [section, open] = useState<Section>();
+  const [selectedProject,selectProject]=useState("");
+  const [reviewDraft,setReviewDraft]=useState<{projectId:string;design:Design}>();
   useEffect(()=>{if(proposal){open("Assistant");showSettings(false);setDrawer(false);}},[proposal]);
   const [data, setData] = useState<Data>(),
     [login, setLogin] = useState(false),
@@ -124,6 +126,8 @@ function MailApp({projectId,endpoint="/api/mail",proposal,onProposalConsumed}:Ma
       setLogin(res.status === 401);
       setError("Your business permissions or session have changed.");
       setData(undefined);
+      setReviewDraft(undefined);
+      selectProject("");
       select(undefined);
       setCompose(undefined);
       setConnect(false);
@@ -142,7 +146,7 @@ function MailApp({projectId,endpoint="/api/mail",proposal,onProposalConsumed}:Ma
     if (version !== generation.current) throw Error("Session changed.");
     if (stamp.current && stamp.current !== json.stamp) {
       generation.current++; serial.current++; read.current++; stamp.current="";
-      setData(undefined); select(undefined); setCompose(undefined); setConnect(false);
+      setData(undefined); setReviewDraft(undefined); selectProject(""); select(undefined); setCompose(undefined); setConnect(false);
       throw Error("Account changed. Reload the workspace.");
     }
     stamp.current = json.stamp;
@@ -478,7 +482,11 @@ function MailApp({projectId,endpoint="/api/mail",proposal,onProposalConsumed}:Ma
           )}
         </header>
         {section ? (
-          <Workspace key={section} section={section} call={call} boxes={active} compose={setCompose} fixedProjectId={projectId} proposal={proposal} onProposalConsumed={onProposalConsumed} />
+          <Workspace key={section} section={section} call={call} boxes={active} compose={setCompose} fixedProjectId={projectId} proposal={proposal} onProposalConsumed={onProposalConsumed}
+            selectedProject={selectedProject} onProjectSelected={(id)=>{selectProject(id);setReviewDraft(undefined);}}
+            initialDraft={reviewDraft && reviewDraft.projectId===(projectId??selectedProject)?reviewDraft.design:undefined}
+            onDraftConsumed={()=>setReviewDraft(undefined)}
+            onDesignReview={(design)=>{setReviewDraft({projectId:projectId??selectedProject,design});open("Email Studio");}}/>
         ) : settings ? (
           <div className="settings">
             <h1>Business mailboxes</h1>
