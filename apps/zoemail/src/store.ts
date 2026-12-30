@@ -1,4 +1,6 @@
 import {mailStagingRuntimeConfigured} from "@zoeskoul/app-config/accounts";
+import {localMailEnabled} from "./runtimePolicy";
+import {attestMailboxRuntime} from "./runtime";
 import { randomUUID } from "node:crypto";
 import { getPrismaClient, type Prisma } from "@zoeskoul/db";
 import { acquireMailOwnership } from "@zoeskoul/db/zoe-generation-ownership";
@@ -24,7 +26,7 @@ export type Actor = { tenantId: string; identity: Principal };
 export const until = (seconds: number) => new Date(Date.now() + seconds * 1000);
 export function local() {
   need(
-    ["test", "development"].includes(process.env.NODE_ENV ?? "") && process.env.ZOEMAIL_LOCAL === "1",
+    localMailEnabled(),
     "MAIL_DISABLED",
   );
 }
@@ -57,6 +59,7 @@ async function slots(tx: Tx, ctx: Context) {
   growth(ctx, "providerConnections", active + pending, 1);
 }
 export async function connectMailbox(actor: Actor, input: Record<string, unknown>) {
+  await attestMailboxRuntime(actor.tenantId);
   const { password, provider, port } = input;
   need(
     typeof password === "string" &&
@@ -146,7 +149,7 @@ export async function withBox<T>(
   work: (w: Work) => Promise<T>,
   disconnecting = false,
 ): Promise<T> {
-  local();
+  await attestMailboxRuntime(tenantId);
   need(typeof id === "string" && /^[a-f0-9-]{36}$/.test(id) && (!actor || actor.tenantId === tenantId));
   const owner = await acquireMailOwnership(tenantId, id);
   need(owner, "BUSY");

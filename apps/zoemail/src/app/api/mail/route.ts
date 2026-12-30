@@ -1,4 +1,4 @@
-import {mailStagingRuntimeConfigured} from "@zoeskoul/app-config/accounts";
+import {mailActionEnabled} from "../../../runtimePolicy";
 import { readBoundedRequestBody } from "@zoeskoul/platform-server/server/readBoundedRequestBody";
 import type { NextRequest } from "next/server";
 import { scope, headers, session } from "../../../session";
@@ -13,9 +13,7 @@ export async function POST(req: NextRequest) {
     need(bytes, "TOO_LARGE");
     const input = JSON.parse(Buffer.from(bytes).toString());
     need(input && typeof input === "object" && !Array.isArray(input));
-    // V1J2 admits the authenticated inbox shell only. Later integration gates
-    // must explicitly admit provider operations, AI, writes and worker lanes.
-    need(!mailStagingRuntimeConfigured() || input.action==="list", "MAIL_DISABLED");
+    need(mailActionEnabled(input.action), "MAIL_DISABLED");
     const stamp = digest(JSON.stringify([identity.userId, identity.authority, scope()]));
     need(input.action === "list" || input.stamp === stamp, "MAIL_SESSION_EXPIRED");
     const result = await execute({ tenantId: scope(), identity }, input);

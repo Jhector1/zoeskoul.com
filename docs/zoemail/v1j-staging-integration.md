@@ -35,3 +35,9 @@ The Mail application, worker, provider dispatch and ZoeBuild bridges remain deve
 ### V1J4 — Operator enrollment rehearsal
 
 The existing V1J3 restored clone is the only admitted database for `staging-enrollment.ts`. It requires an existing Keycloak user with an existing durable Accounts epoch, but never creates a browser proof. It reuses the canonical business mutation implementation and resource-account lock, records the named operator in the audit log, and creates six expiring noncommercial mailbox grants. It creates no payment, AI, marketing or send entitlement. The restricted login has no password and is used only for role checks on the clone. Existing businesses, resource accounts and runtime login names are not overwritten. Live staging enrollment and runtime secrets require a separate reviewed activation plan.
+
+### V1J5A: native staging mailbox runtime
+- Shared staging DB attestation is reused by the web runtime and CLI sync worker. Production admission remains closed.
+- `ZOEMAIL_STAGING_MAILBOX_ENABLED=1` admits reviewed mailbox actions only; existing exact provider/account allowlists, TLS, quotas, encryption and scanner checks remain mandatory. `ZOEMAIL_STAGING_SYNC_ENABLED=1` additionally requires `ZOEMAIL_LANE=sync`.
+- Sending requires `ZOEMAIL_STAGING_SEND_ENABLED=1` plus the existing recipient allowlist, permission and business-send allowance. No send grant is created by this patch.
+- Forms, AI, remote image fetches, provider draft mirroring, marketing, Postal and other worker lanes remain closed in native staging until their own integration gates are implemented.

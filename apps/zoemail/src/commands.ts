@@ -1,4 +1,6 @@
 import { bounded } from "./provider";
+import {mailActionEnabled} from "./runtimePolicy";
+import {attestMailRuntime} from "./runtime";
 import { randomUUID } from "node:crypto";
 import { allowance, growth, permit } from "@zoeskoul/platform-server/mail/policy";
 import { audit, access, connectMailbox, db, disconnect, lock, until, withBox, type Actor } from "./store";
@@ -365,6 +367,8 @@ async function performSend(actor: Actor, input: Input) {
 }
 
 export async function execute(actor: Actor, input: Input) {
+  need(mailActionEnabled(input.action), "MAIL_DISABLED");
+  await attestMailRuntime(actor.tenantId);
   switch (input.action) {
     case "administration":
       return db().$transaction(async (tx) => {

@@ -1,5 +1,6 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
+import {mailApplication} from "@zoeskoul/app-config/accounts";
 import {
   Archive,
   ArrowLeft,
@@ -44,7 +45,7 @@ type Letter = Omit<Row, "attachments"> & {
 };
 const errors: Record<string, string> = {
   AUTHENTICATION_FAILED: "Authentication failed. Check your full email address and mailbox password.",
-  HOST_NOT_APPROVED: "These servers or this mailbox are outside the approved local test profile.",
+  HOST_NOT_APPROVED: "These servers or this mailbox are outside the approved test profile.",
   HOST_DENIED: "Use a public mail server hostname without a port or URL.",
   PROVIDER_UNAVAILABLE: "The request could not be confirmed. Check connection status before retrying.",
   DISCONNECTED: "This mailbox is disconnected.",
@@ -307,7 +308,7 @@ export default function MailApp() {
           {login ? (
             <>
               <p>Use your Zoe Accounts identity to access business email.</p>
-              {["google", "keycloak"].map((p) => (
+              {(typeof window!=="undefined" && window.location.origin===mailApplication.stagingOrigin ? ["keycloak"] : ["google", "keycloak"]).map((p) => (
                 <form key={p} method="post" action={"/api/auth/start?provider=" + p}>
                   <button className="primary">
                     Continue with {p === "google" ? "Google" : "Zoe Accounts"}

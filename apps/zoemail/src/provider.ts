@@ -5,6 +5,7 @@ import { simpleParser } from "mailparser";
 import { createHash } from "node:crypto";
 import { connect } from "node:net";
 import { endpoint, hostname } from "./network";
+import {mailProviderEnabled,mailActionEnabled} from "./runtimePolicy";
 import { open, type Account } from "./vault";
 import { contactEmail } from "@zoeskoul/platform-server/mail/contracts";
 
@@ -41,8 +42,7 @@ export function profile(domain: string) {
 function approved(box: Box) {
   const hosts = profile(box.email.split("@")[1]);
   need(
-    process.env.ZOEMAIL_LOCAL === "1" &&
-      ["test", "development"].includes(process.env.NODE_ENV ?? "") &&
+    mailProviderEnabled(box.tenantId) &&
       process.env.ZOEMAIL_APPROVED_ACCOUNTS?.split(",").includes(box.email) &&
       hosts &&
       hosts.imap === box.imap &&
@@ -238,6 +238,7 @@ export function recipients(text: unknown) {
   return text ? text.split(",").map(contactEmail) : [];
 }
 export async function prepare(box: Box, mail: SendMailOptions, to: string[]) {
+  need(mailActionEnabled("send") && mailProviderEnabled(box.tenantId), "SEND_DISABLED");
   const allowed = (process.env.ZOEMAIL_APPROVED_RECIPIENTS ?? "").split(",");
   need(to.length > 0 && to.length <= 10 && to.every((a) => allowed.includes(a)), "SEND_DISABLED");
   const { message } = await createTransport({

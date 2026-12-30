@@ -1,11 +1,11 @@
-import { db, local } from "./store";
+import { db } from "./store";
+import {attestMailWorker} from "./runtime";
 import { deliver } from "./delivery";
 import { postal } from "./engines";
 import { recheck } from "./senders";
 import { sync } from "./sync";
 import { setTimeout as sleep } from "node:timers/promises";
 
-local();
 const tenantId = process.env.ZOEMAIL_BUSINESS;
 if (!tenantId) throw Error("MAIL_DISABLED");
 let stopping = false;
@@ -14,6 +14,7 @@ for (const signal of ["SIGTERM", "SIGINT"])
     stopping = true;
   });
 try {
+  await attestMailWorker(tenantId);
   if (process.env.ZOEMAIL_LANE === "projection" && process.env.ZOEMAIL_REVIEW_ID) {
     const { projectCampaign } = await import("./projection");
     await projectCampaign(tenantId, process.env.ZOEMAIL_REVIEW_ID ?? "");
@@ -21,6 +22,7 @@ try {
   }
   while (!stopping) {
     try {
+      await attestMailWorker(tenantId);
       if (process.env.ZOEMAIL_LANE === "projection") {
         const { projectWithdrawal } = await import("./projection");
         await sleep((await projectWithdrawal(tenantId)) ? 1000 : 5000);
