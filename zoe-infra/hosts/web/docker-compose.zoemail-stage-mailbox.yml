@@ -1,0 +1,40 @@
+# Add only after the V1J6B base overlay and operator-reviewed egress/scanner gates.
+# Explicitly select the sync service; no sending, Postal, AI or marketing.
+x-mailbox-environment: &mailbox-environment
+  ZOEMAIL_STAGING_MAILBOX_ENABLED: "1"
+  ZOEMAIL_STAGING_SEND_ENABLED: "0"
+  ZOEMAIL_PROFILES: ${ZOEMAIL_STAGE_PROVIDER_PROFILES:?reviewed provider profiles required}
+  ZOEMAIL_APPROVED_ACCOUNTS: ${ZOEMAIL_STAGE_APPROVED_ACCOUNTS:?authorized test mailbox required}
+  ZOEMAIL_APPROVED_RECIPIENTS: ""
+  ZOEMAIL_CLAMD_SOCKET: /run/zoemail/clamd.sock
+x-scanner-volume: &scanner-volume
+  type: bind
+  source: ${ZOEMAIL_STAGE_SCANNER_DIRECTORY:?private scanner directory required}
+  target: /run/zoemail
+  read_only: true
+  bind:
+    create_host_path: false
+services:
+  zoemail:
+    environment:
+      <<: *mailbox-environment
+      ZOEMAIL_STAGING_SYNC_ENABLED: "0"
+    group_add: ["${ZOEMAIL_STAGE_SCANNER_GID:?verified scanner socket group required}"]
+    volumes: [*scanner-volume]
+    networks:
+      mail_stage_provider: {}
+  zoemail-sync:
+    environment:
+      <<: *mailbox-environment
+      ZOEMAIL_STAGING_SYNC_ENABLED: "1"
+    group_add: ["${ZOEMAIL_STAGE_SCANNER_GID:?verified scanner socket group required}"]
+    volumes: [*scanner-volume]
+    networks:
+      mail_stage_database: {}
+      mail_stage_provider: {}
+networks:
+  # Operator-created, with reviewed outbound firewall policy BEFORE attachment.
+  # Application profile checks do not replace network-level egress control.
+  mail_stage_provider:
+    external: true
+    name: zoeskoul-zoemail-stage-provider-outbound
