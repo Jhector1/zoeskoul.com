@@ -3,6 +3,10 @@ name: Build ZoeBuild main images (manual only)
 on:
   workflow_dispatch:
     inputs:
+      zoemail_base_digest:
+        description: "Reviewed Node base digest for integrated ZoeMail staging only"
+        type: string
+        required: false
       native_hmr:
         description: "Build the opt-in ZoeBuild native HMR editor (runtime gates separate)"
         type: boolean
@@ -71,6 +75,7 @@ jobs:
           PAYMENT_NODE_IMAGE: ${{ vars.PAYMENT_NODE_IMAGE }}
           PRODUCTION_ACCOUNTS_PAYMENT: ${{ inputs.production_accounts_payment }}
           NATIVE_HMR: ${{ inputs.native_hmr }}
+          ZOEMAIL_BASE_DIGEST: ${{ inputs.zoemail_base_digest }}
         shell: bash
         run: |
           set -Eeuo pipefail
@@ -91,14 +96,20 @@ jobs:
               exit 1
             fi
             echo "PRODUCTION_ACCOUNTS_PAYMENT_SELECTION=PASS"
-          elif [[ "$GITHUB_REF" == refs/heads/staging/v19-accounts-payment ]]; then
+          elif [[ "$GITHUB_REF" == refs/heads/staging/v19-accounts-payment || "$GITHUB_REF" == refs/heads/staging/zoemail-v1j ]]; then
+            if [[ "$GITHUB_REF" == refs/heads/staging/zoemail-v1j ]]; then
+              if [[ "$NATIVE_HMR" != true || ! "$ZOEMAIL_BASE_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+                echo "::error::ZoeMail staging requires native HMR and an explicit reviewed Node base digest"
+                exit 1
+              fi
+            fi
             if [[ "$APPLICATION_ONLY" != true ||
                   "$INCLUDE_WEB" != true ||
                   "$INCLUDE_SIGNER" != true ||
                   "$INCLUDE_RUNNER" == true ||
                   "$INCLUDE_HOSTED_RUNTIME" == true ||
                   "$RUNNER_ONLY" == true ]]; then
-              echo "::error::V19 staging requires Web, ZoeBuild, Accounts, Payment and signer only"
+              echo "::error::Integrated staging requires Web, ZoeBuild, Accounts, Payment and signer (plus Mail on its staging branch)"
               exit 1
             fi
             if [[ ! "$PAYMENT_NODE_IMAGE" =~ ^[a-zA-Z0-9./:_-]+@sha256:[0-9a-f]{64}$ ]]; then
@@ -154,7 +165,7 @@ jobs:
 
   images:
     needs: selection
-    if: ${{ !inputs.runner_only && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/staging/v16d4h-stripe' || github.ref == 'refs/heads/staging/v19-accounts-payment') }}
+    if: ${{ !inputs.runner_only && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/staging/v16d4h-stripe' || (github.ref == 'refs/heads/staging/v19-accounts-payment' || github.ref == 'refs/heads/staging/zoemail-v1j')) }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -185,7 +196,7 @@ jobs:
             ZOEBUILD_BUILD_NATIVE_HMR=${{ inputs.native_hmr }}
           platforms: linux/amd64
           push: true
-          tags: ghcr.io/${{ steps.owner.outputs.name }}/zoeskoul-zoebuild:${{ github.sha }}${{ inputs.native_hmr && '-native-hmr' || '' }}${{ (github.ref == 'refs/heads/staging/v16d4h-stripe' || github.ref == 'refs/heads/staging/v19-accounts-payment') && '-staging' || '' }}${{ inputs.production_accounts_payment && '-coordinated' || '' }}
+          tags: ghcr.io/${{ steps.owner.outputs.name }}/zoeskoul-zoebuild:${{ github.sha }}${{ inputs.native_hmr && '-native-hmr' || '' }}${{ (github.ref == 'refs/heads/staging/v16d4h-stripe' || (github.ref == 'refs/heads/staging/v19-accounts-payment' || github.ref == 'refs/heads/staging/zoemail-v1j')) && '-staging' || '' }}${{ inputs.production_accounts_payment && '-coordinated' || '' }}
           labels: |
             org.opencontainers.image.revision=${{ github.sha }}
       - name: Build signer (immutable SHA tag only)
@@ -197,7 +208,7 @@ jobs:
           file: zoe-infra/hosts/zoebuild/ingress-signer/Dockerfile
           platforms: linux/amd64
           push: true
-          tags: ghcr.io/${{ steps.owner.outputs.name }}/zoeskoul-zoebuild-ingress-signer:${{ github.sha }}${{ github.ref == 'refs/heads/staging/v19-accounts-payment' && '-staging' || '' }}${{ inputs.production_accounts_payment && '-coordinated' || '' }}
+          tags: ghcr.io/${{ steps.owner.outputs.name }}/zoeskoul-zoebuild-ingress-signer:${{ github.sha }}${{ (github.ref == 'refs/heads/staging/v19-accounts-payment' || github.ref == 'refs/heads/staging/zoemail-v1j') && '-staging' || '' }}${{ inputs.production_accounts_payment && '-coordinated' || '' }}
           labels: |
             org.opencontainers.image.revision=${{ github.sha }}
       - name: Build shared Web (immutable SHA tag only)
@@ -209,14 +220,14 @@ jobs:
           file: apps/web/Dockerfile
           platforms: linux/amd64
           push: true
-          tags: ghcr.io/${{ steps.owner.outputs.name }}/zoeskoul-web:${{ github.sha }}-zoebuild${{ (github.ref == 'refs/heads/staging/v16d4h-stripe' || github.ref == 'refs/heads/staging/v19-accounts-payment') && '-staging' || '' }}${{ inputs.production_accounts_payment && '-coordinated' || '' }}
+          tags: ghcr.io/${{ steps.owner.outputs.name }}/zoeskoul-web:${{ github.sha }}-zoebuild${{ (github.ref == 'refs/heads/staging/v16d4h-stripe' || (github.ref == 'refs/heads/staging/v19-accounts-payment' || github.ref == 'refs/heads/staging/zoemail-v1j')) && '-staging' || '' }}${{ inputs.production_accounts_payment && '-coordinated' || '' }}
           labels: |
             org.opencontainers.image.revision=${{ github.sha }}
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
           cache-from: type=gha,scope=web
           cache-to: type=gha,mode=max,scope=web
       - name: Build isolated Accounts candidate
-        if: ${{ (inputs.production_accounts_payment || github.ref == 'refs/heads/staging/v16d4h-stripe' || github.ref == 'refs/heads/staging/v19-accounts-payment') && inputs.application_only && inputs.include_web }}
+        if: ${{ (inputs.production_accounts_payment || github.ref == 'refs/heads/staging/v16d4h-stripe' || (github.ref == 'refs/heads/staging/v19-accounts-payment' || github.ref == 'refs/heads/staging/zoemail-v1j')) && inputs.application_only && inputs.include_web }}
         id: accounts_candidate
         uses: docker/build-push-action@v6
         with:
@@ -241,7 +252,7 @@ jobs:
           printf 'Accounts: %s\n' "$ACCOUNTS_IMAGE" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Build isolated Payment candidate locally
-        if: ${{ inputs.production_accounts_payment || github.ref == 'refs/heads/staging/v19-accounts-payment' }}
+        if: ${{ inputs.production_accounts_payment || (github.ref == 'refs/heads/staging/v19-accounts-payment' || github.ref == 'refs/heads/staging/zoemail-v1j') }}
         id: payment_candidate
         uses: docker/build-push-action@v6
         with:
@@ -263,7 +274,7 @@ jobs:
           cache-to: type=gha,mode=max,scope=payment-staging
 
       - name: Verify isolated Payment image before publication
-        if: ${{ inputs.production_accounts_payment || github.ref == 'refs/heads/staging/v19-accounts-payment' }}
+        if: ${{ inputs.production_accounts_payment || (github.ref == 'refs/heads/staging/v19-accounts-payment' || github.ref == 'refs/heads/staging/zoemail-v1j') }}
         env:
           PAYMENT_IMAGE: ghcr.io/${{ steps.owner.outputs.name }}/zoeskoul-payment:${{ github.sha }}${{ inputs.production_accounts_payment && '-coordinated' || '-staging' }}
         shell: bash
@@ -292,7 +303,7 @@ jobs:
 
       - name: Publish tested Payment candidate and record digest
         id: payment_publish
-        if: ${{ inputs.production_accounts_payment || github.ref == 'refs/heads/staging/v19-accounts-payment' }}
+        if: ${{ inputs.production_accounts_payment || (github.ref == 'refs/heads/staging/v19-accounts-payment' || github.ref == 'refs/heads/staging/zoemail-v1j') }}
         env:
           PAYMENT_REPOSITORY: ghcr.io/${{ steps.owner.outputs.name }}/zoeskoul-payment
           CANDIDATE_SUFFIX: ${{ inputs.production_accounts_payment && '-coordinated' || '-staging' }}
@@ -375,6 +386,17 @@ jobs:
           name: coordinated-production-${{ github.sha }}-${{ github.run_attempt }}
           path: coordinated-production-candidate.json
           if-no-files-found: error
+
+  zoemail:
+    needs: selection
+    if: github.ref == 'refs/heads/staging/zoemail-v1j' && github.event_name == 'workflow_dispatch' && !inputs.production_accounts_payment
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/build-images.yml
+    with:
+      mail_only: true
+      zoemail_base_digest: ${{ inputs.zoemail_base_digest }}
 
   runner:
     needs: selection
