@@ -78,7 +78,15 @@
     "./auth/navigation": "./src/auth/navigation.ts",
     "./auth/browserAuthority": "./src/auth/browserAuthority.ts",
     "./auth/globalLogout": "./src/auth/globalLogout.ts",
-    "./auth/providerLogout": "./src/auth/providerLogout.ts"
+    "./auth/providerLogout": "./src/auth/providerLogout.ts",
+    "./access/business": "./src/access/business.ts",
+    "./server/readBoundedRequestBody": "./src/server/readBoundedRequestBody.ts",
+    "./mail/policy": "./src/mail/policy.ts",
+    "./mail/sdk": "./src/mail/sdk.ts",
+    "./mail/contracts": "./src/mail/contracts.ts",
+    "./mail/operations": "./src/mail/operations.ts",
+    "./auth/accountsStagingDatabase": "./src/auth/accountsStagingDatabase.ts",
+    "./auth/accountsStagingDatabaseRuntime": "./src/auth/accountsStagingDatabaseRuntime.ts"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json --noEmit"

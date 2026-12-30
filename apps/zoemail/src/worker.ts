@@ -1,0 +1,79 @@
+import { db } from "./store";
+import {attestMailWorker} from "./runtime";
+import { deliver } from "./delivery";
+import { postal } from "./engines";
+import { recheck } from "./senders";
+import { sync } from "./sync";
+import { setTimeout as sleep } from "node:timers/promises";
+
+const tenantId = process.env.ZOEMAIL_BUSINESS;
+if (!tenantId) throw Error("MAIL_DISABLED");
+let stopping = false;
+for (const signal of ["SIGTERM", "SIGINT"])
+  process.once(signal, () => {
+    stopping = true;
+  });
+try {
+  await attestMailWorker(tenantId);
+  if (process.env.ZOEMAIL_LANE === "projection" && process.env.ZOEMAIL_REVIEW_ID) {
+    const { projectCampaign } = await import("./projection");
+    await projectCampaign(tenantId, process.env.ZOEMAIL_REVIEW_ID ?? "");
+    stopping = true;
+  }
+  while (!stopping) {
+    try {
+      await attestMailWorker(tenantId);
+      if (process.env.ZOEMAIL_LANE === "projection") {
+        const { projectWithdrawal } = await import("./projection");
+        await sleep((await projectWithdrawal(tenantId)) ? 1000 : 5000);
+        continue;
+      }
+      if (process.env.ZOEMAIL_LANE === "marketing") {
+        const { schedule, reconcile } = await import("./campaign");
+        await reconcile(tenantId);
+        await schedule(tenantId).catch(() => console.warn("Campaign registration deferred"));
+        if (!stopping && process.env.ZOEMAIL_POSTAL) await deliver(tenantId, "marketing", postal);
+        await sleep(1000);
+        continue;
+      }
+      if (process.env.ZOEMAIL_LANE === "dns") {
+        await recheck(tenantId);
+        await sleep(5000);
+        continue;
+      }
+      if (process.env.ZOEMAIL_LANE === "transactional") {
+        if (process.env.ZOEMAIL_POSTAL) await deliver(tenantId, "transactional", postal);
+        await sleep(1000);
+        continue;
+      }
+      const due = await db().mailBox.findMany({
+        where: {
+          tenantId,
+          secret: { not: null },
+          nextSync: { lte: new Date() },
+          health: { notIn: ["authentication", "paused"] },
+          OR: [{ lease: null }, { leaseUntil: { lt: new Date() } }],
+        },
+        orderBy: { nextSync: "asc" },
+        take: 8,
+        select: { id: true },
+      });
+      for (const { id } of due) {
+        if (stopping) break;
+        await sync(tenantId, id, null).catch(async () => {
+          // Keep a blocked principal or exhausted grant from starving other due accounts.
+          await db().mailBox.updateMany({
+            where: { tenantId, id, nextSync: { lte: new Date() }, lease: null },
+            data: { nextSync: new Date(Date.now() + 60000) },
+          });
+          console.warn("Mailbox sync deferred");
+        });
+      }
+    } catch {
+      console.warn("Mail worker cycle deferred");
+    }
+    if (!stopping) await sleep(3000);
+  }
+} finally {
+  await db().$disconnect();
+}

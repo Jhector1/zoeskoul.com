@@ -1,0 +1,144 @@
+#!/usr/bin/env bash
+# New local cluster only. No application credentials or external services.
+set -euo pipefail
+umask 077
+cd "$(dirname "$0")/../../../.."
+unset PGHOST PGHOSTADDR PGUSER PGPORT PGDATABASE PGSERVICE PGSERVICEFILE PGOPTIONS PGPASSWORD DATABASE_URL ADMIN_DATABASE_URL WEB_DATABASE_URL
+scratch=$(mktemp -d /tmp/zoemail.XXXXXXXX)
+cleanup() {
+  if [[ -n "${observer:-}" ]]; then kill "$observer" 2>/dev/null || true; wait "$observer" || true; fi
+  if [[ -f "$scratch/db/postmaster.pid" ]]; then
+    pg_ctl -D "$scratch/db" -m fast -w stop >/dev/null || return 1
+  fi
+  [[ "$scratch" == /tmp/zoemail.???????? ]] && rm -rf -- "$scratch"
+}
+trap cleanup EXIT
+openssl rand -hex 32 > "$scratch/password"
+initdb -D "$scratch/db" --no-locale -E UTF8 -U fixture --auth-local=trust --auth-host=scram-sha-256 --pwfile="$scratch/password" >/dev/null
+export PGPORT=55439 PGHOST="$scratch" PGUSER=fixture PGDATABASE=zoe_fresh_mail_test
+pg_ctl -D "$scratch/db" -l "$scratch/log" -o "-k $scratch -h 127.0.0.1 -p $PGPORT" -w start
+system_id=$(LC_ALL=C pg_controldata "$scratch/db" | awk '/Database system identifier/ {print $NF}')
+ZOE_FRESH_POSTGRES_ADMIN_URL="postgresql://fixture:$(cat "$scratch/password")@127.0.0.1:$PGPORT/postgres" \
+  python3 packages/db/scripts/bootstrap-fresh-database.py --new-database "$PGDATABASE" --expected-system-id "$system_id"
+sql() { psql -Xq -v ON_ERROR_STOP=1 "$@"; }
+base=packages/platform-server/scripts/zoemail
+sql -f apps/payment/scripts/preflight.sql > "$scratch/before"
+sql -f "$base/roles.sql"
+sql -f "$base/roles.sql"
+diff -u "$scratch/before" <(sql -f apps/payment/scripts/preflight.sql)
+echo "Verified repeatable role grants on $(postgres --version)"
+sql -f "$base/fixtures.sql"
+(unset PGUSER PGDATABASE PGHOST PGPORT
+ ZOEMAIL_ADMIN_FIXTURE="$scratch" DATABASE_URL="postgresql://fixture@localhost:55439/zoe_fresh_mail_test?host=$scratch" \
+   pnpm exec vitest run packages/platform-server/src/access/business.postgres.test.ts)
+export DATABASE_URL="postgresql://mail_a@localhost:55439/zoe_fresh_mail_test?host=$scratch"
+export ZOEMAIL_TEST_SOCKET="$scratch"
+(unset PGUSER PGDATABASE PGHOST PGPORT DATABASE_URL
+ ZOEMAIL_SITE_FIXTURE="$scratch" DATABASE_URL="postgresql://unused@127.0.0.1:1/zoemail_invalid" pnpm --filter @zoeskoul/zoebuild exec vitest run zoeMailAgent.test.ts)
+(unset PGUSER PGDATABASE PGHOST PGPORT
+ pnpm exec vitest run packages/platform-server/src/mail/postgres.test.ts)
+openssl req -x509 -newkey rsa:2048 -nodes -keyout "$scratch/key.pem" -out "$scratch/mail.pem" -days 1 -subj '/CN=mail.example.org' -addext 'subjectAltName=DNS:mail.example.org' 2>/dev/null
+(while [[ -f "$scratch/db/postmaster.pid" ]]; do
+ sql -Atc "SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND backend_type='client backend' AND pid<>pg_backend_pid()" || break
+ sleep 0.25
+done) > "$scratch/connections" 2>/dev/null &
+observer=$!
+(unset PGUSER PGDATABASE PGHOST PGPORT
+ NODE_EXTRA_CA_CERTS="$scratch/mail.pem" pnpm --filter @zoeskoul/zoemail exec vitest run --disableConsoleIntercept)
+kill "$observer" 2>/dev/null || true
+wait "$observer" 2>/dev/null || true
+unset observer
+awk '/^[0-9]+$/{if($1>peak)peak=$1} END{if(!peak)exit 1; print "METRIC peak database clients="peak}' "$scratch/connections"
+sql -Atc "select 'METRIC database bytes='||pg_database_size(current_database())||' mail tables bytes='||sum(pg_total_relation_size(relid)) from pg_stat_user_tables where relname ilike 'mail%'"
+sql <<'SQL'
+SET SESSION AUTHORIZATION mail_b;
+DO $$ DECLARE target text; exposed boolean;
+BEGIN
+  FOREACH target IN ARRAY ARRAY['MailBox','MailLetter','MailAction','MailContact','MailDesign','MailProjection',
+    'MailInquiry','MailForm','MailCampaign','MailDelivery','MailSender','MailConsent','MailMembership','MailSuppression']
+  LOOP
+    EXECUTE format('SELECT EXISTS(SELECT 1 FROM %I WHERE "tenantId" <> ''tenant-b'')',target)
+      INTO exposed;
+    IF exposed THEN RAISE EXCEPTION 'Cross-tenant visibility for %', target; END IF;
+  END LOOP;
+END $$;
+RESET SESSION AUTHORIZATION;
+SET SESSION AUTHORIZATION mail_events_a;
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT id FROM "MailEvent" WHERE "tenantId"='tenant-a')
+    OR EXISTS (SELECT id FROM "MailEvent" WHERE "tenantId"<>'tenant-a')
+    OR has_column_privilege('"MailEvent"','fingerprint','SELECT')
+    OR has_table_privilege('"MailEvent"','INSERT')
+    OR has_table_privilege('"MailContact"','SELECT') THEN
+    RAISE EXCEPTION 'Outbox boundary failure';
+  END IF;
+END $$;
+RESET SESSION AUTHORIZATION;
+UPDATE "CodeProject" SET "ownerId"='owner-b' WHERE id='code-a';
+SET SESSION AUTHORIZATION mail_a;
+DO $$ BEGIN
+  IF public.mail_owner_epoch('tenant-a','build-a','owner-a') IS NOT NULL
+    OR public.mail_owner_epoch('tenant-a','build-a','owner-b') IS NOT NULL
+    THEN RAISE EXCEPTION 'Transferred project authorized'; END IF;
+END $$;
+RESET SESSION AUTHORIZATION;
+UPDATE "CodeProject" SET "ownerId"='owner-a' WHERE id='code-a';
+SET SESSION AUTHORIZATION mail_a;
+DO $$ BEGIN
+  IF NOT public.mail_revoke('tenant-a','owner-a','11111111-1111-4111-8111-111111111111')
+    OR public.mail_revoke('tenant-a','owner-a','11111111-1111-4111-8111-111111111111') IS TRUE
+    OR public.mail_revoke('tenant-b','owner-b','22222222-2222-4222-8222-222222222222') IS TRUE
+    THEN RAISE EXCEPTION 'Scoped logout failure'; END IF;
+END $$;
+RESET SESSION AUTHORIZATION;
+UPDATE "MailTenant" SET enabled=false WHERE id='tenant-a';
+SET SESSION AUTHORIZATION mail_a;
+DO $$ BEGIN
+  IF EXISTS (SELECT FROM "MailContact") OR public.mail_owner_epoch('tenant-a','build-a','owner-a') IS NOT NULL
+    THEN RAISE EXCEPTION 'Tenant revocation failure'; END IF;
+END $$;
+SQL
+echo "OUTBOX_ISOLATION_AND_REVOCATION=PASS"
+# Exercise full restore with the same disposable roles, never the operator database.
+pg_dump -Fc -f "$scratch/acceptance.dump" "$PGDATABASE"
+createdb zoe_mail_restore_test
+pg_restore --exit-on-error -d zoe_mail_restore_test "$scratch/acceptance.dump"
+journal='SELECT "tenantId",id,status,attempts,"externalId" FROM "MailDelivery" ORDER BY 1,2'
+sql -Atc "$journal" > "$scratch/journal"
+sql -d zoe_mail_restore_test -Atc "$journal" > "$scratch/restored"
+test -s "$scratch/restored"
+diff -u "$scratch/journal" "$scratch/restored"
+echo JOURNAL_RESTORE=PASS
+if [[ "${ZOEMAIL_BROWSER:-}" == 1 ]]; then
+  # Restore only the disposable identity after the direct SQL revocation checks.
+  sql <<'SQL'
+UPDATE "MailTenant" SET enabled=true WHERE id='tenant-a';
+UPDATE "ZoeBuildGenerationAccountAuthority" SET epoch='11111111-1111-4111-8111-111111111111' WHERE "userId"='owner-a';
+SQL
+  (
+    unset PGUSER PGDATABASE PGHOST PGPORT
+    export ZOEMAIL_SSO_FIXTURE="$scratch" ZOEMAIL_LOCAL=1 ZOEMAIL_BUSINESS=tenant-a
+    export AUTH_URL=http://mail.localhost:3006 AUTH_SECRET="$(openssl rand -hex 32)"
+    export ZOESKOUL_TRUSTED_BROWSER_ORIGINS="$AUTH_URL" ZOESKOUL_MAIL_ORIGIN="$AUTH_URL"
+    export ZOESKOUL_ACCOUNTS_CENTRAL_DEV=true ZOESKOUL_ACCOUNTS_WEBSITE_ORIGIN=http://localhost:3000
+    export ZOESKOUL_ACCOUNTS_ORIGIN=http://127.0.0.1:3005 NEXT_TELEMETRY_DISABLED=1
+    export ZOESKOUL_BUILD_HANDOFF_REDIS_URL=redis://127.0.0.1:55440/0
+    cd apps/zoemail
+    redis-server --port 55440 --bind 127.0.0.1 --dir "$scratch" --save "" --appendonly no >"$scratch/redis" 2>&1 &
+    redis_pid=$!
+    trap 'kill "$redis_pid" ${app_pid:+"$app_pid"} 2>/dev/null || true; wait || true' EXIT
+    node node_modules/next/dist/bin/next dev --webpack --hostname 127.0.0.1 --port 3006 >"$scratch/next" 2>&1 &
+    app_pid=$!
+    for _ in {1..100}; do
+      kill -0 "$redis_pid" "$app_pid"
+      if grep -q "Ready in" "$scratch/next"; then break; fi
+      sleep 0.5
+    done
+    grep -q "Ready in" "$scratch/next"
+    pnpm exec vitest run tests/accounts.test.ts || {
+      grep -E '^ (GET|POST)|^ZoeMail login unavailable' "$scratch/next" | sed -E 's/\?[^ ]+/[redacted]/g' || true
+      exit 1
+    }
+    node tests/browser.mjs
+  )
+fi

@@ -35,7 +35,7 @@ function secureOrigin(value: string | null): string | null {
   if (url.protocol === "https:") return url.origin;
   const environment = signupDeploymentEnvironment();
   return (environment === "development" || environment === "test") &&
-    ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname) ? url.origin : null;
+    (url.origin === "http://mail.localhost:3006" || ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)) ? url.origin : null;
 }
 
 function configuredFutureOrigins() {

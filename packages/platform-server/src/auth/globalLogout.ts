@@ -1,6 +1,6 @@
 import "server-only";
 import {normalizeSupportedLocale} from "@zoeskoul/app-config";
-import {accountsStagingOrigins, LOGOUT_COMPLETE_PATH, logoutHome, logoutOrigins, type LogoutProduct} from "@zoeskoul/app-config/accounts";
+import {accountsStagingOrigins, accountsStagingMailEnabled, LOGOUT_COMPLETE_PATH, logoutHome, logoutOrigins, type LogoutProduct} from "@zoeskoul/app-config/accounts";
 import {endBrowserLogin} from "./browserAuthority";
 import {accountsExchangeEnvironment, exchangeHash, exchangeOpaque, isExchangeOpaque,
   type AccountsExchangeConfig, type AccountsIdentity} from "./accountsExchangeProtocol";
@@ -29,7 +29,12 @@ function key(config: AccountsExchangeConfig, phase: "logout" | "complete", ticke
   return `zoeskoul:accounts-logout:v1:${environment}:${phase}:${exchangeHash(ticket)}`;
 }
 
+function mailLogoutAllowed(config:AccountsExchangeConfig) {
+  return accountsExchangeEnvironment(config)==="staging" && accountsStagingMailEnabled();
+}
+
 async function save(config: AccountsExchangeConfig, phase: "logout" | "complete", destination: LogoutDestination, binding: string) {
+  if(destination.product==="zoemail" && !mailLogoutAllowed(config))throw Error("Logout unavailable");
   await assertAccountsStagingDatabase();
   const ticket = exchangeOpaque();
   const ttl = phase === "logout" ? 60 : completionSeconds;
@@ -51,7 +56,7 @@ export async function consumeLogout(config: AccountsExchangeConfig, phase: "logo
   try {
     const data = JSON.parse(raw);
     if (data.binding !== binding || !Number.isSafeInteger(data.expiresAt) || data.expiresAt <= Date.now() ||
-        (data.product !== "website" && data.product !== "builder") ||
+        (data.product !== "website" && data.product !== "builder" && !(data.product==="zoemail" && mailLogoutAllowed(config))) ||
         typeof data.locale !== "string" || normalizeSupportedLocale(data.locale) !== data.locale) return null;
     return {product: data.product, locale: data.locale};
   } catch { return null; }
@@ -62,8 +67,16 @@ export async function consumeLogout(config: AccountsExchangeConfig, phase: "logo
 export async function beginLogout(config: AccountsExchangeConfig, destination: LogoutDestination,
   userId: string, epoch: string, binding: string, proof: AccountsIdentity["authority"]) {
   if (!/^[a-f0-9]{64}$/.test(binding) || !epoch || proof.epoch !== epoch) throw Error("Invalid logout session");
+  return beginScopedLogout(config,destination,binding,()=>endBrowserLogin(userId,proof));
+}
+
+// Mail's existing restricted tenant role uses its scoped epoch revocation.
+// Do not grant that role the general Builder session-update capability.
+export async function beginScopedLogout(config:AccountsExchangeConfig,destination:LogoutDestination,
+  binding:string,rotate:()=>Promise<boolean>) {
+  if (!/^[a-f0-9]{64}$/.test(binding)) throw Error("Invalid logout session");
   const ticket = await save(config, "logout", destination, binding);
-  return await endBrowserLogin(userId, proof) ? ticket : null;
+  return await rotate() ? ticket : null;
 }
 
 export async function providerLogout(config: AccountsExchangeConfig, identity: AccountsIdentity, destination: LogoutDestination) {

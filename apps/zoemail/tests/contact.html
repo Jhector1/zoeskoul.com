@@ -1,0 +1,18 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Juniper Studio | Enquiries</title>
+<style>body{max-width:32rem;margin:10vh auto;padding:1rem;font:1.125rem system-ui;color:#123931;background:#eff5f2}input,textarea,button{display:block;width:100%;box-sizing:border-box;margin:.5rem 0 1rem;padding:.8rem;font:inherit;border:1px solid #346d5b;border-radius:.5rem}button{background:#103931;color:white}</style>
+<main><h1>Juniper Studio</h1><p>Tell us about your project and we’ll reply by email.</p>
+<form><label>Email<input type="email" name="email" required></label><label>Project details<textarea name="message" required></textarea></label><input name="website" hidden><button>Request a quote</button><output></output></form></main>
+<script type="module">
+import {applicationMail} from "/sdk.js"
+const form=document.querySelector("form"), status=form.querySelector("output")
+const requestKey=sessionStorage.getItem("requestKey")||crypto.randomUUID()
+sessionStorage.setItem("requestKey",requestKey)
+form.onsubmit=async e=>{
+ e.preventDefault()
+ status.value="Sending"
+ try{
+ await applicationMail().submit({...Object.fromEntries(new FormData(form)),formId:"FORM_ID",requestKey})
+ status.value="Received"
+ }catch{status.value="Not admitted"}
+}
+</script></html>

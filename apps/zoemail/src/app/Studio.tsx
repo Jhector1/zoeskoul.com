@@ -1,0 +1,304 @@
+"use client";
+import { useEffect, useRef, useState } from "react";
+import type { Editor } from "grapesjs";
+import type { Saved } from "../studio";
+import { MessageFrame } from "./MessageFrame";
+import { download, type Tools } from "./Workspace";
+const initial =
+  '<mjml><mj-body background-color="#eff5f2"><mj-section background-color="#103931"><mj-column><mj-text color="#ffffff" font-size="22px">Your brand</mj-text></mj-column></mj-section><mj-section background-color="#ffffff"><mj-column><mj-text font-size="30px" font-weight="bold">A new collection</mj-text><mj-text font-size="16px">Hello {{email}}, discover our latest work.</mj-text><mj-button href="https://example.org" background-color="#04694f">Explore the collection</mj-button></mj-column></mj-section><mj-section><mj-column><mj-text>Our newsletter · {{unsubscribe}}</mj-text></mj-column></mj-section></mj-body></mjml>';
+type Fields = Pick<Saved, "subject" | "source" | "preheader">;
+export function Studio({ projectId, call, busy, run }: Tools) {
+  const [doc, set] = useState<Fields>({
+    subject: "A new collection",
+    preheader: "See the latest",
+    source: initial,
+  });
+  const [saved, commit] = useState<Saved>(),
+    [preview, show] = useState<Saved>(),
+    [mobile, toggle] = useState(false);
+  const [list, history] = useState<Pick<Saved, "id" | "subject" | "revision">[]>([]),
+    [assets, media] = useState<{ name: string; url: string; id: string }[]>([]);
+  const [prompt, ask] = useState(""),
+    [recipient, to] = useState(""),
+    [visual, enable] = useState(false),
+    [dirty, mark] = useState(false);
+  const container = useRef<HTMLDivElement>(null),
+    editor = useRef<Editor | null>(null),
+    writing = useRef(false);
+  function update(change: Partial<Fields>) {
+    set((v) => ({ ...v, ...change }));
+    show(undefined);
+    mark(true);
+  }
+  function body() {
+    return { projectId, subject: doc.subject, preheader: doc.preheader, source: doc.source };
+  }
+  async function save(copy = false) {
+    if (writing.current) return;
+    writing.current = true;
+    try {
+      const result = await call<Saved>("design.save", {
+        ...body(),
+        series: copy ? undefined : saved?.series,
+        parent: copy ? undefined : saved?.id,
+      });
+      commit(result);
+      set((current) => {
+        if (current === doc) {
+          mark(false);
+          show(result);
+        }
+        return current;
+      });
+    } finally {
+      writing.current = false;
+    }
+  }
+  useEffect(() => {
+    if (!dirty || busy || writing.current) return;
+    const timer = setTimeout(() => void run(() => save(), "Revision saved."), 4000);
+    return () => clearTimeout(timer);
+  }, [doc, dirty, busy && !writing.current]);
+  useEffect(() => {
+    if (!visual) return;
+    let active = true;
+    void run(async () => {
+      const [g, m] = await Promise.all([import("grapesjs"), import("grapesjs-mjml")]);
+      if (!active || !container.current) return;
+      const e = g.default.init({
+        container: container.current,
+        storageManager: false,
+        height: "640px",
+        fromElement: false,
+        plugins: [
+          (editor) =>
+            m.default(editor, {
+              blocks: [
+                "mj-section",
+                "mj-column",
+                "mj-text",
+                "mj-button",
+                "mj-image",
+                "mj-divider",
+                "mj-spacer",
+              ],
+            }),
+        ],
+        assetManager: {
+          upload: false,
+          assets: assets.map((a) => ({ src: a.url, name: a.name, type: "image" })),
+        },
+      });
+      editor.current = e;
+      e.setComponents(doc.source);
+      e.on("update", () => {
+        if (!active) return;
+        const source = String(e.runCommand("mjml-code")).trim();
+        if (source.startsWith("<mjml>")) update({ source });
+      });
+    });
+    return () => {
+      active = false;
+      editor.current?.destroy();
+      editor.current = null;
+    };
+  }, [visual]);
+  const latest =
+    preview &&
+    preview.source === doc.source &&
+    preview.subject === doc.subject &&
+    preview.preheader === doc.preheader
+      ? preview
+      : undefined;
+  return (
+    <>
+      <h2>Email Studio</h2>
+      <p>
+        {saved ? "Revision " + saved.revision : "New design"} · {dirty ? "Unsaved changes" : "Ready"}
+      </p>
+      <fieldset disabled={busy}>
+        <label>
+          Subject
+          <input value={doc.subject} onChange={(e) => update({ subject: e.target.value })} />
+        </label>
+        <label>
+          Preheader
+          <input value={doc.preheader} onChange={(e) => update({ preheader: e.target.value })} />
+        </label>
+        <label>
+          Ask Zoé to draft or revise
+          <textarea
+            value={prompt}
+            onChange={(e) => ask(e.target.value)}
+            placeholder="Use my brand and add a summer offer with a call to action."
+          />
+        </label>
+        <div className="tools">
+          <button
+            disabled={!prompt.trim()}
+            onClick={() =>
+              run(async () => {
+                const result = await call<Saved>("design.ai", {
+                  ...body(),
+                  prompt,
+                  requestId: crypto.randomUUID(),
+                });
+                enable(false);
+                update({ subject: result.subject, preheader: result.preheader, source: result.source });
+                show(result);
+              }, "Review the generated draft.")
+            }
+          >
+            Generate with Zoé
+          </button>
+          <button
+            onClick={() =>
+              run(async () => {
+                media(await call("design.media", { projectId }));
+              }, "Only approved published media can be used.")
+            }
+          >
+            Project media
+          </button>
+          <button onClick={() => run(async () => history(await call("design.list", { projectId })))}>
+            Version history
+          </button>
+        </div>
+        {list.length > 0 && (
+          <select
+            value=""
+            aria-label="Open a revision"
+            onChange={(e) => {
+              const designId = e.target.value;
+              void run(async () => {
+                const result = await call<Saved>("design.get", { projectId, designId });
+                enable(false);
+                set(result);
+                commit(result);
+                mark(false);
+                show(result);
+              });
+            }}
+          >
+            <option value="">Open a revision…</option>
+            {list.map((i) => (
+              <option key={i.id} value={i.id}>
+                {i.subject} · {i.revision}
+              </option>
+            ))}
+          </select>
+        )}
+        {assets.map((a) => (
+          <button
+            key={a.id}
+            onClick={() => {
+              enable(false);
+              update({
+                source: doc.source.replace("<mj-column>", '<mj-column><mj-image src="' + a.url + '" />'),
+              });
+            }}
+          >
+            Insert {a.name}
+          </button>
+        ))}
+        <div className="tools">
+          <button
+            onClick={() =>
+              visual
+                ? enable(false)
+                : run(async () => {
+                    await call("design.preview", body());
+                    enable(true);
+                  })
+            }
+          >
+            {visual ? "Edit MJML" : "Visual editor"}
+          </button>
+          {visual && (
+            <>
+              <button onClick={() => editor.current?.UndoManager.undo()}>Undo</button>
+              <button onClick={() => editor.current?.UndoManager.redo()}>Redo</button>
+            </>
+          )}
+          <button className="primary" onClick={() => run(() => save(), "Saved.")}>
+            Save revision
+          </button>
+          <button onClick={() => run(() => save(true), "New design created.")}>Duplicate</button>
+        </div>
+        {!visual && (
+          <label>
+            MJML source
+            <textarea
+              aria-label="MJML source"
+              value={doc.source}
+              rows={9}
+              onChange={(e) => update({ source: e.target.value })}
+            />
+          </label>
+        )}
+      </fieldset>
+      {visual && (
+        <div style={{ overflow: "auto" }}>
+          <div ref={container} style={{ minWidth: 780 }} />
+        </div>
+      )}
+      <div className="tools">
+        {["Desktop", "Mobile"].map((mode) => (
+          <button
+            key={mode}
+            disabled={busy}
+            onClick={() =>
+              run(async () => {
+                show(await call("design.preview", body()));
+                toggle(mode === "Mobile");
+              })
+            }
+          >
+            {mode} preview
+          </button>
+        ))}
+      </div>
+      {latest && (
+        <>
+          <MessageFrame published html={latest.html} width={mobile ? "390px" : "100%"} />
+          <p>Browser simulation. Mail clients may differ.</p>
+          <details>
+            <summary>Plain text</summary>
+            <pre>{latest.text}</pre>
+          </details>
+          <button onClick={() => download(new Blob([latest.html], { type: "text/html" }), "email.html")}>
+            Export HTML
+          </button>
+          {saved && saved.hash === latest.hash && !dirty && (
+            <div className="tools">
+              <input
+                type="email"
+                placeholder="Approved test address"
+                value={recipient}
+                onChange={(e) => to(e.target.value)}
+              />
+              <button
+                disabled={busy || !recipient}
+                onClick={() =>
+                  run(
+                    () =>
+                      call("design.test", {
+                        projectId,
+                        recipient,
+                        designId: saved.id,
+                        hash: saved.hash,
+                        requestId: crypto.randomUUID(),
+                      }),
+                    "Test queued. Check delivery status.",
+                  )
+                }
+              >
+                Queue test
+              </button>
+            </div>
+          )}
+        </>
+      )}
+    </>
+  );
+}

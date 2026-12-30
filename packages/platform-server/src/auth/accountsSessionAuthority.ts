@@ -22,7 +22,7 @@ export async function issueAccountsSessionAuthority(userId:string):Promise<Accou
 export async function verifyAccountsSessionAuthority(userId:unknown,proof:unknown):Promise<boolean> {
   return typeof userId==="string" && await validateAccountsSessionProof(userId,proof,readEpoch) && await browserActive(userId,proof);
 }
-function claims(token:unknown,audience:"accounts"|"website"):AccountsIdentity|null {
+export function accountsClaims(token:unknown,audience:"accounts"|"website"|"zoemail"):AccountsIdentity|null {
   if(!token || typeof token!=="object")return null;
   const t=token as Record<string,unknown>;
   const authority=activeAccountsSessionProof(t.accounts_authority);
@@ -31,12 +31,12 @@ function claims(token:unknown,audience:"accounts"|"website"):AccountsIdentity|nu
 }
 
 export async function readActiveAccountsIdentity(token:unknown,audience:"accounts"|"website"):Promise<AccountsIdentity|null> {
-  const identity = claims(token, audience);
+  const identity = accountsClaims(token, audience);
   return identity && await verifyAccountsSessionAuthority(identity.userId, identity.authority) ? identity : null;
 }
 
 // Logout only. A verified Accounts JWT is no longer active after the product
 // POST. These claims can only match an already-issued one-use continuation.
 export function logoutCookieClaims(token: unknown) {
-  return claims(token, "accounts");
+  return accountsClaims(token, "accounts");
 }

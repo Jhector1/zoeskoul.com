@@ -1,4 +1,4 @@
-# Fresh local PostgreSQL initialization (159-migration checkpoint)
+# Fresh local PostgreSQL initialization (199-migration checkpoint)
 
 Use only for a newly created disposable/local database. The tool requires an
 explicit maintenance URL to `127.0.0.1:<port>/postgres`, password authentication,
@@ -21,12 +21,12 @@ unset ZOE_FRESH_POSTGRES_ADMIN_URL
 The script creates a NEW database (template0), refuses every existing target,
 checks the reviewed immutable migration manifest, applies the first 44, checks
 the historical index preconditions, executes the index-creating dependency, then executes the premature rename
-under its original migration name, and deploys the remaining 113 unchanged
+under its original migration name, and deploys the remaining 153 unchanged
 migrations. No migration is marked applied without execution. It verifies the complete
 ledger, final unique index, schema comparison and repeat deployment. It does
 not seed or configure any app. It never drops a database. On failure, keep the
 new database for inspection; do not rerun against it. Use a different new name
-only after diagnosing the failure. The manifest is pinned to the reviewed 159
+only after diagnosing the failure. The manifest is pinned to the reviewed 199
 migrations; future migration changes require a deliberate update and rehearsal.
 
 Existing environments retain their normal reviewed migration-deploy workflow.

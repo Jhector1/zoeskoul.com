@@ -1,13 +1,22 @@
 import {beforeEach,describe,expect,it,vi} from "vitest";
 const m=vi.hoisted(()=>({access:vi.fn(),delegate:vi.fn(),allowed:vi.fn()}));
 vi.mock("server-only",()=>({}));
-vi.mock("@zoeskoul/platform-server/payment",()=>({platformRoute:m.delegate}));
+vi.mock("@zoeskoul/platform-server/payment",()=>({platformRoute:m.delegate,unavailable:()=>Response.json({code:"PAYMENT_UNAVAILABLE"},{status:503})}));
 vi.mock("@/lib/access/currentUserAccess",()=>({getCurrentUserAccess:m.access}));
 vi.mock("@/lib/http/appCors",()=>({isAppOriginAllowed:m.allowed,appCorsJson:(_r:Request,b:unknown,i:ResponseInit)=>Response.json(b,i)}));
 import {platformRoute} from "./paymentRoute";
 const req=()=>new Request("https://zoeskoul.com/api/admin/builder-plans",{headers:{"x-payment-web-user":"forged"}});
 beforeEach(()=>{vi.resetAllMocks();m.allowed.mockReturnValue(true);m.delegate.mockResolvedValue(Response.json({ok:true}));});
 describe("Web payment gateway",()=>{
+  it("fails closed without a request before reading a session or delegating",async()=>{
+    for(const path of ["billing/status","billing/platform-sync"] as const){
+      const result=await platformRoute("web",path,undefined);
+      expect(result.status).toBe(503);
+      expect(await result.json()).toEqual({code:"PAYMENT_UNAVAILABLE"});
+    }
+    expect(m.access).not.toHaveBeenCalled();
+    expect(m.delegate).not.toHaveBeenCalled();
+  });
   it("delegates only the canonical verified user",async()=>{
     m.access.mockResolvedValue({authenticated:true,user:{id:"verified"}});
     const r=req();await platformRoute("web","admin/builder-plans",r);

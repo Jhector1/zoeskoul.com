@@ -1,0 +1,63 @@
+# Postal 3.5.0 linux/amd64, MariaDB 11.4 and Mailpit v1.27.8. Synthetic data only.
+x-postal: &postal
+  image: ghcr.io/postalserver/postal@sha256:b49888939e60708a2e0020538bde5dd0799578a93936ce372ae856e59bc4649b
+  platform: linux/amd64
+  volumes:
+    - ${ZOEMAIL_LAB:?}/config:/config:ro
+  depends_on:
+    database: {condition: service_healthy}
+    sink: {condition: service_started}
+  security_opt: ["no-new-privileges:true"]
+  cap_drop: [ALL]
+  restart: "no"
+services:
+  database:
+    image: mariadb@sha256:a106fece95d9c406df814614fb6c7922df0687a04b38810c794223e12758eca0
+    environment:
+      MARIADB_ROOT_PASSWORD_FILE: /run/secrets/root
+      MARIADB_ROOT_HOST: localhost
+      MARIADB_DATABASE: postal
+      MARIADB_USER: postal
+      MARIADB_PASSWORD_FILE: /run/secrets/db
+    secrets: [db, root]
+    volumes:
+      - database:/var/lib/mysql
+      - ${ZOEMAIL_LAB:?}/grants.sql:/docker-entrypoint-initdb.d/zoemail.sql:ro
+    healthcheck:
+      test: ["CMD","healthcheck.sh","--connect","--innodb_initialized"]
+      interval: 5s
+      timeout: 4s
+      retries: 30
+  sink:
+    image: axllent/mailpit@sha256:6abc8e633df15eaf785cfcf38bae48e66f64beecdc03121e249d0f9ec15f0707
+    ports: ["127.0.0.1:15551:8025"]
+    environment:
+      MP_DATABASE: /data/mailpit.db
+    volumes: ["inbox:/data"]
+  web:
+    <<: *postal
+    command: postal web-server
+    ports: ["127.0.0.1:15550:5000"]
+  worker:
+    <<: *postal
+    command: postal worker
+    ports: ["127.0.0.1:15552:9090"]
+  smtp:
+    <<: *postal
+    command: postal smtp-server
+    ports: ["127.0.0.1:15553:9091"]
+  tools:
+    <<: *postal
+    profiles: [tools]
+    command: postal
+networks:
+  default:
+    internal: true
+volumes:
+  database: {}
+  inbox: {}
+secrets:
+  root:
+    file: ${ZOEMAIL_LAB:?}/root
+  db:
+    file: ${ZOEMAIL_LAB:?}/password

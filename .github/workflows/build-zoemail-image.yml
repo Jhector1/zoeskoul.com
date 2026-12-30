@@ -1,0 +1,164 @@
+name: Build ZoeMail candidate (manual only)
+
+on:
+  workflow_call:
+    inputs:
+      zoemail_base_digest:
+        description: "Approved Node base digest for ZoeMail candidate"
+        required: true
+        type: string
+  workflow_dispatch:
+    inputs:
+      zoemail_base_digest:
+        description: "Approved Node base digest for ZoeMail candidate"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  build-zoemail-staging:
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feature/zoemail-v1' || github.ref == 'refs/heads/staging/zoemail-v1j'
+    name: Build ZoeMail staging image
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    permissions:
+      contents: read
+      packages: write
+
+    steps:
+      - name: Check out exact source
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22.23.1'
+
+      - name: Prepare canonical source archive
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          corepack enable
+
+          test "$(pnpm --version)" = "10.33.0"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+
+          pnpm install --filter '@zoeskoul/zoemail...' --frozen-lockfile --prod=false --ignore-scripts
+
+          python3 packages/platform-server/scripts/zoemail/release.py --output "$RUNNER_TEMP/zoemail-candidate"
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build and publish staging image
+        shell: bash
+        env:
+          APPROVED_BASE_DIGEST: ${{ inputs.zoemail_base_digest }}
+        run: |
+          set -euo pipefail
+
+          base="ghcr.io/jhector1/zoeskoul-node-base"
+          digest="${APPROVED_BASE_DIGEST#sha256:}"
+
+          [[ "$digest" =~ ^[0-9a-f]{64}$ ]]
+
+          docker buildx imagetools inspect "$base@sha256:$digest"
+
+          archive="$RUNNER_TEMP/zoemail-candidate/source.tar"
+          manifest="$RUNNER_TEMP/zoemail-candidate/manifest.json"
+
+          test -s "$archive"
+          test -s "$manifest"
+          test "$(jq -r .revision "$manifest")" = "$GITHUB_SHA"
+
+          actual_sha="$(sha256sum "$archive" | cut -d' ' -f1)"
+          expected_sha="$(jq -r .source "$manifest")"
+
+          test "$actual_sha" = "$expected_sha"
+
+          context="$RUNNER_TEMP/zoemail-build-context"
+          mkdir -m 700 "$context"
+          tar -xf "$archive" -C "$context"
+
+          repo="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/zoeskoul-zoemail-staging"
+          image="$repo:$GITHUB_SHA-staging"
+
+          target=acceptance
+          output=(--push)
+          if [[ "$GITHUB_REF" == refs/heads/staging/zoemail-v1j || "$GITHUB_REF" == refs/heads/main ]]; then
+            target=release
+            output=(--load)
+          else
+            test "$GITHUB_REF" = refs/heads/feature/zoemail-v1
+          fi
+
+          docker buildx build \
+            --platform linux/amd64 \
+            --target "$target" \
+            --file "$context/apps/zoemail/Dockerfile" \
+            --build-arg "NODE_BASE_DIGEST=$digest" \
+            --build-arg "SOURCE_REVISION=$GITHUB_SHA" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+            --tag "$image" \
+            --metadata-file "$RUNNER_TEMP/zoemail-build.json" \
+            "${output[@]}" "$context"
+
+          if [[ "$target" == release ]]; then
+            # Same native image that will run on staging; no real credentials or network.
+            test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")" = "$GITHUB_SHA"
+            test "$(docker image inspect --format '{{.Config.User}}' "$image")" = node
+            cid="$(docker run -d --network none --memory 2g --cpus 2 "$image")"
+            trap 'docker rm -f "$cid" >/dev/null 2>&1 || true' EXIT
+            ready=false
+            for i in {1..60}; do
+              if docker exec "$cid" node -e 'fetch("http://127.0.0.1:3006/api/health",{signal:AbortSignal.timeout(3000)}).then(async r=>{const body=await r.json();process.exit(r.status===503&&body.ok===false&&body.service==="zoemail"?0:1)}).catch(()=>process.exit(1))'; then
+                ready=true
+                break
+              fi
+              sleep 2
+            done
+            test "$ready" = true
+            docker stop -t 30 "$cid" >/dev/null
+            test "$(docker inspect --format '{{.State.OOMKilled}}' "$cid")" = false
+            case "$(docker inspect --format '{{.State.ExitCode}}' "$cid")" in
+              0|143) ;;
+              *) echo "ERROR: Mail candidate did not stop cleanly" >&2; exit 1 ;;
+            esac
+            echo "ZOEMAIL_NATIVE_OFFLINE_GUARD=PASS"
+            docker push "$image"
+            published="$(docker buildx imagetools inspect "$image" | awk '/^Digest:/ {print $2}')"
+            pinned="$repo@$published"
+            [[ "$published" =~ ^sha256:[0-9a-f]{64}$ ]]
+            docker pull "$pinned"
+            test "$(docker image inspect --format '{{.Id}}' "$image")" = "$(docker image inspect --format '{{.Id}}' "$pinned")"
+          else
+            published="$(jq -er '."containerimage.digest"' "$RUNNER_TEMP/zoemail-build.json")"
+          fi
+
+          [[ "$published" =~ ^sha256:[0-9a-f]{64}$ ]]
+
+          echo "ZOEMAIL_IMAGE=$repo@$published"
+
+          {
+            echo "### ZoeMail staging image"
+            echo "- Source: $GITHUB_SHA"
+            echo "- Image: $repo@$published"
+            echo "- Base: $base@sha256:$digest"
+            echo "- Target: $target"
+            echo "- Production activation: prohibited"
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -3140,6 +3140,20 @@ enum PlatformResourceKey {
   build_media_bytes
   build_workspace_bytes
   learn_workspace_bytes
+  mail_v1_contacts
+  mail_v1_subscribers
+  mail_v1_audiences
+  mail_v1_mailboxes
+  mail_v1_sync_messages
+  mail_v1_history_messages
+  mail_v1_attachment_bytes
+  mail_v1_storage_bytes
+  mail_v1_business_sends
+  mail_v1_transactional_sends
+  mail_v1_marketing_sends
+  mail_v1_campaign_concurrency
+  mail_v1_automations
+  mail_v1_provider_connections
 }
 
 enum PlatformResourceReservationState {
@@ -3171,6 +3185,8 @@ model PlatformResourceAccount {
 // Issued only by trusted billing/admin services, never by a client request.
 // Revocation or expiry affects future growth, not existing project ownership.
 model PlatformResourceGrant {
+  businessId String?
+  business PlatformBusiness? @relation(fields:[businessId], references:[id], onDelete:Restrict)
   id           String @id @default(cuid())
   userId       String
   resource     PlatformResourceKey
@@ -3670,4 +3686,407 @@ model PaymentArchive {
   createdAt DateTime @default(now())
   @@id([source,kind,reference])
   @@index([ownerId,environment])
+}
+
+// ZoeMail V1. Business and project bindings are provisioned outside the runtime.
+// No cascade from identity, commercial or project data into retained consent.
+model MailTenant {
+  id           String @id
+  ownerId      String
+  runtimeLogin String @unique @db.VarChar(63)
+  outboxLogin  String? @unique @db.VarChar(63)
+  enabled      Boolean @default(false)
+  boxes        MailBox[]
+  projects     MailProject[]
+  contacts     MailContact[]
+  audiences    MailAudience[]
+}
+
+model MailProject {
+  tenantId  String
+  projectId String @unique
+  tenant    MailTenant @relation(fields: [tenantId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  events    MailEvent[]
+  forms MailForm[]
+  designs MailDesign[]
+
+  @@id([tenantId, projectId])
+}
+
+model MailContact {
+  tenantId  String
+  id        String @default(uuid()) @db.Uuid
+  email     String @db.VarChar(254)
+  createdAt DateTime @default(now())
+  tenant    MailTenant @relation(fields: [tenantId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  links     MailContactLink[]
+  consents  MailConsent[]
+  blocks    MailSuppression[]
+  events    MailEvent[]
+
+  @@id([tenantId, id])
+  @@unique([tenantId, email])
+}
+
+model MailContactLink {
+  tenantId  String
+  contactId String @db.Uuid
+  kind      String
+  reference String
+  contact   MailContact @relation(fields: [tenantId, contactId], references: [tenantId, id], onDelete: Restrict, onUpdate: Restrict)
+
+  @@id([tenantId, kind, reference])
+  @@index([tenantId, contactId])
+}
+
+model MailAudience {
+  tenantId String
+  id       String @default(uuid()) @db.Uuid
+  name     String @db.VarChar(100)
+  purpose  String
+  tenant   MailTenant @relation(fields: [tenantId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  members  MailMembership[]
+  events   MailEvent[]
+
+  @@id([tenantId, id])
+  @@unique([tenantId, id, purpose])
+  @@unique([tenantId, name])
+}
+
+// Each grant is a verified opt-in. A withdrawal is also a permanent suppression
+// until a separately reviewed re-consent operation exists.
+model MailConsent {
+  tenantId    String
+  contactId   String @db.Uuid
+  purpose     String
+  eventId     String @db.Uuid
+  decision    String
+  evidenceRef String
+  createdAt   DateTime @default(now())
+  contact     MailContact @relation(fields: [tenantId, contactId], references: [tenantId, id], onDelete: Restrict, onUpdate: Restrict)
+  event       MailEvent @relation(fields: [tenantId, eventId], references: [tenantId, id], onDelete: Restrict, onUpdate: Restrict)
+  memberships MailMembership[]
+
+  @@id([tenantId, eventId])
+  @@unique([tenantId, contactId, purpose, eventId])
+  @@unique([tenantId, purpose, evidenceRef])
+}
+
+model MailMembership {
+  tenantId  String
+  contactId String @db.Uuid
+  audienceId String @db.Uuid
+  purpose   String
+  eventId   String @db.Uuid
+  audience  MailAudience @relation(fields: [tenantId, audienceId, purpose], references: [tenantId, id, purpose], onDelete: Restrict, onUpdate: Restrict)
+  consent   MailConsent @relation(fields: [tenantId, contactId, purpose, eventId], references: [tenantId, contactId, purpose, eventId], onDelete: Restrict, onUpdate: Restrict)
+
+  @@id([tenantId, contactId, audienceId])
+  @@index([tenantId, audienceId])
+}
+
+model MailSuppression {
+  tenantId  String
+  contactId String @db.Uuid
+  channel   String
+  createdAt DateTime @default(now())
+  contact   MailContact @relation(fields: [tenantId, contactId], references: [tenantId, id], onDelete: Restrict, onUpdate: Restrict)
+
+  @@id([tenantId, contactId, channel])
+}
+
+// Immutable audit and durable outbox. Consumers checkpoint by event ID.
+// No message bodies, visitor addresses, provider credentials or raw requests.
+model MailEvent {
+  tenantId     String
+  id           String @default(uuid()) @db.Uuid
+  projectId    String
+  operation    String
+  source       String
+  actorId      String
+  approvalRef  String
+  purpose      String
+  requestKey   String
+  fingerprint  String @db.Char(64)
+  contactId    String? @db.Uuid
+  audienceId   String? @db.Uuid
+  createdAt    DateTime @default(now())
+  project      MailProject @relation(fields: [tenantId, projectId], references: [tenantId, projectId], onDelete: Restrict, onUpdate: Restrict)
+  contact      MailContact? @relation(fields: [tenantId, contactId], references: [tenantId, id], onDelete: Restrict, onUpdate: Restrict)
+  audience     MailAudience? @relation(fields: [tenantId, audienceId], references: [tenantId, id], onDelete: Restrict, onUpdate: Restrict)
+  consent      MailConsent?
+  inquiry MailInquiry?
+  deliveries MailDelivery[]
+
+  @@id([tenantId, id])
+  @@unique([tenantId, projectId, source, requestKey])
+  @@index([tenantId, createdAt, id])
+}
+// Shared business authority. Owners manage membership, private resource access
+// is always an explicit assignment, including for owners.
+model PlatformBusiness {
+  id String @id
+  ownerId String
+  createdAt DateTime @default(now())
+  members PlatformBusinessMember[]
+  resources PlatformBusinessResource[]
+  audit PlatformBusinessAudit[]
+  grants PlatformResourceGrant[]
+  @@index([ownerId])
+}
+
+model PlatformBusinessMember {
+  businessId String
+  userId String
+  role String
+  revokedAt DateTime?
+  business PlatformBusiness @relation(fields:[businessId], references:[id], onDelete:Restrict)
+  access PlatformBusinessPermission[]
+  @@id([businessId,userId])
+}
+
+model PlatformBusinessResource {
+  businessId String
+  kind String
+  resourceId String
+  business PlatformBusiness @relation(fields:[businessId], references:[id], onDelete:Restrict)
+  access PlatformBusinessPermission[]
+  @@id([businessId,kind,resourceId])
+  @@unique([kind,resourceId])
+}
+
+model PlatformBusinessPermission {
+  businessId String
+  userId String
+  kind String
+  resourceId String
+  permission String
+  member PlatformBusinessMember @relation(fields:[businessId,userId], references:[businessId,userId], onDelete:Restrict)
+  resource PlatformBusinessResource @relation(fields:[businessId,kind,resourceId], references:[businessId,kind,resourceId], onDelete:Restrict)
+  @@id([businessId,userId,kind,resourceId,permission])
+}
+
+model PlatformBusinessAudit {
+  id String @id @default(uuid()) @db.Uuid
+  businessId String
+  actorId String
+  operation String
+  detail Json
+  createdAt DateTime @default(now())
+  business PlatformBusiness @relation(fields:[businessId], references:[id], onDelete:Restrict)
+  @@index([businessId,createdAt])
+}
+// Provider-owned mail is a bounded projection. Disconnect removes the secret
+// and cached provider content without issuing a mailbox deletion.
+model MailBox {
+  tenantId String
+  id String @db.Uuid
+  userId String
+  email String
+  provider String
+  imap String
+  smtp String
+  port Int
+  saveSent Boolean
+  signature String @default("")
+  secret String?
+  health String
+  nextSync DateTime @default(now())
+  syncedAt DateTime?
+  failures Int @default(0)
+  lease String?
+  leaseUntil DateTime?
+  createdAt DateTime @default(now())
+  tenant MailTenant @relation(fields:[tenantId], references:[id], onDelete:Restrict)
+  folders MailFolder[]
+  letters MailLetter[]
+  forms MailForm[]
+  @@id([tenantId,id])
+  @@unique([tenantId,email])
+  @@index([tenantId,nextSync])
+}
+
+model MailFolder {
+  tenantId String
+  boxId String @db.Uuid
+  path String
+  special String?
+  validity String
+  lastUid Float
+  history Int @default(0)
+  partial Boolean
+  box MailBox @relation(fields:[tenantId,boxId],references:[tenantId,id],onDelete:Cascade)
+  @@id([tenantId,boxId,path])
+}
+
+model MailLetter {
+  tenantId String
+  boxId String @db.Uuid
+  id String
+  path String
+  validity String?
+  uid Float?
+  messageId String?
+  thread String
+  seen Boolean
+  flagged Boolean @default(false)
+  subject String
+  sender String
+  draftOwner String?
+  mime Bytes?
+  mirror String?
+  bcc String @default("")
+  recipients String
+  cc String
+  replyTo String
+  body String
+  attachments Json
+  bytes Int
+  date DateTime
+  box MailBox @relation(fields:[tenantId,boxId],references:[tenantId,id],onDelete:Cascade)
+  @@id([tenantId,boxId,id])
+  @@index([tenantId,boxId,path,date])
+  @@index([tenantId,boxId,messageId])
+}
+
+model MailAction {
+  tenantId String
+  id String
+  boxId String @db.Uuid
+  actor String
+  kind String
+  status String
+  messageId String?
+  fingerprint String?
+  createdAt DateTime @default(now())
+  @@id([tenantId,id])
+  @@index([tenantId,kind,createdAt])
+}
+
+model MailForm {
+  tenantId String
+  projectId String
+  id String @default(uuid()) @db.Uuid
+  boxId String @db.Uuid
+  owner String
+  title String
+  template String
+  reply Boolean
+  acknowledge Boolean
+  active Boolean @default(true)
+  kind String
+  project MailProject @relation(fields:[tenantId,projectId], references:[tenantId,projectId], onDelete:Restrict)
+  box MailBox @relation(fields:[tenantId,boxId],references:[tenantId,id],onDelete:Restrict)
+  inquiries MailInquiry[]
+  @@id([tenantId,id])
+  @@unique([tenantId,projectId,title])
+}
+model MailInquiry {
+  tenantId String
+  eventId String @db.Uuid
+  formId String @db.Uuid
+  message String
+  file Bytes?
+  filename String?
+  bytes Int
+  createdAt DateTime @default(now())
+  form MailForm @relation(fields:[tenantId,formId],references:[tenantId,id],onDelete:Restrict)
+  event MailEvent @relation(fields:[tenantId,eventId],references:[tenantId,id],onDelete:Restrict)
+  @@id([tenantId,eventId])
+  @@index([tenantId,createdAt])
+}
+model MailDelivery {
+  tenantId String
+  id String @default(uuid()) @db.Uuid
+  eventId String @db.Uuid
+  channel String
+  recipient String
+  purpose String
+  status String @default("queued")
+  attempts Int @default(0)
+  due DateTime @default(now())
+  lease String?
+  leaseUntil DateTime?
+  externalId String?
+  submittedAt DateTime?
+  createdAt DateTime @default(now())
+  event MailEvent @relation(fields:[tenantId,eventId],references:[tenantId,id],onDelete:Restrict)
+  @@id([tenantId,id])
+  @@unique([tenantId,eventId,recipient,purpose])
+  @@index([tenantId,channel,status,due])
+}
+
+model MailDesign {
+ tenantId String
+ projectId String
+ id String @default(uuid()) @db.Uuid
+ series String @db.Uuid
+ revision Int
+ actor String
+ subject String
+ preheader String
+ source String
+ html String
+ text String
+ hash String
+ bytes Int
+ createdAt DateTime @default(now())
+ project MailProject @relation(fields:[tenantId,projectId],references:[tenantId,projectId],onDelete:Restrict)
+ @@id([tenantId,id])
+ @@unique([tenantId,series,revision])
+ @@index([tenantId,projectId,createdAt])
+}
+
+model MailSender {
+ tenantId String
+ projectId String
+ id String @default(uuid()) @db.Uuid
+ owner String
+ email String
+ domain String
+ challenge String
+ verifiedAt DateTime?
+ nextCheck DateTime @default(now())
+ checks Json
+ @@id([tenantId,id])
+ @@unique([tenantId,domain,email])
+ @@index([tenantId,nextCheck])
+}
+model MailProjection {
+ tenantId String
+ localId String
+ kind String
+ externalId Int?
+ status String
+ stamp String
+ updatedAt DateTime @updatedAt
+ @@id([tenantId,kind,localId])
+}
+
+model MailCampaign {
+ tenantId String
+ projectId String
+ id String @db.Uuid @default(uuid())
+ owner String
+ designId String @db.Uuid
+ audienceId String @db.Uuid
+ senderId String @db.Uuid
+ filter String
+ budget Int
+ scheduledAt DateTime
+ timezone String
+ status String
+ artifact String
+ policy String
+ approval String?
+ approvedBy String?
+ approvedAt DateTime?
+ selected String[]
+ excluded Int @default(0)
+ eventId String? @db.Uuid
+ createdAt DateTime @default(now())
+ updatedAt DateTime @updatedAt
+ @@id([tenantId,id])
+ @@unique([tenantId,eventId])
+ @@index([tenantId,status,scheduledAt])
 }

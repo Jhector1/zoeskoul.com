@@ -4,6 +4,8 @@ import {resolveAccountsEntry} from "@zoeskoul/app-config/accounts-entry";
 import type {AccountsSessionProof} from "@zoeskoul/platform-auth";
 import {activeAccountsSessionProof} from "./accountsSessionProof";
 import {accountsApplication, accountsExchangeRequested, accountsProductionRequested, accountsStagingRequested, accountsStagingConfigured, accountsStagingOrigins, accountsStagingCallbackAllowed, WEB_EXCHANGE_PATH} from "@zoeskoul/app-config/accounts";
+import { accountsStagingMailEnabled, mailApplication } from "@zoeskoul/app-config/accounts";
+import { signupProductOrigin } from "@zoeskoul/app-config/signup-product";
 import {getProductionAppOrigin} from "@zoeskoul/app-config";
 export {WEB_EXCHANGE_PATH,accountsExchangeRequested};
 
@@ -14,7 +16,7 @@ export const ACCOUNTS_FLOW_SECONDS = 600;
 export const ACCOUNTS_TICKET_SECONDS = 60;
 export type AccountsProvider = "google" | "keycloak";
 export type AccountsExchangeConfig = Readonly<{website: string; accounts: string}>;
-export type AccountsFlow = Readonly<{website:string; accounts:string; callbackUrl:string; locale:string; provider:AccountsProvider; silent?:boolean; switchAccount?:boolean; stateHash:string}>;
+export type AccountsFlow = Readonly<{website:string; accounts:string; callbackUrl:string; locale:string; provider:AccountsProvider; silent?:boolean; switchAccount?:boolean; stateHash:string; audience?:"zoemail"}>;
 export type AccountsIdentity = Readonly<{userId:string; provider:AccountsProvider; keycloakIdToken?:string; authority:AccountsSessionProof}>;
 export type AccountsTicket = AccountsFlow & AccountsIdentity & Readonly<{flowId:string}>;
 export type AccountsExchangeRedis = Readonly<{
@@ -30,6 +32,14 @@ export function accountsExchangeEnvironment(config:AccountsExchangeConfig):"deve
   if(config.website===accountsStagingOrigins.website && config.accounts===accountsStagingOrigins.accounts)return "staging";
   if(config.website===getProductionAppOrigin("website") && config.accounts===accountsApplication.productionOrigin)return "production";
   return null;
+}
+/** One origin decision shared by flow creation, redemption and return URL.
+ * Live production remains explicitly outside the Mail exchange contract. */
+export function accountsMailExchangeOrigin(config:AccountsExchangeConfig):string|null {
+  const environment=accountsExchangeEnvironment(config);
+  const origin=environment==="development" ? mailApplication.localOrigin :
+    environment==="staging" && accountsStagingMailEnabled() ? mailApplication.stagingOrigin : null;
+  return origin && signupProductOrigin("zoemail")===origin ? origin:null;
 }
 export function accountsExchangeCookieOptions(config:AccountsExchangeConfig) {
   const environment=accountsExchangeEnvironment(config);
@@ -60,14 +70,20 @@ export function accountsExchangeConfig(env: Readonly<Record<string,string|undefi
  * browser authority from forwarded-host alone. Both HTTPS deployments must
  * keep listeners private and overwrite forwarding headers at trusted ingress.
  * Production additionally requires explicit port 443 and no Forwarded header. */
-export function accountsCanonicalRequestUrl(request:Request,config:AccountsExchangeConfig,audience:"website"|"accounts"):URL|null {
+export function accountsCanonicalRequestUrl(request:Request,config:AccountsExchangeConfig,audience:"website"|"accounts"|"zoemail"):URL|null {
   try {
     const environment=accountsExchangeEnvironment(config);
     if(!environment)return null;
-    const expected=new URL(config[audience]);
+    const mailOrigin=audience==="zoemail" ? accountsMailExchangeOrigin(config):null;
+    if(audience==="zoemail" && (!mailOrigin || environment!=="staging"))return null;
+    const expected=new URL(audience==="zoemail" ? mailOrigin! : config[audience]);
     const actual=new URL(request.url);
     if(actual.username || actual.password || actual.hash)return null;
     if((audience==="accounts" || environment!=="development") && request.headers.get("host")!==expected.host)return null;
+    // Mail's staging listener is private and always behind the reviewed TLS ingress.
+    if(audience==="zoemail" && (request.headers.get("x-forwarded-host")!==expected.host ||
+      request.headers.get("x-forwarded-proto")!=="https" || request.headers.get("x-forwarded-port")!=="443" ||
+      request.headers.has("forwarded")))return null;
     if(actual.origin===expected.origin)return actual;
     if(environment==="development" && audience==="accounts") {
       const normalized=new URL(expected);
@@ -77,7 +93,7 @@ export function accountsCanonicalRequestUrl(request:Request,config:AccountsExcha
       // Next 16 may construct Request.url from its listen hostname and port,
       // even when Caddy preserves the exact external Host. Never accept an
       // arbitrary internal hostname, HTTP transport, or another app's port.
-      const port=audience==="website"?"3000":String(accountsApplication.localPort);
+      const port=audience==="website"?"3000":audience==="zoemail"?"3006":String(accountsApplication.localPort);
       if(actual.protocol!=="https:" || actual.port!==port ||
         !["0.0.0.0","127.0.0.1","localhost","[::]","[::1]"].includes(actual.hostname) ||
         request.headers.get("x-forwarded-host")!==expected.host ||
@@ -127,7 +143,16 @@ function flowRecord(value:Record<string,unknown>|null, config:AccountsExchangeCo
   }
   const entry = resolveAccountsEntry({locale:value.locale,query:{callbackUrl:value.callbackUrl},environment,websiteOrigin:config.website,accountsOrigin:config.accounts});
   if (!entry.href || new URL(entry.href).searchParams.get("callbackUrl") !== value.callbackUrl || entry.locale !== value.locale) return null;
-  return {website:config.website,accounts:config.accounts,callbackUrl:value.callbackUrl,locale:value.locale,provider:value.provider,...(value.silent===true && value.switchAccount!==true?{silent:true}:{}),...(value.switchAccount===true?{switchAccount:true}:{}),stateHash:value.stateHash};
+  // Never mint a generic Web ticket for the Mail callback. Conversely a Mail
+  // ticket may return only to its exact admitted origin and root path.
+  const mailOrigin=accountsMailExchangeOrigin(config);
+  if(value.audience!==undefined) {
+    if(value.audience!=="zoemail" || !mailOrigin || value.callbackUrl!==mailOrigin+"/")return null;
+  } else {
+    const destination=new URL(value.callbackUrl);
+    if([mailApplication.localOrigin,mailApplication.stagingOrigin,mailApplication.productionOrigin].some(origin=>origin===destination.origin))return null;
+  }
+  return {...(value.audience==="zoemail" ? {audience:"zoemail" as const} : {}),website:config.website,accounts:config.accounts,callbackUrl:value.callbackUrl,locale:value.locale,provider:value.provider,...(value.silent===true && value.switchAccount!==true && value.audience===undefined?{silent:true}:{}),...(value.switchAccount===true?{switchAccount:true}:{}),stateHash:value.stateHash};
 }
 function identityRecord(value:Record<string,unknown>|null):AccountsIdentity|null {
   if (!value || typeof value.userId!=="string" || !value.userId.trim() || value.userId.length>128 || !isAccountsProvider(value.provider)) return null;
@@ -142,8 +167,10 @@ export function parseFlowUrl(raw:string, config:AccountsExchangeConfig, path:typ
   if (/[\\\u0000-\u001f\u007f]/.test(raw)) return null;
   try {const u=new URL(raw,config.accounts);const flow=u.searchParams.get("flow");return u.origin===config.accounts && !u.username && !u.password && u.pathname===path && !u.hash && [...u.searchParams.keys()].length===1 && isExchangeOpaque(flow) ? flow : null;} catch {return null;}
 }
-export function exchangeReturnUrl(config:AccountsExchangeConfig, flowId:string, ticket:string):URL {
-  const url=new URL(WEB_EXCHANGE_PATH,config.website);url.searchParams.set("flow",flowId);url.searchParams.set("ticket",ticket);return url;
+export function exchangeReturnUrl(config:AccountsExchangeConfig, flowId:string, ticket:string, audience?:AccountsFlow["audience"]):URL {
+  const destination=audience===undefined ? config.website : audience==="zoemail" ? accountsMailExchangeOrigin(config):null;
+  if(!destination)throw Error("ACCOUNTS_PRODUCT_DISABLED");
+  const url=new URL(WEB_EXCHANGE_PATH,destination);url.searchParams.set("flow",flowId);url.searchParams.set("ticket",ticket);return url;
 }
 export function accountsRetryUrl(config:AccountsExchangeConfig, flow?:Pick<AccountsFlow,"callbackUrl"|"locale">):URL {
   const url=new URL(`/${flow?.locale ?? "en"}/authenticate`,config.accounts);if(flow)url.searchParams.set("callbackUrl",flow.callbackUrl);url.searchParams.set("error","OAuthSignin");return url;
@@ -152,7 +179,7 @@ export function accountsRetryUrl(config:AccountsExchangeConfig, flow?:Pick<Accou
 /** Reuse the dedicated identity Redis service; separate exact audience and key namespace. */
 export function createAccountsExchangeStore(redis:AccountsExchangeRedis, config:AccountsExchangeConfig) {
   return {
-    async begin(input:Pick<AccountsFlow,"provider"|"locale"|"callbackUrl"|"silent"|"switchAccount">) {
+    async begin(input:Pick<AccountsFlow,"provider"|"locale"|"callbackUrl"|"audience"|"silent"|"switchAccount">) {
       const flowId=exchangeOpaque(), browserState=exchangeOpaque();
       const flow=flowRecord({...input,...config,stateHash:exchangeHash(browserState)},config);
       if (!flow) throw Error("ACCOUNTS_FLOW_INVALID");
@@ -166,19 +193,19 @@ export function createAccountsExchangeStore(redis:AccountsExchangeRedis, config:
       if(!isExchangeOpaque(flowId))return null;
       const verified=identityRecord({...identity});if(!verified)return null;
       const observed=flowRecord(record(await redis.get(flowKey(flowId))),config);
-      if(!observed || (!observed.silent && observed.provider!==verified.provider))return null;
+      if(!observed || (observed.provider!==verified.provider && (!observed.silent || accountsExchangeEnvironment(config)==="staging")))return null;
       const flow=flowRecord(record(await redis.getdel(flowKey(flowId))),config);
       if(!flow || JSON.stringify(flow)!==JSON.stringify(observed))return null;
       const ticket=exchangeOpaque();
       if(await redis.set(ticketKey(ticket),JSON.stringify({...flow,...verified,flowId}),"EX",ACCOUNTS_TICKET_SECONDS,"NX")!=="OK")throw Error("ACCOUNTS_TICKET_UNAVAILABLE");
       return ticket;
     },
-    async redeem(flowId:string,ticket:string,browserState:string):Promise<AccountsTicket|null> {
+    async redeem(flowId:string,ticket:string,browserState:string,audience?:AccountsFlow["audience"]):Promise<AccountsTicket|null> {
       if(!isExchangeOpaque(flowId)||!isExchangeOpaque(ticket)||!isExchangeOpaque(browserState))return null;
       // Atomically consume the ticket even on a failed binding check.
       const raw=record(await redis.getdel(ticketKey(ticket)));
       const flow=flowRecord(raw,config),identity=identityRecord(raw);
-      if(!raw||!flow||!identity||raw.flowId!==flowId||!sameHash(flow.stateHash,exchangeHash(browserState)))return null;
+      if(!raw||!flow||flow.audience!==audience||!identity||raw.flowId!==flowId||!sameHash(flow.stateHash,exchangeHash(browserState)))return null;
       return {...flow,...identity,flowId};
     },
   };

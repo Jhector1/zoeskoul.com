@@ -4,11 +4,12 @@ import Google from "next-auth/providers/google";
 import Credentials from "next-auth/providers/credentials";
 import { PrismaAdapter } from "@auth/prisma-adapter";
 
+export { getToken as readPlatformToken } from "next-auth/jwt";
 export const ACCOUNTS_EXCHANGE_PROVIDER = "zoe-accounts-exchange";
 export type AccountsSessionProof = Readonly<{epoch:string;expiresAt:number;browser?:string}>;
 export type VerifiedAccountsIdentity = Readonly<{id:string; name:string|null; email:string|null; image:string|null; provider:"google"|"keycloak"; keycloakIdToken?:string; authority:AccountsSessionProof}>;
 export type AccountsSessionAuthority = Readonly<{
-  audience: "accounts"|"website";
+  audience: "accounts"|"website"|"zoemail";
   issue?: (userId:string)=>Promise<AccountsSessionProof|null>;
   verify: (userId:unknown,proof:unknown)=>Promise<boolean>;
 }>;
@@ -206,7 +207,7 @@ export function createPlatformAuth(options: PlatformAuthFactoryOptions) {
           return user ? {id:user.id,name:user.name,email:user.email,image:user.image} : null;
         },
       })] : []),
-      ...(options.accountsSessionAuthority?.audience!=="website" ? [Keycloak({
+      ...(options.accountsSessionAuthority?.audience!=="website" && options.accountsSessionAuthority?.audience!=="zoemail" ? [Keycloak({
         [customFetch]: keycloakFetch,
         issuer: process.env.KEYCLOAK_ISSUER!,
         clientId: process.env.KEYCLOAK_CLIENT_ID!,

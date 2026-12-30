@@ -1,0 +1,18 @@
+# Final duplication and authority audit
+
+Scope covers V1A through V1I on feature/zoemail-v1. Earlier milestone inventories remain in their review files. The [V1H audit](v1h-review.md) separates real services from fixtures. [V20 review](v20-compatibility.md) records the integration boundary.
+
+| Responsibility | Canonical implementation and reuse | New or extended work |
+| --- | --- | --- |
+| Identity, exchange, logout | app-config product origins, platform-auth, platform-server/auth, Accounts central routes | Extend audience and origin handling. Mail session and readiness call the same configuration and exchange storage. |
+| Business scope and limits | access/business, mail/policy, billing/resourceCapacityPolicy and PlatformResourceAccount | One map of mail resources and permission checks. No commercial tier or independent credit balance. |
+| Audience, consent, suppression and admission | platform-server/mail/contracts, operations and SDK, MailEvent and MailDelivery | API, staff, agent review, private app and site forms converge here. The browser fixture applies an actual agent proposal. No parallel subscriber or outbox store. |
+| Mailbox and provider | store, vault, network, provider, sync, commands and render | Existing encrypted credential lifecycle, bounded TLS transports and durable leases. ClamAV integration test exercises the existing scanner and extends its response handling. |
+| Domains | app-config/customerHostname and mail senders | Normalize pasted web URLs once. Network hostname and public IP policy remain a separate transport safety check. No DNS writer or MX management. |
+| AI, design and media | ZoeBuild serverOwnedZoeBuildMetering, project access, BuildMediaAsset, mail_media, Studio and shared tokens | Stable scoped operation identity, editable prior headers, shared ready-state projection and approved asset checks. One design revision and hash. MJML and GrapesJS retain their email-specific roles. No website editor fork, model provider, uploader or R2 client in mail. |
+| Scheduling, state and recovery | campaign, delivery, engines, worker and projection | One schedule, approval, current-consent recheck and delivery journal. Two ingress formats enter the same receiver. Listmonk is optional review only. Postal supplies transport evidence. Uncertainty is reconciled by ID. |
+| Infrastructure | canonical disposable PostgreSQL bootstrap, managed binary harness, existing Listmonk lab, platform base, deployment and retention policy | acceptance.sh clears inherited settings and coordinates existing scripts. postal-local.sh and postal.compose.yml cover the missing non-relay lab. release.py packages committed inputs and calls the existing policy planner. One Dockerfile covers server and workers. |
+
+Removed disconnected test setup for agent forms and avoided a second media eligibility query by delegating the legacy SQL signature. App and shared package changes add no new npm dependency in H or I. All direct runtime packages have source use except react-dom, which is the required rendering peer of Next. tsx is used by worker startup. The shared CSS file lies outside pnpm's graph and must travel in the archive. No customer data, secrets, local logs or generated test site receipts belong in version control.
+
+**Limitations** · Scripted model outputs, synthetic OAuth entry, intercepted browser transport, controlled TLS providers, synthetic DNS, ephemeral callback signatures and simulated R2 do not replace external gates. The commercial, hosting and delivery decisions are recorded in the [release runbook](release-runbook.md). Independent live verification of all products and host-specific retention registration remains outstanding.
