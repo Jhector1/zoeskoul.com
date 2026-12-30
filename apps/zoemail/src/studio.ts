@@ -125,7 +125,7 @@ async function performStudio(actor: Actor, input: Input) {
     need(Buffer.byteLength(body)<=mailDesignLimits.wireBytes,"TOO_LARGE");
     const r=await fetch(gateway.origin+mailAiServicePath,{
       method:"POST",redirect:"error",signal,
-      headers:{"x-zoemail-ai":gateway.secret,"Content-Type":"application/json"},body,
+      headers:{"x-zoemail-ai":gateway.secret,"x-zoemail-project":projectId,"Content-Type":"application/json"},body,
     });
     need(r.ok, "MAIL_POLICY_UNAVAILABLE");
     const bytes=await readBoundedRequestBody(r,mailDesignLimits.wireBytes,{signal});

@@ -3,6 +3,7 @@
 set -euo pipefail
 umask 077
 if [[ "${1:-}" == final ]]; then exec python3 "$(dirname "$0")/final-acceptance.py"; fi
+if [[ "${1:-}" == production ]]; then exec python3 "$(dirname "$0")/final-acceptance.py" --production; fi
 pgbin=${ZOEMAIL_PG17_BIN:-$(dirname "$(command -v postgres)")}
 [[ "$pgbin" == /* && -x "$pgbin/initdb" && -x "$pgbin/pg_ctl" && "$("$pgbin/postgres" --version)" == "postgres (PostgreSQL) 17."* ]] || { echo 'PG17=BLOCKED'; exit 2; }
 export PATH="$pgbin:$PATH"

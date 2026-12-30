@@ -13,14 +13,20 @@ import {createZoeBuildAiJsonTransport} from "@/lib/build/createZoeBuildAiPlanner
 import {resolveProjectAssistantTextModel} from "@/lib/build/v1LocalProjectTextBilling";
 export async function POST(req:Request){
  try{
- const gateway=mailAiGateway();
- if(process.env.NODE_ENV!=="development"||!gateway||!mailApplicationRequestAllowed(req,gateway,mailAiServicePath))throw Error();
+ const production=process.env.NODE_ENV==="production";
+ if(!production && process.env.NODE_ENV!=="development")throw Error();
+ const requestedProject=req.headers.get("x-zoemail-project")??"";
+ const gateway=mailAiGateway(process.env,requestedProject);
+ if(!gateway||!mailApplicationRequestAllowed(req,gateway,mailAiServicePath))throw Error();
  const secret=Buffer.from(gateway.secret),proof=Buffer.from(req.headers.get("x-zoemail-ai")??"");
  if(proof.length!==secret.length||!timingSafeEqual(secret,proof))throw Error();
  const bytes=await readBoundedRequestBody(req,mailDesignLimits.wireBytes);if(!bytes)throw Error();
  const input=parseMailAiRequest(JSON.parse(Buffer.from(bytes).toString()));
  const {projectId,identity,requestId,prompt,plan}=input;
- if(!activeAccountsSessionProof(identity.authority))throw Error();
+ if(production && (requestedProject!==projectId || !gateway.route || (!input.plan && input.media.some(m=>!(/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(m.id) &&
+   m.url==="https://mail.zoeskoul.com/images/"+gateway.route+"-"+m.id+".png")))))throw Error();
+ const session=activeAccountsSessionProof(identity.authority);
+ if(!session || (production && !session.browser))throw Error();
  const userId=identity.userId;
  const check=async()=>{
  if(!await verifyAccountsSessionAuthority(userId,identity.authority))throw Error();

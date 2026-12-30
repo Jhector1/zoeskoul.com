@@ -54,7 +54,14 @@ function context(businessId:string,userId:string,row:Row):Context {
     const value=row.limits[resourcesV1[key]];
     if(value && /^\d+$/.test(value)) limits[key]=BigInt(value);
   }
-  return {businessId,userId,rights:row.rights,limits};
+  const ctx={businessId,userId,rights:row.rights,limits};
+  if(process.env.NODE_ENV==="production" && process.env.ZOEMAIL_PRODUCTION_ENABLED==="1") {
+    if(process.env.ZOEMAIL_RETENTION_ONLY==="1" || businessId!==process.env.ZOEMAIL_BUSINESS)throw Error("MAIL_DENIED");
+    allowance(ctx,"storageBytes");
+    allowance(ctx,"mailboxes");
+    permit(ctx,"mail.open");
+  }
+  return ctx;
 }
 // Only the durable worker may use the originating principal without a browser.
 export async function syncContext(tx:Prisma.TransactionClient,businessId:string,userId:string,mailbox:string) {

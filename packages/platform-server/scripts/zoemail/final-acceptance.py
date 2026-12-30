@@ -13,7 +13,8 @@ root = Path(__file__).resolve().parents[4]
 os.chdir(root)
 os.umask(0o077)
 base = 'packages/platform-server/scripts/zoemail/'
-out = root/'tmp/v20e22'
+production=sys.argv[1:]==['--production']
+out = root/('tmp/production' if production else 'tmp/v20e22')
 out.mkdir(parents=True,exist_ok=True)
 run = Path(tempfile.mkdtemp(dir=out,prefix='run-'))
 keys = ('PATH','HOME','TMPDIR','ZOEMAIL_CHROMIUM','LISTMONK_BIN','ZOEMAIL_CLAMD_BIN',
@@ -49,6 +50,10 @@ def gate(name,cmd,seconds=600):
         if re.match(r'^\s*Tests\s+',line):
             for n,k in re.findall(r'(\d+) (passed|failed|skipped)',line): counts[k]+=int(n)
     state='PASS' if code==0 else 'FAIL'
+    if name=='controller' and code==0:
+        parsed=re.search(r'^Ran (\d+) tests? in ',text,re.M)
+        if not parsed or int(parsed[1])<1: state='FAIL'
+        else: counts['passed']=int(parsed[1])
     if name=='stack' and 'PG17=BLOCKED' in text: state='BLOCKED'
     if name=='stack' and code==0 and not all(m in text for m in (
         'FRESH_BOOTSTRAP=PASS','LISTMONK_API_ISOLATION=PASS','LISTMONK_DATABASE_ISOLATION=PASS',
@@ -87,9 +92,15 @@ if all(env.get(k) for k in ['ZOEMAIL_CHROMIUM','LISTMONK_BIN','ZOEMAIL_CLAMD_BIN
 else: report['gates']['stack']={'state':'BLOCKED','reason':'missing explicit PG17 or fixture tools'}
 for package in ['db','app-config','build-application','zoemail-ui','zoemail']:
     gate('types-'+package,['pnpm','--filter','@zoeskoul/'+package,'typecheck'])
-gate('identity-billing',['bash','apps/payment/acceptance/regression.sh'],2400)
+if production:
+    for package in ['platform-server','zoebuild','web']:
+        gate('types-'+package,['pnpm','--filter','@zoeskoul/'+package,'exec','tsc','--noEmit','--pretty','false'],900)
+    gate('web-handoff',['pnpm','--filter','@zoeskoul/web','exec','vitest','run','src/app/api/auth/build-handoff/mail/route.test.ts','src/lib/auth/buildHandoffProtocol.test.ts','src/lib/auth/buildHandoffStore.test.ts','--maxWorkers=2'])
+    if env.get('ZOEMAIL_COMPOSE'): gate('controller',['python3','-B','zoe-infra/hosts/zoebuild/production/deployment/mail_release_test.py'])
+    else: report['gates']['controller']={'state':'BLOCKED','reason':'missing offline Compose executable'}
+else: gate('identity-billing',['bash','apps/payment/acceptance/regression.sh'],2400)
 gate('builder-pricing',['env','ZOEMAIL_CHECK_PRICING=1','DATABASE_URL=postgresql://unused@127.0.0.1:1/zoemail_invalid',
-     'pnpm','--filter','@zoeskoul/zoebuild','exec','vitest','run','zoeMailAgent.test.ts'])
+     'pnpm','--filter','@zoeskoul/zoebuild','exec','vitest','run','zoeMailAgent.test.ts']+(['apps/zoebuild/src/app/api/zoemail/route.test.ts','--maxWorkers=2'] if production else []))
 gate('source',['python3',base+'release.py'])
 if env.get('ZOEMAIL_COMPOSE'):
     gate('candidate',['python3',base+'candidate-check.py'])
@@ -99,7 +110,7 @@ report['tests']={k:sum(g.get('tests',{}).get(k,0) for g in report['gates'].value
 report['local']='PASS' if all(g['state']=='PASS' for g in report['gates'].values()) else 'FAIL' if any(g['state']=='FAIL' for g in report['gates'].values()) else 'BLOCKED'
 for name,reason in [('postal-stack','Requires isolated non-relaying Docker lab'),
                     ('billing-lab','Existing payment lab contains independent credentials and is outside the clean checkout'),
-                    ('live-storage','Live inventory, off-host recovery and deletion fence not verified'),
+                    ('live-storage','This revision has no live recovery or deletion acceptance'),
                     ('live-identity','Production SSO, ingress and tenant isolation not authorized'),
                     ('live-engines','Private engine, sender and delivery acceptance not authorized'),
                     ('images','Verified main builds and registry receipts required')]:

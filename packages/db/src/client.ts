@@ -17,6 +17,13 @@ function createPrismaClient() {
         // Cast to the adapter's accepted pool type to avoid a types-only mismatch.
         (new Pool({
             connectionString: requireCanonicalDatabaseUrl(),
+            // One capped tenant login is shared by this tenant's web and worker
+            // processes only. Release idle slots quickly between bounded batches.
+            ...(process.env.NODE_ENV === "production" && process.env.ZOEMAIL_PRODUCTION_ENABLED === "1" &&
+                process.env.ZOEMAIL_RUNTIME_LOGIN ? {
+                    max: process.env.ZOEMAIL_LANE ? 1 : 2,
+                    connectionTimeoutMillis: 5000, idleTimeoutMillis: 3000,
+                } : {}),
         }) as unknown as PrismaPgPool);
 
     if (process.env.NODE_ENV !== "production") {

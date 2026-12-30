@@ -99,7 +99,7 @@ export class ZoeProjectAgentError extends Error {
 }
 
 import {applicationMailPath,mailProposals,reviewProposal} from "@zoeskoul/platform-server/mail/sdk";
-function enabledMailProposals(){return process.env.NODE_ENV!=="production" && process.env.ZOEMAIL_AI_ENABLED==="1" && !!process.env.ZOEMAIL_GATEWAY_SECRET;}
+function enabledMailProposals(){return process.env.NODE_ENV==="production" ? process.env.ZOEMAIL_PRODUCTION_ENABLED==="1" && process.env.ZOEMAIL_AI_ENABLED==="1" && !!process.env.ZOEMAIL_AI_ROUTES : process.env.ZOEMAIL_AI_ENABLED==="1" && !!process.env.ZOEMAIL_GATEWAY_SECRET;}
 /** A server-supplied media catalog/selection tool. Optional existing-image optimization uses a separately admitted storage operation. Never generation or source save. */
 export type ZoeAgentMediaTool = (action:Readonly<{kind:"media_list"|"media_select";path:string;query:string}>)=>Promise<unknown>;
 export type ZoeShopifyDiscoveryPort=Readonly<{binding:string;read:(action:Readonly<{path:string;query:string}>)=>Promise<unknown>;approval?:Readonly<{media?:true;propose:(query:string)=>Promise<ShopifyApprovalProposal|null>;receipt:(write:ShopifyApprovalProposal)=>Promise<unknown>}>}>;

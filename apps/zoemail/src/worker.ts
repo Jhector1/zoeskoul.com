@@ -1,5 +1,6 @@
 import { db } from "./store";
-import {attestMailWorker} from "./runtime";
+import {writeFile} from "node:fs/promises";
+import {attestMailWorker,publicSelector} from "./runtime";
 import { deliver } from "./delivery";
 import { postal } from "./engines";
 import { recheck } from "./senders";
@@ -18,6 +19,7 @@ for (const signal of ["SIGTERM", "SIGINT"])
   });
 try {
   await attestMailWorker(tenantId);
+  if (lane === "projection") (await import("./projection")).listEngine(tenantId);
   if (lane === "inventory") {
     const { auditInventory } = await import("./inventory");
     const report = await auditInventory(tenantId);
@@ -33,6 +35,9 @@ try {
   while (!stopping) {
     try {
       await attestMailWorker(tenantId);
+      if (process.env.ZOEMAIL_PRODUCTION_ENABLED==="1" && process.env.NODE_ENV==="production"){
+        await writeFile("/tmp/mail-worker",publicSelector()+":"+lane,{mode:0o600});
+      }
       if (process.env.ZOEMAIL_LANE === "projection") {
         const { projectWithdrawal } = await import("./projection");
         await sleep((await projectWithdrawal(tenantId)) ? 1000 : 5000);
@@ -42,7 +47,7 @@ try {
         const { schedule, reconcile } = await import("./campaign");
         await reconcile(tenantId);
         await schedule(tenantId).catch(() => console.warn("Campaign registration deferred"));
-        if (!stopping && process.env.ZOEMAIL_POSTAL) await deliver(tenantId, "marketing", postal);
+        if (!stopping && (process.env.ZOEMAIL_POSTAL || process.env.ZOEMAIL_POSTAL_CHANNEL_KEY)) await deliver(tenantId, "marketing", postal);
         await sleep(1000);
         continue;
       }
@@ -52,7 +57,7 @@ try {
         continue;
       }
       if (process.env.ZOEMAIL_LANE === "transactional") {
-        if (process.env.ZOEMAIL_POSTAL) await deliver(tenantId, "transactional", postal);
+        if (process.env.ZOEMAIL_POSTAL || process.env.ZOEMAIL_POSTAL_CHANNEL_KEY) await deliver(tenantId, "transactional", postal);
         await sleep(1000);
         continue;
       }
@@ -79,7 +84,7 @@ try {
           console.warn("Mailbox sync deferred");
         });
       }
-      if (!stopping && process.env.ZOEMAIL_R2_ARCHIVE === "1") {
+      if (!stopping && (lane==="archive" || process.env.NODE_ENV!=="production") && process.env.ZOEMAIL_R2_ARCHIVE === "1") {
         const { archiveMailPayloads } = await import("./payloadStorage");
         const result = await archiveMailPayloads(tenantId, archiveCursor);
         archiveCursor = result.cursor;

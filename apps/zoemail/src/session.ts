@@ -1,7 +1,7 @@
 import "server-only";
 import type {NextRequest} from "next/server";
 import {mailApplication,explicitLogoutPost,mailStagingRuntimeConfigured,mailProductionRuntimeConfigured} from "@zoeskoul/app-config/accounts";
-import {assertAccountsStagingDatabase} from "@zoeskoul/platform-server/auth/accountsStagingDatabase";
+import {attestMailRuntime,publicSelector} from "./runtime";
 import {createPlatformAuth,readPlatformToken,type VerifiedAccountsIdentity} from "@zoeskoul/platform-auth";
 import {accountsExchangeConfig,accountsExchangeEnvironment,accountsMailExchangeOrigin,accountsCanonicalRequestUrl,accountsTokenSecureCookie} from "@zoeskoul/platform-server/auth/accountsExchangeProtocol";
 import {accountsClaims} from "@zoeskoul/platform-server/auth/accountsSessionAuthority";
@@ -22,6 +22,8 @@ export function scope() {
 export function configuration(req:NextRequest) {
   const c=accountsExchangeConfig();
   const expected=origin();
+  if(mailProductionRuntimeConfigured() && (process.env.ZOEMAIL_RETENTION_ONLY==="1" ||
+      req.headers.get("x-zoemail-route")!==publicSelector()))throw Error("MAIL_DISABLED");
   if(!c || accountsMailExchangeOrigin(c)!==expected ||
      process.env.AUTH_URL!==expected || (process.env.AUTH_SECRET?.length??0)<32 ||
      req.headers.get("host")!==new URL(expected).host || req.headers.has("authorization") ||
@@ -34,7 +36,7 @@ export function configuration(req:NextRequest) {
 export async function verify(userId:unknown,proof:unknown) {
   if(typeof userId!=="string") return false;
   try {
-    await assertAccountsStagingDatabase();
+    await attestMailRuntime(scope());
     await getPrismaClient().$transaction(tx=>businessContext(tx,scope(),{userId,authority:proof as VerifiedAccountsIdentity["authority"]}));
     return await browserActive(userId,proof);
   } catch {return false;}

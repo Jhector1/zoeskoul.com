@@ -3,7 +3,7 @@ import { mailDesignLimits } from "@zoeskoul/platform-server/mail/sdk";
 import { growth, permit } from "@zoeskoul/platform-server/mail/policy";
 import { db, type Actor, type Tx } from "./store";
 import { localMailEnabled } from "./runtimePolicy";
-import { attestMailRuntime } from "./runtime";
+import { attestMailRuntime, publicSelector } from "./runtime";
 import { projectAccess, storageUsed } from "./applications";
 import { mediaLimit, payloadPointer, persistObject, readPayload } from "./payloadStorage";
 import { bounded, digest, need, scan } from "./provider";
@@ -18,9 +18,18 @@ export function publicationOrigin() {
   return null;
 }
 const path = /^\/images\/([a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12})\.png$/;
+function imagePath(id:string) {
+  const selector=publicSelector();
+  return "/images/"+(selector?selector+"-":"")+id+".png";
+}
 export function publicationId(url: string) {
   const origin = publicationOrigin();
-  return origin && url.startsWith(origin) ? path.exec(url.slice(origin.length))?.[1] : undefined;
+  if(!origin || !url.startsWith(origin))return undefined;
+  const selector=publicSelector(), pathname=url.slice(origin.length);
+  if(!selector)return path.exec(pathname)?.[1];
+  const prefix="/images/"+selector+"-";
+  if(!pathname.startsWith(prefix))return undefined;
+  return path.exec("/images/"+pathname.slice(prefix.length))?.[1];
 }
 type Asset = { id: string; name: string; sha: string };
 export async function catalog(tx: Tx, tenantId: string, projectId: string, owner: string, refs?: string[]) {
@@ -36,7 +45,7 @@ export async function catalog(tx: Tx, tenantId: string, projectId: string, owner
   const assets = await tx.$queryRaw<Asset[]>`SELECT * FROM public.mail_media(${tenantId},${projectId},${owner},${hashes}::text[]) LIMIT 600`;
   return rows.flatMap(row => {
     const asset = assets.find(a => a.id === row.assetId && a.sha === row.sourceHash);
-    return asset ? [{ id: row.id, name: asset.name.slice(0,240), url: origin + "/images/" + row.id + ".png" }] : [];
+    return asset ? [{ id: row.id, name: asset.name.slice(0,240), url: origin + imagePath(row.id) }] : [];
   });
 }
 
@@ -99,7 +108,7 @@ export async function publish(actor: Actor, projectId: string, input: Input) {
     id = pin.id;
   });
   need(id, "STALE_MESSAGE");
-  return { id, name: asset.name, url: origin + "/images/" + id + ".png" };
+  return { id, name: asset.name, url: origin + imagePath(id) };
 }
 
 // Recipient access uses only the random publication ID and a fixed tenant.

@@ -1,6 +1,6 @@
 import { bounded } from "./provider";
 import {mailActionEnabled} from "./runtimePolicy";
-import {attestMailRuntime} from "./runtime";
+import {attestMailRuntime, publicSelector} from "./runtime";
 import { randomUUID } from "node:crypto";
 import { allowance, growth, permit } from "@zoeskoul/platform-server/mail/policy";
 import { audit, access, connectMailbox, db, disconnect, lock, until, withBox, type Actor } from "./store";
@@ -107,6 +107,7 @@ export function snapshot(actor: Actor, input: Input) {
         permissions: ctx.rights.filter(([k, r]) => k === "mailbox" && r === b.id).map((x) => x[2]),
       })),
       canConnect,
+      ...(process.env.NODE_ENV==="production" && process.env.ZOEMAIL_PRODUCTION_ENABLED==="1" ? {mailRoute:publicSelector()} : {}),
       actions: actions.map(({actor: owner, archive, ...row}) => ({...row, archived: owner === ctx.userId && !!archive})),
       more: rows.length > 40,
       letters: rows.slice(0, 40).map(({ body, ...rest }) => ({ ...rest, preview: body.slice(0, 150) })),

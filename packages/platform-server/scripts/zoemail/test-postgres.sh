@@ -174,26 +174,39 @@ END $$;
 SQL
 echo "OUTBOX_ISOLATION_AND_REVOCATION=PASS"
 sql <<'SQL'
-INSERT INTO "PlatformBusiness"(id,"ownerId") VALUES('tenant-c','owner-a');
-INSERT INTO "PlatformBusinessMember" ("businessId","userId",role) VALUES('tenant-c','owner-a','owner');
 INSERT INTO "CodeProject"(id,"ownerId",title,language,workspace,"updatedAt") VALUES ('code-c','owner-a','Enrollment','typescript','{}',now());
 INSERT INTO "BuildProject"(id,"codeProjectId","updatedAt") VALUES ('build-c','code-c',now());
-INSERT INTO "PlatformBusinessResource" ("businessId",kind,"resourceId") VALUES('tenant-c','workspace','tenant-c');
-INSERT INTO "PlatformBusinessPermission" ("businessId","userId",kind,"resourceId",permission) VALUES ('tenant-c','owner-a','workspace','tenant-c','mail.open');
 SQL
 provision_fixture() {
- sql -v cluster="$system_id" -v database="$PGDATABASE" -v operator=fixture -v business=tenant-c -v owner=owner-a -v project="$1" -f "$base/provision.sql"
+ local sources='["tenant-c-mail_v1_storage_bytes","tenant-c-mail_v1_mailboxes"]'
+ sql -v mode="${2:-provision}" -v approved_sources="${3:-$sources}" -v cluster="$system_id" -v database="$PGDATABASE" -v operator=fixture -v business=tenant-c -v owner=owner-a -v project="$1" -f "$base/provision.sql"
 }
+if provision_fixture build-c prepare 2>/dev/null; then exit 1; fi
+sql <<'SQL'
+INSERT INTO "Account"(id,"userId",type,provider,"providerAccountId") VALUES ('fixture-account','owner-a','oidc','keycloak','fixture-subject');
+SQL
+provision_fixture build-c prepare
+provision_fixture build-c prepare
+if provision_fixture build-c 2>/dev/null; then exit 1; fi
+sql <<'SQL'
+INSERT INTO "PlatformBusinessPermission" ("businessId","userId",kind,"resourceId",permission) VALUES ('tenant-c','owner-a','workspace','tenant-c','mail.open');
+SQL
 if provision_fixture build-c 2>/dev/null; then exit 1; fi
 sql <<'SQL'
 INSERT INTO "PlatformResourceGrant"(id,"businessId","userId",resource,"sourceKey",units,"startsAt","endsAt")
  SELECT gen_random_uuid()::text,'tenant-c',"userId",resource,'tenant-c-'||resource,units,"startsAt","endsAt"
  FROM "PlatformResourceGrant" WHERE "businessId"='tenant-a' AND resource IN ('mail_v1_storage_bytes','mail_v1_mailboxes');
 SQL
+if provision_fixture build-c provision '["unapproved"]' 2>/dev/null; then exit 1; fi
 if provision_fixture build-b 2>/dev/null; then exit 1; fi
 provision_fixture build-c
 provision_fixture build-c
 test "$(sql -Atc "SELECT count(*) FROM \"MailTenant\" WHERE id='tenant-c' AND NOT enabled AND \"outboxLogin\"<>\"runtimeLogin\"")" = 1
+provision_fixture build-c activate
+provision_fixture build-c activate
+test "$(sql -Atc "SELECT count(*) FROM \"PlatformBusinessAudit\" WHERE \"businessId\"='tenant-c' AND operation='mail.activate'")" = 1
+sql -c "UPDATE \"PlatformResourceGrant\" SET \"revokedAt\"=now() WHERE \"businessId\"='tenant-c'"
+if provision_fixture build-c activate 2>/dev/null; then exit 1; fi
 echo TENANT_PROVISIONING=PASS
 # Exercise full restore with the same disposable roles, never the operator database.
 # All fixture writers have stopped. Export both sides of the cutoff, seal the

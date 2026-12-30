@@ -4,6 +4,7 @@ import {mailApplication} from "@zoeskoul/app-config/mail-application";
 import {
   Archive, Users, Megaphone, Palette, Globe, Sparkles, ShieldCheck,
   ArrowLeft,
+  ExternalLink,
   ArrowRight,
   ChevronDown,
   FileText,
@@ -437,6 +438,14 @@ function MailApp({projectId,endpoint="/api/mail",proposal,onProposalConsumed}:Ma
           <Settings />
           Connections
         </button>
+        {projectId && data.mailRoute && /^[0-9a-f]{32}$/.test(data.mailRoute) && (
+          <button type="button" onClick={() => window.open(
+            mailApplication.productionOrigin + "/t/" + data.mailRoute, "_blank", "noopener,noreferrer",
+          )}>
+            <ExternalLink />
+            Open ZoeMail
+          </button>
+        )}
         {!projectId && <form method="post" action="/api/auth/logout">
           <button>
             <LogOut />

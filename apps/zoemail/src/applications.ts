@@ -1,6 +1,6 @@
-import {mailStagingFormsEnabled,mailManualStudioEnabled,stagingInquiryAllowed} from "@zoeskoul/app-config/mail";
+import {mailProductionFormsEnabled,mailStagingFormsEnabled,mailManualStudioEnabled,stagingInquiryAllowed} from "@zoeskoul/app-config/mail";
 import {attestMailRuntime} from "./runtime";
-import {stagingFormActionEnabled} from "./runtimePolicy";
+import {productionMarketingEnabled,stagingFormActionEnabled} from "./runtimePolicy";
 import { identifier, contactEmail } from "@zoeskoul/platform-server/mail/contracts";
 import { projectContact } from "@zoeskoul/platform-server/mail/operations";
 import {
@@ -16,7 +16,8 @@ import { FORM_UPLOAD_BYTES, payloadPointer, payloadMatches, readPayload } from "
 import { str, header, id, type Input } from "./input";
 
 export async function projectAccess(tx: Tx, actor: Actor, projectId: string, permission: string) {
-  if(!(permission==="mail.forms" && mailStagingFormsEnabled()) &&
+  if(!(permission==="mail.forms" && (mailStagingFormsEnabled() || mailProductionFormsEnabled())) &&
+     !(["mail.marketing","mail.domain"].includes(permission) && productionMarketingEnabled()) &&
      !(permission==="mail.studio" && mailManualStudioEnabled()))local();
   await lock(tx, actor.tenantId);
   const ctx = await businessContext(tx, actor.tenantId, actor.identity);
@@ -32,7 +33,7 @@ export function template(text: string, values: Record<string, string>) {
   });
 }
 export async function website(actor: Actor, input: Input) {
-  if(mailStagingFormsEnabled()){
+  if(mailStagingFormsEnabled() || mailProductionFormsEnabled()){
     need(stagingFormActionEnabled(input.action),"MAIL_DISABLED");
     await attestMailRuntime(actor.tenantId);
   }else local();
@@ -143,7 +144,7 @@ export async function submit(
   privateApp = false,
 ) {
   const staging=mailStagingFormsEnabled();
-  if(staging){
+  if(staging || mailProductionFormsEnabled()){
     await attestMailRuntime(tenantId);
     need(!privateApp && (input.action==="submit" || input.action==="status"),"MAIL_DISABLED");
   }else local();

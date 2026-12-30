@@ -21,13 +21,19 @@ cd "$scratch"
 openssl rand -hex 32 >pw
 initdb -U fixture -D db -E UTF8 --no-locale --auth-host=scram-sha-256 --auth-local=trust --pwfile=pw >/dev/null
 pg_ctl -D db -l pg.log -o "-k $scratch -h 127.0.0.1 -p $PGPORT" -w start
+base="$root/packages/platform-server/scripts/zoemail"
+cluster=$(psql -XAt postgres -c "SELECT system_identifier FROM pg_control_system()")
 for n in 1 2;do
- name="mailtest$n"
+ business=tenant-a
+ if [[ $n == 2 ]]; then business=tenant-b;fi
+ name="listmonk_$(printf %s "$business" | openssl dgst -sha256 -r | cut -c1-32)"
+ if [[ $n == 1 ]]; then first="$name"; fi
  password=$(openssl rand -hex 24)
+ for i in 1 2;do
+   psql -Xq postgres -v name="$name" -v cluster="$cluster" -f "$base/listmonk-db.sql"
+ done
  psql -Xq -v ON_ERROR_STOP=1 postgres <<SQL
-CREATE ROLE $name LOGIN PASSWORD '$password';
-CREATE DATABASE $name OWNER $name;
-REVOKE CONNECT ON DATABASE $name FROM PUBLIC;
+ALTER ROLE $name PASSWORD '$password';
 SQL
  port=$((15540+n))
  cat >"$name.toml" <<TOML
@@ -62,41 +68,9 @@ TOML
  curl --noproxy '*' -sS http://127.0.0.1:$port/api/health |head -c 150
  echo "unauthenticated API $(curl --noproxy "*" -s -o /dev/null -w '%{http_code}' http://127.0.0.1:$port/api/lists)"
  echo "operator API $(curl --noproxy "*" -s -o /dev/null -w '%{http_code}' -K - http://127.0.0.1:$port/api/lists <<<"user=operator:$LISTMONK_ADMIN_PASSWORD")"
-# Test-only bootstrap. Never provision an administrator-level API user for a customer.
-python3 - "$port" "$role_id" <<'PY'
-from http.cookiejar import CookieJar
-import json,sys,os,base64,urllib.request as http,urllib.parse as url
-base='http://127.0.0.1:'+sys.argv[1]
-jar=CookieJar()
-client=http.build_opener(http.ProxyHandler({}),http.HTTPCookieProcessor(jar))
-login=client.open(base+"/admin/login")
-login.read()
-assert any(x.name=="nonce" for x in jar)
-fields=dict(username="operator",password=os.environ["LISTMONK_ADMIN_PASSWORD"],next="/admin/",nonce=next((x.value for x in jar if x.name=='nonce'),''))
-session=client.open(base+"/admin/login",url.urlencode(fields).encode())
-def api(path,payload=None):
- req=http.Request(base+"/api/"+path,None if payload is None else json.dumps(payload).encode(),{"Content-Type":"application/json","Origin":base,"Referer":base+"/admin/"})
- try:return json.load(client.open(req))['data']
- except http.HTTPError as e:
-  print('Fixture API rejected',path,e.code);raise
-assert any(x.name=="session" for x in jar)
-acct=api("users",dict(username="zoemail",type="api",name="ZoeMail test",status="enabled",user_role_id=int(sys.argv[2])))
-assert acct["password"]
-client=http.build_opener(http.ProxyHandler({}))
-client.addheaders=[('Authorization','Basic '+base64.b64encode(('zoemail:'+acct['password']).encode()).decode())]
-assert api("lists") is not None
-try:client.open(base+"/api/users")
-except http.HTTPError as e:assert e.code in (401,403)
-else:raise RuntimeError("Projection user may administer accounts")
-if sys.argv[1]=="15542":
- try:client.open('http://127.0.0.1:15541/api/lists')
- except http.HTTPError as e:assert e.code in (401,403)
- else:raise RuntimeError("Cross-instance API accepted")
- print("LISTMONK_API_ISOLATION=PASS")
-with open('fixture'+sys.argv[1],'w') as f:json.dump(dict(tenant="tenant-a" if sys.argv[1]=="15541" else "tenant-b",database="mailtest"+sys.argv[1][-1],token=acct["password"],user="zoemail",url=base,passive=True),f)
-PY
+ for i in 1 2;do python3 "$base/listmonk-provision.py" "$port" "$role_id" "$business";done
 done
-test "$(psql -XAt postgres -c "SELECT has_database_privilege('mailtest1','mailtest2','CONNECT') OR has_database_privilege('mailtest2','mailtest1','CONNECT')")" = f
+test "$(psql -XAt postgres -c "SELECT has_database_privilege('$first','$name','CONNECT') OR has_database_privilege('$name','$first','CONNECT')")" = f
 echo LISTMONK_DATABASE_ISOLATION=PASS
 if [[ "${ZOEMAIL_WITH_STACK:-}" == 1 ]];then
  (unset LISTMONK_ADMIN_PASSWORD LISTMONK_ADMIN_USER; cd "$root"

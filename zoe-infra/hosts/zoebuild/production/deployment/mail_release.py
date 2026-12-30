@@ -1,0 +1,422 @@
+"""ZoeMail extension of the web-host deployment controller. No SSH, pull or implicit cutover."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import socket
+import stat
+import subprocess
+import tempfile
+import time
+import tomllib
+
+ROOT = Path(__file__).resolve().parents[5]
+WEB = ROOT/'zoe-infra/hosts/web'
+SQL = ROOT/'packages/platform-server/scripts/zoemail'
+PRIVATE = Path('/etc/zoemail')
+LANES = ('sync','archive','inventory','projection','dns','transactional','marketing')
+CAPABILITIES = {'mailbox','forms','marketing','studio','ai','campaigns','send','test','delivery','projection','workspace'}
+ID = r'[A-Za-z0-9_-]{1,128}'
+HOST = r'(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}'
+MAIL = 'mail.zoeskoul.com'
+
+def require(ok,reason):
+    if not ok:
+        raise RuntimeError(reason)
+
+def route(tenant):
+    return hashlib.sha256(tenant['business'].encode()).hexdigest()[:32]
+
+def validate(m):
+    require(set(m)=={'source','rollbackSource','mail','previous','clamd','listmonk','cluster','tenants'},'MAIL_FIELDS')
+    for k in ('source','rollbackSource','mail','previous','clamd','listmonk'):
+        require(re.fullmatch('[0-9a-f]{40}' if k.endswith(('source','Source')) else '[0-9a-f]{64}',m[k]),'MAIL_PIN')
+    require(m['mail']!=m['previous'] and re.fullmatch('[1-9][0-9]{15,19}',m['cluster']),'MAIL_RELEASE')
+    require(isinstance(m['tenants'],list) and 1<=len(m['tenants'])<=128,'TENANT_COUNT')
+    routes,projects,hosts,sources=set(),set(),set(),set()
+    for t in m['tenants']:
+        require(set(t)=={'business','owner','projects','sources','features','sites','suspended'},'TENANT_FIELDS')
+        require(type(t['suspended']) is bool and all(isinstance(t[k],list) for k in ('projects','features','sources')),'TENANT_TYPE')
+        require(1<=len(t['projects'])<=512 and all(re.fullmatch(ID,x) for x in [t['business'],t['owner'],*t['projects']]),'TENANT_SCOPE')
+        require(route(t) not in routes,'TENANT_COLLISION')
+        routes.add(route(t))
+        for project in t['projects']:
+            require(project not in projects,'PROJECT_COLLISION')
+            projects.add(project)
+        require(len(t['sources'])<=256,'SOURCE_LIMIT')
+        for source in t['sources']:
+            require(re.fullmatch('[A-Za-z0-9_:./-]{1,160}',source) and source not in sources,'PAYMENTS_SOURCE')
+            sources.add(source)
+        f=set(t['features'])
+        require(f<=CAPABILITIES and len(f)==len(t['features']),'CAPABILITY')
+        for feature,deps in [('campaigns',{'marketing','delivery','studio'}),('test',{'delivery','studio'}),
+                             ('ai',{'studio'}),('send',{'mailbox'}),('forms',{'mailbox'}),('projection',{'marketing'})]:
+            require(feature not in f or deps<=f,'CAPABILITY_DEPENDENCY')
+        require(isinstance(t['sites'],dict) and len(t['sites'])<=512,'SITE_LIMIT')
+        for host,project in t['sites'].items():
+            require('forms' in f and project in t['projects'] and host not in hosts and len(host)<=253 and
+                    re.fullmatch(HOST,host) and not (host=='zoeskoul.com' or host.endswith('.zoeskoul.com')),'SITE_SCOPE')
+            hosts.add(host)
+
+def compose(m,t,binary,rollback=False):
+    key=route(t)
+    private=PRIVATE/key
+    project='zoemail-'+key
+    with tempfile.TemporaryDirectory() as tmp:
+        env=dict(PATH=os.environ['PATH'],HOME=tmp,MAIL_PRIVATE_DIR=str(private),MAIL_SOCKET_DIR='/run/zoemail/'+key,
+                 MAIL_SIGNATURES='/var/lib/zoemail/signatures',MAIL_SCANNER_CONFIG='/etc/zoemail/clamd.conf',
+                 MAIL_IMAGE_SHA256=m['previous' if rollback else 'mail'],LISTMONK_SHA256=m['listmonk'],CLAMD_SHA256=m['clamd'])
+        args=binary+['--env-file','/dev/null','-p',project,'-f',str(WEB/'docker-compose.zoemail-candidate.yml'),
+                     '--profile','*','config','--format','json']
+        spec=json.loads(subprocess.check_output(args,env=env,timeout=30))
+    services=spec['services']
+    require(set(services)=={'zoemail','clamd','listmonk',*('zoemail-'+lane for lane in LANES)},'LANE_DRIFT')
+    f=set() if t['suspended'] else set(t['features'])
+    spec['networks']['mail_egress']={}
+    for name in spec['networks']:
+        spec['networks'][name]={'external':True,'name':project+'-'+name}
+    for name,s in services.items():
+        s.pop('profiles',None)
+        require('ports' not in s and not s.get('privileged') and '@sha256:' in s['image'],'UNSAFE_SERVICE')
+        s['restart']='unless-stopped'
+        if not name.startswith('zoemail'):
+            continue
+        lane=s['environment'].get('ZOEMAIL_LANE','web')
+        web=lane=='web'
+        if lane=='inventory':
+            s['profiles']=['audit']
+            s['restart']='no'
+        if lane in ('sync','web','archive','inventory','dns'):
+            s['networks']['mail_egress']=None
+        if web:
+            s['networks']['mail_ingress']={'aliases':[project]}
+            s['environment']['ZOEMAIL_SITE_BINDINGS']=json.dumps([
+                dict(host=h,projectId=p,owner=t['owner']) for h,p in sorted(t['sites'].items())] if 'forms' in f else [])
+            s['healthcheck']['test']=['CMD','node','-e',
+                "require('http').get('http://127.0.0.1:3006/api/health',{headers:{host:'mail.zoeskoul.com',"+
+                "'x-forwarded-host':'mail.zoeskoul.com','x-forwarded-port':'443','x-forwarded-proto':'https','x-zoemail-route':'"+
+                key+"'}},r=>process.exit(r.statusCode===200?0:1)).on('error',()=>process.exit(1))"]
+        if lane not in ('inventory','web'):
+            s['healthcheck']=dict(test=['CMD','node','-e',
+                "const fs=require('node:fs'),file='/tmp/mail-worker';"+
+                "if(fs.readFileSync(file,'utf8')!=='"+key+":"+lane+"'||Date.now()-fs.statSync(file).mtimeMs>180000)process.exit(1)"],
+                interval='30s',timeout='5s',start_period='30s',retries=3)
+        if lane=='projection':
+            s['volumes'].append(dict(type='bind',source=str(private/'listmonk.env'),target='/run/private/listmonk.env',
+                                     read_only=True,bind={'create_host_path':False}))
+            s['command'].insert(2,'--env-file=/run/private/listmonk.env')
+        flags=dict(PRODUCTION_ENABLED=True,RETENTION_ONLY=t['suspended'],WORKER_ENABLED=not web and not t['suspended'],
+                   PUBLICATION=lane in ('web','marketing','projection','transactional'),RECEIPTS_ENABLED=web or lane in ('transactional','marketing'),
+                   MAILBOX_ENABLED='mailbox' in f and (web or lane=='sync'),SYNC_ENABLED='mailbox' in f and lane=='sync',
+                   WORKSPACE_ENABLED=web and 'workspace' in f,FORMS_ENABLED=web and 'forms' in f,
+                   PRODUCTION_STUDIO=web and 'studio' in f,AI_ENABLED=web and 'ai' in f,
+                   MARKETING_ENABLED='marketing' in f,CAMPAIGNS_ENABLED='campaigns' in f,
+                   SEND_ENABLED=web and 'send' in f,TEST_SEND_ENABLED=web and 'test' in f,
+                   PROJECTION_ENABLED='projection' in f and lane=='projection',DNS_READ='marketing' in f and lane=='dns',
+                   R2_ARCHIVE=True,DELIVERY_ARCHIVE=True,SENT_ARCHIVE=True,
+                   DELIVERY_ENABLED='delivery' in f and lane in ('web','transactional','marketing'))
+        s['environment'].update({'ZOEMAIL_'+k:str(int(v)) for k,v in flags.items()})
+        s['environment'].update(ZOEMAIL_BUSINESS=t['business'],ZOEMAIL_RUNTIME_LOGIN='zoe_mail_tenant_'+key,
+                                ZOEMAIL_DB_SYSTEM_ID=m['cluster'],ZOEMAIL_LANE='' if web else lane)
+    return spec
+
+def active(t):
+    if t['suspended']:
+        return ['zoemail']
+    selected=['zoemail','clamd','zoemail-archive']
+    for capability,names in [('projection',['listmonk','zoemail-projection']),('mailbox',['zoemail-sync']),
+                             ('marketing',['zoemail-dns']),('delivery',['zoemail-transactional']),('campaigns',['zoemail-marketing'])]:
+        if capability in t['features']:
+            selected.extend(names)
+    return selected
+
+def proxy(key,host,cookies=False):
+    return f"""reverse_proxy zoemail-{key}:3006 {{
+            header_up Host {host}
+            header_up -Forwarded
+            header_up X-Forwarded-Host {host}
+            header_up X-Forwarded-Proto https
+            header_up X-Forwarded-Port 443
+            header_up X-ZoeMail-Route {key}
+            header_up -X-ZoeMail-Authority
+            {'' if cookies else 'header_up -Cookie'}
+        }}"""
+
+def ingress(tenants):
+    # Public links are self-routing. Browser route hints never select a DB login in application code.
+    text=MAIL+""" {
+    log {
+        output discard
+    }
+    header Referrer-Policy no-referrer
+    header X-Content-Type-Options nosniff
+    request_body {
+        max_size 6000000
+    }
+    route {
+"""
+    sites={}
+    for t in tenants:
+        key=route(t)
+        text+=fr"""    @pin{key} {{
+        method GET HEAD
+        path_regexp p{key} ^/images/{key}-[a-f0-9-]{{36}}\.png$
+    }}
+    handle @pin{key} {{
+        {proxy(key,MAIL)}
+    }}
+    @opt{key} {{
+        path /api/unsubscribe
+        query route={key}
+    }}
+    handle @opt{key} {{
+        {proxy(key,MAIL)}
+    }}
+"""
+        if t['suspended']:
+            continue
+        text+=fr"""    @entry{key} {{
+        method GET
+        path /t/{key}
+    }}
+    handle @entry{key} {{
+        header Set-Cookie "__Host-zoemail-route={key}; Path=/; Secure; HttpOnly; SameSite=Lax"
+        header Cache-Control no-store
+        redir / 303
+    }}
+    @user{key} {{
+        header_regexp r{key} Cookie "(^|; *)__Host-zoemail-route={key}(;|$)"
+        path / /_next/static/* /favicon.ico /api/mail /api/auth/start /api/auth/accounts-session/exchange /api/auth/logout
+    }}
+    handle @user{key} {{
+        {proxy(key,MAIL,True)}
+    }}
+"""
+        for host in t['sites']:
+            sites[host]=f"""handle /.well-known/zoemail/v1 {{
+        request_body {{
+            max_size 760000
+        }}
+        rewrite * /api/application
+        {proxy(key,host)}
+    }}
+"""
+    return text+"    respond 404\n    }\n}\n",sites
+
+def run(cmd,stdin=None):
+    # No inherited libpq, Docker context or service environment. Never include stderr/bodies in the journal.
+    result=subprocess.run(cmd,env={'PATH':'/usr/bin:/bin','HOME':'/root','PGSERVICEFILE':'/etc/zoemail/pg_service.conf',
+                                    'PGCONNECT_TIMEOUT':'5'},stdin=stdin or subprocess.DEVNULL,
+                          capture_output=True,timeout=240)
+    require(result.returncode==0,'MAIL_COMMAND_FAILED:'+Path(cmd[0]).name)
+    return result.stdout.decode().strip()
+
+def protected(path,uid=1000):
+    info=path.lstat()
+    require(stat.S_ISREG(info.st_mode) and stat.S_IMODE(info.st_mode)==0o600 and info.st_uid==uid and
+            info.st_nlink==1 and 0<info.st_size<=1048576,'MAIL_PRIVATE_FILE:'+path.name)
+
+def db(name,*args):
+    return run(['psql','-XwqAt','-v','ON_ERROR_STOP=1','-d','service=zoemail_control dbname='+name,*args])
+
+def enroll(m,t,mode):
+    protected(PRIVATE/'pg_service.conf',0)
+    for project in t['projects']:
+        db('zoeskoul','-v','database=zoeskoul','-v','cluster='+m['cluster'],'-v','operator=zoemail_control',
+           '-v','mode='+mode,'-v','project='+project,'-v','owner='+t['owner'],'-v','business='+t['business'],
+           '-v','approved_sources='+json.dumps(t['sources']),'-f',str(SQL/'provision.sql'))
+    if mode=='provision' and 'projection' in t['features']:
+        db('postgres','-v','name=listmonk_'+route(t),'-v','cluster='+m['cluster'],'-f',str(SQL/'listmonk-db.sql'))
+
+def engine(m,t,cmd,docker):
+    key=route(t)
+    name='listmonk_'+key
+    secret=PRIVATE/key/'installer.password'
+    protected(PRIVATE/'pg_service.conf',0)
+    require('projection' in t['features'] and not t['suspended'],'PROJECTION_DISABLED')
+    protected(secret,0)
+    protected(PRIVATE/key/'listmonk.toml')
+    require(db(name,'-c',"SELECT system_identifier::text||':'||current_database() FROM pg_control_system()")==m['cluster']+':'+name,'LIST_DATABASE')
+    # The bootstrap password is piped into a short-lived installer only.
+    with secret.open('rb') as f:
+        run(cmd+['run','--no-deps','--rm','-T','--entrypoint','/bin/sh','listmonk','-ec',
+            'read -r LISTMONK_ADMIN_PASSWORD; export LISTMONK_ADMIN_PASSWORD LISTMONK_ADMIN_USER=operator; '
+            'exec /listmonk/listmonk --config /run/private/listmonk.toml --install --idempotent --yes'],f)
+    db(name,'-f',str(SQL/'listmonk-role.sql'))
+    role=db(name,'-c',"SELECT id FROM roles WHERE name='ZoeMail projection'")
+    require(re.fullmatch('[1-9][0-9]*',role),'LIST_ROLE')
+    run(cmd+['up','-d','--pull','never','listmonk'])
+    cid=run(cmd+['ps','-q','listmonk'])
+    require(re.fullmatch('[a-f0-9]{64}',cid),'LIST_CONTAINER')
+    pid=run(docker+['inspect','--format','{{.State.Pid}}',cid])
+    require(pid.isdigit() and int(pid)>1,'LIST_PID')
+    with secret.open('rb') as f:
+        run(['nsenter','--target',pid,'--net','--','python3','-IB',str(SQL/'listmonk-provision.py'),'9000',role,t['business']],f)
+    protected(PRIVATE/key/'listmonk.env')
+
+def validate_listmonk(config,key):
+    # Reject a reused or redirected tenant connection before invoking the installer.
+    require(set(config)=={'app','db'} and config['app']=={'address':'0.0.0.0:9000'},'PASSIVE_CONFIG')
+    db=config['db']
+    require(set(db)=={'host','port','database','user','password','ssl_mode','max_open','max_idle','max_lifetime'} and
+            db['host']=='zoeskoul-postgres17' and db['port']==5432 and db['database']==db['user']=='listmonk_'+key and
+            isinstance(db['password'],str) and len(db['password'])>=32 and db['ssl_mode'] in ('require','verify-full') and
+            1<=db['max_idle']<=db['max_open']<=3 and db['max_lifetime']=='60s','PASSIVE_DATABASE_SCOPE')
+
+def next_release(m,history,action):
+    target=dict(source=m['source'],digest=m['mail'])
+    previous=dict(source=m['rollbackSource'],digest=m['previous'])
+    current=history.get('current')
+    if action=='rollback':
+        require(current==target and history.get('previous')==previous,'NO_ACCEPTED_ROLLBACK')
+        return dict(current=previous,previous=current)
+    if action=='suspend':
+        require(current==target,'SUSPENSION_IMAGE_DRIFT')
+        return history
+    if current==target:
+        return history
+    require(not current or current==previous,'CURRENT_IMAGE_DRIFT')
+    return dict(current=target,previous=current)
+
+def preflight(docker,m,t,spec,selected,rollback):
+    private=PRIVATE/route(t)
+    for directory in (PRIVATE,private):
+        st=directory.lstat()
+        require(stat.S_ISDIR(st.st_mode) and st.st_uid==0 and not (st.st_mode & 0o022),'PRIVATE_DIRECTORY')
+    networks=set()
+    images=set()
+    for name in selected:
+        s=spec['services'][name]
+        networks.update(s.get('networks',{}))
+        image=s['image']
+        if image not in images:
+            refs=json.loads(run(docker+['image','inspect','--format','{{json .RepoDigests}}',image]))
+            require(image in refs,'IMAGE_RECEIPT')
+            if name.startswith('zoemail'):
+                rev=run(docker+['image','inspect','--format','{{index .Config.Labels "org.opencontainers.image.revision"}}',image])
+                require(rev==m['rollbackSource' if rollback else 'source'],'IMAGE_REVISION')
+            images.add(image)
+        for bind in s.get('volumes',[]):
+            path=Path(bind['source'])
+            if path.parent==PRIVATE/route(t):
+                protected(path)
+                if name=='listmonk':
+                    with path.open('rb') as stream:
+                        validate_listmonk(tomllib.load(stream),route(t))
+            elif bind['target']=='/run/zoemail':
+                st=path.lstat()
+                require(stat.S_ISDIR(st.st_mode) and st.st_uid==1000 and stat.S_IMODE(st.st_mode)==0o700,'SCANNER_SOCKET')
+            elif bind['target']=='/etc/clamav/clamd.conf':
+                require(not path.is_symlink() and path.read_bytes()==(ROOT/'apps/zoemail/clamd.conf').read_bytes().replace(b'User clamav\n',b''),'SCANNER_CONFIG')
+            else:
+                require(path==Path('/var/lib/zoemail/signatures') and path.is_dir() and not path.is_symlink() and
+                        any(0<=time.time()-f.stat().st_mtime<86400 for f in path.glob('daily.c[vl]d') if not f.is_symlink()),'SCANNER_SIGNATURES')
+    for network in sorted(networks):
+        info=json.loads(run(docker+['network','inspect',spec['networks'][network]['name']]))[0]
+        require(info['Internal'] and info['Labels'].get('zoemail.tenant')==route(t) and
+                info['Labels'].get('zoemail.scope')==network,'MAIL_NETWORK')
+
+def render(controller,m,d,binary):
+    d.mkdir(mode=0o700,parents=True,exist_ok=True)
+    text,sites=ingress(m['tenants'])
+    (d/'mail.caddy').write_text(text)
+    (d/'clamd.conf').write_bytes((ROOT/'apps/zoemail/clamd.conf').read_bytes().replace(b'User clamav\n',b''))
+    for host,body in sites.items():
+        (d/(host+'.site.caddy')).write_text(body)
+    for t in m['tenants']:
+        controller.atomic(d/(route(t)+'.json'),compose(m,t,binary))
+    controller.atomic(d/'routes.json',[{'route':route(t),'projects':t['projects'],'features':t['features']}
+                                      for t in m['tenants'] if not t['suspended']])
+
+def main(c,argv):
+    parser=argparse.ArgumentParser(prog='deploy.py mail')
+    parser.add_argument('action',choices=['plan','prepare','enroll','engines','activate','suspend','rollback','status'])
+    parser.add_argument('manifest',type=Path)
+    parser.add_argument('--output',type=Path)
+    parser.add_argument('--release',type=Path)
+    parser.add_argument('--business')
+    parser.add_argument('--approve')
+    parser.add_argument('--backup')
+    a=parser.parse_args(argv)
+    os.umask(0o077)
+    raw=a.manifest.read_bytes()
+    require(len(raw)<=1048576,'MAIL_MANIFEST_LIMIT')
+    m=json.loads(raw)
+    validate(m)
+    digest=c.sha(raw)
+    if a.action=='plan':
+        require(a.output and not a.output.exists(),'NEW_PLAN_DIRECTORY_REQUIRED')
+        render(c,m,a.output,[os.environ['ZOEMAIL_COMPOSE']] if os.environ.get('ZOEMAIL_COMPOSE') else ['docker','compose'])
+        print('MAIL_PLAN_SHA256='+digest)
+        return
+    require(os.geteuid()==0 and a.release and a.business,'WEB_OPERATOR_REQUIRED')
+    release=c.manifest(a.release)
+    c.c.configure(release)
+    require(socket.gethostname()==release['HOSTS']['web'][1] and m['cluster']==str(release['PLATFORM_SYSTEM_ID']),'WEB_IDENTITY')
+    matches=[t for t in m['tenants'] if t['business']==a.business]
+    require(len(matches)==1,'MAIL_TARGET')
+    t=matches[0]
+    key=route(t)
+    directory=c.BASE/'mail'/key
+    journal=directory/'state.json'
+    fd=c.lock(c.BASE/'deployment.lock')
+    try:
+        if a.action=='status':
+            print(json.dumps(c.read(journal),sort_keys=True))
+            return
+        require(a.approve==a.action+':'+key+':'+digest and a.backup,'MAIL_APPROVAL')
+        git=['git','-C',str(ROOT)]
+        require(release['SHA']==m['source']==run(git+['rev-parse','HEAD'])==run(git+['rev-parse','refs/remotes/origin/main'])
+                and run(git+['branch','--show-current'])=='main' and not run(git+['status','--porcelain']),'MAIN_ONLY')
+        require(t['suspended']==(a.action=='suspend'),'LIFECYCLE_MISMATCH')
+        directory.mkdir(mode=0o700,parents=True,exist_ok=True)
+        state={'phases':{},'plan':digest,'action':a.action,'status':'running','route':key,'revision':m['source']}
+        def phase(name,fn):
+            c.phase(state,journal,name,fn)
+        phase('backup',lambda:c.verify_backup('web',a.backup))
+        if a.action in ('prepare','enroll'):
+            phase(a.action,lambda:enroll(m,t,'prepare' if a.action=='prepare' else 'provision'))
+        else:
+            retained=directory/'retained.json'
+            history=c.read(retained) if retained.is_file() else {}
+            if a.action!='engines':
+                updated=next_release(m,history,a.action)
+            docker=c.c.D
+            rollback=a.action=='rollback'
+            spec=compose(m,t,docker+['compose'],rollback)
+            plan=directory/(digest+('-previous' if rollback else '')+'.json')
+            c.atomic(plan,spec)
+            cmd=docker+['compose','--env-file','/dev/null','-p','zoemail-'+key,'-f',str(plan)]
+            selected=['listmonk'] if a.action=='engines' else active(t)
+            phase('preflight',lambda:preflight(docker,m,t,spec,selected,rollback))
+            if a.action=='engines':
+                phase('entitlements',lambda:enroll(m,t,'provision'))
+                phase('install-passive',lambda:engine(m,t,cmd,docker))
+            else:
+                def stop_workers():
+                    run(cmd+['stop','-t','120',*('zoemail-'+x for x in LANES if x!='inventory')])
+                if not t['suspended']:
+                    phase('entitlements',lambda:enroll(m,t,'provision'))
+                phase('drain',stop_workers)
+                if not t['suspended']:
+                    phase('tenant',lambda:enroll(m,t,'activate'))
+                def start(names):
+                    run(cmd+['up','-d','--pull','never','--wait','--wait-timeout','180',*names])
+                if 'clamd' in selected:
+                    phase('scanner',lambda:start(['clamd']))
+                phase('web',lambda:start(['zoemail']))
+                workers=[name for name in selected if name not in ('zoemail','clamd')]
+                if workers:
+                    phase('workers',lambda:start(workers))
+                for name in ('listmonk','clamd'):
+                    if name not in selected:
+                        run(cmd+['stop','-t','120',name])
+                state['image']=spec['services']['zoemail']['image']
+                state['services']=selected
+                c.atomic(retained,updated)
+        state['status']='complete'
+        c.atomic(journal,state)
+    finally:
+        os.close(fd)

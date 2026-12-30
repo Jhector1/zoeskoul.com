@@ -2383,6 +2383,9 @@ def ingress_auto_review_selftest():
 
 
 def main():
+    if sys.argv[1:2]==['mail']:
+        import mail_release
+        return mail_release.main(sys.modules[__name__],sys.argv[2:])
     if sys.argv[1:2]==['ingress-retire']:
         import application_update as app
         parser=argparse.ArgumentParser(prog='deploy.sh ingress-retire')

@@ -1,5 +1,5 @@
-import { attestLane, attestMailRuntime } from "./runtime";
-import { localMailEnabled, productionDeliveryConfigured, productionWorkerLane } from "./runtimePolicy";
+import { attestLane, attestMailRuntime, publicSelector } from "./runtime";
+import { localMailEnabled, productionReceiptsConfigured, productionWorkerLane } from "./runtimePolicy";
 import {mailApplication} from "@zoeskoul/app-config/mail-application";
 import {hasMailUnsubscribeLink} from "@zoeskoul/platform-server/mail/sdk";
 import { randomUUID } from "node:crypto";
@@ -346,6 +346,7 @@ export async function marketingMail(
   const sig = proof(process.env.ZOEMAIL_UNSUBSCRIBE_SECRET ?? "", tenantId + "." + deliveryId);
   need(localMailEnabled() || productionWorkerLane()==="marketing","MAIL_DISABLED");
   const link = new URL("/api/unsubscribe",localMailEnabled()?mailApplication.localOrigin:mailApplication.productionOrigin);
+  if(!localMailEnabled())link.searchParams.set("route",publicSelector());
   link.searchParams.set("id",deliveryId);
   link.searchParams.set("sig",sig);
   const unsubscribe=link.href;
@@ -365,7 +366,7 @@ export async function marketingMail(
 }
 export async function withdraw(tenantId: string, deliveryId: string, sig: string) {
   if(!localMailEnabled()) {
-    need(productionDeliveryConfigured(),"MAIL_DISABLED");
+    need(productionReceiptsConfigured(),"MAIL_DISABLED");
     await attestMailRuntime(tenantId);
   }
   need(matches(process.env.ZOEMAIL_UNSUBSCRIBE_SECRET ?? "", tenantId + "." + deliveryId, sig));

@@ -1,3 +1,4 @@
+import { productionMarketingEnabled } from "./runtimePolicy";
 import { randomUUID } from "node:crypto";
 import { parse } from "csv-parse/sync";
 import { stringify } from "csv-stringify/sync";
@@ -23,6 +24,11 @@ export async function marketing(actor: Actor, input: Input) {
       await projectAccess(tx, actor, projectId, permission);
       await tx.mailSender.findFirstOrThrow({ where: { ...scope, id: senderId } });
     });
+    if(productionMarketingEnabled()){
+      // Request a DNS lane refresh. The web process has no resolver privilege.
+      await db().mailSender.updateMany({where:{...scope,id:senderId,owner:actor.identity.userId},data:{nextCheck:new Date()}});
+      return {verified:false,checks:{},pending:true};
+    }
     return verifySender(tenantId, senderId);
   }
   return db().$transaction(

@@ -1,4 +1,5 @@
-import {mailStagingFormsEnabled} from "@zoeskoul/app-config/mail";
+import {mailProductionRuntimeConfigured} from "@zoeskoul/app-config/accounts";
+import {mailProductionFormsEnabled,mailStagingFormsEnabled} from "@zoeskoul/app-config/mail";
 import {mailLock,projectAuthority} from "./policy";
 type Mutation=Omit<MailAuthorization,"identity"|"expiresAt">&{identity:{userId:string}};
 import { businessContext, permit } from "./policy";
@@ -185,10 +186,18 @@ export function createMailOperations(client: PrismaClient, authorize: AuthorizeM
 export async function projectContact(tx:Tx,scope:MailScope,owner:string,source:MailAuthorization["source"],input:unknown,
  permission:string,approvalRef:string,evidence?:string){
   const command=parseMailCommand(input);
-  const stage=mailStagingFormsEnabled() && scope.tenantId===process.env.ZOEMAIL_BUSINESS &&
-    source==="contact_form" && permission==="mail.forms" && command.operation==="mail.contacts.capture" &&
+  const inquiry=source==="contact_form" && permission==="mail.forms" && command.operation==="mail.contacts.capture" &&
     command.purpose==="inquiry" && !command.audienceId && evidence===undefined;
-  requireMail(process.env.NODE_ENV==="test"||process.env.NODE_ENV==="development"||stage,"MAIL_DISABLED");
+  const sameTenant=scope.tenantId===process.env.ZOEMAIL_BUSINESS;
+  const forms=sameTenant && inquiry && (mailStagingFormsEnabled() || mailProductionFormsEnabled());
+  const marketing=sameTenant && mailProductionRuntimeConfigured() && process.env.ZOEMAIL_MARKETING_ENABLED==="1" &&
+    process.env.ZOEMAIL_RETENTION_ONLY!=="1" && permission==="mail.marketing" &&
+    (source==="manual" && command.operation!=="mail.contacts.capture" && !evidence ||
+     source==="csv" && command.operation==="mail.contacts.capture" && command.audienceId && evidence &&
+     process.env.ZOEMAIL_OPT_INS?.split(",").includes(command.requestKey) &&
+     command.requestKey===createHash("sha256").update(JSON.stringify([scope.tenantId,scope.projectId,command.audienceId,
+       command.purpose,command.email,evidence])).digest("hex"));
+  requireMail(process.env.NODE_ENV==="test"||process.env.NODE_ENV==="development"||forms||marketing,"MAIL_DISABLED");
   requireMail((mailOperations[command.operation] as readonly string[]).includes(source));
   await mailLock(tx,scope.tenantId);
   const ctx=await projectAuthority(tx,scope.tenantId,scope.projectId,owner);
@@ -204,7 +213,8 @@ export async function projectContact(tx:Tx,scope:MailScope,owner:string,source:M
 // Only called after authentication of a feedback event or a signed withdrawal.
 // These capabilities survive a change of staff. Scope and address come from the journal.
 export async function suppressReceipt(tx:Tx,tenantId:string,id:string,reason:"withdraw"|"failure") {
-  requireMail(process.env.NODE_ENV==="test"||process.env.NODE_ENV==="development","MAIL_DISABLED");
+  requireMail(process.env.NODE_ENV==="test"||process.env.NODE_ENV==="development"||
+    (mailProductionRuntimeConfigured() && process.env.ZOEMAIL_RECEIPTS_ENABLED==="1" && tenantId===process.env.ZOEMAIL_BUSINESS),"MAIL_DISABLED");
   await mailLock(tx,tenantId);
   const row=await tx.mailDelivery.findFirstOrThrow({where:{tenantId,id},include:{event:true}});
   const {actorId,projectId}=row.event;

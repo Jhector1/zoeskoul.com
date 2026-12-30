@@ -1,4 +1,4 @@
-import { productionWorkerLane, productionDeliveryConfigured, localMailEnabled, postalEndpoint } from "./runtimePolicy";
+import { productionWorkerLane, productionReceiptsConfigured, localMailEnabled, postalEndpoint, postalProfiles } from "./runtimePolicy";
 import { attestMailWorker, attestMailRuntime, attestLane } from "./runtime";
 import { bounded } from "./provider";
 import { createHmac, timingSafeEqual, verify } from "node:crypto";
@@ -60,7 +60,7 @@ export const postal: Submit = async (mail, lease) => {
     if(mail.channel==="marketing")need(row.purpose==="campaign" && mail.sender && mail.unsubscribe,"MAIL_DENIED");
     if(row.purpose==="test")need(process.env.ZOEMAIL_APPROVED_RECIPIENTS?.split(",").includes(mail.recipient),"SEND_DISABLED");
   }
-  const profiles = JSON.parse(process.env.ZOEMAIL_POSTAL ?? "{}");
+  const profiles = postalProfiles();
   const cfg = profiles[mail.tenantId]?.[mail.channel];
   if (cfg?.key) {
     const keys = Object.values(profiles).flatMap((channels) =>
@@ -139,7 +139,7 @@ async function performWebhook(
   nativeSignature = "",
 ) {
   if (!localMailEnabled()) {
-    need(productionDeliveryConfigured(),"MAIL_DISABLED");
+    need(productionReceiptsConfigured(),"MAIL_DISABLED");
     await attestMailRuntime(tenantId);
   }
   const key = process.env.ZOEMAIL_POSTAL_PUBLIC_KEY;

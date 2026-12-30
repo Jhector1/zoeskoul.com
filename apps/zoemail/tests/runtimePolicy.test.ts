@@ -56,10 +56,19 @@ describe("production Mail capability boundaries",()=>{
  it("requires the isolated Postal endpoint and one channel credential",async()=>{
    const url="http://postal-marketing:5000",key="d".repeat(40);
    const profile=(endpoint=url,tenant="fixture")=>JSON.stringify({[tenant]:{marketing:{url:endpoint,key}}});
-   const worker={...live,ZOEMAIL_WORKER_ENABLED:"1",ZOEMAIL_LANE:"marketing",ZOEMAIL_DELIVERY_ENABLED:"1",
+   const worker={...live,ZOEMAIL_WORKER_ENABLED:"1",ZOEMAIL_LANE:"marketing",ZOEMAIL_RECEIPTS_ENABLED:"1",ZOEMAIL_DELIVERY_ENABLED:"1",
      ZOEMAIL_DELIVERY_ARCHIVE:"1",ZOEMAIL_R2_ARCHIVE:"1",ZOEMAIL_UNSUBSCRIBE_SECRET:"c".repeat(64),
      ZOEMAIL_POSTAL_PUBLIC_KEY:"invalid",ZOEMAIL_POSTAL:profile()};
    expect(mailWorkerEnabled(worker)).toBe(true);
+   const {postalProfiles}=await import("../src/runtimePolicy");
+   const automatic={...worker,ZOEMAIL_POSTAL:undefined,ZOEMAIL_POSTAL_CHANNEL_KEY:key};
+   expect(mailWorkerEnabled(automatic)).toBe(true);
+   expect(postalProfiles(automatic)).toEqual({fixture:{marketing:{url,key}}});
+   expect(mailWorkerEnabled({...automatic,ZOEMAIL_POSTAL:profile()})).toBe(false);
+   expect(mailWorkerEnabled({...automatic,ZOEMAIL_LANE:"transactional"})).toBe(false);
+   const receipt={...automatic,ZOEMAIL_LANE:"transactional",ZOEMAIL_POSTAL_SENDER:"orders@example.invalid"};
+   expect(mailWorkerEnabled(receipt)).toBe(true);
+   expect(postalProfiles(receipt).fixture.transactional.url).toBe("http://postal-transactional:5000");
    const {attestMailWorker}=await import("../src/runtime");
    const {vi}=await import("vitest");
    try {
@@ -82,5 +91,66 @@ describe("production Mail capability boundaries",()=>{
  it.each([{ZOEMAIL_LOCAL:"1"},{ZOEMAIL_PRODUCTION_ENABLED:"0"},{ZOEMAIL_RUNTIME_LOGIN:"zoeskoul_app"},
     {AUTH_URL:mailApplication.stagingOrigin},{ZOEMAIL_DB_SYSTEM_ID:""},{ZOEMAIL_BUSINESS:"../other"}])("rejects mixed tuple %j",change=>{
       expect(mailActionEnabled("list",{...live,...change})).toBe(false);
+ });
+ it("isolates private routing by approved project and channel",async()=>{
+   const {mailWorkspaceGateway,mailAiGateway}=await import("@zoeskoul/app-config/mail");
+   const first={route:"a".repeat(32),projects:["one"],secret:"d".repeat(64)};
+   const second={route:"e".repeat(32),projects:["two"],secret:"f".repeat(64)};
+   const server={...live,ZOEMAIL_RUNTIME_LOGIN:undefined,ZOEMAIL_BUSINESS:undefined,
+    ZOEMAIL_WORKSPACE_ENABLED:"1",ZOEMAIL_WORKSPACE_ROUTES:JSON.stringify([first,second])};
+   expect(mailWorkspaceGateway(server,"two")?.origin).toBe("http://zoemail-"+second.route+":3006");
+   expect(mailWorkspaceGateway(server,"one")?.secret).toBe(first.secret);
+   expect(mailWorkspaceGateway(server,"unknown")).toBeNull();
+   expect(mailAiGateway(server,"one")).toBeNull();
+   for(const change of [{projects:first.projects},{route:first.route},{secret:first.secret},{origin:"http://external.invalid"}])
+     expect(mailWorkspaceGateway({...server,ZOEMAIL_WORKSPACE_ROUTES:JSON.stringify([first,{...second,...change}])},"one")).toBeNull();
+   expect(mailWorkspaceGateway({...server,ZOEMAIL_BUSINESS:"fixture"},"one")).toBeNull();
+ });
+ it("requires independent admission and preserves receipt verification during suspension",async()=>{
+   const {productionReceiptsConfigured,registeredSite}=await import("../src/runtimePolicy");
+   const active={...live,ZOEMAIL_MAILBOX_ENABLED:"1",ZOEMAIL_CLAMD_SOCKET:"/run/zoemail/clamd.sock",
+    ZOEMAIL_FORMS_ENABLED:"1",ZOEMAIL_GATEWAY_SECRET:"1".repeat(64),ZOEMAIL_AI_ENABLED:"1",ZOEMAIL_AI_SECRET:"2".repeat(64),
+    ZOEMAIL_RECEIPTS_ENABLED:"1",ZOEMAIL_UNSUBSCRIBE_SECRET:"3".repeat(64),ZOEMAIL_POSTAL_PUBLIC_KEY:"fixture",
+    ZOEMAIL_MARKETING_ENABLED:"1",ZOEMAIL_PRODUCTION_STUDIO:"1",ZOEMAIL_CAMPAIGNS_ENABLED:"1",ZOEMAIL_DELIVERY_ENABLED:"1",
+    ZOEMAIL_DELIVERY_ARCHIVE:"1",ZOEMAIL_R2_ARCHIVE:"1",ZOEMAIL_SEND_ENABLED:"1",ZOEMAIL_SENT_ARCHIVE:"1"};
+   const suspended={...active,ZOEMAIL_RETENTION_ONLY:"1"};
+   for(const action of ["list","design.ai","form.save","subscribers.import","connect","campaign.schedule","send"]){
+    expect(mailActionEnabled(action,active)).toBe(true);
+    expect(mailActionEnabled(action,suspended)).toBe(false);
+   }
+   expect(mailActionEnabled("campaign.schedule",{...active,ZOEMAIL_RECEIPTS_ENABLED:"0"})).toBe(false);
+   expect(mailActionEnabled("design.ai",{...active,ZOEMAIL_AI_SECRET:active.ZOEMAIL_GATEWAY_SECRET})).toBe(false);
+   const site={host:"site.example",projectId:"p1",owner:"u1"};
+   const request=(origin="https://site.example")=>new Request("https://site.example/api/application",{method:"POST",headers:{
+     origin,host:site.host,"sec-fetch-site":"same-origin","content-type":"application/json","x-forwarded-host":site.host,"x-forwarded-proto":"https"}});
+   const sites={...active,ZOEMAIL_SITE_BINDINGS:JSON.stringify([site])};
+   expect(registeredSite(request(),sites)).toEqual(site);
+   expect(registeredSite(request("https://other.example"),sites)).toBeNull();
+   expect(registeredSite(request(),{...sites,ZOEMAIL_RETENTION_ONLY:"1"})).toBeNull();
+   expect(mailProviderEnabled("other",active)).toBe(false);
+   expect(productionReceiptsConfigured(suspended)).toBe(true);
+   expect(mailWorkerEnabled({...suspended,ZOEMAIL_WORKER_ENABLED:"1",ZOEMAIL_LANE:"archive"})).toBe(false);
+ });
+ it("admits only scoped contact operations and preserves signed withdrawals after suspension",async()=>{
+   const {vi}=await import("vitest");
+   const {projectContact,suppressReceipt}=await import("@zoeskoul/platform-server/mail/operations");
+   const tx={$executeRaw:vi.fn(async()=>{throw Error("reached tenant lock");})} as unknown as Parameters<typeof projectContact>[0];
+   const scope={tenantId:"fixture",projectId:"owned"};
+   const form={operation:"mail.contacts.capture",version:1,requestKey:"inquiry",purpose:"inquiry",email:"user@example.invalid"};
+   const change=(tenantId="fixture")=>projectContact(tx,{...scope,tenantId},"owner","contact_form",form,"mail.forms","form");
+   try{
+     for(const [k,v] of Object.entries({...live,ZOEMAIL_FORMS_ENABLED:"1",ZOEMAIL_GATEWAY_SECRET:"1".repeat(64),
+       ZOEMAIL_MARKETING_ENABLED:"1",ZOEMAIL_RECEIPTS_ENABLED:"1"}))vi.stubEnv(k,v);
+     await expect(change()).rejects.toThrow("reached tenant lock");
+     await expect(change("another")).rejects.toThrow("MAIL_DISABLED");
+     await expect(projectContact(tx,scope,"owner","manual",{operation:"mail.audiences.create",version:1,requestKey:"list",
+       purpose:"newsletter",name:"Updates"},"mail.marketing","accounts")).rejects.toThrow("reached tenant lock");
+     await expect(projectContact(tx,scope,"owner","csv",{...form,audienceId:"11111111-1111-4111-8111-111111111111"},"mail.marketing","accounts","cell"))
+       .rejects.toThrow("MAIL_DISABLED");
+     vi.stubEnv("ZOEMAIL_RETENTION_ONLY","1");
+     await expect(change()).rejects.toThrow("MAIL_DISABLED");
+     await expect(suppressReceipt(tx,"fixture","delivery","withdraw")).rejects.toThrow("reached tenant lock");
+     await expect(suppressReceipt(tx,"other","delivery","withdraw")).rejects.toThrow("MAIL_DISABLED");
+   }finally{vi.unstubAllEnvs();}
  });
 });
