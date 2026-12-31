@@ -18,7 +18,7 @@ COPY apps/zoehosting/ ./apps/zoehosting/
 RUN export DATABASE_URL=postgresql://placeholder:placeholder@127.0.0.1:5432/placeholder \
     && pnpm install --frozen-lockfile --ignore-scripts --filter @zoeskoul/zoehosting... --filter @zoeskoul/zoebuild... --filter @zoeskoul/payment... \
     && pnpm --filter @zoeskoul/db exec prisma generate \
-    && pnpm --filter @zoeskoul/db --filter @zoeskoul/curriculum-contracts --filter @zoeskoul/curriculum-core run build
+    && pnpm --filter @zoeskoul/db... --filter @zoeskoul/curriculum-runtime... run --if-present build
 WORKDIR /app/apps/zoehosting
 ENV NODE_ENV=production HOME=/home/node
 USER node

@@ -1,3 +1,4 @@
+import {admissionConflict} from "./admissionConflict";
 import "server-only";
 import {createHash} from "node:crypto";
 import type {PrismaClient} from "@zoeskoul/db";
@@ -55,7 +56,7 @@ export async function enqueueHostedManagement(client:PrismaClient,request:Hosted
    }
    return view(s,await tx.buildRun.create({data:{...commandWhere(s),...data}}));
   },{isolationLevel:"Serializable"});}
-  catch(e){if(!(e&&typeof e==="object"&&"code" in e&&["P2002","P2034"].includes(String(e.code))))throw e;}
+  catch(e){if(!admissionConflict(e))throw e;}
  }
  throw Error("HOSTED_MANAGEMENT_COMMAND_BUSY");
 }

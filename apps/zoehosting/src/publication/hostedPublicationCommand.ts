@@ -1,3 +1,4 @@
+import {admissionConflict} from "./admissionConflict";
 import {validGeneration} from "@zoeskoul/hosting-core/identity";
 import {hostedPublicationFailureCode} from "./hostedPublicationFailureEvidence";
 import "server-only";
@@ -302,7 +303,7 @@ export async function enqueueHostedPublication(client:PrismaClient,s:Scope,repai
    }
    const row=await tx.buildRun.create({data:{...commandWhere(s),sourceVersion,meta,status:"queued",summary:"Hosted publication queued"}});
    return view(s,row);
-  },{isolationLevel:"Serializable"});}catch(e){if(!(e&&typeof e==="object"&&"code" in e&&["P2002","P2034"].includes(String(e.code))))throw e;}
+  },{isolationLevel:"Serializable"});}catch(e){if(!admissionConflict(e))throw e;}
  }
  throw Error("HOSTED_PUBLICATION_COMMAND_BUSY");
 }

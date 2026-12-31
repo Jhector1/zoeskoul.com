@@ -60,6 +60,29 @@ async function run(){
     assert.equal(await invoke({op:"cancel",operationId}),200);
     assert.equal((await prisma.buildRun.findFirstOrThrow({where})).status,"canceled");
     console.log("OWNED_ADMISSION_AND_CANCELLATION=PASS");
+    // Each pair races on one source. Cancel the winning queued command
+    // between samples so all samples include actual durable writes.
+    const samples:number[]=[];
+    const measured=performance.now();
+    let last=operationId;
+    for(let i=0;i<100;i++){
+     const start=performance.now();
+     const statuses=await Promise.all([invoke({op:"publish",sourceVersion:1}),invoke({op:"publish",sourceVersion:1})]);
+     samples.push(performance.now()-start);
+     assert.deepEqual(statuses,[202,202]);
+     const [next,...other]=await prisma.buildRun.findMany({where});
+     assert.equal(other.length,0);
+     assert.equal(next.status,"queued");
+     const id=(next.meta as {operationId:string}).operationId;
+     assert.notEqual(id,last);
+     last=id;
+     assert.equal(await invoke({op:"cancel",operationId:id}),200);
+    }
+    const seconds=(performance.now()-measured)/1000;
+    const connections=await prisma.$queryRaw<Array<{count:number}>>`SELECT count(*)::int AS count FROM pg_stat_activity WHERE usename=current_user`;
+    samples.sort((a,b)=>a-b);
+    console.log(JSON.stringify({privatePairedAdmissionMs:[samples[49],samples[94],samples[98]],
+      n:samples.length,concurrency:2,cyclesPerSecond:samples.length/seconds,apiConnectionsAtEnd:connections[0].count}));
     continue;
    }
    assert.equal(await prisma.zoeHostingNonce.count(),before);
