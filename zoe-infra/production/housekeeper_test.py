@@ -167,6 +167,88 @@ class HousekeeperTests(unittest.TestCase):
             self.assertEqual(i,IDS[1]);self.images[:]=[im for im in self.images if im['Id']!=i]
         return e.execute_plan(review,refresh,remove,lambda event,i:None)
 
+    def prepared_stage(self,repo,ref):
+        name='zoeskoul-web';r=self.rows[name]
+        return {'role':'web','host':'fixture','component_selected':True,'services':[],
+                'retained':{'shared_web_candidate':{'name':name,'old_container_id':r['Id'],
+                'old_image_id':r['Image'],'rollback_image':repo+'@'+r['Image'],
+                'candidate_image':ref,'candidate_image_id':IDS[3]}}}
+
+    def test_native_activation_requires_exact_stage_and_baseline(self):
+        repo,ref=self.routine_fixture()
+        doc=self.prepared_stage(repo,ref)
+        with self.mocks(),patch.object(e,'registry_digest_proof'),patch.object(hk,'disk_status',return_value={'admission_block_recommended':False}):
+            self.images.append(im(IDS[3],repo))
+            verify=lambda:hk.verify_routine_stage_admission(self.base,'web','fixture',self.config,doc)
+            with self.assertRaisesRegex(RuntimeError,'HOUSEKEEPER_STAGE_ACTIVATION_RESERVATION'):verify()
+            self.images.pop()
+            plan=hk.stage_pull_guard(self.base,'web','fixture',self.config,'shared_web',ref)
+            self.images.append(im(IDS[3],repo));hk.stage_pull_verify(plan);verify()
+            original=hk.stage_reservations(self.base,'web','fixture')
+            self.assertTrue(original)
+            self.rows['zoeskoul-social-challenge-scheduler']['Id']='e'*64
+            with self.assertRaisesRegex(RuntimeError,'HOUSEKEEPER_STAGE_ACTIVATION_RESERVATION'):verify()
+            self.rows['zoeskoul-social-challenge-scheduler']['Id']='2'*64
+            candidate=doc['retained']['shared_web_candidate'];candidate['candidate_image_id']=IDS[4]
+            with self.assertRaisesRegex(RuntimeError,'HOUSEKEEPER_STAGE_ACTIVATION_IDENTITY'):verify()
+            candidate['candidate_image_id']=IDS[3]
+            with patch.object(e,'pending_release_admission',return_value={'pending':True}):
+                with self.assertRaisesRegex(RuntimeError,'HOUSEKEEPER_ADMISSION_RECOVERY_REQUIRED'):verify()
+            verify();self.assertEqual(hk.stage_reservations(self.base,'web','fixture'),original)
+            # A native unresolved transaction must keep even a free-slot pin.
+            with patch.object(e,'read_routines',side_effect=RuntimeError('RETENTION_UNRESOLVED_ROUTINE')):
+                with self.assertRaisesRegex(RuntimeError,'RETENTION_UNRESOLVED_ROUTINE'):
+                    hk.abandon_stage(self.base,'web','fixture','shared_web',original['shared_web']['checksum'])
+            self.assertEqual(hk.stage_reservations(self.base,'web','fixture'),original)
+
+    def test_native_activation_displacement_requires_exact_inventory_and_config(self):
+        repo,ref=self.routine_fixture(rollback=True)
+        doc=self.prepared_stage(repo,ref)
+        with self.mocks(),patch.object(e,'registry_digest_proof'),patch.object(hk,'disk_status',return_value={'admission_block_recommended':False}),patch.object(e,'apply_platform_review',side_effect=self.stage_remove):
+            plan=hk.stage_pull_guard(self.base,'web','fixture',self.config,'shared_web',ref)
+            self.images.append(im(IDS[3],repo));hk.stage_pull_verify(plan)
+            verify=lambda:hk.verify_routine_stage_admission(self.base,'web','fixture',self.config,doc)
+            verify();self.images.append(im(IDS[1],repo))
+            with self.assertRaisesRegex(RuntimeError,'HOUSEKEEPER_ADMISSION_SLOT_DRIFT'):verify()
+            self.images.pop()
+            self.config['cache']=not self.config['cache']
+            with self.assertRaisesRegex(RuntimeError,'HOUSEKEEPER_STAGE_CONFIG_DRIFT'):verify()
+
+    def test_native_activation_requires_complete_shared_app_roster(self):
+        uid=patch.object(e,'EVIDENCE_UID',__import__('os').getuid());uid.start();self.addCleanup(uid.stop)
+        repo=hk.PREFIX+'zoeskoul-zoebuild';ref=repo+'@'+IDS[3]
+        targets=sorted(hk.routine_stage_targets('app'))
+        self.rows={n:row(n,IDS[0],str(i+1)*64,repo=repo) for i,n in enumerate(targets)}
+        self.images=[im(IDS[0],repo)]
+        self.config.update(mode='enforce',enabled=[repo],pairs={n:{'current':repo+'@'+IDS[0],'rollback':None} for n in targets})
+        plans=[{'name':n,'old_container_id':r['Id'],'old_image_id':r['Image'],
+                'rollback_image':repo+'@'+IDS[0],'candidate_image':ref,'candidate_image_id':IDS[3]} for n,r in self.rows.items()]
+        doc={'role':'web','host':'fixture','component_selected':True,'services':plans,'retained':{}}
+        with self.mocks(),patch.object(e,'registry_digest_proof'),patch.object(hk,'disk_status',return_value={'admission_block_recommended':False}):
+            plan=hk.stage_pull_guard(self.base,'web','fixture',self.config,'app',ref)
+            self.images.append(im(IDS[3],repo));hk.stage_pull_verify(plan)
+            verify=lambda:hk.verify_routine_stage_admission(self.base,'web','fixture',self.config,doc)
+            verify()
+            doc['services']=plans[:-1]
+            with self.assertRaisesRegex(RuntimeError,'HOUSEKEEPER_STAGE_ACTIVATION_TARGETS'):verify()
+            doc['services']=plans
+            plans[0]['candidate_image']=repo+'@'+IDS[4]
+            with self.assertRaisesRegex(RuntimeError,'HOUSEKEEPER_STAGE_ACTIVATION_REFERENCE'):verify()
+            plans[0]['candidate_image']=ref
+            self.images[:]=[im(IDS[3],repo)]
+            with self.assertRaisesRegex(RuntimeError,'HOUSEKEEPER_INVENTORY_INVALID'):verify()
+
+    def test_native_activation_noop_and_unselected_scope(self):
+        repo,_=self.routine_fixture();doc=self.prepared_stage(repo,repo+'@'+IDS[0])
+        p=doc['retained']['shared_web_candidate'];p['candidate_image_id']=IDS[0]
+        with self.mocks():
+            hk.verify_routine_stage_admission(self.base,'web','fixture',self.config,doc)
+            doc['component_selected']=False
+            hk.verify_routine_stage_admission(self.base,'web','fixture',self.config,doc)
+            p['candidate_image_id']=IDS[3]
+            with self.assertRaisesRegex(RuntimeError,'HOUSEKEEPER_STAGE_UNSELECTED_REPLACEMENT'):
+                hk.verify_routine_stage_admission(self.base,'web','fixture',self.config,doc)
+
     def test_stage_displaces_only_reviewed_rollback_and_exact_retry(self):
         repo,ref=self.routine_fixture(rollback=True)
         with self.mocks(),patch.object(e,'registry_digest_proof') as proof,patch.object(hk,'disk_status',return_value={'admission_block_recommended':False}),patch.object(e,'apply_platform_review',side_effect=self.stage_remove) as remove:

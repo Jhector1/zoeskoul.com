@@ -441,3 +441,34 @@ must reconcile that stage; exact retry is allowed while the original baseline
 is unchanged. If the native baseline changed, recovery belongs to that
 controller, not this admission adapter. Never force-remove an image or a
 receipt to unblock another release. No production qualification is implied.
+
+
+## HK3C2C — native pre-maintenance admission qualification
+
+Newly packaged routine controllers revalidate the installed housekeeper's
+stage reservation at the end of native live preparation, before initial
+maintenance (including detached Web execution and the initial Runner fence).
+This is read-only: it never pulls, removes, archives or creates a receipt.
+The selected component roster, immutable candidate and rollback digests,
+prepared image/container IDs and shared consumer baseline must match. A
+changed image requires a matching receipt; an image no-op needs none. An
+unselected component cannot claim an image replacement. Schema-2 displacement
+also revalidates the exact projected image set and admission configuration.
+A schema-1 receipt retains the original baseline and candidate identity but
+not the full projected inventory; its post-pull slot check is still performed
+by the staging adapter. The native gate also refuses a pending direct writer.
+
+Explicit schema-1 abandonment now checks for unresolved native routine
+journals before releasing its extra pin. Existing in-progress native rollback
+and continuation paths are not routed through the fresh-start gate: their
+baseline can already have changed, and they must use their own existing
+recovery evidence. Successful handoff still uses the canonical accepted pair.
+
+The offline suite exercises the new gate and existing native binding, Web
+transaction, Runner transaction and rollback fixtures. The installed-host
+loader is mocked only in these tests. This is not live Docker qualification.
+A resident candidate after failed activation still requires native outcome
+reconciliation; this change does not authorize automatic candidate removal or
+post-candidate restoration. Remaining non-routine writers and first-release
+admission are outside this checkpoint. Do not mix old deployment packages
+with the new host adapter or install this checkpoint in production alone.

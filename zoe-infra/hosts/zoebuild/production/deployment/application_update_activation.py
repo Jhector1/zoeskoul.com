@@ -660,6 +660,7 @@ def routine_live(m,cfg,role,doc):
                     need(all(evidence.get(k)==doc['evidence'].get(k) for k in ('retained_hosting','renewal_retained_infra','gateway_transition_preflight','redirect_gateway_preflight','rpc_gateway_preflight','v154_gateway_preflight')),'ROUTINE_GATEWAY_PREPARATION_DRIFT')
                     result['renewal_mode']='retained' if doc['evidence'].get('renewal_retained_infra') else 'initial'
         need(baseline()==doc['baseline'] and all(c.file_digest(P(p))==h for p,h in hashes.items()),'ROUTINE_BASELINE_CHANGED_DURING_REVIEW')
+        c.verify_routine_stage_admission(role,doc)
     return result
 
 
@@ -3008,7 +3009,11 @@ def routine_selftest():
             for obj,name,value in ((engine,'BASE',P(tmp).resolve()),(engine,'health',lambda *args:None),(c,'configure',lambda *args:None),(app,'refresh_services',lambda *args:None),(c,'inspect',lambda d,k,n:rows[n]),(a,'service_plan',lambda c,m,n,w,media=False:next(x for x in doc['services'] if x['name']==n)),(c,'checked_config',lambda n:(rows[n],[],{})),(app,'schema_hash',lambda *args:'f'*64),(app,'prepare_web',lambda *args:web_e),(app,'prepare_infra',lambda *args:infra_e)):
                 stack.enter_context(patch.object(obj,name,value))
             stack.enter_context(patch(__name__+'.routine_preview_readiness',return_value=False))
+            gate=stack.enter_context(patch.object(c,'verify_routine_stage_admission'))
             assert routine_live(m,cfg,role,doc)['idle'] is False
+            gate.assert_called_once_with(role,doc)
+            gate.side_effect=RuntimeError('HOUSEKEEPER_STAGE_ACTIVATION_RESERVATION')
+            reject(lambda:routine_live(m,cfg,role,doc));gate.side_effect=None
             rows[names[0]]['RestartCount']=1;reject(lambda:routine_live(m,cfg,role,doc));rows[names[0]]['RestartCount']=0
             if role=='web':web_e['ledger']={'applied':159,'pending':[]};reject(lambda:routine_live(m,cfg,role,doc))
             else:infra_e['admission_open']=False;reject(lambda:routine_live(m,cfg,role,doc))

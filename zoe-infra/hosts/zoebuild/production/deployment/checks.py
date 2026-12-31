@@ -150,9 +150,16 @@ def host_housekeeper():
     spec=importlib.util.spec_from_file_location('_zoe_host_housekeeper',path)
     need(spec is not None and spec.loader is not None,'HOUSEKEEPER_INSTALLED_SOURCE_UNAVAILABLE')
     module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
-    need(all(callable(getattr(module,n,None)) for n in ('admission_context','stage_pull_guard','stage_pull_verify','stage_reservations')),
-         'HOUSEKEEPER_HK3C2A_REQUIRED')
+    need(all(callable(getattr(module,n,None)) for n in ('admission_context','stage_pull_guard','stage_pull_verify','stage_reservations','verify_routine_stage_admission')),
+         'HOUSEKEEPER_HK3C2C_REQUIRED')
     return module
+
+
+def verify_routine_stage_admission(role,prepared):
+    gate=host_housekeeper()
+    observed,host,config=gate.admission_context()
+    need(observed==role,'HOUSEKEEPER_STAGE_ACTIVATION_SCOPE')
+    gate.verify_routine_stage_admission(gate.engine.BASE,role,host,config,prepared,D)
 
 
 def stage(d,key):

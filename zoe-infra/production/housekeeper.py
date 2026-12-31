@@ -631,7 +631,11 @@ def abandon_stage(base,role,host,key,checksum,docker=engine.D, *, config=None):
     if doc['schema']==2:
         need(config is not None,'HOUSEKEEPER_STAGE_CONFIG_REQUIRED')
         restore_stage(base,doc,config,docker)
-    else:archive_stage(base,doc,'abandoned-before-replacement')
+    else:
+        # Even without displacement, an unresolved native transaction owns
+        # the staged candidate. Never discharge its pin between phases.
+        engine.read_routines(base,role,host)
+        archive_stage(base,doc,'abandoned-before-replacement')
     emit('HOUSEKEEPER_STAGE_ABANDONED',checksum)
 
 
@@ -801,6 +805,56 @@ def stage_pull_verify(plan,docker=engine.D):
         local={i['Id'] for i in images if repo in image_repos(i)}
         need(local==expected,'HOUSEKEEPER_STAGE_SLOT_DRIFT')
     emit('HOUSEKEEPER_STAGE_SLOT_VERIFIED',True)
+
+
+def verify_routine_stage_admission(base,role,host,config,prepared,docker=engine.D):
+    """Read-only native pre-maintenance fence; not a rollback/recovery gate.
+
+    Validate the owning controller's exact prepared service plans against the
+    durable reservation and live image inventory. A configuration-only no-op
+    needs no new image reservation. Never create, evict, pull or archive here.
+    """
+    need(config['mode']=='enforce' and config['role']==role and config['host']==host
+         and prepared['role']==role and prepared['host']==host,
+         'HOUSEKEEPER_STAGE_ACTIVATION_SCOPE')
+    need(engine.pending_release_admission(base) is None,'HOUSEKEEPER_ADMISSION_RECOVERY_REQUIRED')
+    receipts=stage_reservations(base,role,host)
+    plans=engine.plans(prepared)
+    if not prepared['component_selected']:
+        need(all(p['candidate_image_id']==p['old_image_id'] for p in plans),
+             'HOUSEKEEPER_STAGE_UNSELECTED_REPLACEMENT')
+        return
+    images,rows=snapshot(docker)
+    names={p['name']:p for p in plans};matched=set()
+    for key in (('app','signer','shared_web') if role=='web' else ('runner',)):
+        targets=set(routine_stage_targets(key));selected=targets&set(names)
+        if not selected:continue
+        need(selected==targets,'HOUSEKEEPER_STAGE_ACTIVATION_TARGETS')
+        matched.update(targets)
+        refs={names[n]['candidate_image'] for n in targets}
+        need(len(refs)==1,'HOUSEKEEPER_STAGE_ACTIVATION_REFERENCE')
+        ref=next(iter(refs));repo=engine.repo_of(ref)
+        need(repo in config['enabled'] and all(belongs(role,repo,n) for n in targets),
+             'HOUSEKEEPER_STAGE_ENROLLMENT_REQUIRED')
+        candidate=engine.resolve(images,ref);baseline=stage_consumers(images,rows,repo)
+        for n in targets:
+            p=names[n];old=p['old_image_id']
+            need(n in rows and rows[n]['State']['Running'] and baseline.get(n)=={'container_id':p['old_container_id'],'image_id':old}
+                 and candidate==p['candidate_image_id'] and engine.repo_of(p['rollback_image'])==repo
+                 and engine.resolve(images,p['rollback_image'])==old,'HOUSEKEEPER_STAGE_ACTIVATION_IDENTITY')
+        doc=receipts.get(key)
+        changed=any(names[n]['old_image_id']!=candidate for n in targets)
+        if not changed:
+            need(doc is None,'HOUSEKEEPER_STAGE_RECOVERY_REQUIRED')
+            continue
+        need(doc is not None and doc['reference']==ref and set(doc['targets'])==targets
+             and doc['baseline']==baseline,'HOUSEKEEPER_STAGE_ACTIVATION_RESERVATION')
+        need(not any(other!=key and engine.repo_of(d['reference'])==repo for other,d in receipts.items()),
+             'HOUSEKEEPER_STAGE_RECOVERY_REQUIRED')
+        if doc['schema']==2:
+            need(engine.digest(config)==doc['config_sha256'],'HOUSEKEEPER_STAGE_CONFIG_DRIFT')
+            stage_displacement_inventory(doc,images,rows,pulled=True)
+    need(matched==set(names),'HOUSEKEEPER_STAGE_ACTIVATION_TARGETS')
 
 
 def admission_context():

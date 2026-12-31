@@ -71,6 +71,29 @@ class SharedAdmissionTests(unittest.TestCase):
             checks.stage(checks.D,'shared_web')
         pull.assert_not_called();h.stage_pull_verify.assert_not_called()
 
+    def test_native_preflight_uses_host_gate_and_propagates_refusal(self):
+        h=self.gate();doc={'role':'web','component_selected':True}
+        with patch.object(checks,'host_housekeeper',return_value=h):
+            checks.verify_routine_stage_admission('web',doc)
+            h.verify_routine_stage_admission.assert_called_once_with(h.engine.BASE,'web','host',{'mode':'enforce'},doc,checks.D)
+            h.verify_routine_stage_admission.side_effect=RuntimeError('HOUSEKEEPER_STAGE_ACTIVATION_RESERVATION')
+            with self.assertRaisesRegex(RuntimeError,'HOUSEKEEPER_STAGE_ACTIVATION_RESERVATION'):
+                checks.verify_routine_stage_admission('web',doc)
+            with self.assertRaisesRegex(RuntimeError,'HOUSEKEEPER_STAGE_ACTIVATION_SCOPE'):
+                checks.verify_routine_stage_admission('infra',doc)
+
+    def test_existing_native_transaction_contracts_offline(self):
+        import application_update_activation as native
+        # The packaged-controller fixtures use temporary roots and mock host
+        # operations. Supply the installed-host loader only inside this test;
+        # never require or install production code on the development machine.
+        h=self.gate();h.engine.pending_release_admission.return_value=None
+        with patch.object(checks,'host_housekeeper',return_value=h):
+            native.routine_selftest()
+            native.routine_transaction_selftest()
+            native.routine_infra_transaction_selftest()
+            native.routine_web_rollback_selftest()
+
     def test_pending_reservation_fences_shared_lock_and_releases_fd(self):
         with tempfile.TemporaryDirectory() as tmp:
             base=Path(tmp).resolve();path=base/'deployment.lock';h=self.gate()
