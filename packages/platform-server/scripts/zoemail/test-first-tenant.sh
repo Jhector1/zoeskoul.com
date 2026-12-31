@@ -26,7 +26,7 @@ fi
 cluster=$(psql -XAtw postgres -c 'SELECT system_identifier FROM pg_control_system()')
 ZOE_FRESH_POSTGRES_ADMIN_URL="postgresql://fixture:$(cat "$scratch/pw")@127.0.0.1:$PGPORT/postgres" \
  python3 packages/db/scripts/bootstrap-fresh-database.py --new-database "$PGDATABASE" --expected-system-id "$cluster" >"$scratch/bootstrap"
-grep -F 'MIGRATION_CHECKSUMS=PASS (210/210)' "$scratch/bootstrap"
+grep -F 'MIGRATION_CHECKSUMS=PASS (211/211)' "$scratch/bootstrap"
 test "$(psql -XAtw postgres -c "SELECT current_setting('server_version_num')::int/10000")" = "$ZOE_POSTGRES_MAJOR"
 psql -Xwq -v ON_ERROR_STOP=1 -f packages/platform-server/scripts/zoemail/roles.sql
 export ZOEMAIL_FIRST_SOCKET="$scratch"

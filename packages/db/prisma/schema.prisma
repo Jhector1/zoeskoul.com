@@ -4219,3 +4219,9 @@ model ZoeStorageMailGrant {
   claimedAt DateTime? @db.Timestamptz(6)
   @@index([expires])
 }
+
+// Non-expiring, at-most-once external creation dispatch evidence.
+model ZoeStorageOriginalDispatch {
+  writeId String @id @db.VarChar(32)
+  dispatched DateTime @default(now()) @db.Timestamptz(6)
+}

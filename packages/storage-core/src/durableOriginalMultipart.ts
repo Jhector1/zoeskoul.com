@@ -64,9 +64,14 @@ function publicState(s:MultipartSession,parts:readonly MultipartPart[]) {
 /** Server-only protocol. All journal operations finish before external I/O.
  * No route may expose this until bounded inspection, cancellation/recovery and
  * streaming delivery are wired. Never release a hold on an uncertain response. */
-export function createDurableOriginalMultipart(journal:MultipartJournal,store:Store,
+export function createDurableOriginalMultipart(journal:MultipartJournal,store:Store|undefined,
  verify?:(scope:MultipartScope,assetId:string,id:R2MultipartIdentity)=>Promise<void>,
- finishRemote?:(scope:MultipartScope,assetId:string,id:R2MultipartIdentity)=>Promise<void>) {
+ finishRemote?:(scope:MultipartScope,assetId:string,id:R2MultipartIdentity)=>Promise<void>,
+ writeRemote?:{
+  start:(s:MultipartSession,recover:boolean)=>Promise<R2MultipartIdentity|null>;
+  part:(s:MultipartSession,id:R2MultipartIdentity,partNumber:number,bytes:Uint8Array,digest:string)=>Promise<R2MultipartPart>;
+ }) {
+ const local=()=>{if(!store)throw unavailable();return store;};
  const locked=<T>(scope:MultipartScope,assetId:string,run:(tx:MultipartLocked)=>Promise<T>)=>{
   if(!validAssetId(assetId))throw invalid();return journal.withLocked(scope,assetId,run);
  };
@@ -103,7 +108,7 @@ export function createDurableOriginalMultipart(journal:MultipartJournal,store:St
    if(claim){
     const s=claim.session,input={key:s.key,writeId:s.writeId,byteLength:s.byteLength};
     // A lost response does not authorize another CreateMultipartUpload.
-    const remote=claim.recover?await store.recoverStartedUpload(input):await store.begin({...input,mimeType:s.mimeType});
+    const remote=writeRemote?await writeRemote.start(s,claim.recover):claim.recover?await local().recoverStartedUpload(input):await local().begin({...input,mimeType:s.mimeType});
     if(!remote||remote.key!==s.key||remote.writeId!==s.writeId||remote.byteLength!==s.byteLength||!isUploadId(remote.uploadId))throw unavailable();
     await locked(scope,assetId,async tx=>{
      if(tx.session.writeId!==s.writeId||!sameMultipartAdmission(tx.session,s))throw conflict();
@@ -132,10 +137,10 @@ export function createDurableOriginalMultipart(journal:MultipartJournal,store:St
     if(old?.etag)return {receipt:{partNumber,byteLength:size,etag:old.etag}} as const;
     if(s.phase!=="uploading")throw conflict();
     if(!old)await tx.insertPart({partNumber,byteLength:size,sha256:digest,etag:null});
-    return {id:identity(s),bytes,digest} as const;
+    return {session:s,id:identity(s),bytes,digest} as const;
    });
    if("receipt" in claim)return claim.receipt;
-   const part=await store.putPart(claim.id,partNumber,claim.bytes);
+   const part=writeRemote?await writeRemote.part(claim.session,claim.id,partNumber,claim.bytes,claim.digest):await local().putPart(claim.id,partNumber,claim.bytes);
    if(part.partNumber!==partNumber||part.byteLength!==claim.bytes.byteLength||!/^"[0-9a-f]{32}"$/.test(part.etag))throw unavailable();
    await locked(scope,assetId,async tx=>{
     const old=await tx.findPart(partNumber);
@@ -157,9 +162,9 @@ export function createDurableOriginalMultipart(journal:MultipartJournal,store:St
     await check();
     if(finishRemote)await finishRemote(scope,assetId,claim.id);
     else{
-     await reconcileOriginalMultipartCommit(store,claim.id,claim.parts,check);
+     await reconcileOriginalMultipartCommit(local(),claim.id,claim.parts,check);
      if(verify){await check();await verify(scope,assetId,claim.id);}
-     else await verifyOriginalMultipartObject(store,claim.id,check);
+     else await verifyOriginalMultipartObject(local(),claim.id,check);
     }
     await check();
     await locked(scope,assetId,async tx=>{

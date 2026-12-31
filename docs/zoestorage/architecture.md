@@ -133,3 +133,24 @@ throughout and the receipt list is rechecked before success. Product-local
 journal promotion and quota settlement remain unchanged. Begin, part writes,
 cancellation and reclamation still use the existing local ports. A failed
 remote completion does not retry via the local port or release a reservation.
+
+### Original multipart creation and part delegation
+
+In delegated Build mode the product writes the existing `starting` phase or
+exact part digest journal before any remote operation. The private service
+checks the owner/project/asset/write identity, current reservation and phase
+against restricted views, and derives the R2 key and MIME from that authority.
+A non-expiring `ZoeStorageOriginalDispatch` receipt precedes the first R2
+creation; a fresh transport nonce or process restart cannot repeat creation.
+Recovery only accepts positive unique evidence, never absence as authorization
+to create again. Part bytes travel in a bounded binary frame (signed JSON
+metadata followed by at most one canonical part); the digest and exact journal
+identity are verified before R2 and authority is checked after I/O. The product
+records the returned receipt in its own transaction. Remote failure retains
+the hold; no local R2 adapter is instantiated by the delegated multipart service.
+
+This is not a mixed-mode activation contract: fence legacy writers and reconcile
+existing starting sessions before changing the product configuration. The
+non-expiring dispatch receipt is not customer quota or a replacement journal.
+Cancellation, completed-original reclamation and other storage paths remain
+local until destructive-operation fencing and deployed rollback are qualified.

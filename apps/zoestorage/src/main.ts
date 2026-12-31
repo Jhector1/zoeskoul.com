@@ -5,6 +5,7 @@ import {createCloudflareR2PrivateObjectStore,createCloudflareR2OriginalMultipart
 import {authority} from './authority'
 import {gateway} from './http'
 import {mailAuthority} from './mailAuthority'
+import {originalWrites} from './originalWrites'
 
 function databaseUrl(){
   try{return new URL(process.env.ZOESTORAGE_DATABASE_URL??'')}
@@ -17,8 +18,8 @@ const keys={build:secret('build'),ai:secret('ai')}
 const config=readPrivateR2Configuration('builder-media')
 const db=new Pool({connectionString:url.href,max:10,connectionTimeoutMillis:3000,statement_timeout:5000})
 db.on('error',()=>console.error('STORAGE_DB_DISCONNECTED'))
-const service=authority(db,{images:createCloudflareR2PrivateObjectStore(config),
-  originals:createCloudflareR2OriginalMultipartStore(config)},keys.build)
+const originals=createCloudflareR2OriginalMultipartStore(config)
+const service=authority(db,{images:createCloudflareR2PrivateObjectStore(config),originals},keys.build)
 // Disabled until the separately reviewed tenant worker cutover. Never use
 // builder-media credentials for Mail, nor fall back on missing Mail config.
 const mode=process.env.ZOESTORAGE_MAIL_ENABLED
@@ -26,7 +27,7 @@ if(mode!==undefined&&mode!=='0'&&mode!=='1')throw Error('STORAGE_MAIL_CONFIGURAT
 const mailConfig=mode==='1'?readPrivateR2Configuration('mail'):undefined
 const mail=mailConfig&&mailAuthority(db,mailConfig.accountId+'/'+mailConfig.bucket,
   scope=>createCloudflareR2MailObjectStore(mailConfig,scope))
-const api=gateway(db,keys,service,mail)
+const api=gateway(db,keys,service,mail,originalWrites(db,originals))
 let maintenance:Promise<void>|undefined
 const timer=setInterval(()=>{
   if(maintenance)return

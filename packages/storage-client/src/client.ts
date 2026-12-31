@@ -1,11 +1,10 @@
 import {createHash} from 'node:crypto'
-import {headers,routes,inspectionRoute,completionRoute,secret,validInspection,type Peer,type Grant,type Verification,type OriginalInspection,type InspectionRequest} from './protocol'
+import {headers,routes,inspectionRoute,completionRoute,secret,validInspection,originalStartRoute,originalPartRoute,originalWriteMetadataMax,validOriginalStart,validOriginalPart,type OriginalStart,type OriginalPart,type Peer,type Grant,type Verification,type OriginalInspection,type InspectionRequest} from './protocol'
 import {BUILD_MEDIA_LIMITS,buildMediaObjectKey,ZOEBUILD_TIMING} from '@zoeskoul/build-contracts'
 
 function fail():never{throw Error('STORAGE_UNAVAILABLE')}
 async function request(peer:Peer,input:unknown,signal?:AbortSignal,path:string=routes[peer]){
-  const origin=process.env.ZOESTORAGE_INTERNAL_URL
-  if(!origin||!/^http:\/\/(?:zoestorage|127\.0\.0\.1):[1-9]\d{0,4}$/.test(origin))fail()
+  const origin=storageOrigin()
   const body=JSON.stringify(input)
   const timeout=AbortSignal.timeout(path===inspectionRoute?ZOEBUILD_TIMING.storage.r2MaximumRequestMs+10_000:peer==='ai'?30_000:900_000)
   const response=await fetch(origin+path,{method:'POST',headers:headers(peer,secret(peer),body,path),body,
@@ -82,4 +81,34 @@ export function remoteOriginalInspection(input:OriginalInspection){
       return readExact(response,end-start+1,hash)
     }
   }
+}
+
+function storageOrigin(){
+  const origin=process.env.ZOESTORAGE_INTERNAL_URL
+  if(!origin||!/^http:\/\/(?:zoestorage|127\.0\.0\.1):[1-9]\d{0,4}$/.test(origin))fail()
+  return origin
+}
+export async function startOriginal(input:OriginalStart){
+  if(!validOriginalStart(input))fail()
+  const response=await request('build',input,undefined,originalStartRoute)
+  const uploadId=response.headers.get('x-storage-upload-id')
+  if(response.status!==204||response.headers.get('x-storage-digest')!==input.sha256||
+    !uploadId||!/^[\x21-\x7e]{1,2048}$/.test(uploadId))fail()
+  return {key:buildMediaObjectKey({ownerId:input.ownerId,buildProjectId:input.buildProjectId},input.assetId,input.sha256),writeId:input.writeId,byteLength:input.byteLength,uploadId}
+}
+export async function uploadOriginalPart(input:OriginalPart,bytes:Uint8Array){
+  if(!validOriginalPart(input)||bytes.byteLength!==input.partBytes)fail()
+  const snapshot=Buffer.from(bytes)
+  if(createHash('sha256').update(snapshot).digest('hex')!==input.partDigest)fail()
+  const body=JSON.stringify(input),metadata=Buffer.from(body)
+  if(metadata.length>originalWriteMetadataMax)fail()
+  const prefix=Buffer.alloc(4);prefix.writeUInt32BE(metadata.length)
+  const frame=Buffer.concat([prefix,metadata,snapshot])
+  const response=await fetch(storageOrigin()+originalPartRoute,{method:'POST',
+    headers:{...headers('build',secret('build'),body,originalPartRoute),'content-type':'application/octet-stream'},
+    body:Uint8Array.from(frame),signal:AbortSignal.timeout(ZOEBUILD_TIMING.storage.r2MaximumRequestMs+10_000),redirect:'error',cache:'no-store'})
+  const etag=response.headers.get('x-storage-etag')
+  if(response.status!==204||response.headers.get('x-storage-digest')!==input.partDigest||
+    !etag||!/^"[0-9a-f]{32}"$/.test(etag)){await response.body?.cancel();fail()}
+  return {partNumber:input.partNumber,byteLength:input.partBytes,etag}
 }

@@ -1,6 +1,6 @@
 import {randomUUID,timingSafeEqual} from 'node:crypto'
 import {serviceProof,wireDigest} from '@zoeskoul/app-config/service-proof'
-import {BUILD_MEDIA_LIMITS,PRIVATE_ORIGINAL_RANGE_BYTES} from '@zoeskoul/build-contracts'
+import {BUILD_MEDIA_LIMITS,PRIVATE_ORIGINAL_RANGE_BYTES,PRIVATE_ORIGINAL_PART_BYTES,PRIVATE_ORIGINAL_MAX_PARTS} from '@zoeskoul/build-contracts'
 
 export type Scope={ownerId:string,buildProjectId:string,assetId:string}
 export type Image=Scope & {jobId:string,sha256:string,byteLength:number,mimeType:'image/png'|'image/webp'|'image/jpeg'}
@@ -54,4 +54,28 @@ export function proof(peer:Peer,key:string,body:string,time:string,nonce:string,
 export function headers(peer:Peer,key:string,body:string,path:string=routes[peer]){
   const time=String(Date.now()),nonce=randomUUID()
   return {'content-type':'application/json','x-storage-time':time,'x-storage-nonce':nonce,'x-storage-proof':proof(peer,key,body,time,nonce,path)}
+}
+
+export const originalStartRoute='/v1/original/start' as const
+export const originalPartRoute='/v1/original/part' as const
+export const originalWriteMetadataMax=4096
+export const originalPartFrameMax=4+originalWriteMetadataMax+PRIVATE_ORIGINAL_PART_BYTES
+export type OriginalStart=Verification & {operation:'begin'|'recover'}
+export type OriginalPart=OriginalInspection & {partNumber:number;partBytes:number;partDigest:string}
+export function validOriginalStart(v:OriginalStart){
+  if(!v||typeof v!=='object'||!['begin','recover'].includes(v.operation))return false
+  const {operation,...input}=v
+  return validInspection({...input,uploadId:'start',operation:'identity'})&&
+    Object.keys(v).sort().join(',')==='assetId,buildProjectId,byteLength,operation,ownerId,sha256,writeId'&&
+    v.byteLength<=PRIVATE_ORIGINAL_PART_BYTES*PRIVATE_ORIGINAL_MAX_PARTS
+}
+export function validOriginalPart(v:OriginalPart){
+  if(!v||typeof v!=='object')return false
+  const {partNumber,partBytes,partDigest,...input}=v
+  return validInspection({...input,operation:'identity'})&&
+    Object.keys(v).sort().join(',')==='assetId,buildProjectId,byteLength,ownerId,partBytes,partDigest,partNumber,sha256,uploadId,writeId'&&
+    Number.isSafeInteger(partNumber)&&partNumber>=1&&partNumber<=PRIVATE_ORIGINAL_MAX_PARTS&&
+    Number.isSafeInteger(partBytes)&&partBytes>=1&&partBytes<=PRIVATE_ORIGINAL_PART_BYTES&&
+    typeof partDigest==='string'&&/^[a-f0-9]{64}$/.test(partDigest)&&
+    v.byteLength<=PRIVATE_ORIGINAL_PART_BYTES*PRIVATE_ORIGINAL_MAX_PARTS
 }

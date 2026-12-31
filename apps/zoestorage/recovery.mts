@@ -6,9 +6,10 @@ import {once} from 'node:events'
 import {resolve} from 'node:path'
 import {Pool} from 'pg'
 import {imageGrant,headers,secret,routes} from '@zoeskoul/storage-client/protocol'
-import {readImage,verifyOriginal,remoteOriginalInspection,completeOriginal} from '@zoeskoul/storage-client/client'
+import {readImage,verifyOriginal,remoteOriginalInspection,completeOriginal,startOriginal,uploadOriginalPart} from '@zoeskoul/storage-client/client'
 import {gateway} from './src/http'
 import {authority} from './src/authority'
+import {originalWrites} from './src/originalWrites'
 
 const root=process.env.STORAGE_FIXTURE_ROOT
 assert(root&&root.startsWith(resolve('.cache')+'/rehearse.')&&/\/rehearse\.[A-Za-z0-9]{8}$/.test(root))
@@ -42,7 +43,12 @@ if(process.send){
       }
     }
   },keys.build)
-  const api=gateway(db,keys,service)
+  const writes=originalWrites(db,{
+    async begin(){if(process.argv[2]!=='write-begin')throw Error('unexpected new dispatch');throw Error('lost begin response')},
+    async recoverStartedUpload(id){return process.argv[2]==='write-recover'?{...id,uploadId:'fixture'}:null},
+    async putPart(id,n,bytes){assert.equal(id.uploadId,'fixture');assert.equal(n,1);assert.deepEqual(Buffer.from(bytes),Buffer.from('fixture'));return {partNumber:n,byteLength:bytes.length,etag:'"'+'d'.repeat(32)+'"'}}
+  })
+  const api=gateway(db,keys,service,undefined,writes)
   api.server.listen(0,'127.0.0.1',()=>process.send!(api.server.address()))
   process.on('SIGTERM',async()=>{await api.drain();await db.end();process.disconnect()})
 }else{
@@ -161,5 +167,37 @@ if(process.send){
     assert.deepEqual((await db.query('SELECT state,"maximumUnits","settledUnits" FROM "PlatformResourceReservation"')).rows,
       [{state:'reserved',maximumUnits:'7',settledUnits:'0'}])
     console.log('STORAGE_BUILD_ORIGINAL_INSPECTION_ACCEPTANCE=PASS')
+    // Start with a separately authorized starting journal, simulate a lost
+    // external response, kill the process, then recover with a fresh nonce.
+    await db.query('UPDATE "BuildMediaAsset" SET "displayName"=$2 WHERE id=$1',[v.assetId,'fixture.pdf'])
+    await db.query('DELETE FROM "BuildMediaMultipartPart" WHERE "assetId"=$1',[v.assetId])
+    await db.query(`UPDATE "BuildMediaMultipartUpload" SET phase='starting',"uploadId"=NULL WHERE "assetId"=$1`,[v.assetId])
+    try{
+      await boot('write-begin')
+      await assert.rejects(startOriginal({...v,ownerId:'foreign',operation:'begin'}))
+      assert.equal((await db.query('SELECT count(*)::int AS n FROM "ZoeStorageOriginalDispatch"')).rows[0].n,0)
+      await assert.rejects(startOriginal({...v,operation:'begin'}))
+      assert.equal((await db.query('SELECT count(*)::int AS n FROM "ZoeStorageOriginalDispatch"')).rows[0].n,1)
+      await stop('SIGKILL');await boot('write-recover')
+      const recovered=await startOriginal({...v,operation:'begin'})
+      assert.deepEqual(recovered,identity)
+      await db.query(`UPDATE "BuildMediaMultipartUpload" SET phase='uploading',"uploadId"=$2 WHERE "assetId"=$1`,[v.assetId,'fixture'])
+      const part={...input,partNumber:1,partBytes:7,partDigest:v.sha256}
+      await assert.rejects(uploadOriginalPart(part,Buffer.from('fixture')))
+      await db.query('INSERT INTO "BuildMediaMultipartPart" ("assetId","partNumber","byteLength",sha256) VALUES ($1,1,7,$2)',[v.assetId,v.sha256])
+      await assert.rejects(uploadOriginalPart({...part,uploadId:'foreign'},Buffer.from('fixture')))
+      assert.deepEqual(await uploadOriginalPart(part,Buffer.from('fixture')),{partNumber:1,byteLength:7,etag:'"'+'d'.repeat(32)+'"'})
+      await db.query('UPDATE "CodeProject" SET "archivedAt"=now() WHERE id=$1',['code'])
+      await assert.rejects(uploadOriginalPart(part,Buffer.from('fixture')))
+      console.log('STORAGE_BUILD_ORIGINAL_WRITES_ACCEPTANCE=PASS')
+    }finally{
+      await stop()
+      await db.query('UPDATE "CodeProject" SET "archivedAt"=NULL WHERE id=$1',['code'])
+      await db.query(`UPDATE "BuildMediaMultipartUpload" SET phase='completing',"uploadId"=$2 WHERE "assetId"=$1`,[v.assetId,'fixture'])
+      await db.query('INSERT INTO "BuildMediaMultipartPart" ("assetId","partNumber","byteLength",sha256,etag) VALUES ($1,1,7,$2,$3) ON CONFLICT ("assetId","partNumber") DO UPDATE SET etag=excluded.etag',[v.assetId,v.sha256,'"'+'d'.repeat(32)+'"'])
+      await db.query('UPDATE "BuildMediaAsset" SET "displayName"=NULL WHERE id=$1',[v.assetId])
+    }
+    assert.deepEqual((await db.query('SELECT state,"maximumUnits","settledUnits" FROM "PlatformResourceReservation"')).rows,
+      [{state:'reserved',maximumUnits:'7',settledUnits:'0'}])
   }finally{await stop();await db.end()}
 }
