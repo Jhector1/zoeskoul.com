@@ -16,6 +16,17 @@ AI = ('zoeai', 'interactive', 'generation', 'media', 'research')
 R2 = {a.MEDIA_TARGET, a.PUBLISH_TARGET, mail.STORAGE_CREDENTIAL}
 URL = 'http://zoestorage:8078'
 GATE = 'zoestorage'
+HOSTING = ('zoehosting','zoehosting-worker')
+KEY_NAMES = {'zoeai':'ZOESTORAGE_AI_SECRET','zoebuild':'ZOESTORAGE_BUILD_SECRET',
+             'source':'ZOESTORAGE_SOURCE_SECRET','hosting':'ZOESTORAGE_HOSTING_SECRET'}
+
+
+def client_keys(name):
+    if name in BUILD:return {'zoebuild'}
+    if name=='media':return {'zoeai'}
+    if name==HOSTING[0]:return {'source'}
+    if name==HOSTING[1]:return {'source','hosting'}
+    return set()
 need = a.need
 
 
@@ -79,7 +90,7 @@ def image_set(groups):
 def validate_scope(p):
     sources = secret_sources(p)
     gate = p['gateway']['spec']['services'][GATE]
-    need(len(sources)==3+len(gate['volumes']) and all(
+    need(len(sources)==len(p['keys'])+1+len(gate['volumes']) and all(
         Path(x).is_absolute() and '..' not in Path(x).parts for x in sources),'STORAGE_SECRET_PATH')
     sources=protected_sources(p)
     for mode in ('local','remote'):
@@ -106,11 +117,63 @@ def validate_scope(p):
                         need(not overlaps(src,sources) and not overlaps(dest,R2) and
                              not src.endswith('-r2.json'),'STORAGE_CLIENT_CREDENTIAL')
                 for f in s.get('env_file',[]):
-                    expected = 'zoebuild' if name in BUILD else 'zoeai' if name=='media' else None
+                    expected = client_keys(name)
                     need(Path(f).is_absolute() and (f not in sources or
-                         mode=='remote' and expected and f==p['keys'][expected]),'STORAGE_ENV_FILE')
+                         mode=='remote' and f in {p['keys'][key] for key in expected}),'STORAGE_ENV_FILE')
                 need(not any(re.search('(^AWS_|R2_(?!ARCHIVE$)|ZOESTORAGE_DATABASE|ZOESTORAGE_.*SECRET)',k)
                              for k in s.get('environment',{})), 'STORAGE_INLINE_SECRET')
+
+
+def hosting_group(d,net):
+    # Enrollment is explicit. No new services or credentials in an ordinary
+    # successor of a pre-Hosting head. The activation fence remains in place.
+    proof=d['hostingCandidate']
+    spec=d['hosting']
+    need(spec['name']=='zoehosting' and set(spec['services'])==set(HOSTING)
+         and proof['branch']=='main' and proof['platform']=='linux/amd64'
+         and proof['smoke']=='isolated-pass' and type(proof['protocol']) is int and proof['protocol']==1
+         and re.fullmatch(HEX,proof['base']) and all(type(proof[k]) is int and proof[k]>0 for k in ('attempt','run')),
+         'STORAGE_HOSTING_CANDIDATE')
+    group=binding(spec,list(HOSTING),'zoehosting',proof['revision'])
+    for network in spec['networks'].values():
+        if network.get('ipam')=={}:network.pop('ipam')
+    need(group['ref']==proof['ref'] and spec['networks']['storage']==dict(external=True,name=net)
+         and spec['networks']['control']==dict(external=True,name='zoehosting-private')
+         and spec['networks']['db']==dict(external=True,name='zoeskoul_db_private')
+         and set(spec['networks'])=={'control','storage','db','outbound'}
+         and spec['networks']['outbound']=={'name':'zoehosting_outbound'},'STORAGE_HOSTING_NETWORK')
+    for name,s in spec['services'].items():
+        api=name==HOSTING[0]
+        role='api' if api else 'worker'
+        expected=dict(ZOEHOSTING_PROCESS=role)
+        if api:expected.update(ZOEHOSTING_BIND='private')
+        else:expected.update(ZOEBUILD_PUBLICATION_STORAGE_MODE='remote',ZOEBUILD_RUNTIME_DEPENDENCY_EXPORT='1')
+        # Compose v2 may omit env_file from its normalized JSON. Supply
+        # only the fixed role file, never an arbitrary operator path.
+        need(not s.get('env_file') or s['env_file']==['/etc/zoehosting/'+role+'.env'],'STORAGE_HOSTING_ENV')
+        s['env_file']=['/etc/zoehosting/'+role+'.env']
+        need(set(s)<={'environment','tmpfs','networks','user','read_only','cap_drop','security_opt',
+                      'pull_policy','image','init','restart','volumes','stop_grace_period','command',
+                      'entrypoint','env_file'} and s.get('init') is True and s.get('restart')=='unless-stopped'
+             and s.get('stop_grace_period')=='20s' and s['environment']==expected and s.get('tmpfs')==['/tmp:rw,nosuid,nodev,noexec,mode=1777']
+             and all(v is None or v=={} for v in s['networks'].values())
+             and set(s['networks'])==({'storage','db','outbound'}|({'control'} if api else set()))
+             and s['user']=='node' and s['read_only'] and s['cap_drop']==['ALL']
+             and s['security_opt']==['no-new-privileges:true'] and s['pull_policy']=='never'
+             and not any(s.get(k) for k in ('ports','cap_add','devices','command','entrypoint',
+                 'pid','ipc','extra_hosts','secrets','configs','healthcheck','container_name')),
+             'STORAGE_HOSTING_PRIVILEGES')
+        mounts={'zoebuild-custom-domain.json':'/home/node/.zoeskoul/secrets/zoebuild-custom-domain.json'} if api else {
+            'control_key':'/run/secrets/zoebuild_hosting_control_key',
+            'known_hosts':'/run/secrets/zoebuild_hosting_known_hosts'}
+        need(len(s['volumes'])==len(mounts) and all(v['type']=='bind' and v['read_only']
+             and v.get('bind',{}).get('create_host_path',False) is False for v in s['volumes'])
+             and {v['source']:v['target'] for v in s['volumes']}==
+             {'/etc/zoehosting/'+k:v for k,v in mounts.items()},'STORAGE_HOSTING_MOUNTS')
+        for v in s['volumes']:v.setdefault('bind',{})['create_host_path']=False
+        s['environment']['ZOESTORAGE_INTERNAL_URL']=URL
+        s['env_file'].extend(d['keys'][key] for key in sorted(client_keys(name)))
+    return group
 
 
 def render(doc):
@@ -171,6 +234,13 @@ def render(doc):
     for name,suffix in [(SIGNER,'zoebuild-ingress-signer'),(RENEWAL,'zoebuild')]:
         need(companions[name]['ref'].startswith('ghcr.io/jhector1/zoeskoul-'+suffix+'@'),
              'STORAGE_HOSTING_IDENTITY')
+    include_hosting='hostingCandidate' in d
+    required=set(KEY_NAMES) if include_hosting else {'zoeai','zoebuild'}
+    need(include_hosting==('hosting' in d) and set(d['keys'])==required
+         and len(set(d['keys'].values()))==len(required),'STORAGE_SECRET_PATH')
+    if include_hosting:
+        need(not d.get('qualification') and not any(n.startswith('zoehosting-') for n in companions),
+             'STORAGE_HOSTING_SCOPE')
     plans = {}
     for mode in ('local','remote'):
         bundle = d[mode]
@@ -197,6 +267,19 @@ def render(doc):
                 for name in (names if product=='zoebuild' else ['media']):
                     client(p['services'][name], alias, product, d['keys'][product])
             groups.append(binding(p,names,product,rev))
+        if remote and include_hosting:
+            need(all(not name.startswith('zoehosting') for group in groups for name in group['names']),
+                 'STORAGE_HOSTING_SCOPE')
+            build=next(g for g in groups if g['spec']['name']=='zoebuild-web')
+            for name in BUILD[:2]:
+                svc=build['spec']['services'][name]
+                need(svc['environment'].get('ZOEHOSTING_MODE')=='private','STORAGE_HOSTING_CUTOVER')
+            web=build['spec']['services'][BUILD[0]]
+            need(web['environment'].get('ZOEHOSTING_INTERNAL_URL')=='http://zoehosting:8079'
+                 and any(build['spec']['networks'][n].get('name')=='zoehosting-private'
+                         and build['spec']['networks'][n].get('external') for n in web['networks']),
+                 'STORAGE_HOSTING_CONTROL')
+            groups.append(hosting_group(d,net))
         need(set(bundle.get('tenants',{}))=={mail.route(t) for t in tenants},'STORAGE_TENANTS')
         for t in tenants:
             p = bundle['tenants'][mail.route(t)]
@@ -235,7 +318,6 @@ def render(doc):
                              and not str(v.get('source','')).endswith('-r2.json') and
                              target.name!='docker.sock', 'STORAGE_CLIENT_CREDENTIAL')
         plans[mode] = groups
-    need(set(d['keys'])=={'zoeai','zoebuild'} and len(set(d['keys'].values()))==2,'STORAGE_SECRET_PATH')
     cohort=image_set([gateway,*plans['remote']])
     compat=d['compatibility']
     need(compat['images']==cohort and compat['protocols']=={n:1 for n in cohort}
@@ -244,6 +326,7 @@ def render(doc):
     p=dict(plans, gateway=gateway, candidate=proof, host=d['host'], network=net, keys=d['keys'],
            cluster=d['cluster'], mail=d.get('mail'), namespace=d.get('namespace'), companions=companions,
            compatibility=compat, qualification=d.get('qualification'), source=d['fromRelease'])
+    if include_hosting:p['hostingCandidate']=d['hostingCandidate']
     validate_scope(p)
     if p['qualification']:
         q=p['qualification']
@@ -319,6 +402,7 @@ def proposal(doc,state):
     else:
         need(intent=='legacy' and state and state['current']['mode']=='remote' and
              re.fullmatch(HEX,doc.get('legacyReviewSha256','')), 'STORAGE_LEGACY_REVIEW')
+        need('hostingCandidate' not in state['current']['config'],'STORAGE_HOSTING_DRAIN_REQUIRED')
         target=dict(mode='local',config=state['current']['config'])
     plan=dict(intent=intent,fromRelease=source,target=target,legacyReview=doc.get('legacyReviewSha256'))
     config=target['config']
@@ -442,6 +526,9 @@ class Docker:
             if ref==p['gateway']['ref']:
                 need(image['Config']['User']=='node' and labels.get('org.zoeskoul.storage.protocol')=='1'
                      and labels.get('org.zoeskoul.node-base')==p['candidate']['base'],'STORAGE_GATEWAY_IMAGE')
+            if ref==p.get('hostingCandidate',{}).get('ref'):
+                need(image['Config']['User']=='node' and labels.get('org.zoeskoul.hosting.protocol')=='1'
+                     and labels.get('org.zoeskoul.node-base')==p['hostingCandidate']['base'],'STORAGE_HOSTING_IMAGE')
             self.ids[ref]=image['Id']
         self.files(p,release['mode'])
         self.mail_projects(p,release['mode'])
@@ -479,7 +566,8 @@ class Docker:
                             need(mail.storage_credential_namespace(Path(v['source']))==p['namespace'],
                                  'STORAGE_ROLLBACK_NAMESPACE')
         self.keys={}
-        for product,name in [('zoebuild','ZOESTORAGE_BUILD_SECRET'),('zoeai','ZOESTORAGE_AI_SECRET')]:
+        for product in p['keys']:
+            name=KEY_NAMES[product]
             path=Path(p['keys'][product])
             mail.protected(path,0)
             line,=path.read_text().splitlines()
@@ -488,9 +576,9 @@ class Docker:
         path=Path(s['env_file'][0])
         mail.protected(path,0)
         self.gateway_env=set(path.read_text().splitlines())
-        need(path.resolve()==path and len(self.gateway_env)==len(path.read_text().splitlines())==3 and
+        need(path.resolve()==path and len(self.gateway_env)==len(path.read_text().splitlines())==1+len(self.keys) and
              set(self.keys.values())<=self.gateway_env and
-             len({x.split('=')[1] for x in self.keys.values()})==2 and
+             len({x.split('=')[1] for x in self.keys.values()})==len(self.keys) and
              any(re.fullmatch('ZOESTORAGE_DATABASE_URL=postgresql://zoestorage_runtime:[a-zA-Z0-9_%~.-]+@'
                               'zoeskoul-postgres17(:5432)?/zoeskoul',x) for x in self.gateway_env),
              'STORAGE_GATEWAY_ENV')
@@ -500,6 +588,7 @@ class Docker:
                     if f in p['keys'].values():
                         continue
                     file=Path(f)
+                    if n in HOSTING:mail.protected(file,0)
                     need(file.is_file() and file.resolve()==file and
                          not any(re.search(r'(^AWS_|R2_(?!ARCHIVE$)|ZOESTORAGE_|ZOEMAIL_STORAGE_|ZOEBUILD_PUBLICATION_STORAGE_MODE)',
                                            line.strip().partition('=')[0]) for line in file.read_text().splitlines()
@@ -613,7 +702,7 @@ class Docker:
             if key=='private':
                 expected={r['Id'] for name,r in peers.items() if p['companions'][name]['private']}
                 need(expected<=members,'STORAGE_PRIVATE_PEER_MISSING')
-                allowed=expected|{r['Id'] for (proj,_),r in found.items() if proj in (GATE,'zoeai','zoebuild-web')}
+                allowed=expected|{r['Id'] for (proj,_),r in found.items() if proj in (GATE,'zoeai','zoebuild-web','zoehosting')}
             else:
                 tenant=n['name'].removesuffix('-mail_storage')
                 labels=net.get('Labels') or {}
@@ -700,9 +789,19 @@ class Docker:
                      and not any(re.search('(^AWS_|R2_(?!ARCHIVE$)|ZOESTORAGE_DATABASE)',x.split('=',1)[0]) for x in env),
                      'STORAGE_CLIENT_CREDENTIAL')
                 secrets = {x for x in env if x.startswith('ZOESTORAGE_') and '_SECRET=' in x}
-                expected = {self.keys['zoebuild']} if name in BUILD else {self.keys['zoeai']} if name=='media' else set()
+                expected = {self.keys[k] for k in client_keys(name)}
+                if 'hostingCandidate' in self.plan and name in BUILD[:2]:
+                    need('ZOEHOSTING_MODE=private' in env,'STORAGE_HOSTING_CUTOVER')
+                if name in HOSTING:
+                    hc=row['HostConfig']
+                    need(row['Config']['User']=='node' and hc['ReadonlyRootfs'] and not hc.get('PortBindings')
+                         and not hc.get('PublishAllPorts') and hc.get('CapDrop')==['ALL'] and not hc.get('CapAdd')
+                         and any(v in hc['SecurityOpt'] for v in ('no-new-privileges','no-new-privileges:true'))
+                         and all(k+'='+v in env for k,v in spec['environment'].items())
+                         and {(m['Source'],m['Destination'],m['RW']) for m in mounts if m['Type']!='tmpfs'}==
+                             {(v['source'],v['target'],False) for v in spec['volumes']},'STORAGE_HOSTING_CONTAINER')
                 need(secrets==expected,'STORAGE_CLIENT_SECRETS')
-                if name in BUILD or name=='media' or name in mail.STORAGE_LANES:
+                if name in HOSTING or name in BUILD or name=='media' or name in mail.STORAGE_LANES:
                     self.probe(row['Id'],URL)
 
     def probe(self,cid,url):

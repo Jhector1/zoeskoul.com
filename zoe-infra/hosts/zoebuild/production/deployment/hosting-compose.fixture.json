@@ -1,0 +1,129 @@
+{
+  "name": "zoehosting",
+  "networks": {
+    "control": {
+      "external": true,
+      "ipam": {},
+      "name": "zoehosting-private"
+    },
+    "db": {
+      "external": true,
+      "ipam": {},
+      "name": "zoeskoul_db_private"
+    },
+    "outbound": {
+      "ipam": {},
+      "name": "zoehosting_outbound"
+    },
+    "storage": {
+      "external": true,
+      "ipam": {},
+      "name": "private-services"
+    }
+  },
+  "services": {
+    "zoehosting": {
+      "cap_drop": [
+        "ALL"
+      ],
+      "command": null,
+      "entrypoint": null,
+      "environment": {
+        "ZOEHOSTING_BIND": "private",
+        "ZOEHOSTING_PROCESS": "api"
+      },
+      "image": "ghcr.io/jhector1/zoeskoul-zoehosting@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+      "init": true,
+      "networks": {
+        "control": null,
+        "db": null,
+        "outbound": null,
+        "storage": null
+      },
+      "pull_policy": "never",
+      "read_only": true,
+      "restart": "unless-stopped",
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "stop_grace_period": "20s",
+      "tmpfs": [
+        "/tmp:rw,nosuid,nodev,noexec,mode=1777"
+      ],
+      "user": "node",
+      "volumes": [
+        {
+          "bind": {},
+          "read_only": true,
+          "source": "/etc/zoehosting/zoebuild-custom-domain.json",
+          "target": "/home/node/.zoeskoul/secrets/zoebuild-custom-domain.json",
+          "type": "bind"
+        }
+      ]
+    },
+    "zoehosting-worker": {
+      "cap_drop": [
+        "ALL"
+      ],
+      "command": null,
+      "entrypoint": null,
+      "environment": {
+        "ZOEBUILD_PUBLICATION_STORAGE_MODE": "remote",
+        "ZOEBUILD_RUNTIME_DEPENDENCY_EXPORT": "1",
+        "ZOEHOSTING_PROCESS": "worker"
+      },
+      "image": "ghcr.io/jhector1/zoeskoul-zoehosting@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+      "init": true,
+      "networks": {
+        "db": null,
+        "outbound": null,
+        "storage": null
+      },
+      "pull_policy": "never",
+      "read_only": true,
+      "restart": "unless-stopped",
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "stop_grace_period": "20s",
+      "tmpfs": [
+        "/tmp:rw,nosuid,nodev,noexec,mode=1777"
+      ],
+      "user": "node",
+      "volumes": [
+        {
+          "bind": {},
+          "read_only": true,
+          "source": "/etc/zoehosting/control_key",
+          "target": "/run/secrets/zoebuild_hosting_control_key",
+          "type": "bind"
+        },
+        {
+          "bind": {},
+          "read_only": true,
+          "source": "/etc/zoehosting/known_hosts",
+          "target": "/run/secrets/zoebuild_hosting_known_hosts",
+          "type": "bind"
+        }
+      ]
+    }
+  },
+  "x-runtime": {
+    "cap_drop": [
+      "ALL"
+    ],
+    "image": "ghcr.io/jhector1/zoeskoul-zoehosting@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+    "init": true,
+    "pull_policy": "never",
+    "read_only": true,
+    "restart": "unless-stopped",
+    "security_opt": [
+      "no-new-privileges:true"
+    ],
+    "stop_grace_period": "20s",
+    "tmpfs": [
+      "/tmp:rw,nosuid,nodev,noexec,mode=1777"
+    ],
+    "user": "node"
+  }
+}
