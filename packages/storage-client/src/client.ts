@@ -113,15 +113,17 @@ export async function startOriginal(input:OriginalStart){
 }
 export async function uploadOriginalPart(input:OriginalPart,bytes:Uint8Array){
   if(!validOriginalPart(input)||bytes.byteLength!==input.partBytes)fail()
-  const snapshot=Buffer.from(bytes)
-  if(createHash('sha256').update(snapshot).digest('hex')!==input.partDigest)fail()
   const body=JSON.stringify(input),metadata=Buffer.from(body)
   if(metadata.length>originalWriteMetadataMax)fail()
-  const prefix=Buffer.alloc(4);prefix.writeUInt32BE(metadata.length)
-  const frame=Buffer.concat([prefix,metadata,snapshot])
+  // Copy caller-owned bytes once. Hash and send the exact same private frame.
+  const offset=4+metadata.length,frame=new Uint8Array(offset+bytes.byteLength)
+  new DataView(frame.buffer).setUint32(0,metadata.length)
+  frame.set(metadata,4)
+  frame.set(bytes,offset)
+  if(createHash('sha256').update(frame.subarray(offset)).digest('hex')!==input.partDigest)fail()
   const response=await fetch(storageOrigin()+originalPartRoute,{method:'POST',
     headers:{...headers('build',secret('build'),body,originalPartRoute),'content-type':'application/octet-stream'},
-    body:Uint8Array.from(frame),signal:AbortSignal.timeout(ZOEBUILD_TIMING.storage.r2MaximumRequestMs+10_000),redirect:'error',cache:'no-store'})
+    body:frame,signal:AbortSignal.timeout(ZOEBUILD_TIMING.storage.r2MaximumRequestMs+10_000),redirect:'error',cache:'no-store'})
   const etag=response.headers.get('x-storage-etag')
   if(response.status!==204||response.headers.get('x-storage-digest')!==input.partDigest||
     !etag||!/^"[0-9a-f]{32}"$/.test(etag)){await response.body?.cancel();fail()}

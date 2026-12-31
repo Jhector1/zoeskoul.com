@@ -182,16 +182,17 @@ export function gateway(db:Pool,keys:Record<Peer,string>,service:Omit<ReturnType
       }
       const size=Number(req.headers['content-length'])
       if(!Number.isSafeInteger(size)||size<2||size>(part?originalPartFrameMax:thumbWrite?thumbnailFrameMax:4096))return end(413)
-      const chunks:Buffer[]=[]
+      // The route-specific cap above bounds the single private frame.
+      // Never parse an incomplete frame or retain a second list of chunks.
+      const frame=Buffer.alloc(size)
       let received=0
       for await(const chunk of req){
+        if(received+chunk.length>size)return end(413)
+        frame.set(chunk,received)
         received+=chunk.length
-        if(received>size)return end(413)
-        chunks.push(chunk)
       }
       if(received!==size)return end(400)
       abort.signal.throwIfAborted()
-      const frame=Buffer.concat(chunks,received)
       let metadata=frame,partBytes:Buffer|undefined
       if(part||thumbWrite){
         if(frame.length<6)return end(400)
