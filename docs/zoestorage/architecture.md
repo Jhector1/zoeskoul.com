@@ -1,0 +1,44 @@
+# ZoeStorage V1 extraction
+
+## Provenance and source decisions
+
+The clean local main tree at a51a11155aa015449f1ac570275622f698d21d52 merges
+252fb92885e877ee87e08a73f3ef4d8b5d8d2a64 and ZoeAI V1.2
+6f7a6b283a76466c93e7a37a05473768f44cee25. The inspected origin/main
+eedcc4b496d3f31a423621554d9be123f716d485 was 37 commits behind. The reviewed
+Mail snapshot 950dcecd0366abafd8f587fb5bb02d0b7ad27337 is an ancestor. In
+apps/zoemail and packages/zoemail-ui the only subsequent diff was studio.ts
+(2bbd067d63b4a4bcf257ad0dac1f03966ab88700). PG18 qualification is
+ff606042c429a953d0766ca5e1f3fb4dc20acc8e. Ten registered worktrees were
+preserved. No staging branch, ignored secrets or working edits were imported.
+
+See inventory.tsv for the reproducible baseline path index. It is a keyword
+screen, including incidental matches, not a guarantee about dynamic code.
+Paths below describe the baseline. Classification numbers follow the brief.
+
+| Area | Source and ownership decision |
+|---|---|
+| 1 private bytes | packages/build-application/src/cloudflareR2{ObjectStore,ServerConfig}.ts have the only application SigV4 transport, per-bucket secret files, conditional immutable creation, exact-length reads, range readback, HEAD, chunked publication and constrained deletion. Extract together. No public presigner in this baseline. |
+| 1 catalog and variants | Same directory, projectMediaStorage.ts, prismaBuildMediaCatalogCore.ts, projectMediaVariants.ts, projectMediaOptimization.ts and cloudflareMediaOptimizer.ts implement signature validation, owner checks, 40-item cursor, pending-to-ready, deterministic profiles, readback and attempts. Move unchanged behind compatibility exports. Keep shared resource contracts under packages/build-contracts/src. |
+| 2 key builders | Hosted release and TanStack publish assemble the same published-artifacts path. Managed checks reconstruct project-media and project-media-variants. Consolidate TS construction. Preserve SQL checks, prefix tests and historical SQL. Thumbnails use projectThumbnailIdentity.ts and a distinct replaceable JPEG policy. |
+| 1 lifecycle | apps/zoebuild/src/lib/build/{durableOriginalMultipart,verifyOriginalMultipartObject,cancelOriginalMultipart,verifyCompletedOriginalPurge,projectFileOrganizationContract}.ts provide reusable phase, identity, digest, deletion and name rules. Retain byte and part limits and the existing bounded server relay. |
+| 3 transaction adapters | In that directory prismaOriginalMultipartJournal.ts locks the reservation and upload, zoeOriginalMultipartAdvance.ts recovers completion, cancellation and thumbnails. ownedOriginalPurge.ts checks source, deployments, operations and revision pins before deletion. projectFileOrganization.ts, catalogSourceLifecycle.ts, promoteProjectLibraryReplacement.ts, managedImageReplacementServer.ts and prismaManagedBinaryPort.ts need the same project lock, support grant, receipt, CAS and source transaction. Keep source mutations in Build. |
+| 1 capacity | packages/platform-server/src/billing/{resourceCapacityPolicy,platformResourceLedger,nativeStorageReconciliation}.ts combine fresh measurements, pending and retained bytes, previews, publication reservations, managed assets and grant periods. Keep the account lock in callers' transaction. apps/payment/canonical/zoebuild/billing/plans.ts supplies commercial policy. No second balance. |
+| 3 Mail | apps/zoemail/src/{payloadStorage,publication,applications,provider,worker,inventory,delivery,sync,studio,campaign}.ts use tenant RLS, clamd and bounded MIME, SQL staging, immutable verified references, namespace checks and Mail policy. Attachments can be MIME parts. Preserve one SQL or remote payload, including MailSentArchive and form uploads. mail-private/v1 hashes the tenant and separates kind and digest. No Mail table access for AI. |
+| 3 AI | packages/ai-core/src/mediaClient.ts and apps/zoeai/src/{media,store,worker}.ts own funded execution, encrypted frames and checkpoints. Build imports the generated result through the same catalog. Credential and financial authority stay outside storage. |
+| 4 runtime | apps/runner/src/services/build/{previewWorkspaceStorage,sharedPreviewRegistry,tanstackDevelopmentWorkspaceWriter,previewOperationJournal,previewDependencyLayerStore}.ts, thumbnail-renderer, temporary inspection files and local browser caches stay local. Persisted preview measurements remain in capacity. |
+| 3 domain | packages/db/prisma/schema.prisma contains SQL workspace snapshots, tutoring documents, accounting, encrypted AI frames and business records. Preserve in place. No Learning, Student or Teacher change. |
+| 5 and 6 history | packages/db/prisma/migrations and bootstrap-fresh-database.py pin historical SQL. packages/platform-server/scripts/zoemail/verify-objects.py is operator evidence. scripts/run-isolated-billing-postgres.mjs and zoe-infra/hosts/runner/storage-audit.sh are test and host tools. |
+| 7 future | BuildArtifact, BuildArtifactFile, BuildHostedPublicationOperation and deployment pins remain Hosting inputs. Future document, commerce and communications callers need explicit product authorizers, retention and resource categories before admission. No wildcard grant. |
+
+## Boundary
+
+One storage implementation has two entry points. Local typed ports are for
+trusted server transactions and byte delivery. Private signed HTTP is for
+cross-process capabilities. A service hop inside a project transaction would
+break its atomicity. Do not materialize a shadow catalog or duplicate charge.
+Physical identity is the scoped bucket plus immutable key. Multiple logical
+references include revision manifests, pinned variants and Mail foreign keys.
+A matching digest is never a cross-tenant capability. Adoption receipts are
+audit evidence only and cannot authorize a read, release a hold or drive purge.
+

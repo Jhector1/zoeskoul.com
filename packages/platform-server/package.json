@@ -93,6 +93,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
+    "@zoeskoul/storage-core": "workspace:*",
     "@upstash/ratelimit": "^2.0.8",
     "@upstash/redis": "^1.36.3",
     "@zoeskoul/build-executor-contracts": "workspace:*",

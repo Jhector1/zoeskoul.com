@@ -10,6 +10,7 @@
     "worker": "node --import tsx src/worker.ts"
   },
   "dependencies": {
+    "@zoeskoul/storage-core": "workspace:*",
     "@zoeskoul/app-config": "workspace:*",
     "@zoeskoul/build-application": "workspace:*",
     "@zoeskoul/db": "workspace:*",

@@ -7,6 +7,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
+    "@zoeskoul/storage-client": "workspace:*",
     "@zoeskoul/ai-json": "workspace:*",
     "@zoeskoul/ai-client": "workspace:*",
     "@zoeskoul/platform-server": "workspace:*",

@@ -4191,3 +4191,15 @@ model ZoeAiNonce {
   expires DateTime @db.Timestamptz(6)
   @@index([expires])
 }
+
+model ZoeStorageNonce {
+  nonce String @id @db.Uuid
+  expires DateTime @db.Timestamptz(6)
+  @@index([expires])
+}
+
+model ZoeStorageAdoption {
+  fingerprint String @id @db.VarChar(64)
+  family String
+  observed DateTime @default(now()) @db.Timestamptz(6)
+}

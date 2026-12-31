@@ -16,6 +16,7 @@
     "test": "vitest run --root ../.. packages/build-application/src"
   },
   "dependencies": {
+    "@zoeskoul/storage-core": "workspace:*",
     "@zoeskoul/build-contracts": "workspace:*",
     "@zoeskoul/build-materializer": "workspace:*",
     "@zoeskoul/build-template-registry": "workspace:*",

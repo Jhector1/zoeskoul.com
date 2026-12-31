@@ -5,6 +5,7 @@
   "type": "module",
   "sideEffects": false,
   "exports": {
+    "./service-proof": "./src/serviceProof.ts",
     ".": "./src/index.ts",
     "./configured-browser-origins": "./src/configuredBrowserOrigins.ts",
     "./auth-redirect": "./src/authRedirect.ts",

@@ -1,0 +1,22 @@
+{
+  "name": "@zoeskoul/storage-core",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@zoeskoul/build-contracts": "workspace:*",
+    "@zoeskoul/build-executor-contracts": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "25.6.0",
+    "typescript": "6.0.2",
+    "vitest": "4.1.5"
+  },
+  "exports": {
+    "./*": "./src/*.ts"
+  },
+  "sideEffects": false
+}

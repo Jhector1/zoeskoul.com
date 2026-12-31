@@ -1,0 +1,24 @@
+{
+  "name": "@zoeskoul/zoestorage",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "start": "node --import tsx src/main.ts",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@zoeskoul/storage-core": "workspace:*",
+    "@zoeskoul/storage-client": "workspace:*",
+    "@zoeskoul/build-contracts": "workspace:*",
+    "pg": "8.22.0",
+    "tsx": "^4.21.0"
+  },
+  "devDependencies": {
+    "@types/node": "25.6.0",
+    "typescript": "6.0.2",
+    "vitest": "4.1.5",
+    "@types/pg": "8.11.11"
+  }
+}

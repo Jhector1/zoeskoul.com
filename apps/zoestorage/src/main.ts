@@ -1,0 +1,31 @@
+import {Pool} from 'pg'
+import {secret} from '@zoeskoul/storage-client/protocol'
+import {readPrivateR2Configuration} from '@zoeskoul/storage-core/cloudflareR2ServerConfig'
+import {createCloudflareR2PrivateObjectStore,createCloudflareR2OriginalMultipartStore} from '@zoeskoul/storage-core/cloudflareR2ObjectStore'
+import {authority} from './authority'
+import {gateway} from './http'
+
+const url=new URL(process.env.ZOESTORAGE_DATABASE_URL??'')
+if(url.protocol!=='postgresql:'||url.username!=='zoestorage_runtime'||!url.password||url.search||url.hash||
+   !/^\/[a-zA-Z0-9_]+$/.test(url.pathname))throw Error('STORAGE_DATABASE_CONFIGURATION')
+const keys={build:secret('build'),ai:secret('ai')}
+const config=readPrivateR2Configuration('builder-media')
+const db=new Pool({connectionString:url.href,max:10,connectionTimeoutMillis:3000,statement_timeout:5000})
+db.on('error',()=>console.error('STORAGE_DB_DISCONNECTED'))
+const service=authority(db,{images:createCloudflareR2PrivateObjectStore(config),
+  originals:createCloudflareR2OriginalMultipartStore(config)},keys.build)
+const api=gateway(db,keys,service)
+const timer=setInterval(()=>void db.query(`DELETE FROM "ZoeStorageNonce" WHERE nonce IN
+  (SELECT nonce FROM "ZoeStorageNonce" WHERE expires<now() ORDER BY expires LIMIT 5000)`)
+  .catch(()=>console.error('STORAGE_NONCE_CLEANUP_DEFERRED')),60_000)
+api.server.listen(8078,process.env.ZOESTORAGE_BIND==='private'?'0.0.0.0':'127.0.0.1')
+let draining=false
+async function shutdown(){
+  if(draining)return
+  draining=true
+  clearInterval(timer)
+  await api.drain()
+  await db.end()
+}
+process.on('SIGTERM',shutdown)
+process.on('SIGINT',shutdown)
