@@ -1682,6 +1682,75 @@ def admission_verify_pulled(base,doc,docker=engine.D):
     images,rows=snapshot(docker);admission_baseline_check(doc,images,rows);admission_inventory(doc,images,pulled=True)
 
 
+def controller_candidate_ids(images, refs, revision, *, complete=False):
+    """Resolve exact local candidate metadata, without guessing manifest IDs."""
+    result={}
+    for ref in sorted(refs):
+        matches=[im for im in images if ref in (im.get('RepoDigests') or [])]
+        need(len(matches)<=1,'HOUSEKEEPER_CONTROLLER_CANDIDATE_AMBIGUOUS')
+        if not matches:
+            need(not complete,'HOUSEKEEPER_CONTROLLER_CANDIDATE_MISSING')
+            continue
+        im=matches[0]
+        need(im.get('Os')=='linux' and im.get('Architecture')=='amd64'
+             and (im.get('Config',{}).get('Labels') or {}).get('org.opencontainers.image.revision')==revision,
+             'HOUSEKEEPER_CONTROLLER_CANDIDATE_IDENTITY')
+        result[ref]=im['Id']
+    return result
+
+
+def admission_prepare_and_pull(base,role,host,config,revision,targets,baseline,docker=engine.D):
+    """Common rootful release adapter for an already-qualified controller.
+
+    Caller holds the canonical deployment lock throughout admission, pull,
+    its own activation/recovery and handoff. Caller supplies an independently
+    reviewed immutable build and rendered Compose baseline. This function
+    does not start containers, approve a release, enroll a first deployment,
+    or certify a product's health, schema compatibility or drain protocol.
+    A failure leaves the existing durable reservation for exact recovery.
+    """
+    intent=admission_intent(role,host,config,revision,targets,baseline)
+    require_no_native_recovery(base,role,host)
+    refs={t[3] for t in intent['targets']}
+
+    def inspect_baseline(images,rows):
+        for name,project,svc,ref,repo in targets:
+            b=baseline[name];row=rows.get(name)
+            need(row is not None and row['Id']==b['container_id'] and row['Image']==b['image_id']
+                 and row['State']['Running'] and engine.resolve(images,b['image'])==b['image_id'],
+                 'HOUSEKEEPER_CONTROLLER_BASELINE_DRIFT')
+            labels=row['Config'].get('Labels') or {}
+            im=next(im for im in images if im['Id']==b['image_id'])
+            need(bool(project) and bool(svc) and labels.get('com.docker.compose.project')==project
+                 and labels.get('com.docker.compose.service')==svc
+                 and (im.get('Config',{}).get('Labels') or {}).get('org.opencontainers.image.revision','')==b['revision'],
+                 'HOUSEKEEPER_CONTROLLER_SERVICE_IDENTITY')
+
+    images,rows=snapshot(docker);inspect_baseline(images,rows)
+    # Reject an already-local wrong-architecture/revision candidate before
+    # displacing the original rollback. Remote metadata is checked after pull.
+    controller_candidate_ids(images,refs,revision)
+    doc=admission_prepare(base,role,host,config,revision,targets,baseline,docker)
+    for ref in sorted(refs):
+        need(engine.pending_release_admission(base)==doc,'HOUSEKEEPER_ADMISSION_RECEIPT_DRIFT')
+        images,rows=snapshot(docker);inspect_baseline(images,rows)
+        admission_baseline_check(doc,images,rows);admission_inventory(doc,images)
+        local=controller_candidate_ids(images,refs,revision)
+        if ref not in local:
+            # The reservation must exist before a pull, even on exact retry.
+            engine.registry_digest_proof(docker,ref)
+            need(not disk_status(docker)['admission_block_recommended'],'HOUSEKEEPER_ADMISSION_DISK_PRESSURE')
+            subprocess.run(docker+['pull','--platform','linux/amd64',ref],check=True,stdin=subprocess.DEVNULL,timeout=1200)
+            images,rows=snapshot(docker);inspect_baseline(images,rows)
+            admission_baseline_check(doc,images,rows);admission_inventory(doc,images)
+            controller_candidate_ids(images,{ref},revision,complete=True)
+        emit('HOUSEKEEPER_CONTROLLER_IMAGE_READY',ref)
+    admission_verify_pulled(base,doc,docker)
+    images,rows=snapshot(docker);inspect_baseline(images,rows)
+    admission_baseline_check(doc,images,rows);admission_inventory(doc,images,pulled=True)
+    return doc,controller_candidate_ids(images,refs,revision,complete=True)
+
+
 def admission_finish(base,doc,journal,docker=engine.D):
     """Accept image replacement evidence only; health acceptance stays separate."""
     intent=doc['intent'];folder=journal.parent

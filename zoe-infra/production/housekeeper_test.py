@@ -61,6 +61,119 @@ class HousekeeperTests(unittest.TestCase):
         self.images[:]=[i for i in self.images if i['Id'] not in ids]
         return ids
 
+    def controller_fixture(self,role,repo,names, *, rollback=False):
+        self.config=hk.new_config(role,self.manifest)
+        self.config.update(mode='enforce',enabled=[repo])
+        self.images=[im(IDS[0],repo)]+([im(IDS[1],repo)] if rollback else [])
+        self.images[0]['Config']['Labels']['org.opencontainers.image.revision']='b'*40
+        self.rows={};targets=[];baseline={}
+        ref=repo+'@'+IDS[3]
+        for i,(name,project,svc) in enumerate(names):
+            r=row(name,IDS[0],str(i+1)*64,repo=repo)
+            r['Config']['Labels']={'com.docker.compose.project':project,'com.docker.compose.service':svc}
+            self.rows[name]=r
+            self.config['pairs'][name]={'current':repo+'@'+IDS[0],'rollback':repo+'@'+IDS[1] if rollback else None}
+            targets.append([name,project,svc,ref,repo])
+            baseline[name]={'container_id':r['Id'],'image':repo+'@'+IDS[0],'revision':'b'*40,'image_id':IDS[0],'compose_sha256':'c'*64}
+        return targets,baseline,ref
+
+    def controller_image(self,repo, *, architecture='amd64',revision='a'*40):
+        image=im(IDS[3],repo);image.update(Os='linux',Architecture=architecture)
+        image['Config']['Labels']['org.opencontainers.image.revision']=revision
+        return image
+
+    def test_controller_adapter_existing_enrolled_product_tracks(self):
+        # Only the canonical existing-track planner is used; these fixtures
+        # deliberately do not claim product-level activation or first release.
+        cases=[('web',hk.PREFIX+'zoeskoul-accounts',[('zoeskoul-accounts','web','accounts')]),
+               ('web',REPO,[('zoeskoul-payment','payment','payment')]),
+               ('infra',hk.PREFIX+'zoeskoul-runner',[('zoeskoul-learning-runner-1','zoeskoul-learning','runner')]),
+               ('web',hk.MAIL,[('zoemail-'+'a'*32+'-zoemail-1','zoemail-'+'a'*32,'zoemail'),('zoemail-'+'a'*32+'-zoemail-sync-1','zoemail-'+'a'*32,'zoemail-sync')])]
+        with patch.object(e,'EVIDENCE_UID',__import__('os').getuid()):
+            for role,repo,names in cases:
+                with self.subTest(role=role,repo=repo),tempfile.TemporaryDirectory() as d:
+                    base=Path(d).resolve();targets,baseline,ref=self.controller_fixture(role,repo,names,rollback=True)
+                    def pull(cmd,**kwargs):
+                        self.assertEqual(cmd,e.D+['pull','--platform','linux/amd64',ref]);self.assertIsNotNone(e.pending_release_admission(base))
+                        self.assertEqual({i['Id'] for i in self.images},{IDS[0]})
+                        self.images.append(self.controller_image(repo))
+                    # Use the real common reservation, projection and receipt
+                    # implementation, with Docker eviction and pull mocked.
+                    def remove(b,rr,rp,review,refresh,docker):
+                        self.assertEqual(b,base);self.assertEqual(refresh(),review)
+                        self.assertIsNotNone(e.pending_release_admission(base));self.images.pop(1);return [IDS[1]]
+                    with self.mocks(),patch.object(e,'registry_digest_proof'),patch.object(hk,'disk_status',return_value={'admission_block_recommended':False}),patch.object(e,'apply_platform_review',side_effect=remove) as evict,patch.object(hk.subprocess,'run',side_effect=pull) as download:
+                        doc,ids=hk.admission_prepare_and_pull(base,role,self.config['host'],self.config,'a'*40,targets,baseline)
+                        self.assertEqual(ids,{ref:IDS[3]});self.assertEqual(e.pending_release_admission(base),doc)
+                        self.assertEqual(hk.admission_prepare_and_pull(base,role,self.config['host'],self.config,'a'*40,targets,baseline),(doc,ids))
+                        evict.assert_called_once();download.assert_called_once()
+                        self.assertEqual({i['Id'] for i in self.images},{IDS[0],IDS[3]})
+
+    def test_controller_adapter_rejects_wrong_local_candidate_before_eviction(self):
+        targets,baseline,ref=self.controller_fixture('web',REPO,[('zoeskoul-payment','payment','payment')],rollback=True)
+        with self.mocks(),patch.object(hk,'admission_prepare') as reserve,patch.object(hk.subprocess,'run') as pull:
+            for kwargs in ({'architecture':'arm64'},{'revision':'c'*40}):
+                self.images=self.images[:2]+[self.controller_image(REPO,**kwargs)]
+                with self.assertRaisesRegex(RuntimeError,'HOUSEKEEPER_CONTROLLER_CANDIDATE_IDENTITY'):
+                    hk.admission_prepare_and_pull(self.base,'web','fixture',self.config,'a'*40,targets,baseline)
+            reserve.assert_not_called();pull.assert_not_called()
+
+    def test_controller_adapter_refuses_live_compose_or_revision_drift(self):
+        targets,baseline,ref=self.controller_fixture('web',REPO,[('zoeskoul-payment','payment','payment')])
+        with self.mocks(),patch.object(hk,'admission_prepare') as reserve,patch.object(hk.subprocess,'run') as pull:
+            name=targets[0][0]
+            for key,value in (('com.docker.compose.project','wrong'),('com.docker.compose.service','wrong')):
+                labels=self.rows[name]['Config']['Labels'];old=labels[key];labels[key]=value
+                with self.assertRaisesRegex(RuntimeError,'HOUSEKEEPER_CONTROLLER_SERVICE_IDENTITY'):
+                    hk.admission_prepare_and_pull(self.base,'web','fixture',self.config,'a'*40,targets,baseline)
+                labels[key]=old
+            baseline[name]['revision']='c'*40
+            with self.assertRaisesRegex(RuntimeError,'HOUSEKEEPER_CONTROLLER_SERVICE_IDENTITY'):
+                hk.admission_prepare_and_pull(self.base,'web','fixture',self.config,'a'*40,targets,baseline)
+            reserve.assert_not_called();pull.assert_not_called()
+
+    def test_controller_adapter_failed_pull_exact_retry_and_wrong_download(self):
+        targets,baseline,ref=self.controller_fixture('web',REPO,[('zoeskoul-payment','payment','payment')],rollback=True)
+        with patch.object(e,'EVIDENCE_UID',__import__('os').getuid()),self.mocks(),patch.object(e,'registry_digest_proof'),patch.object(hk,'disk_status',return_value={'admission_block_recommended':False}),patch.object(e,'apply_platform_review',side_effect=self.admission_remove) as evict:
+            args=(self.base,'web','fixture',self.config,'a'*40,targets,baseline)
+            with patch.object(hk.subprocess,'run',side_effect=OSError('pull interrupted')):
+                with self.assertRaisesRegex(OSError,'pull interrupted'):hk.admission_prepare_and_pull(*args)
+            doc=e.pending_release_admission(self.base);self.assertIsNotNone(doc)
+            def bad_pull(*a,**kw):self.images.append(self.controller_image(REPO,revision='c'*40))
+            with patch.object(hk.subprocess,'run',side_effect=bad_pull):
+                with self.assertRaisesRegex(RuntimeError,'HOUSEKEEPER_CONTROLLER_CANDIDATE_IDENTITY'):hk.admission_prepare_and_pull(*args)
+            self.assertEqual(e.pending_release_admission(self.base),doc)
+            # Refuse automatic removal of an invalid resident image; the
+            # operator/controller must reconcile it before the next retry.
+            with patch.object(hk.subprocess,'run') as pull:
+                with self.assertRaisesRegex(RuntimeError,'HOUSEKEEPER_CONTROLLER_CANDIDATE_IDENTITY'):hk.admission_prepare_and_pull(*args)
+                pull.assert_not_called()
+            self.images.pop()
+            with patch.object(hk.subprocess,'run',side_effect=lambda *a,**kw:self.images.append(self.controller_image(REPO))):
+                self.assertEqual(hk.admission_prepare_and_pull(*args),(doc,{ref:IDS[3]}))
+            evict.assert_called_once()
+
+    def test_controller_adapter_requires_exact_pull_result_and_fences_drift(self):
+        targets,baseline,ref=self.controller_fixture('web',REPO,[('zoeskoul-payment','payment','payment')])
+        with patch.object(e,'EVIDENCE_UID',__import__('os').getuid()),self.mocks(),patch.object(e,'registry_digest_proof'),patch.object(hk,'disk_status',return_value={'admission_block_recommended':False}):
+            args=(self.base,'web','fixture',self.config,'a'*40,targets,baseline)
+            with patch.object(hk.subprocess,'run') as pull:
+                with self.assertRaisesRegex(RuntimeError,'HOUSEKEEPER_CONTROLLER_CANDIDATE_MISSING'):hk.admission_prepare_and_pull(*args)
+                pull.assert_called_once()
+            doc=e.pending_release_admission(self.base);self.assertIsNotNone(doc)
+            def drift(*a,**kw):
+                self.images.append(self.controller_image(REPO));self.rows[targets[0][0]]['Id']='9'*64
+            with patch.object(hk.subprocess,'run',side_effect=drift):
+                with self.assertRaisesRegex(RuntimeError,'HOUSEKEEPER_CONTROLLER_BASELINE_DRIFT'):hk.admission_prepare_and_pull(*args)
+            self.assertEqual(e.pending_release_admission(self.base),doc)
+
+    def test_controller_adapter_unqualified_ai_scope_never_reserves(self):
+        targets,baseline,ref=self.controller_fixture('web',hk.ZOEAI,[('zoeai-zoeai-1','zoeai','zoeai')])
+        with self.mocks(),patch.object(hk,'admission_prepare') as reserve,patch.object(hk.subprocess,'run') as pull:
+            with self.assertRaisesRegex(RuntimeError,'HOUSEKEEPER_ADMISSION_BASELINE'):
+                hk.admission_prepare_and_pull(self.base,'web','fixture',self.config,'a'*40,targets,baseline)
+            reserve.assert_not_called();pull.assert_not_called()
+
     def test_admission_durable_before_eviction_and_exact_retry(self):
         name,targets,baseline=self.admission_fixture()
         with self.mocks(),patch.object(e,'registry_digest_proof') as proof,patch.object(hk,'disk_status',return_value={'admission_block_recommended':False}),patch.object(e,'apply_platform_review',side_effect=self.admission_remove) as remove:

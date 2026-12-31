@@ -730,3 +730,41 @@ Offline acceptance (no Docker or host access):
 ```
 python3 -I -B zoe-infra/production/legacy_writer_guard_test.py
 ```
+
+### HK3C3B: Shared controller admission and pull adapter
+
+The canonical `housekeeper.admission_prepare_and_pull` function is the shared
+in-process entry point for already-qualified rootful image replacement writers.
+It uses the existing durable admission receipt, release-slot projection, registry
+proof, non-force eviction, inventory validation and accepted-pair contracts. It
+is not another retention policy or deployment controller. The caller must own
+the canonical deployment lock continuously, independently approve the immutable
+build, validate the rendered Compose baseline, and own workload fencing, schema
+compatibility, container replacement, health checks and terminal recovery.
+
+The function revalidates live Compose project/service labels, container/image
+identity and the baseline image revision. It refuses invalid already-local
+candidate metadata before eviction, verifies each requested immutable digest
+and disk headroom before pull, pulls only missing images on linux/amd64, and
+checks the exact revision, architecture and inventory after pull. A single
+shared digest is pulled once for multiple target tracks. It returns the durable
+reservation and a digest-to-image-ID mapping only after the projected inventory
+is complete. Failures preserve the reservation, and exact retries reuse verified
+resident candidates. An invalid resident candidate remains a recovery blocker;
+this adapter does not remove it automatically or start a container.
+
+The existing fast rollout consumes this function instead of maintaining its own
+pull/metadata loop, and still uses the existing direct journal and
+`admission_finish` contract. Older installed housekeeper versions lacking the
+adapter fail closed. Deploy the controller and installed engine together after
+consolidated acceptance; do not use this source checkpoint as a host upgrade.
+
+Offline fixtures exercise existing enrolled Accounts, Payments, Learning Runner,
+and multi-service Mail tracks through the real common planner and reservation
+with mocked Docker. These fixtures do not qualify their owning deployment
+writers. In particular Mail's native durable lane/tenant receipt, Accounts and
+Payments authority transitions, and Learning Runner workload/drain/runtime
+checks must be integrated separately. ZoeAI remains audit-only; first-release
+admission, external Commerce writers, and native post-replacement recovery are
+not provided by this adapter. Do not use direct image replacement as a substitute
+for any product's required activation protocol.

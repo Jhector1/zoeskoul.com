@@ -64,10 +64,6 @@ os.environ['COMPOSE_REMOVE_ORPHANS']='false'
 def out(cmd,timeout=60,cwd=None):return subprocess.check_output(cmd,stdin=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=timeout,text=True,cwd=cwd)
 def run(cmd,timeout=300,cwd=None):subprocess.run(cmd,stdin=subprocess.DEVNULL,check=True,timeout=timeout,cwd=cwd)
 def inspect(kind,name):return json.loads(out(D+[kind,'inspect',name]))[0]
-def image(ref,revision):
-    x=inspect('image',ref)
-    need(ref in (x.get('RepoDigests') or []) and x['Os']=='linux' and x['Architecture']=='amd64' and (x['Config'].get('Labels') or {}).get('org.opencontainers.image.revision')==revision,'IMAGE_IDENTITY')
-    return x['Id']
 def config(cmd,svc,wd):
     services=json.loads(out(cmd+['--profile','*','config','--format','json'],cwd=wd))['services']
     need(svc in services,'COMPOSE_SERVICE_MISSING:'+svc)
@@ -135,15 +131,8 @@ sys.path.insert(0,'/usr/local/lib/zoe-housekeeper')
 import housekeeper as admission
 role,admission_host,admission_config=admission.admission_context()
 need(admission_host==host,'HOUSEKEEPER_ADMISSION_HOST_DRIFT')
-reservation=admission.admission_prepare(base,role,host,admission_config,rev,targets,baseline,D)
-ids={}
-for _,ref,_,_,_ in rows.values():
-    if ref in ids:continue
-    try:ids[ref]=image(ref,rev)
-    except subprocess.CalledProcessError:
-        run(D+['pull','--platform','linux/amd64',ref],1200);ids[ref]=image(ref,rev)
-    print('DIRECT_IMAGE_READY='+ref,flush=True)
-admission.admission_verify_pulled(base,reservation,D)
+reservation,ids=admission.admission_prepare_and_pull(base,role,host,admission_config,rev,targets,baseline,D)
+for ref in sorted(ids):print('DIRECT_IMAGE_READY='+ref,flush=True)
 folder=base/'direct-rollouts';folder.mkdir(mode=0o700,exist_ok=True)
 need(folder.is_dir() and not folder.is_symlink() and folder.stat().st_uid==0 and not folder.stat().st_mode&0o077,'ROLLOUT_DIRECTORY')
 work=Path(tempfile.mkdtemp(prefix='fast-'+rev[:9]+'-',dir=folder))
