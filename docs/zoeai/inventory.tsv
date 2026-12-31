@@ -5,6 +5,7 @@ apps/zoeai/src/conversation.ts	canonical ZoeAI	Service
 apps/zoeai/src/http.ts	canonical ZoeAI	Service
 apps/zoeai/src/main.ts	canonical ZoeAI	Service
 apps/zoeai/src/media.ts	canonical ZoeAI	Service
+apps/zoeai/src/publicWebSearch.ts	canonical ZoeAI	Service
 apps/zoeai/src/registry.ts	canonical ZoeAI	Service
 apps/zoeai/src/store.ts	canonical ZoeAI	Service
 apps/zoeai/src/worker.ts	canonical ZoeAI	Service
