@@ -54,6 +54,31 @@ class ProductionPlan(unittest.TestCase):
                     keys.add(n['name'])
                 self.assertNotIn('password',cfg.read_text().lower())
 
+    def test_storage_full_tenant(self):
+        from unittest.mock import patch
+        import storage_release as st
+        import storage_release_test as fixture
+        doc=fixture.fixture()
+        tenant=doc['mail']['tenants'][0]
+        key=mail.route(tenant)
+        for mode in ('local','remote'):
+            project=mail.compose(doc['mail'],tenant,self.compose,rollback=mode=='local')
+            doc[mode]['tenants'][key]=project
+            for name in ('clamd','listmonk'):
+                doc['companions'][project['name']+'-'+name+'-1']['ref']=project['services'][name]['image']
+        p=st.render(fixture.qualify(doc))
+        engine=st.Docker(deploy)
+        engine.docker=[]
+        with patch.object(mail,'compose',side_effect=[
+                mail.compose(doc['mail'],tenant,self.compose,rollback=True),mail.compose(doc['mail'],tenant,self.compose)]):
+            engine.mail_projects(p,'local')
+            engine.mail_projects(p,'remote')
+        self.assertEqual(set(p['remote'][-1]['names']),set(mail.active(tenant))-{'clamd','listmonk'})
+        for name in p['remote'][-1]['names']:
+            service=p['remote'][-1]['spec']['services'][name]
+            self.assertEqual('mail_storage' in service['networks'],name in mail.STORAGE_LANES)
+            self.assertFalse(any(v['target']==mail.STORAGE_CREDENTIAL for v in service['volumes']))
+
     def test_storage_plan(self):
         namespace='a'*32+'/zoemail-r2'
         with tempfile.TemporaryDirectory() as tmp:

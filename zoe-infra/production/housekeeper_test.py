@@ -42,6 +42,91 @@ class HousekeeperTests(unittest.TestCase):
         stack.enter_context(patch.object(e,'container_rows',side_effect=lambda d:list(self.rows.values())))
         stack.enter_context(patch.object(e,'read_routines',return_value=[]))
         return stack
+    def storage_fixture(self,product='zoestorage',rollback=True):
+        uid=patch.object(e,'EVIDENCE_UID',__import__('os').getuid());uid.start();self.addCleanup(uid.stop)
+        self.repo=hk.PREFIX+'zoeskoul-'+product
+        self.images=[im(i,self.repo) for i in IDS[:3]]
+        self.rows={}
+        self.config.update(mode='enforce',enabled=[REPO])
+        names=[product] if product=='zoestorage' else ['zoeai','interactive','generation','media','research']
+        current=self.repo+'@'+IDS[0]
+        group=dict(spec=dict(name=product),names=names,ref=current,revision='a'*40)
+        config=dict(remote=[],gateway=group) if product=='zoestorage' else dict(remote=[group],gateway=dict(group,names=[]))
+        state=dict(schema=2,host='fixture',phase='remote',pending=None,instances={},tracks={},
+                   current=dict(mode='remote',config=config))
+        for i,n in enumerate(names):
+            name=product+'-'+n+'-1'
+            cid=str(i+1)*64
+            self.rows[name]=row(name,IDS[0],cid,repo=self.repo)
+            state['instances'][name]=cid
+            state['tracks'][name]=dict(current=current,rollback=self.repo+'@'+IDS[1] if rollback else None,
+                                       revision='a'*40,rollbackRevision='a'*40 if rollback else None)
+        self.receipt=self.base/'storage-transition.json'
+        self.write_state(state)
+        return state
+
+    def write_state(self,state):
+        self.receipt.write_text(json.dumps(dict(state,seal=e.digest(state))))
+        self.receipt.chmod(0o600)
+
+    def scheduled(self):
+        return hk.collect(self.base,'web','fixture',self.config)
+
+    def test_storage_enforcement_and_refresh(self):
+        self.storage_fixture()
+        with self.mocks(),patch.object(e,'record_retention_event') as audit,patch.object(e,'registry_digest_proof') as proof,patch.object(e.subprocess,'run') as remove:
+            report=self.scheduled()
+            self.assertFalse(report['execution_blocked'],report)
+            enrolled=hk.verified_auto_enrollment('web',self.config,report)
+            self.assertEqual(enrolled,{self.repo})
+            self.assertEqual(hk.apply_report(self.base,'web','fixture',self.config,report,enrolled),([IDS[2]],[]))
+            proof.assert_called_once_with(e.D,self.repo+'@'+IDS[2])
+            self.assertEqual(remove.call_args.args[0],e.D+['image','rm','--no-prune',IDS[2]])
+            self.assertEqual(audit.call_count,2)
+            remove.reset_mock()
+            proof.side_effect=RuntimeError('RETENTION_REGISTRY_DIGEST')
+            self.assertTrue(hk.apply_report(self.base,'web','fixture',self.config,report,enrolled)[1])
+            remove.assert_not_called()
+
+    def test_storage_first_and_pending(self):
+        state=self.storage_fixture(rollback=False)
+        with self.mocks():
+            report=self.scheduled()
+            self.assertEqual(hk.verified_auto_enrollment('web',self.config,report),{self.repo})
+            self.assertEqual(report['families'][self.repo]['track_pairs']['zoestorage-zoestorage-1'],IDS[:1])
+            state.update(phase='reserved',pending={'ref':self.repo+'@'+IDS[2]})
+            self.write_state(state)
+            pending=self.scheduled()
+            self.assertTrue(pending['execution_blocked'])
+            self.assertEqual(pending['operation_protection'][0]['images'],[IDS[0],IDS[2]])
+            with patch.object(e,'registry_digest_proof'),patch.object(e.subprocess,'run') as remove:
+                self.assertTrue(hk.apply_report(self.base,'web','fixture',self.config,report,{self.repo})[1])
+                remove.assert_not_called()
+
+    def test_ai_shared_tracks_stopped_and_missing(self):
+        self.storage_fixture('zoeai')
+        with self.mocks():
+            report=self.scheduled()
+            self.assertEqual(hk.verified_auto_enrollment('web',self.config,report),{self.repo})
+            r=report['families'][self.repo]
+            self.assertEqual(len(r['track_pairs']),5)
+            self.assertEqual(r['eligible_count'],1)
+            self.rows['stopped']=row('stopped',IDS[2],'8'*64,False,self.repo)
+            self.assertEqual(self.scheduled()['families'][self.repo]['eligible_count'],0)
+            del self.rows['stopped']
+            self.images[-1]['RepoTags']=['customer.example/project:keep']
+            self.assertEqual(self.scheduled()['families'][self.repo]['eligible_count'],0)
+            del self.rows['zoeai-media-1']
+            self.assertTrue(self.scheduled()['execution_blocked'])
+
+    def test_ai_receipt_drift(self):
+        state=self.storage_fixture('zoeai')
+        with self.mocks():
+            self.rows['zoeai-media-1']['Id']='9'*64
+            self.assertTrue(self.scheduled()['execution_blocked'])
+            self.receipt.write_text(json.dumps(dict(state,seal='f'*64)))
+            self.assertTrue(self.scheduled()['execution_blocked'])
+
     def admission_fixture(self):
         uid=patch.object(e,'EVIDENCE_UID',__import__('os').getuid());uid.start();self.addCleanup(uid.stop)
         self.images=self.images[:3]

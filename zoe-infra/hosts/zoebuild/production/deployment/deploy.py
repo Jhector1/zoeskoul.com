@@ -59,8 +59,13 @@ def lock(path,*,storage=False):
         # that fence. Fast-rollout recovery owns its own canonical entry point.
         if path==BASE/'deployment.lock':
             transition=BASE/'storage-transition.json'
-            if not storage and transition.exists():
-                require(read(transition)['phase']=='local','STORAGE_TRANSITION_REVIEW_REQUIRED')
+            if not storage and os.path.lexists(transition):
+                require(not transition.is_symlink(),'STORAGE_TRANSITION_REVIEW_REQUIRED')
+                head=read(transition)
+                seal=head.pop('seal',None)
+                require(head.get('schema')==2 and head.get('phase')=='local' and head.get('pending') is None
+                        and head['current']['mode']=='local' and seal==sha(json.dumps(head,sort_keys=True,separators=(',',':')).encode()),
+                        'STORAGE_TRANSITION_REVIEW_REQUIRED')
             h=c.host_housekeeper()
             require(h.engine.pending_release_admission(path.parent) is None,'HOUSEKEEPER_ADMISSION_RECOVERY_REQUIRED')
     except BaseException:
