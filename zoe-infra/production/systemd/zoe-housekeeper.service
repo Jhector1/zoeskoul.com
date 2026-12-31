@@ -1,0 +1,20 @@
+[Unit]
+Description=Zoe platform release image and build-cache housekeeping
+After=docker.service
+Requisite=docker.service
+ConditionPathExists=/etc/zoe-housekeeper/config.json
+ConditionPathExists=/var/run/docker.sock
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+UMask=0077
+Environment=HOME=/root
+Environment=PATH=/usr/sbin:/usr/bin:/sbin:/bin
+ExecStart=/usr/bin/python3 -I -B /usr/local/lib/zoe-housekeeper/housekeeper.py run
+TimeoutStartSec=1800
+SuccessExitStatus=75
+Nice=10
+NoNewPrivileges=yes
+PrivateTmp=yes

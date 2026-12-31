@@ -18,7 +18,7 @@ import coordinated_fence as fence
 import coordinated_host_review as review
 import coordinated_services as services
 from coordinated_contracts import CANDIDATE_EXPECTED
-from coordinated_journal import Journal, digest, exclusive, private
+from coordinated_journal import Journal, digest, exclusive, private, local_image_retirement
 import deploy
 from deploy import require as need
 
@@ -884,6 +884,10 @@ def main(argv):
             activation_authorized=False,
         )
     with exclusive(deploy.BASE) as directory:
+        # Retired local-residency is not a successful historical cutover.
+        # Refuse the old activation/recovery path until a separately reviewed
+        # recovery rehydrates its exact images and reconciles this record.
+        need(not os.path.lexists(local_image_retirement(directory)), 'HISTORICAL_IMAGE_RESIDENCY_RETIRED')
         host = load()
         journal = Journal(directory, PHASES)
         if args.action == 'recover':

@@ -1,0 +1,614 @@
+#!/usr/bin/env python3
+"""Offline contract tests. Never access Docker or systemd."""
+import contextlib
+import importlib.util
+import io
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+
+HERE=Path(__file__).resolve().parent
+spec=importlib.util.spec_from_file_location('housekeeper',HERE/'housekeeper.py')
+hk=importlib.util.module_from_spec(spec);sys.modules['housekeeper']=hk;spec.loader.exec_module(hk)
+e=hk.engine
+REPO=hk.PREFIX+'zoeskoul-payment'
+IDS=['sha256:'+str(i)*64 for i in range(1,8)]
+
+def im(i,repo=REPO):
+    return {'Id':i,'RepoTags':[],'RepoDigests':[repo+'@'+i], 'Config':{'Labels':{'org.opencontainers.image.revision':'a'*40}},'Created':'2026-12-30T00:00:00Z'}
+
+def row(name,i,cid='1'*64,running=True,repo=REPO):
+    return {'Name':'/'+name,'Id':cid,'Image':i,'State':{'Running':running,'Status':'running' if running else 'exited','ExitCode':0,'Health':{'Status':'healthy'}},'Config':{'Image':repo+'@'+i},'Created':'2026-12-30T00:00:00Z'}
+
+class HousekeeperTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory();self.addCleanup(self.tmp.cleanup)
+        self.base=Path(self.tmp.name).resolve()
+        self.manifest={'HOSTS':{'web':['127.0.0.1','fixture'],'infra':['127.0.0.2','fixture-infra']}}
+        self.config=hk.new_config('web',self.manifest)
+        self.images=[im(i) for i in IDS[:5]]
+        self.rows={'zoeskoul-payment':row('zoeskoul-payment',IDS[0]),
+                   'zoeskoul-stripe-relay':row('zoeskoul-stripe-relay',IDS[2],'2'*64)}
+        self.config['pairs']={'zoeskoul-payment':{'current':REPO+'@'+IDS[0],'rollback':REPO+'@'+IDS[1]},
+                              'zoeskoul-stripe-relay':{'current':REPO+'@'+IDS[2],'rollback':None}}
+    def planner(self,repo=REPO,**kw):
+        return e.platform_family_plan(self.base,'web','fixture',repo,(),self.config['pairs'],[],enrolled=self.rows,**kw)
+    def mocks(self):
+        stack=contextlib.ExitStack()
+        stack.enter_context(patch.object(e,'inventory',side_effect=lambda d:(self.images,{r['Image'] for r in self.rows.values()})))
+        stack.enter_context(patch.object(e,'container_rows',side_effect=lambda d:list(self.rows.values())))
+        stack.enter_context(patch.object(e,'read_routines',return_value=[]))
+        return stack
+    def admission_fixture(self):
+        uid=patch.object(e,'EVIDENCE_UID',__import__('os').getuid());uid.start();self.addCleanup(uid.stop)
+        self.images=self.images[:3]
+        self.config.update(mode='enforce',enabled=[REPO])
+        name='zoeskoul-payment';target=REPO+'@'+IDS[3]
+        targets=[[name,'payment','payment',target,REPO]]
+        baseline={name:{'container_id':self.rows[name]['Id'],'image':REPO+'@'+IDS[0],
+                        'revision':'b'*40,'image_id':IDS[0],'compose_sha256':'c'*64}}
+        return name,targets,baseline
+
+    def admission_remove(self,base,role,repo,review,refresh,docker):
+        self.assertIsNotNone(e.pending_release_admission(base))
+        self.assertEqual(refresh(),review)
+        ids=[r['image_id'] for r in review['images'] if r['action']=='eligible-after-revalidation']
+        self.assertEqual(ids,[IDS[1]])
+        self.images[:]=[i for i in self.images if i['Id'] not in ids]
+        return ids
+
+    def test_admission_durable_before_eviction_and_exact_retry(self):
+        name,targets,baseline=self.admission_fixture()
+        with self.mocks(),patch.object(e,'registry_digest_proof') as proof,patch.object(hk,'disk_status',return_value={'admission_block_recommended':False}),patch.object(e,'apply_platform_review',side_effect=self.admission_remove) as remove:
+            doc=hk.admission_prepare(self.base,'web','fixture',self.config,'a'*40,targets,baseline)
+            self.assertEqual(e.pending_release_admission(self.base),doc)
+            self.assertEqual({i['Id'] for i in self.images},{IDS[0],IDS[2]})
+            self.assertEqual(proof.call_count,2)
+            self.assertTrue(hk.collect(self.base,'web','fixture',self.config)['execution_blocked'])
+            with self.assertRaisesRegex(RuntimeError,'HOUSEKEEPER_ADMISSION_RECOVERY_REQUIRED'):
+                hk.admission_prepare(self.base,'web','fixture',self.config,'d'*40,targets,baseline)
+            self.assertEqual(hk.admission_prepare(self.base,'web','fixture',self.config,'a'*40,targets,baseline),doc)
+            self.assertEqual(remove.call_count,1)
+            self.images.append(im(IDS[3]))
+            hk.admission_verify_pulled(self.base,doc)
+            with self.assertRaisesRegex(RuntimeError,'HOUSEKEEPER_ADMISSION_RESTORE_CANDIDATE_PRESENT'):
+                hk.admission_restore(self.base,doc,self.config)
+            self.assertEqual(e.pending_release_admission(self.base),doc)
+
+    def test_admission_registry_refusal_creates_no_receipt_or_eviction(self):
+        _,targets,baseline=self.admission_fixture()
+        with self.mocks(),patch.object(e,'registry_digest_proof',side_effect=RuntimeError('RETENTION_REGISTRY_DIGEST')),patch.object(e,'apply_platform_review') as remove:
+            with self.assertRaisesRegex(RuntimeError,'RETENTION_REGISTRY_DIGEST'):
+                hk.admission_prepare(self.base,'web','fixture',self.config,'a'*40,targets,baseline)
+            self.assertIsNone(e.pending_release_admission(self.base));remove.assert_not_called()
+
+    def test_admission_failed_eviction_preserves_receipt_and_never_pulls(self):
+        _,targets,baseline=self.admission_fixture()
+        with self.mocks(),patch.object(e,'registry_digest_proof'),patch.object(e,'apply_platform_review',return_value=[]),patch.object(e.subprocess,'run') as pull:
+            with self.assertRaisesRegex(RuntimeError,'HOUSEKEEPER_ADMISSION_EVICTION_REFUSED'):
+                hk.admission_prepare(self.base,'web','fixture',self.config,'a'*40,targets,baseline)
+            self.assertIsNotNone(e.pending_release_admission(self.base));pull.assert_not_called()
+
+    def test_admission_restore_uses_exact_digest_and_archives_receipt(self):
+        _,targets,baseline=self.admission_fixture()
+        with self.mocks(),patch.object(e,'registry_digest_proof'),patch.object(hk,'disk_status',return_value={'admission_block_recommended':False}),patch.object(e,'apply_platform_review',side_effect=self.admission_remove):
+            doc=hk.admission_prepare(self.base,'web','fixture',self.config,'a'*40,targets,baseline)
+            def pull(cmd,**kw):
+                self.assertEqual(cmd[-4:],['pull','--platform','linux/amd64',REPO+'@'+IDS[1]])
+                self.images.append(im(IDS[1]))
+            with patch.object(hk.subprocess,'run',side_effect=pull):hk.admission_restore(self.base,doc,self.config)
+            self.assertIsNone(e.pending_release_admission(self.base))
+            archived=list(self.base.glob('release-admission-*-restored-*.json'))
+            self.assertEqual(len(archived),1);self.assertEqual(e.safe_json(archived[0])['reservation'],doc)
+
+    def test_admission_finish_binds_complete_direct_journal_and_live_overlay(self):
+        name,targets,baseline=self.admission_fixture()
+        with self.mocks(),patch.object(e,'registry_digest_proof'),patch.object(hk,'disk_status',return_value={'admission_block_recommended':False}),patch.object(e,'apply_platform_review',side_effect=self.admission_remove):
+            doc=hk.admission_prepare(self.base,'web','fixture',self.config,'a'*40,targets,baseline)
+            self.images.append(im(IDS[3]));hk.admission_verify_pulled(self.base,doc)
+            folder=self.base/'direct-rollouts'/'fast-aaaaaaaaa-test';folder.mkdir(parents=True,mode=0o700)
+            overlay=folder/(name+'.json');hk.atomic_config(overlay,{'services':{'payment':{'image':targets[0][3],'pull_policy':'never'}}})
+            self.rows[name]=row(name,IDS[3],'4'*64)
+            self.rows[name]['Config']['Labels']={'com.docker.compose.project':'payment','com.docker.compose.service':'payment','com.docker.compose.project.config_files':str(overlay)}
+            journal=folder/'journal.json';state={'revision':'a'*40,'baseline':baseline,'targets':targets,'events':[{'event':'prepared','service':None}]}
+            hk.atomic_config(journal,state)
+            with self.assertRaisesRegex(RuntimeError,'HOUSEKEEPER_ADMISSION_JOURNAL_INCOMPLETE'):hk.admission_finish(self.base,doc,journal)
+            state['events'] += [{'event':'replace-intent','service':name},{'event':'image-replaced','service':name},{'event':'images-replaced','service':None}]
+            hk.atomic_config(journal,state);hk.admission_finish(self.base,doc,journal)
+            self.assertIsNone(e.pending_release_admission(self.base))
+            self.assertEqual(len(list(self.base.glob('release-admission-*-replaced-*.json'))),1)
+            self.assertEqual({i['Id'] for i in self.images},{IDS[0],IDS[2],IDS[3]})
+
+    def test_admission_receipt_tampering_and_baseline_drift_fail_closed(self):
+        name,targets,baseline=self.admission_fixture()
+        with self.mocks(),patch.object(e,'registry_digest_proof'),patch.object(hk,'disk_status',return_value={'admission_block_recommended':False}),patch.object(e,'apply_platform_review',side_effect=self.admission_remove):
+            doc=hk.admission_prepare(self.base,'web','fixture',self.config,'a'*40,targets,baseline)
+            self.rows[name]['Id']='f'*64
+            with self.assertRaisesRegex(RuntimeError,'HOUSEKEEPER_ADMISSION_BASELINE_DRIFT'):hk.admission_restore(self.base,doc,self.config)
+            doc['intent']['revision']='d'*40;hk.atomic_config(self.base/e.ADMISSION_ACTIVE,doc)
+            with self.assertRaisesRegex(RuntimeError,'RETENTION_ADMISSION_RECEIPT_INVALID'):e.pending_release_admission(self.base)
+            self.assertTrue(hk.collect(self.base,'web','fixture',self.config)['execution_blocked'])
+
+    def test_admission_refuses_unreconciled_family_before_mutation(self):
+        _,targets,baseline=self.admission_fixture();self.images.append(im(IDS[4]))
+        with self.mocks(),patch.object(e,'registry_digest_proof') as proof,patch.object(e,'apply_platform_review') as remove:
+            with self.assertRaisesRegex(RuntimeError,'HOUSEKEEPER_ADMISSION_RECONCILE_FIRST'):
+                hk.admission_prepare(self.base,'web','fixture',self.config,'a'*40,targets,baseline)
+            self.assertIsNone(e.pending_release_admission(self.base));proof.assert_not_called();remove.assert_not_called()
+
+    def routine_fixture(self,rollback=False):
+        repo=hk.PREFIX+'zoeskoul-web';name='zoeskoul-web'
+        self.images=[im(IDS[0],repo),im(IDS[2],repo)]
+        self.rows={name:row(name,IDS[0],repo=repo),'zoeskoul-social-challenge-scheduler':row('zoeskoul-social-challenge-scheduler',IDS[2],'2'*64,repo=repo)}
+        self.config.update(mode='enforce',enabled=[repo],pairs={name:{'current':repo+'@'+IDS[0],'rollback':repo+'@'+IDS[1] if rollback else None},'zoeskoul-social-challenge-scheduler':{'current':repo+'@'+IDS[2],'rollback':None}})
+        if rollback:self.images.append(im(IDS[1],repo))
+        return repo,repo+'@'+IDS[3]
+
+    def test_routine_stage_free_slot_and_post_pull_shared_track(self):
+        repo,ref=self.routine_fixture()
+        with self.mocks(),patch.object(hk,'disk_status',return_value={'admission_block_recommended':False}),patch.object(e,'registry_digest_proof') as proof,patch.object(e,'apply_platform_review') as remove:
+            plan=hk.stage_pull_guard(self.base,'web','fixture',self.config,'shared_web',ref)
+            self.assertTrue(plan['ready_without_eviction']);self.assertEqual(proof.call_args.args[1],ref)
+            self.assertIsNone(e.pending_release_admission(self.base));remove.assert_not_called()
+            self.images.append(im(IDS[3],repo));hk.stage_pull_verify(plan)
+            self.images.append(im(IDS[4],repo))
+            with self.assertRaisesRegex(RuntimeError,'HOUSEKEEPER_STAGE_SLOT_DRIFT'):hk.stage_pull_verify(plan)
+
+    def test_routine_stage_does_not_displace_rollback(self):
+        _,ref=self.routine_fixture(rollback=True)
+        with self.mocks(),patch.object(e,'registry_digest_proof') as proof,patch.object(e,'apply_platform_review') as remove:
+            with self.assertRaisesRegex(RuntimeError,'HOUSEKEEPER_STAGE_DURABLE_ADAPTER_REQUIRED'):
+                hk.stage_pull_guard(self.base,'web','fixture',self.config,'shared_web',ref)
+            proof.assert_not_called();remove.assert_not_called();self.assertIsNone(e.pending_release_admission(self.base))
+
+    def test_routine_stage_disk_and_registry_and_plan_drift(self):
+        repo,ref=self.routine_fixture()
+        with self.mocks(),patch.object(hk,'disk_status',return_value={'admission_block_recommended':True}),patch.object(e,'registry_digest_proof') as proof:
+            with self.assertRaisesRegex(RuntimeError,'HOUSEKEEPER_ADMISSION_DISK_PRESSURE'):
+                hk.stage_pull_guard(self.base,'web','fixture',self.config,'shared_web',ref)
+            proof.assert_not_called()
+        with self.mocks(),patch.object(hk,'disk_status',return_value={'admission_block_recommended':False}),patch.object(e,'registry_digest_proof',side_effect=RuntimeError('REGISTRY_OFFLINE')):
+            with self.assertRaisesRegex(RuntimeError,'REGISTRY_OFFLINE'):
+                hk.stage_pull_guard(self.base,'web','fixture',self.config,'shared_web',ref)
+        def drift(*args):self.images.append(im(IDS[4],repo))
+        with self.mocks(),patch.object(hk,'disk_status',return_value={'admission_block_recommended':False}),patch.object(e,'registry_digest_proof',side_effect=drift):
+            with self.assertRaisesRegex(RuntimeError,'HOUSEKEEPER_ADMISSION_PLAN_DRIFT'):
+                hk.stage_pull_guard(self.base,'web','fixture',self.config,'shared_web',ref)
+
+    def mail_fixture(self):
+        uid=patch.object(e,'EVIDENCE_UID',__import__('os').getuid());uid.start();self.addCleanup(uid.stop)
+        key='a'*32;name='zoemail-'+key+'-zoemail-1';repo=hk.MAIL
+        self.images=[im(IDS[0],repo),im(IDS[1],repo)];self.rows={name:row(name,IDS[0],repo=repo)}
+        self.config.update(mode='enforce',enabled=[hk.PREFIX+'zoeskoul-web'],pairs={})
+        folder=self.base/'mail'/key;folder.mkdir(parents=True,mode=0o700)
+        state={'status':'complete','route':key,'action':'first','image':repo+'@'+IDS[0],'revision':'a'*40,'services':['zoemail'],'enabled':True,'phases':{k:{'status':'passed'} for k in ('workspace','verify-workspace','public-ingress')}}
+        history={'current':{'source':'a'*40,'digest':IDS[0][7:]},'previous':None}
+        hk.atomic_config(folder/'state.json',state);hk.atomic_config(folder/'retained.json',history)
+        return folder,name,state,history
+
+    def test_first_mail_receipt_auto_enrollment_no_guessed_rollback(self):
+        folder,name,state,history=self.mail_fixture()
+        with self.mocks():
+            report=hk.collect(self.base,'web','fixture',self.config)
+            review=report['families'][hk.MAIL]
+            self.assertEqual(review['track_pairs'],{name:[IDS[0]]})
+            self.assertEqual(hk.verified_auto_enrollment('web',self.config,report),{hk.MAIL})
+            self.assertEqual(review['eligible_count'],1)
+            state['phases']['verify-workspace']['status']='running';hk.atomic_config(folder/'state.json',state)
+            report=hk.collect(self.base,'web','fixture',self.config)
+            self.assertTrue(report['families'][hk.MAIL]['missing_pairs']);self.assertEqual(hk.verified_auto_enrollment('web',self.config,report),set())
+
+    def test_mail_receipt_upgrades_current_only_and_rejects_conflicting_pair(self):
+        folder,name,state,history=self.mail_fixture()
+        self.config['pairs'][name]={'current':hk.MAIL+'@'+IDS[0],'rollback':None}
+        history['previous']={'source':'a'*40,'digest':IDS[1][7:]};hk.atomic_config(folder/'retained.json',history)
+        state.update(action='activate',phases={k:{'status':'passed'} for k in ('backup','preflight','drain','web')});hk.atomic_config(folder/'state.json',state)
+        with self.mocks():
+            report=hk.collect(self.base,'web','fixture',self.config)
+            self.assertEqual(report['families'][hk.MAIL]['track_pairs'][name],[IDS[0],IDS[1]])
+            self.assertEqual(hk.verified_auto_enrollment('web',self.config,report),{hk.MAIL})
+            self.config['pairs'][name]['rollback']=hk.MAIL+'@'+IDS[2]
+            report=hk.collect(self.base,'web','fixture',self.config)
+            self.assertEqual(report['families'][hk.MAIL]['missing_pairs'][0]['reason'],'MAIL_RETAINED_PAIR_CONFLICT')
+
+    def test_mail_receipt_invalid_revision_and_lane(self):
+        folder,name,state,history=self.mail_fixture()
+        state['services']=['zoemail-archive'];hk.atomic_config(folder/'state.json',state)
+        self.assertIsNone(hk.mail_history_pair(self.base,name,self.rows[name],self.images))
+        state.update(services=['zoemail'],revision='b'*40);hk.atomic_config(folder/'state.json',state)
+        with self.assertRaisesRegex(RuntimeError,'HOUSEKEEPER_MAIL_RECEIPT_REVISION'):
+            hk.mail_history_pair(self.base,name,self.rows[name],self.images)
+
+    def test_scope_and_config(self):
+        self.assertEqual(hk.validate_config(self.config,self.manifest),'web')
+        self.assertTrue(hk.belongs('web',hk.MAIL,'zoemail-'+'f'*32+'-zoemail-projection-1'))
+        self.assertFalse(hk.belongs('web',hk.MAIL,'customer-preview'))
+        self.config['enabled']=['ghcr.io/jhector1/customer-project']
+        with self.assertRaisesRegex(RuntimeError,'HOUSEKEEPER_ENABLED_SCOPE'):hk.validate_config(self.config,self.manifest)
+    def test_two_per_track_and_pending(self):
+        with self.mocks():
+            review=self.planner(operation_pins={IDS[3]})
+            self.assertEqual(review['track_pairs'],{'zoeskoul-payment':[IDS[0],IDS[1]],'zoeskoul-stripe-relay':[IDS[2]]})
+            self.assertEqual([x['image_id'] for x in review['images'] if x['action']=='eligible-after-revalidation'],[IDS[4]])
+            self.assertFalse(hk.family_complete(review))
+            self.assertIn('retained-or-in-flight',next(x['reasons'] for x in review['images'] if x['image_id']==IDS[3]))
+    def test_unknown_consumer_blocks(self):
+        self.rows['customer-preview']=row('customer-preview',IDS[4],'3'*64)
+        with self.mocks():
+            review=e.platform_family_plan(self.base,'web','fixture',REPO,(),self.config['pairs'],[],enrolled=('zoeskoul-payment','zoeskoul-stripe-relay'))
+            self.assertEqual(review['eligible_count'],0)
+            self.assertTrue(any(x['reason']=='UNENROLLED_CONTAINER_REFERENCE' for x in review['missing_pairs']))
+    def test_completed_job_reference_not_deleted(self):
+        repo=hk.MAIL;self.images=[im(i,repo) for i in IDS[:4]]
+        name='zoemail-'+'a'*32+'-zoemail-1';job='zoemail-release'
+        self.rows={name:row(name,IDS[0],repo=repo),job:row(job,IDS[2],'2'*64,running=False,repo=repo)}
+        self.config['pairs']={name:{'current':repo+'@'+IDS[0],'rollback':repo+'@'+IDS[1]}}
+        with self.mocks():
+            review=self.planner(repo,completed_jobs={job})
+            self.assertNotIn(job,review['track_pairs']);self.assertIn(job,review['completed_job_references']);self.assertFalse(hk.family_complete(review))
+            self.assertEqual([r['image_id'] for r in review['images'] if r['action']=='eligible-after-revalidation'],[IDS[3]])
+            self.assertIn('container-reference',next(r['reasons'] for r in review['images'] if r['image_id']==IDS[2]))
+    def test_artifact_requires_reviewed_pair(self):
+        repo=hk.PREFIX+'zilecommerce-migrate';self.rows={};self.images=[im(i,repo) for i in IDS[:4]];self.config['pairs']={}
+        with self.mocks():
+            review=self.planner(repo)
+            self.assertEqual(review['eligible_count'],0)
+            self.assertEqual(review['missing_pairs'][0]['reason'],'NO_VERIFIED_RELEASE_TRACK')
+            review=self.planner(repo,artifact_pair={'current':repo+'@'+IDS[0],'rollback':repo+'@'+IDS[1]})
+            self.assertEqual(review['eligible_count'],2)
+    def test_stale_config_pair_not_used(self):
+        self.rows['zoeskoul-payment']['Image']=IDS[3];self.rows['zoeskoul-payment']['Config']['Image']=REPO+'@'+IDS[3]
+        with self.mocks():
+            review=hk.review_family(self.base,'web','fixture',REPO,self.config,self.images,self.rows,set(),[])
+            self.assertEqual(review['eligible_count'],0)
+            self.assertTrue(any(x.get('service')=='zoeskoul-payment' for x in review['missing_pairs']))
+    def test_alias_and_registry_required(self):
+        self.images[-1]['RepoTags']=['unmanaged.example/product:keep']
+        self.images[-2]['RepoDigests']=[];self.images[-2]['RepoTags']=[REPO+':local-only']
+        with self.mocks():
+            review=self.planner();self.assertEqual(review['eligible_count'],0)
+            self.assertIn('immutable-registry-reference-required',next(x['reasons'] for x in review['images'] if x['image_id']==IDS[3]))
+            self.assertIn('shared-repository-alias',next(x['reasons'] for x in review['images'] if x['image_id']==IDS[4]))
+    def test_registry_failure_does_not_remove(self):
+        with self.mocks(), patch.object(e,'registry_digest_proof',side_effect=RuntimeError('RETENTION_REGISTRY_DIGEST')),patch.object(e.subprocess,'run') as mutate:
+            review=self.planner()
+            with self.assertRaisesRegex(RuntimeError,'RETENTION_REGISTRY_DIGEST'):
+                e.apply_platform_review(self.base,'web','payment',review,self.planner)
+            mutate.assert_not_called()
+    def test_adaptive_cache_interval_pressure_and_failed_run(self):
+        with patch.object(e,'EVIDENCE_UID',__import__('os').getuid()),patch.object(hk.time,'time',return_value=10000) as clock,patch.object(e,'prune_host_build_cache') as prune:
+            self.assertTrue(hk.maintain_cache(self.base,'web','fixture',26))
+            self.assertFalse(hk.maintain_cache(self.base,'web','fixture',26))
+            clock.return_value=13600
+            self.assertTrue(hk.maintain_cache(self.base,'web','fixture',26))
+            self.assertTrue(hk.maintain_cache(self.base,'web','fixture',90))
+            self.assertTrue(hk.maintain_cache(self.base,'web','fixture',26,explicit=True))
+            self.assertEqual(prune.call_count,4)
+            receipt=e.safe_json(self.base/'housekeeper-cache-last-success.json')
+            clock.return_value=18000;prune.side_effect=RuntimeError('CACHE_FAIL')
+            with self.assertRaisesRegex(RuntimeError,'CACHE_FAIL'):hk.maintain_cache(self.base,'web','fixture',26)
+            self.assertEqual(e.safe_json(self.base/'housekeeper-cache-last-success.json'),receipt)
+
+    def test_cache_only_uses_supported_builder_prune(self):
+        with patch.object(e.subprocess,'run') as run, patch.object(e,'output',return_value='  --keep-storage string'):
+            e.prune_host_build_cache(pressure=True)
+            self.assertEqual(run.call_args.args[0],e.D+['builder','prune','--all','--force','--keep-storage',e.POLICY['webBuildCacheKeepStorage']])
+        with patch.object(e.subprocess,'run') as run, patch.object(e,'output',return_value='  --reserved-space string'):
+            e.prune_host_build_cache(pressure=True)
+            self.assertEqual(run.call_args.args[0],e.D+['builder','prune','--all','--force','--reserved-space',e.POLICY['webBuildCacheKeepStorage']])
+        with patch.object(e.subprocess,'run') as run, patch.object(e,'output',return_value='no budget flag'):
+            with self.assertRaisesRegex(RuntimeError,'RETENTION_BUILD_CACHE_BUDGET_FLAG_UNAVAILABLE'):e.prune_host_build_cache(pressure=True)
+            run.assert_not_called()
+    def test_unmanaged_does_not_become_release(self):
+        images=self.images+[im(IDS[6],hk.PREFIX+'customer-site')]
+        self.assertEqual(hk.unmanaged_inventory('web',images)['repositories'],{hk.PREFIX+'customer-site':1})
+    def test_incomplete_coordinated_journal_is_blocker(self):
+        folder=self.base/'accounts-payment-v20e21';folder.mkdir(mode=0o700)
+        doc={'schema':1,'plan':{'image':REPO+'@'+IDS[4]},'phases':['fence','open'],'done':[],'pending':{'phase':'fence'}}
+        doc['plan_hash']=e.digest(doc['plan']);doc['checksum']=e.digest(doc)
+        p=folder/'journal.json';p.write_text(json.dumps(doc));p.chmod(0o600)
+        with patch.object(e,'EVIDENCE_UID',__import__('os').getuid()),patch.object(hk,'canonical_coordinated_closure',return_value=False),patch.object(hk.recovery,'retired_ids',return_value=None):
+            pins,reasons=hk.operation_protection(self.base,'web','fixture',self.images,self.rows,[])
+            self.assertIn(IDS[4],pins);self.assertIn('COORDINATED_RECOVERY_REVIEW_REQUIRED',[r['reason'] for r in reasons])
+        with patch.object(e,'EVIDENCE_UID',__import__('os').getuid()),patch.object(hk,'canonical_coordinated_closure',return_value=True):
+            pins,reasons=hk.operation_protection(self.base,'web','fixture',self.images,self.rows,[])
+            self.assertFalse(pins);self.assertFalse(reasons)
+    def test_audit_does_not_mutate_and_busy_defers(self):
+        report={'schema':1,'role':'web','host':'fixture','families':{},'execution_blocked':False,'operation_protection':[],'unmanaged':{}}
+        with contextlib.ExitStack() as s:
+            s.enter_context(patch.object(hk.os,'geteuid',return_value=0));s.enter_context(patch.object(hk.os,'umask'))
+            s.enter_context(patch.dict(hk.os.environ,{},clear=False));s.enter_context(patch.object(hk.socket,'gethostname',return_value='fixture'))
+            s.enter_context(patch.object(e,'safe_json',side_effect=lambda p:self.manifest if p==hk.manifest_path() else self.config))
+            lock=s.enter_context(patch.object(e,'acquire_deployment_lock',return_value=42));s.enter_context(patch.object(hk.os,'close'))
+            s.enter_context(patch.object(hk,'disk_status',return_value={'used_percent':98,'free_bytes':100}))
+            s.enter_context(patch.object(hk,'collect',return_value=report));apply=s.enter_context(patch.object(hk,'apply_report'));cache=s.enter_context(patch.object(e,'prune_host_build_cache'))
+            s.enter_context(contextlib.redirect_stdout(io.StringIO()))
+            self.assertEqual(hk.main(['run']),0);apply.assert_not_called();cache.assert_not_called()
+            lock.side_effect=BlockingIOError;self.assertEqual(hk.main(['run']),75);apply.assert_not_called()
+    def test_plan_approval_drift_refuses_enable(self):
+        report={'schema':1,'role':'web','host':'fixture','families':{},'execution_blocked':False,'operation_protection':[],'unmanaged':{}}
+        with contextlib.ExitStack() as s:
+            s.enter_context(patch.object(hk.os,'geteuid',return_value=0));s.enter_context(patch.object(hk.os,'umask'))
+            s.enter_context(patch.dict(hk.os.environ,{},clear=False));s.enter_context(patch.object(hk.socket,'gethostname',return_value='fixture'))
+            s.enter_context(patch.object(e,'safe_json',side_effect=lambda p:self.manifest if p==hk.manifest_path() else self.config))
+            s.enter_context(patch.object(e,'acquire_deployment_lock',return_value=42));s.enter_context(patch.object(hk.os,'close'))
+            s.enter_context(patch.object(hk,'disk_status',return_value={'used_percent':98,'free_bytes':100}))
+            s.enter_context(patch.object(hk,'collect',return_value=report));write=s.enter_context(patch.object(hk,'atomic_config'))
+            s.enter_context(contextlib.redirect_stdout(io.StringIO()))
+            with self.assertRaisesRegex(RuntimeError,'HOUSEKEEPER_PLAN_DRIFT'):hk.main(['enable','--plan-sha','0'*64])
+            write.assert_not_called()
+
+
+    def historical_fixture(self):
+        # The actual canonical journal validator supplies PHASES and checksums.
+        # No live Docker, provider or financial acceptance is fabricated.
+        r=hk.recovery
+        folder=self.base/'accounts-payment-v20e21';folder.mkdir(mode=0o700)
+        with r.canonical_modules() as (a,ev,journal,svc):
+            doc={'schema':1,'plan':{'refs':[REPO+'@'+IDS[3],REPO+'@'+IDS[4]]},'phases':list(a.PHASES),
+                 'done':[],'pending':{'phase':a.PHASES[0]},'started':'fixture'}
+            doc['plan_hash']=e.digest(doc['plan']);doc['checksum']=e.digest(doc)
+            path=folder/'journal.json';path.write_text(json.dumps(doc));path.chmod(0o600)
+            status=journal.Journal(folder,a.PHASES).status()
+            common={'journal_hash':status['journal_hash'],'plan_hash':status['plan_hash'],
+                    'bundle_sha256':'a'*64,'canonical_release_complete':False}
+            for kind,value in [('intent',dict(common,owner_authorization='fixture',exceptions={'browser_acceptance':'pending'})),
+                               ('result',dict(common,journal_preserved=True,schedules_restored=True))]:
+                raw=json.dumps(value).encode();p=folder/('manual-operational-'+kind+'-'+r.file_sha(raw)+'.json')
+                p.write_bytes(raw);p.chmod(0o600)
+            rows={n:row(n,IDS[0],format(i+1,'064x')) for i,n in enumerate(sorted(set(svc.review.REQUIRED)|set(svc.ORDER)))}
+            for value in rows.values():value['State'].update(Restarting=False,OOMKilled=False)
+        return path,rows
+    def test_retirement_distinct_from_closure_and_registry_failures(self):
+        r=hk.recovery;path,rows=self.historical_fixture();before=path.read_bytes()
+        managed=hk.managed_repos('web')
+        def fresh():return r.proposal(self.base,'web','fixture',self.images,rows,managed)
+        with patch.object(e,'EVIDENCE_UID',__import__('os').getuid()),patch.object(hk,'canonical_coordinated_closure',return_value=False):
+            plan=fresh();self.assertEqual(set(plan['registry_recoverable_candidates']),{IDS[3],IDS[4]})
+            self.assertFalse(plan['canonical_release_complete'])
+            self.assertIsNone(r.retired_ids(self.base,'web','fixture',self.images,managed))
+            def proof(docker,ref):
+                if ref.endswith(IDS[4]):raise RuntimeError('RETENTION_REGISTRY_DIGEST')
+            with patch.object(e,'registry_digest_proof',side_effect=proof) as verify:
+                with self.assertRaisesRegex(RuntimeError,'HOUSEKEEPER_RETIREMENT_PLAN_DRIFT'):
+                    r.prove_and_record(self.base,plan,'0'*64,managed,hk.atomic_config,fresh)
+                verify.assert_not_called()
+                result=r.prove_and_record(self.base,plan,e.digest(plan),managed,hk.atomic_config,fresh)
+            self.assertEqual(result,{'proved':[IDS[3]],'still_pinned':[IDS[4]]})
+            self.assertEqual(path.read_bytes(),before)
+            self.assertFalse((path.parent/'independent-closure.json').exists())
+            pins,reasons=hk.operation_protection(self.base,'web','fixture',self.images,rows,[])
+            self.assertEqual(pins,{IDS[4]});self.assertEqual(reasons[-1]['reason'],'COORDINATED_HISTORICAL_LOCAL_RESIDENCY_RETIRED')
+            self.assertFalse(reasons[-1]['canonical_release_complete'])
+            # The next scheduled enforce run retries only previously approved
+            # exact registry refs, without modifying the historical record.
+            with patch.dict(r.RETRY_PROOFS,{},clear=True),patch.object(e,'registry_digest_proof') as verify:
+                self.assertEqual(r.retired_ids(self.base,'web','fixture',self.images,managed,retry_unverified=True),{IDS[3],IDS[4]})
+                self.assertEqual(r.retired_ids(self.base,'web','fixture',self.images,managed,retry_unverified=True),{IDS[3],IDS[4]})
+                self.assertEqual(verify.call_count,1)
+            # A later historical mutation or distinct recovery invalidates the record.
+            (path.parent/'abort.json').write_text('{}');(path.parent/'abort.json').chmod(0o600)
+            with self.assertRaisesRegex(RuntimeError,'HOUSEKEEPER_DIFFERENT_RECOVERY_PRESENT'):
+                r.retired_ids(self.base,'web','fixture',self.images,managed)
+    def test_retirement_refuses_drift_and_tampered_receipts(self):
+        r=hk.recovery;path,rows=self.historical_fixture();managed=hk.managed_repos('web')
+        with patch.object(e,'EVIDENCE_UID',__import__('os').getuid()):
+            plan=r.proposal(self.base,'web','fixture',self.images,rows,managed)
+            with patch.object(e,'registry_digest_proof'):
+                with self.assertRaisesRegex(RuntimeError,'HOUSEKEEPER_RETIREMENT_PLAN_DRIFT'):
+                    r.prove_and_record(self.base,plan,e.digest(plan),managed,hk.atomic_config,lambda:dict(plan,host='other'))
+            self.assertFalse(r.record_path(self.base).exists())
+            receipt=next(path.parent.glob('manual-operational-intent-*.json'))
+            receipt.write_bytes(receipt.read_bytes()+b' ')
+            with self.assertRaisesRegex(RuntimeError,'HOUSEKEEPER_MANUAL_RECEIPT_HASH'):
+                r.proposal(self.base,'web','fixture',self.images,rows,managed)
+    def test_enrollment_current_only_and_preserve_verified_pairs(self):
+        # Existing approved pair is retained; only the second track lacks history.
+        del self.config['pairs']['zoeskoul-stripe-relay']
+        with self.mocks(),patch.object(e,'EVIDENCE_UID',__import__('os').getuid()):
+            plan=hk.enrollment_proposal(self.base,'web','fixture',self.config)
+            self.assertEqual(plan['current_only_pairs'],{'zoeskoul-stripe-relay':{'current':REPO+'@'+IDS[2],'rollback':None}})
+            self.assertNotIn('zoeskoul-payment',plan['current_only_pairs'])
+            with patch.object(e,'registry_digest_proof') as verify,patch.object(hk,'atomic_config') as write:
+                with self.assertRaisesRegex(RuntimeError,'HOUSEKEEPER_ENROLLMENT_PLAN_DRIFT'):
+                    hk.adopt_enrollment(self.base,'web','fixture',self.config,plan,'0'*64,self.manifest)
+                write.assert_not_called();verify.assert_not_called()
+                config=hk.adopt_enrollment(self.base,'web','fixture',self.config,plan,e.digest(plan),self.manifest)
+                self.assertEqual(config['pairs']['zoeskoul-payment'],self.config['pairs']['zoeskoul-payment'])
+                self.assertIsNone(config['pairs']['zoeskoul-stripe-relay']['rollback'])
+                self.assertEqual(verify.call_count,1)
+            reviewed=hk.collect(self.base,'web','fixture',config)['families'][REPO]
+            self.assertEqual(reviewed['eligible_count'],2)
+    def test_tag_bound_current_only(self):
+        repo=hk.PREFIX+'zilecommerce-admin';self.images=[im(i,repo) for i in IDS[:4]]
+        name='zilecommerce-contabo-administrator-1';tag=repo+':sha-'+'a'*40
+        self.images[0]['RepoTags']=[tag];self.rows={name:row(name,IDS[0],repo=repo)};self.rows[name]['Config']['Image']=tag
+        self.config['pairs']={}
+        with self.mocks(),patch.object(e,'EVIDENCE_UID',__import__('os').getuid()):
+            plan=hk.enrollment_proposal(self.base,'web','fixture',self.config)
+            self.assertEqual(plan['current_only_pairs'][name]['current'],repo+'@'+IDS[0])
+            self.config['pairs']=plan['current_only_pairs']
+            review=hk.collect(self.base,'web','fixture',self.config)['families'][repo]
+            self.assertEqual(review['eligible_count'],3)
+            self.images[0]['RepoTags']=[]
+            self.assertEqual(hk.collect(self.base,'web','fixture',self.config)['families'][repo]['eligible_count'],0)
+    def test_migration_artifact_exact_release_tag(self):
+        tracks={'zilecommerce-contabo-administrator-1':'zilecommerce-admin','zilecommerce-contabo-commerce-api-1':'zilecommerce-commerce-api','zilecommerce-contabo-hamoc-1':'zilecommerce-hamoc-store'}
+        images=[];rows={}
+        for i,(name,short) in enumerate(tracks.items()):
+            repo=hk.PREFIX+short;tag=repo+':sha-'+'a'*40
+            image=im(IDS[i],repo);image['RepoTags']=[tag];images.append(image)
+            rows[name]=row(name,IDS[i],format(i+1,'064x'),repo=repo);rows[name]['Config']['Image']=tag
+        repo=hk.PREFIX+'zilecommerce-migrate';image=im(IDS[3],repo);image['RepoTags']=[repo+':sha-'+'a'*40];images.append(image)
+        self.assertEqual(hk.commerce_migration_proposal(images,rows),{'current':repo+'@'+IDS[3],'rollback':None})
+        rows['zilecommerce-contabo-hamoc-1']['Config']['Image']=hk.PREFIX+'zilecommerce-hamoc-store:sha-'+'b'*40
+        self.assertIsNone(hk.commerce_migration_proposal(images,rows))
+    def test_single_snapshot_and_independent_registry_deferral(self):
+        with self.mocks(),patch.object(e,'EVIDENCE_UID',__import__('os').getuid()):
+            report=hk.collect(self.base,'web','fixture',self.config)
+            self.assertEqual(e.inventory.call_count,1)
+            self.assertEqual(report['families'][REPO]['eligible_count'],2)
+            def remove(base,role,repo,review,refresh,docker):
+                image=review['images'][0]['image_id']
+                if image==IDS[3]:raise RuntimeError('RETENTION_REGISTRY_DIGEST')
+                return [image]
+            with patch.object(e,'apply_platform_review',side_effect=remove):
+                removed,deferred=hk.apply_report(self.base,'web','fixture',self.config,report,{REPO})
+            self.assertEqual(removed,[IDS[4]])
+            self.assertEqual(deferred[0]['image_id'],IDS[3])
+    def test_reconcile_one_session_enables_full_coordinated_scope(self):
+        config_path=self.base/'housekeeper-config.json'
+        with self.mocks(),patch.object(e,'EVIDENCE_UID',__import__('os').getuid()),patch.object(hk,'CONFIG',config_path), \
+             patch.object(hk.sys.stdin,'isatty',return_value=True),patch.object(hk,'approve_phrase') as approve, \
+             patch.object(hk,'disk_status',return_value={'used_percent':75,'free_bytes':100}),contextlib.redirect_stdout(io.StringIO()):
+            hk.atomic_config(config_path,self.config)
+            def apply(base,role,host,config,report,selected,docker):
+                self.assertEqual(selected,{REPO})
+                remove={i['image_id'] for i in report['families'][REPO]['images'] if i['action']=='eligible-after-revalidation'}
+                self.images[:]=[im for im in self.images if im['Id'] not in remove]
+                return sorted(remove),[]
+            with patch.object(hk,'apply_report',side_effect=apply):
+                self.assertEqual(hk.reconcile(self.base,'web','fixture',self.config,self.manifest),0)
+            config=e.safe_json(config_path)
+            self.assertEqual(config['mode'],'enforce');self.assertTrue(config['cache'])
+            self.assertEqual(set(config['enabled']),hk.AUTO_COORDINATED['web'])
+            self.assertEqual({im['Id'] for im in self.images},{IDS[0],IDS[1],IDS[2]})
+            self.assertEqual(approve.call_count,1)
+    def test_cache_scheduler_can_be_enabled_without_image_approval(self):
+        base=patch.object(e,'BASE',self.base);base.start();self.addCleanup(base.stop)
+        report={'schema':1,'role':'web','host':'fixture','families':{},'execution_blocked':True,'operation_protection':[{'reason':'COORDINATED_RECOVERY_REVIEW_REQUIRED','images':[]}],'unmanaged':{}}
+        with contextlib.ExitStack() as s:
+            s.enter_context(patch.object(hk.os,'geteuid',return_value=0));s.enter_context(patch.object(hk.os,'umask'))
+            s.enter_context(patch.dict(hk.os.environ,{},clear=False));s.enter_context(patch.object(hk.socket,'gethostname',return_value='fixture'))
+            s.enter_context(patch.object(e,'safe_json',side_effect=lambda p:self.manifest if p==hk.manifest_path() else self.config))
+            s.enter_context(patch.object(e,'acquire_deployment_lock',return_value=42));s.enter_context(patch.object(hk.os,'close'))
+            s.enter_context(patch.object(hk,'disk_status',return_value={'used_percent':98,'free_bytes':100}))
+            s.enter_context(patch.object(hk,'collect',return_value=report));apply=s.enter_context(patch.object(hk,'apply_report'))
+            cache=s.enter_context(patch.object(e,'prune_host_build_cache'));write=s.enter_context(patch.object(hk,'atomic_config'))
+            s.enter_context(contextlib.redirect_stdout(io.StringIO()))
+            self.assertEqual(hk.main(['enable-cache']),0);self.assertTrue(self.config['cache']);write.assert_called_once()
+            self.assertEqual(hk.main(['run']),0);cache.assert_called_once_with(docker=e.D,pressure=True);apply.assert_not_called()
+    def test_scoped_result_reports_external_without_failing_selected(self):
+        good={'missing_pairs':[], 'track_pairs':{'service':[IDS[0]]},'images':[{'image_id':IDS[0]}]}
+        bad=dict(good,missing_pairs=[{'reason':'NO_VERIFIED_RELEASE_TRACK'}])
+        external=hk.PREFIX+'zilecommerce-admin'
+        report={'families':{REPO:good,external:bad},'execution_blocked':False}
+        result=hk.scoped_result(report,{REPO},[],[])
+        self.assertEqual(result['status'],'ENROLLED_FAMILIES_COMPLETE')
+        self.assertEqual(result['incomplete_selected'],[])
+        self.assertEqual(result['incomplete_outside_scope'],[external])
+        self.assertFalse(result['all_host_services_enrolled'])
+        self.assertEqual(hk.scoped_result(report,{REPO,external},[],[])['status'],'DEFERRED')
+    def test_scoped_result_fails_closed_for_missing_or_incomplete_selected(self):
+        good={'missing_pairs':[], 'track_pairs':{'service':[IDS[0]]},'images':[{'image_id':IDS[0]}]}
+        report={'families':{REPO:good},'execution_blocked':False}
+        missing=hk.PREFIX+'zoeskoul-web'
+        self.assertEqual(hk.scoped_result(report,{REPO,missing},[],[])['incomplete_selected'],[missing])
+        report['families'][REPO]=dict(good,images=good['images']+[{'image_id':IDS[1]}])
+        self.assertEqual(hk.scoped_result(report,{REPO},[],[])['status'],'DEFERRED')
+    def test_scoped_result_preserves_execution_and_removal_failures(self):
+        good={'missing_pairs':[], 'track_pairs':{'service':[IDS[0]]},'images':[{'image_id':IDS[0]}]}
+        report={'families':{REPO:good},'execution_blocked':False}
+        self.assertEqual(hk.scoped_result(report,{REPO},[],[{'reason':'registry'}])['status'],'DEFERRED')
+        report['execution_blocked']=True
+        self.assertEqual(hk.scoped_result(report,{REPO},[],[])['status'],'DEFERRED')
+
+    def test_slot_projection_new_release_retires_only_old_rollback(self):
+        with self.mocks():
+            review=self.planner()
+        result=e.release_slot_review(review,{'zoeskoul-payment':REPO+'@'+IDS[5]})
+        self.assertEqual(result['track_slots']['zoeskoul-payment'],[REPO+'@'+IDS[5],IDS[0]])
+        self.assertEqual(result['track_slots']['zoeskoul-stripe-relay'],[IDS[2]])
+        self.assertEqual({x['image_id'] for x in result['evict_before_pull']},{IDS[1],IDS[3],IDS[4]})
+        self.assertFalse(result['ready_without_eviction']);self.assertFalse(result['mutation_authorized'])
+        self.assertEqual(result['blockers'],[])
+    def test_slot_projection_preserves_noop_and_reuses_local_candidate(self):
+        with self.mocks():review=self.planner()
+        noop=e.release_slot_review(review,{'zoeskoul-payment':REPO+'@'+IDS[0]})
+        self.assertEqual(noop['track_slots']['zoeskoul-payment'],[IDS[0],IDS[1]])
+        switch=e.release_slot_review(review,{'zoeskoul-payment':REPO+'@'+IDS[1]})
+        self.assertEqual(switch['track_slots']['zoeskoul-payment'],[IDS[1],IDS[0]])
+        self.assertEqual({x['image_id'] for x in switch['evict_before_pull']},{IDS[3],IDS[4]})
+    def test_slot_projection_preserves_other_track_and_real_pins(self):
+        self.config['pairs']['zoeskoul-stripe-relay']['rollback']=REPO+'@'+IDS[1]
+        with self.mocks():review=self.planner(operation_pins={IDS[4]})
+        result=e.release_slot_review(review,{'zoeskoul-payment':REPO+'@'+IDS[5]})
+        self.assertEqual(result['track_slots']['zoeskoul-stripe-relay'],[IDS[2],IDS[1]])
+        self.assertEqual([x['image_id'] for x in result['evict_before_pull']],[IDS[3]])
+        self.assertEqual(result['blockers'],[{'image_id':IDS[4],'reasons':['retained-or-in-flight']}])
+        with self.mocks():review=self.planner(operation_pins={IDS[1]})
+        result=e.release_slot_review(review,{'zoeskoul-payment':REPO+'@'+IDS[5], 'zoeskoul-stripe-relay':REPO+'@'+IDS[6]})
+        self.assertIn({'image_id':IDS[1],'reasons':['retained-or-in-flight']},result['blockers'])
+    def test_slot_projection_rejects_mutable_unknown_and_missing_proof(self):
+        with self.mocks():review=self.planner()
+        for name,ref in [('zoeskoul-payment',REPO+':latest'),('customer',REPO+'@'+IDS[5]),('zoeskoul-payment',hk.MAIL+'@'+IDS[5])]:
+            with self.assertRaisesRegex(RuntimeError,'RETENTION_ADMISSION_'):
+                e.release_slot_review(review,{name:ref})
+        r=e.release_slot_review(dict(review,missing_pairs=[{'reason':'unproved'}]),{'zoeskoul-payment':REPO+'@'+IDS[5]})
+        self.assertFalse(r['ready_without_eviction']);self.assertEqual(r['evict_before_pull'],[])
+    def test_slot_projection_ready_when_only_current_is_local(self):
+        self.images=self.images[:3]
+        self.images.pop(1);self.config['pairs']['zoeskoul-payment']['rollback']=None
+        with self.mocks():review=self.planner()
+        result=e.release_slot_review(review,{'zoeskoul-payment':REPO+'@'+IDS[5]})
+        self.assertTrue(result['ready_without_eviction']);self.assertFalse(result['mutation_authorized'])
+    def test_canonical_pair_upgrades_current_only_adoption(self):
+        self.config['pairs']['zoeskoul-payment']['rollback']=None
+        def direct(base,repo,name,row,images):
+            return (IDS[1],'completed-fast-rollout:fixture') if name=='zoeskoul-payment' else None
+        with self.mocks(),patch.object(e,'completed_fast_pair',side_effect=direct):
+            review=self.planner()
+            self.assertEqual(review['track_pairs']['zoeskoul-payment'],[IDS[0],IDS[1]])
+            self.assertEqual(review['pair_sources']['zoeskoul-payment'],'completed-fast-rollout:fixture')
+            self.config['pairs']['zoeskoul-payment']['rollback']=REPO+'@'+IDS[3]
+            with self.assertRaisesRegex(RuntimeError,'RETENTION_OPERATOR_PAIR_CONFLICT'):self.planner()
+    def test_web_legacy_tag_and_digest_alias_are_owned_only_when_exact(self):
+        repo=hk.PREFIX+'zoeskoul-web';name='zoeskoul-web'
+        self.images=[im(i,repo) for i in IDS[:3]];self.rows={name:row(name,IDS[0],repo=repo)}
+        self.config['pairs']={name:{'current':repo+'@'+IDS[0],'rollback':repo+'@'+IDS[1]}}
+        old=self.images[2];tag='local/zoeskoul-web:db17-verified-'+IDS[2][7:19];dg='local/zoeskoul-web@'+IDS[2]
+        old['RepoTags']=[tag,repo+':prod'];old['RepoDigests'].append(dg)
+        with self.mocks():
+            r=self.planner(repo);item=next(x for x in r['images'] if x['image_id']==IDS[2])
+            self.assertEqual(item['action'],'eligible-after-revalidation');self.assertEqual(set(item['local_tags']),{tag,dg,repo+':prod'})
+            r=self.planner(repo,operation_pins={IDS[2]});item=next(x for x in r['images'] if x['image_id']==IDS[2])
+            self.assertEqual(item['reasons'],['retained-or-in-flight'])
+            old['RepoTags'].append('customer/unknown:keep');r=self.planner(repo)
+            self.assertEqual(next(x for x in r['images'] if x['image_id']==IDS[2])['reasons'],['shared-repository-alias'])
+    def test_auto_enrollment_requires_canonical_pairs_and_coordinated_scope(self):
+        external=hk.PREFIX+'zilecommerce-admin'
+        good={'missing_pairs':[],'track_pairs':{'zoeskoul-payment':[IDS[0],IDS[1]]},'pair_sources':{'zoeskoul-payment':'completed-fast-rollout:fixture'}}
+        outside={'missing_pairs':[],'track_pairs':{'zilecommerce-contabo-administrator-1':[IDS[0],IDS[1]]},'pair_sources':{'zilecommerce-contabo-administrator-1':'accepted-routine'}}
+        report={'families':{REPO:good,external:outside},'execution_blocked':False}
+        self.assertEqual(hk.verified_auto_enrollment('web',self.config,report),set())
+        self.config['mode']='enforce'
+        self.assertEqual(hk.verified_auto_enrollment('web',self.config,report),set()) # cache-only must not enroll images
+        self.config['enabled']=[hk.PREFIX+'zoeskoul-web']
+        self.assertEqual(hk.verified_auto_enrollment('web',self.config,report),{REPO})
+        report['execution_blocked']=True;self.assertEqual(hk.verified_auto_enrollment('web',self.config,report),set());report['execution_blocked']=False
+        good['pair_sources']['zoeskoul-payment']='operator-reviewed-pair'
+        self.assertEqual(hk.verified_auto_enrollment('web',self.config,report),set())
+        good['pair_sources']['zoeskoul-payment']='accepted-routine';good['missing_pairs']=[{'reason':'unknown consumer'}]
+        self.assertEqual(hk.verified_auto_enrollment('web',self.config,report),set())
+    def test_live_admission_uses_audit_mode_and_rejects_external(self):
+        with self.mocks():review=self.planner()
+        self.config['mode']='enforce'
+        with patch.object(hk,'collect',return_value={'families':{REPO:review},'execution_blocked':False}) as collect,patch.object(hk,'atomic_config') as write,patch.object(e,'apply_platform_review') as remove:
+            result=hk.admission_plan(self.base,'web','fixture',self.config,{'zoeskoul-payment':REPO+'@'+IDS[5]})
+            self.assertFalse(result['mutation_authorized']);self.assertFalse(result['enforcement_implemented'])
+            self.assertEqual(collect.call_args.args[3]['mode'],'audit');self.assertEqual(self.config['mode'],'enforce')
+            with self.assertRaisesRegex(RuntimeError,'HOUSEKEEPER_ADMISSION_SCOPE'):
+                hk.admission_plan(self.base,'web','fixture',self.config,{'zilecommerce-contabo-administrator-1':hk.PREFIX+'zilecommerce-admin@'+IDS[5]})
+            write.assert_not_called();remove.assert_not_called()
+
+    def test_interactive_approval_is_explicit(self):
+        with patch('builtins.input',return_value='yes'),contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaisesRegex(RuntimeError,'HOUSEKEEPER_OPERATOR_DECLINED'):
+                hk.approve_phrase('review','RETIRE-V20E21-LOCAL-RESIDENCY')
+        with patch('builtins.input',return_value='RETIRE-V20E21-LOCAL-RESIDENCY'),contextlib.redirect_stdout(io.StringIO()):
+            hk.approve_phrase('review','RETIRE-V20E21-LOCAL-RESIDENCY')
+
+if __name__=='__main__':unittest.main(verbosity=2)

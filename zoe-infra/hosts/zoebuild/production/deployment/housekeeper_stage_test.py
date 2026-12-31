@@ -1,0 +1,88 @@
+"""Offline shared-controller admission integration tests (no Docker or SSH)."""
+import contextlib
+import fcntl
+import io
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+
+import checks
+import deploy
+
+REPO='ghcr.io/jhector1/zoeskoul-web'
+REF=REPO+'@sha256:'+'1'*64
+IMAGE={'Id':'sha256:'+'2'*64,'RepoDigests':[REF], 'Os':'linux','Architecture':'amd64',
+       'Config':{'Labels':{'org.opencontainers.image.revision':'a'*40}}}
+MISSING=subprocess.CalledProcessError(1,'inspect')
+
+
+class SharedAdmissionTests(unittest.TestCase):
+    def stage_context(self, gate, inspect):
+        stack=contextlib.ExitStack()
+        stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
+        stack.enter_context(patch.object(checks,'IMAGES',{'shared_web':REF,'runtime':REF},create=True))
+        stack.enter_context(patch.object(checks,'SHA','a'*40,create=True))
+        stack.enter_context(patch.object(checks,'host_housekeeper',return_value=gate))
+        stack.enter_context(patch.object(checks,'inspect',side_effect=inspect))
+        stack.enter_context(patch.object(checks,'out',return_value='/fake/docker'))
+        stack.enter_context(patch.object(checks.shutil,'disk_usage',return_value=Mock(free=10*1024**3)))
+        pull=stack.enter_context(patch.object(checks.subprocess,'run'))
+        return stack,pull
+
+    def gate(self):
+        h=Mock();h.engine.BASE=Path('/fixture');h.admission_context.return_value=('web','host',{'mode':'enforce'})
+        h.stage_pull_guard.return_value={'projection':'fixture'}
+        return h
+
+    def test_rootful_stage_calls_canonical_guard_before_pull_and_verifies_after(self):
+        h=self.gate();stack,pull=self.stage_context(h,[MISSING,IMAGE])
+        def perform(*args,**kw):
+            h.stage_pull_guard.assert_called_once_with(h.engine.BASE,'web','host',{'mode':'enforce'},'shared_web',REF,checks.D)
+            h.stage_pull_verify.assert_not_called()
+        with stack:
+            pull.side_effect=perform
+            checks.stage(checks.D,'shared_web')
+            self.assertEqual(pull.call_args.args[0],checks.D+['pull','--platform','linux/amd64',REF])
+            h.stage_pull_verify.assert_called_once_with({'projection':'fixture'},checks.D)
+
+    def test_guard_refusal_prevents_pull(self):
+        h=self.gate();h.stage_pull_guard.side_effect=RuntimeError('HOUSEKEEPER_STAGE_DURABLE_ADAPTER_REQUIRED')
+        stack,pull=self.stage_context(h,[MISSING])
+        with stack,self.assertRaisesRegex(RuntimeError,'HOUSEKEEPER_STAGE_DURABLE_ADAPTER_REQUIRED'):
+            checks.stage(checks.D,'shared_web')
+        pull.assert_not_called();h.stage_pull_verify.assert_not_called()
+
+    def test_already_local_and_rootless_stage_unchanged(self):
+        h=self.gate();stack,pull=self.stage_context(h,[IMAGE])
+        with stack:checks.stage(checks.D,'shared_web')
+        pull.assert_not_called();h.stage_pull_guard.assert_not_called()
+        h=self.gate();stack,pull=self.stage_context(h,[MISSING,IMAGE])
+        rootless=['/usr/bin/docker','--host','unix:///run/user/1001/docker.sock']
+        with stack:checks.stage(rootless,'runtime')
+        pull.assert_called_once();h.stage_pull_guard.assert_not_called();h.stage_pull_verify.assert_not_called()
+
+    def test_pending_reservation_fences_shared_lock_and_releases_fd(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base=Path(tmp).resolve();path=base/'deployment.lock';h=self.gate()
+            with patch.object(deploy,'BASE',base),patch.object(checks,'host_housekeeper',return_value=h):
+                h.engine.pending_release_admission.return_value={'reservation':'pending'}
+                with self.assertRaisesRegex(RuntimeError,'HOUSEKEEPER_ADMISSION_RECOVERY_REQUIRED'):deploy.lock(path)
+                # Failed admission must not leak the flock.
+                h.engine.pending_release_admission.return_value=None
+                fd=deploy.lock(path)
+                try:
+                    h.engine.pending_release_admission.assert_called_with(base)
+                    with self.assertRaisesRegex(RuntimeError,'HOST_DEPLOYMENT_ALREADY_RUNNING'):deploy.lock(path)
+                finally:os.close(fd)
+                h.engine.pending_release_admission.side_effect=RuntimeError('RETENTION_ADMISSION_RECEIPT_INVALID')
+                with self.assertRaisesRegex(RuntimeError,'RETENTION_ADMISSION_RECEIPT_INVALID'):deploy.lock(path)
+                # An unrelated lock is not a deployment admission path.
+                fd=deploy.lock(base/'rehearsal-submission.lock');os.close(fd)
+                h.engine.pending_release_admission.side_effect=None
+                fd=deploy.lock(path);os.close(fd)
+
+
+if __name__=='__main__':unittest.main(verbosity=2)

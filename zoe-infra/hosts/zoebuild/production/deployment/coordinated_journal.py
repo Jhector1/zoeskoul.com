@@ -50,6 +50,11 @@ def exclusive(base):
         os.close(fd)
 
 
+def local_image_retirement(directory):
+    """Separate local-residency retirement; never a canonical closure."""
+    return directory / 'image-residency-retirement.json'
+
+
 class Journal:
     """One plan per cutover. A torn write leaves either durable intent or completion."""
 

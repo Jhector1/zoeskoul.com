@@ -22,6 +22,8 @@ FAST_ROLLOUT = DEPLOYMENT.parent / 'fast-rollout'
 OPERATOR_ONLY_PATHS = frozenset(str(FAST_ROLLOUT / name) for name in (
     'fast_app_rollout.py', 'fast_app_rollout_test.py',
     'fast_hosting_upgrade.py', 'fast_hosting_upgrade_test.py', 'README.md',
+)) | frozenset('zoe-infra/production/'+name for name in (
+    'image_retention.py','housekeeper.py','housekeeper_test.py','housekeeper_recovery.py','HOUSEKEEPER.md',
 ))
 
 
@@ -127,6 +129,13 @@ if mode=='inspect':
     print('DIRECT_BASELINE_JSON='+json.dumps(baseline,separators=(',',':')),flush=True)
     sys.exit(0)
 need(baseline==json.loads(expected_raw),'LIVE_BASELINE_CHANGED_REPLAN')
+# The host-local canonical transaction uses the lock already owned above.
+# Missing or older admission code fails closed, never silently pulls a third image.
+sys.path.insert(0,'/usr/local/lib/zoe-housekeeper')
+import housekeeper as admission
+role,admission_host,admission_config=admission.admission_context()
+need(admission_host==host,'HOUSEKEEPER_ADMISSION_HOST_DRIFT')
+reservation=admission.admission_prepare(base,role,host,admission_config,rev,targets,baseline,D)
 ids={}
 for _,ref,_,_,_ in rows.values():
     if ref in ids:continue
@@ -134,6 +143,7 @@ for _,ref,_,_,_ in rows.values():
     except subprocess.CalledProcessError:
         run(D+['pull','--platform','linux/amd64',ref],1200);ids[ref]=image(ref,rev)
     print('DIRECT_IMAGE_READY='+ref,flush=True)
+admission.admission_verify_pulled(base,reservation,D)
 folder=base/'direct-rollouts';folder.mkdir(mode=0o700,exist_ok=True)
 need(folder.is_dir() and not folder.is_symlink() and folder.stat().st_uid==0 and not folder.stat().st_mode&0o077,'ROLLOUT_DIRECTORY')
 work=Path(tempfile.mkdtemp(prefix='fast-'+rev[:9]+'-',dir=folder))
@@ -183,6 +193,7 @@ for name,(_,ref,_,_,_) in rows.items():
     if renderer:check_pin(x,RENDERER_KEY,renderer['image_id'])
     state_row=x['State'];print('DIRECT_SERVICE_STATUS='+name+' RUNNING='+str(state_row['Running'])+' HEALTH='+state_row.get('Health',{}).get('Status','none')+' IMAGE='+x['Image'],flush=True)
 record('images-replaced')
+admission.admission_finish(base,reservation,work/'journal.json',D)
 print('DIRECT_HOST_IMAGE_REPLACEMENT=PASS HEALTH_ACCEPTANCE=NOT_RUN',flush=True)
 '''
 

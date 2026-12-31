@@ -75,6 +75,8 @@ class CurrentRelease(unittest.TestCase):
         self.replace=lambda obj,key,*a,**kw:stack.enter_context(patch.object(obj,key,*a,**kw))
         self.replace(current,'ROLLOUT',self.roll)
         self.replace(first.deploy,'BASE',self.root)
+        gate=unittest.mock.Mock();gate.engine.pending_release_admission.return_value=None
+        self.replace(first.checks,'host_housekeeper',return_value=gate)
         self.replace(first,'EDGE_PATH',self.edge)
         self.replace(first.socket,'gethostname',return_value=self.host)
         self.replace(first,'inspect',side_effect=self.containers.__getitem__)

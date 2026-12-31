@@ -1,0 +1,11 @@
+[Unit]
+Description=Reconcile Zoe infrastructure storage every five minutes
+
+[Timer]
+OnActiveSec=2min
+OnUnitInactiveSec=5min
+RandomizedDelaySec=10s
+Unit=zoe-housekeeper.service
+
+[Install]
+WantedBy=timers.target

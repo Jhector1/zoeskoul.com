@@ -51,6 +51,17 @@ def lock(path):
     fd=os.open(path,os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW,0o600)
     try:fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
     except BlockingIOError:os.close(fd);raise RuntimeError('HOST_DEPLOYMENT_ALREADY_RUNNING') from None
+    except BaseException:os.close(fd);raise
+    try:
+        # All newly packaged production controllers share this entry point.
+        # A pending direct-rollout reservation survives release of the flock.
+        # Never let an unrelated routine, Mail or coordinated activation pass
+        # that fence. Fast-rollout recovery owns its own canonical entry point.
+        if path==BASE/'deployment.lock':
+            h=c.host_housekeeper()
+            require(h.engine.pending_release_admission(path.parent) is None,'HOUSEKEEPER_ADMISSION_RECOVERY_REQUIRED')
+    except BaseException:
+        os.close(fd);raise
     return fd
 
 def phase(state,path,name,fn):

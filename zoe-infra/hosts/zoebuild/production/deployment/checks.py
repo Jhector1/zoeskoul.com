@@ -133,6 +133,28 @@ def snapshot(d):
     rows=json.loads(out(d+['inspect']+ids))
     return {r['Id']:(r['Image'],r['State']['StartedAt'],r['State']['Running'],r['RestartCount']) for r in rows}
 
+def host_housekeeper():
+    """Load the installed host authority; never import an arbitrary checkout.
+
+    The versioned controller and host housekeeper are deliberately separate
+    release artifacts. Missing/outdated host code fails closed before a pull.
+    """
+    import importlib.util
+    root=pathlib.Path('/usr/local/lib/zoe-housekeeper')
+    path=root/'housekeeper.py'
+    for p in (root,path):
+        st=p.lstat()
+        need(p.resolve()==p and st.st_uid==0 and not st.st_mode&0o022
+             and (stat.S_ISDIR(st.st_mode) if p==root else stat.S_ISREG(st.st_mode) and st.st_nlink==1),
+             'HOUSEKEEPER_INSTALLED_SOURCE_IDENTITY')
+    spec=importlib.util.spec_from_file_location('_zoe_host_housekeeper',path)
+    need(spec is not None and spec.loader is not None,'HOUSEKEEPER_INSTALLED_SOURCE_UNAVAILABLE')
+    module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
+    need(all(callable(getattr(module,n,None)) for n in ('admission_context','stage_pull_guard','stage_pull_verify')),
+         'HOUSEKEEPER_HK3C_REQUIRED')
+    return module
+
+
 def stage(d,key):
     ref=IMAGES[key]
     print('STAGE_IMAGE='+key,flush=True)
@@ -142,8 +164,15 @@ def stage(d,key):
         free=shutil.disk_usage(root).free
         print('DOCKER_FREE_BYTES='+str(free),flush=True)
         need(free>=5*1024**3,'INSUFFICIENT_DOCKER_FREE_SPACE')
+        gate=None
+        if d==D:
+            gate=host_housekeeper()
+            role,host,config=gate.admission_context()
+            plan=gate.stage_pull_guard(gate.engine.BASE,role,host,config,key,ref,d)
         subprocess.run(d+['pull','--platform','linux/amd64',ref],check=True,stdin=subprocess.DEVNULL,timeout=1200)
         row=inspect(d,'image',ref)
+        need(valid_image(row,ref),'IMAGE_IDENTITY_MISMATCH:'+key)
+        if gate is not None:gate.stage_pull_verify(plan,d)
     need(valid_image(row,ref),'IMAGE_IDENTITY_MISMATCH:'+key)
     print(json.dumps({'component':key,'reference':ref,'local_image_id':row['Id'],'revision':SHA,'architecture':'linux/amd64'},sort_keys=True),flush=True)
     print(key.upper()+'_IMAGE=PASS',flush=True)

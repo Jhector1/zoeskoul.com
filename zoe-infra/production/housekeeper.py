@@ -1,0 +1,1097 @@
+#!/usr/bin/env python3
+"""Host-local scheduling/admission audit for the canonical image retention engine.
+
+No second image-removal implementation. Only explicit first-party release
+families are eligible. Unknown, rootless, customer and third-party images are
+reported, never inferred to be platform releases. All mutations use the
+existing deployment lock and image_retention.apply_platform_review().
+"""
+import argparse
+import importlib.util
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+
+HERE = Path(__file__).resolve().parent
+CONFIG = Path('/etc/zoe-housekeeper/config.json')
+INSTALLED = Path('/usr/local/lib/zoe-housekeeper')
+PREFIX = 'ghcr.io/jhector1/'
+MAIL = PREFIX + 'zoeskoul-zoemail'
+# Explicit release ownership, not a wildcard over the entire GHCR account.
+# Names not matching this roster are never automatically adopted.
+FAMILIES = {
+    'web': {
+        'zoeskoul-zoebuild': (r'zoebuild-web-zoebuild(?:-generation-worker|-private-authority|-hosted-renewal)?-1',),
+        'zoeskoul-web': (r'zoeskoul-web', r'zoeskoul-social-challenge-scheduler'),
+        'zoeskoul-accounts': (r'zoeskoul-accounts',),
+        'zoeskoul-payment': (r'zoeskoul-payment', r'zoeskoul-payment-payment-upstash-relay-1', r'zoeskoul-stripe-relay'),
+        'zoeskoul-zoemail': (r'zoemail-[a-f0-9]{32}-zoemail(?:-(?:sync|archive|inventory|projection|dns|transactional|marketing))?-1',
+                            r'zoemail-public-shell', r'zoemail-release'),
+        'zoeskoul-zoebuild-ingress-signer': (r'zoebuild-web-zoebuild-ingress-signer-1',),
+        'zilecommerce-admin': (r'zilecommerce-contabo-administrator-1',),
+        'zilecommerce-commerce-api': (r'zilecommerce-contabo-commerce-api-1',),
+        'zilecommerce-hamoc-store': (r'zilecommerce-contabo-hamoc-1',),
+        'zilecommerce-ziledigital': (r'zilecommerce-contabo-ziledigital-1',),
+        'zilecommerce-jeanyvesart': (r'zilecommerce-contabo-jeanyvesart-1',),
+        'zilecommerce-migrate': (r'zilecommerce-contabo-migrate-1',),
+    },
+    'infra': {
+        'zoeskoul-runner': (r'zoebuild-runner-runner-1', r'zoeskoul-learning-runner-1'),
+        'zoeskoul-zoebuild-thumbnail-renderer': (),
+    },
+}
+# Image-only release artifacts require explicit digest-pair adoption. A renderer
+# may be used by an executor without an extant container: do not enroll it as
+# an image-only artifact until its independent runtime pin contract is integrated.
+ARTIFACTS = {'web': {'zilecommerce-migrate', 'zilecommerce-ziledigital', 'zilecommerce-jeanyvesart'}, 'infra': set()}
+COMPLETED_JOBS = {'zoemail-release', 'zilecommerce-contabo-migrate-1'}
+AUTO_COORDINATED = {
+    'web': {PREFIX+r for r in FAMILIES['web'] if r.startswith('zoeskoul-')},
+    'infra': {PREFIX+'zoeskoul-runner'},
+}
+
+CACHE_PRESSURE_PERCENT = 85
+CACHE_MAINTENANCE_INTERVAL_SECONDS = 3600
+DISK_WARNING_PERCENT = 75
+DEPLOYMENT_DISK_BLOCK_PERCENT = 90
+
+
+def load_module(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError('HOUSEKEEPER_MODULE_UNAVAILABLE')
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+engine = load_module('image_retention', HERE / 'image_retention.py')
+recovery = load_module('housekeeper_recovery', HERE / 'housekeeper_recovery.py')
+retained_path = HERE / 'release_retained_policy.py'
+if not retained_path.is_file():
+    retained_path = HERE.parent / 'hosts/zoebuild/production/deployment/release_retained_policy.py'
+engine._retained_policy = load_module('release_retained_policy', retained_path)
+need = engine.require
+
+
+def emit(name, value):
+    print(name + '=' + json.dumps(value, sort_keys=True, separators=(',', ':')), flush=True)
+
+
+def manifest_path():
+    return (HERE / 'release-v1.json' if HERE == INSTALLED else
+            HERE.parent / 'hosts/zoebuild/production/deployment/release-v1.json')
+
+
+def managed_repos(role):
+    return {PREFIX + r for r in FAMILIES[role]}
+
+
+def belongs(role, repo, name):
+    return any(re.fullmatch(p, name) for p in FAMILIES[role].get(repo.removeprefix(PREFIX), ())) and repo.startswith(PREFIX)
+
+
+def image_repos(row):
+    return {engine.repo_of(ref) for ref in (row.get('RepoTags') or []) + (row.get('RepoDigests') or [])
+            if ref not in engine.DANGLING_REFS}
+
+
+def registry_refs(row, repo):
+    return sorted(ref for ref in row.get('RepoDigests') or []
+                  if re.fullmatch(re.escape(repo) + r'@sha256:[a-f0-9]{64}', ref))
+
+
+def pair_valid(value, repo):
+    return (isinstance(value, dict) and set(value) == {'current', 'rollback'}
+            and isinstance(value['current'], str)
+            and re.fullmatch(re.escape(repo) + r'@sha256:[a-f0-9]{64}', value['current'])
+            and (value['rollback'] is None or isinstance(value['rollback'], str)
+                 and re.fullmatch(re.escape(repo) + r'@sha256:[a-f0-9]{64}', value['rollback']))
+            and value['rollback'] != value['current'])
+
+
+def validate_config(config, manifest):
+    need(isinstance(config, dict) and set(config) == {'schema','role','host','mode','enabled','pairs','artifacts','cache'}, 'HOUSEKEEPER_CONFIG_SCHEMA')
+    role = config['role']
+    need(config['schema'] == 1 and role in FAMILIES and config['host'] == manifest['HOSTS'][role][1], 'HOUSEKEEPER_HOST_SCOPE')
+    need(config['mode'] in ('audit','enforce') and type(config['cache']) is bool, 'HOUSEKEEPER_CONFIG_MODE')
+    need(isinstance(config['enabled'], list) and all(isinstance(r,str) for r in config['enabled'])
+         and len(set(config['enabled'])) == len(config['enabled']) and set(config['enabled']) <= AUTO_COORDINATED[role], 'HOUSEKEEPER_ENABLED_SCOPE')
+    need(isinstance(config['pairs'], dict) and isinstance(config['artifacts'], dict), 'HOUSEKEEPER_PAIR_SCOPE')
+    for name, pair in config['pairs'].items():
+        repos = [r for r in managed_repos(role) if belongs(role, r, name)]
+        need(len(repos) == 1 and pair_valid(pair, repos[0]), 'HOUSEKEEPER_PAIR_SCOPE:' + name)
+    for repo, pair in config['artifacts'].items():
+        need(repo in {PREFIX + r for r in ARTIFACTS[role]} and pair_valid(pair, repo), 'HOUSEKEEPER_ARTIFACT_SCOPE:' + repo)
+    return role
+
+
+def new_config(role, manifest):
+    return {'schema':1,'role':role,'host':manifest['HOSTS'][role][1], 'mode':'audit',
+            'enabled':[],'pairs':{},'artifacts':{},'cache':False}
+
+
+def atomic_config(path, value):
+    engine.safe_dir(path.parent)
+    if path.exists(): engine.safe_json(path)
+    fd, name = tempfile.mkstemp(prefix='.housekeeper-', dir=path.parent)
+    try:
+        with os.fdopen(fd, 'w') as stream:
+            json.dump(value, stream, sort_keys=True, indent=2)
+            stream.write('\n'); stream.flush(); os.fsync(stream.fileno())
+        os.replace(name, path)
+        parent = os.open(path.parent, os.O_DIRECTORY | os.O_NOFOLLOW)
+        try: os.fsync(parent)
+        finally: os.close(parent)
+    finally:
+        if os.path.exists(name): os.unlink(name)
+
+
+def snapshot(docker=engine.D):
+    images, refs = engine.inventory(docker)
+    rows = engine.container_rows(docker)
+    need({r['Image'] for r in rows} == refs, 'HOUSEKEEPER_INVENTORY_DRIFT')
+    byid = {r['Id']:r for r in images}
+    need(len(byid)==len(images) and all(engine.ID.fullmatch(i) for i in byid)
+         and refs <= set(byid), 'HOUSEKEEPER_INVENTORY_INVALID')
+    names = {r['Name'].lstrip('/'):r for r in rows}
+    need(len(names)==len(rows), 'HOUSEKEEPER_CONTAINER_IDENTITY')
+    return images, names
+
+
+def mail_history_pair(base, name, row, images):
+    """Reuse the Mail controller's completed retained receipt, including first release.
+
+    A first release has no predecessor. The separate recovery candidate checked
+    by Mail provisioning is not evidence that it ever served this tenant.
+    """
+    match = re.fullmatch(r'zoemail-([a-f0-9]{32})-(zoemail(?:-[a-z]+)?)-1', name)
+    if not match: return None
+    folder = base / 'mail' / match[1]
+    state, retained = folder/'state.json', folder/'retained.json'
+    if not state.exists() or not retained.exists(): return None
+    engine.safe_dir(folder)
+    s, r = engine.safe_json(state), engine.safe_json(retained)
+    if (s.get('status') != 'complete' or s.get('route') != match[1]
+            or s.get('action') not in ('first','activate','rollback','suspend')
+            or not isinstance(s.get('services'),list) or match[2] not in s['services']
+            or not isinstance(s.get('phases'),dict) or not s['phases']
+            or not all(isinstance(v,dict) and v.get('status')=='passed' for v in s['phases'].values())): return None
+    required = {'workspace','verify-workspace','public-ingress'} if s['action']=='first' else {'backup','preflight','drain','web'}
+    if not required<=set(s['phases']) or (s['action']=='first' and s.get('enabled') is not True): return None
+    need(set(r)=={'current','previous'}, 'HOUSEKEEPER_MAIL_HISTORY_SCOPE')
+    pair = {'rollback':None}
+    for key, history_key in (('current','current'),('rollback','previous')):
+        item = r[history_key]
+        if key=='rollback' and item is None:
+            if s['action']=='rollback': return None
+            continue
+        need(isinstance(item,dict) and set(item)=={'source','digest'} and re.fullmatch('[a-f0-9]{40}',item['source'])
+             and engine.HEX.fullmatch(item['digest']), 'HOUSEKEEPER_MAIL_HISTORY_SCOPE')
+        ref = MAIL+'@sha256:'+item['digest']
+        im = next((im for im in images if ref in (im.get('RepoDigests') or [])), None)
+        # An off-host rollback that is not local does not authorize arbitrary eviction.
+        if im is None: return None
+        need((im.get('Config',{}).get('Labels') or {}).get('org.opencontainers.image.revision') == item['source'], 'HOUSEKEEPER_MAIL_REVISION_DRIFT')
+        pair[key]=ref
+    if (engine.resolve(images,pair['current']) != row['Image'] or row['Config']['Image'] != pair['current']
+            or s.get('image') != pair['current']): return None
+    need(pair_valid(pair, MAIL), 'HOUSEKEEPER_MAIL_PAIR')
+    revision=r['previous']['source'] if s['action']=='rollback' else r['current']['source']
+    need(s.get('revision')==revision,'HOUSEKEEPER_MAIL_RECEIPT_REVISION')
+    return pair
+
+
+def canonical_coordinated_closure(folder):
+    """Read-only reuse of the existing corrective controller's closure proof.
+
+    It checks the original journal and independent closure evidence byte-for-
+    byte, under our already-held deployment lock. Never call its CLI/main.
+    """
+    deployment = HERE/'deployment' if HERE == INSTALLED else HERE.parent/'hosts/zoebuild/production/deployment'
+    if HERE == INSTALLED: engine.safe_dir(deployment)
+    sys.path.insert(0,str(deployment))
+    try:
+        import corrective_release
+        corrective_release.prior(folder)
+        newer=corrective_release.Journal(folder,tuple(corrective_release.CHECKS),'corrective-v20e22c.json')
+        if newer.doc is not None:
+            return newer.status()['state']=='complete'
+        return True
+    except (RuntimeError,OSError,KeyError,ValueError,subprocess.SubprocessError):
+        return False
+    finally:sys.path.remove(str(deployment))
+
+
+def operation_protection(base, role, host, images, rows, routines, *, retry_unverified=False, docker=engine.D):
+    """Identify actual outstanding operations; don't pin completed journal history.
+
+    A genuinely unresolved operation is a visible blocker, not a retention
+    exemption. The existing deployment controller must reconcile it. Never
+    rewrite a release or recovery journal here.
+    """
+    pins = set(); reasons = []
+    def pin(value, reason):
+        found = engine.reference_ids(value, images)
+        if found:
+            pins.update(found); reasons.append({'reason':reason,'images':sorted(found)})
+    completed = {engine.digest(doc) for _,doc,j in routines if j is not None}
+    for rid,doc,j in routines:
+        if j is not None and j['status'] not in engine.TERMINAL:
+            pin([doc,j],'routine/'+rid+'/recovery-history')
+    # Read and validate only staging/preparation records bound to an actual
+    # live baseline, not every historical journal or arbitrary JSON on disk.
+    for dirname in ('update-staging','update-prepared'):
+        folder = base/dirname
+        if not folder.exists(): continue
+        engine.safe_dir(folder)
+        for path in sorted(folder.glob('*.json')):
+            doc = engine.safe_json(path)
+            need(engine.HEX.fullmatch(path.stem) and engine.digest(doc)==path.stem
+                 and doc['role']==role and doc['host']==host and doc['activation_authorized'] is False,
+                 'HOUSEKEEPER_PREPARED_SCOPE')
+            if path.stem in completed: continue
+            relevant=[p for p in engine.plans(doc) if p['name'] in rows]
+            if relevant and all(p['old_container_id']==rows[p['name']]['Id'] and p['old_image_id']==rows[p['name']]['Image'] for p in relevant):
+                pin(doc,dirname+'/'+path.stem)
+    # An incomplete direct replacement may hold a candidate even after SSH
+    # exits. Once its exact original/target containers are superseded, the
+    # journal is history, not a permanent local-image pin.
+    folder=base/'direct-rollouts'
+    if folder.exists():
+        engine.safe_dir(folder)
+        for work in sorted(folder.glob('fast-*')):
+            if not re.fullmatch(r'fast-[a-f0-9]{9}-[A-Za-z0-9_]+',work.name): continue
+            engine.safe_dir(work)
+            path=work/'journal.json'
+            if not path.exists(): continue
+            doc=engine.safe_json(path)
+            need(set(doc)=={'revision','baseline','targets','events'} and isinstance(doc['targets'],list)
+                 and isinstance(doc['events'],list) and isinstance(doc['baseline'],dict), 'HOUSEKEEPER_DIRECT_JOURNAL_SCOPE')
+            if doc['events'] and doc['events'][-1]=={'event':'images-replaced','service':None}: continue
+            for target in doc['targets']:
+                need(isinstance(target,list) and len(target)==5, 'HOUSEKEEPER_DIRECT_TARGET_SCOPE')
+                name,_,_,ref,_=target
+                row=rows.get(name)
+                if row and (doc['baseline'].get(name,{}).get('container_id')==row['Id'] or row['Config']['Image']==ref):
+                    pin([doc['baseline'].get(name),ref], 'direct-rollouts/'+work.name)
+    # Coordinated controller's durable journal has its own exact checksum.
+    # Do not mistake a completed prefix for a completed migration.
+    coordinated = base/'accounts-payment-v20e21'/'journal.json'
+    if coordinated.exists():
+        engine.safe_dir(coordinated.parent)
+        doc=engine.safe_json(coordinated)
+        checksum=doc.pop('checksum',None)
+        need(checksum==engine.digest(doc) and doc.get('schema')==1 and doc.get('plan_hash')==engine.digest(doc['plan'])
+             and isinstance(doc['phases'],list) and isinstance(doc['done'],list)
+             and [r['phase'] for r in doc['done']]==doc['phases'][:len(doc['done'])], 'HOUSEKEEPER_COORDINATED_JOURNAL_SCOPE')
+        if ((len(doc['done'])!=len(doc['phases']) or doc['pending'] is not None
+             or (coordinated.parent/'corrective-v20e22c.json').exists())
+                and not canonical_coordinated_closure(coordinated.parent)):
+            retired=recovery.retired_ids(base,role,host,images,managed_repos(role),retry_unverified=retry_unverified,docker=docker)
+            if retired is None:
+                pin(doc['plan'],'accounts-payment-v20e21/forward-recovery')
+                # No local match does not certify an operation as closed.
+                reasons.append({'reason':'COORDINATED_RECOVERY_REVIEW_REQUIRED','images':[]})
+            else:
+                # This receipt abandons historical resume for local storage
+                # only. Any unproved or non-platform historical pin remains.
+                remaining=engine.reference_ids(doc['plan'],images)-retired
+                pin(sorted(remaining),'accounts-payment-v20e21/unretired-image-pins')
+                reasons.append({'reason':'COORDINATED_HISTORICAL_LOCAL_RESIDENCY_RETIRED',
+                                'images':sorted(retired),'canonical_release_complete':False})
+    if role=='web' and (base/'mail').exists():
+        engine.safe_dir(base/'mail')
+        for folder in sorted((base/'mail').iterdir()):
+            if not re.fullmatch('[a-f0-9]{32}',folder.name): continue
+            engine.safe_dir(folder)
+            if not (folder/'state.json').exists(): continue
+            state=engine.safe_json(folder/'state.json')
+            if state.get('status') != 'complete':
+                # Unknown candidate pins during tenant provisioning cannot be
+                # reconstructed safely from the rendered Compose secrets.
+                pins.update(im['Id'] for im in images if MAIL in image_repos(im))
+                reasons.append({'reason':'MAIL_RECOVERY_REVIEW_REQUIRED:'+folder.name,'images':[]})
+    return pins, reasons
+
+
+def family_summary(repo, images, rows):
+    family = {r['Id']:r for r in images if repo in image_repos(r)}
+    consumers = {n:r for n,r in rows.items() if r['Image'] in family}
+    return {'repository':repo,'versions':len(family),'consumers':[
+        {'name':n,'container_id':r['Id'],'image_id':r['Image'],'running':bool(r['State']['Running']),
+         'health':r['State'].get('Health',{}).get('Status'),'registry_refs':registry_refs(family[r['Image']],repo)}
+        for n,r in sorted(consumers.items())],
+        'available_images':[{'image_id':i,'registry_refs':registry_refs(im,repo),
+            'revision':(im.get('Config',{}).get('Labels') or {}).get('org.opencontainers.image.revision'),
+            'created':im.get('Created')} for i,im in sorted(family.items())]}
+
+
+def review_family(base, role, host, repo, config, images, rows, pins, web_accepted, docker=engine.D, *, routines=None):
+    summary=family_summary(repo,images,rows)
+    names=[r['name'] for r in summary['consumers'] if belongs(role,repo,r['name'])]
+    overrides={};mail_proofs={}
+    for name in names:
+        configured=config['pairs'].get(name)
+        # An obsolete adoption record may not override a new live release.
+        if configured and configured['current'] in registry_refs(next(im for im in images if im['Id']==rows[name]['Image']),repo):
+            overrides[name]=configured
+        if repo==MAIL:
+            try:pair=mail_history_pair(base,name,rows[name],images)
+            except (RuntimeError,OSError,KeyError,ValueError):
+                return dict(summary,missing_pairs=[{'service':name,'reason':'MAIL_RETAINED_EVIDENCE_REVIEW_REQUIRED'}],eligible_count=0,images=[])
+            if pair:
+                old=overrides.get(name)
+                if old and old['rollback'] is not None and old!=pair:
+                    return dict(summary,missing_pairs=[{'service':name,'reason':'MAIL_RETAINED_PAIR_CONFLICT'}],eligible_count=0,images=[])
+                overrides[name]=pair;mail_proofs[name]=pair
+    artifact=config['artifacts'].get(repo)
+    if repo==PREFIX+'zoeskoul-zoebuild-thumbnail-renderer':
+        return dict(summary, missing_pairs=[{'reason':'INDEPENDENT_RENDERER_RUNTIME_PIN_REQUIRED'}], eligible_count=0, images=[])
+    try:
+        review=engine.platform_family_plan(base,role,host,repo,(),overrides,web_accepted,docker,
+                    enrolled=names,completed_jobs=COMPLETED_JOBS.intersection(names),artifact_pair=artifact,operation_pins=pins,
+                    inventory_snapshot=(images,rows),routines_snapshot=routines)
+    except (RuntimeError, FileNotFoundError, subprocess.SubprocessError) as exc:
+        reason=str(exc) if isinstance(exc,RuntimeError) and re.fullmatch(r'(?:RETENTION|HOUSEKEEPER)_[A-Za-z0-9_:-]+',str(exc)) else type(exc).__name__
+        review={'repository':repo,'missing_pairs':[{'reason':reason}], 'eligible_count':0,'images':[]}
+    # The retention engine has already checked live identities, references,
+    # operator-pair consistency and independent journal evidence. Only mark
+    # receipt provenance when that exact pair survived its review.
+    for name,pair in mail_proofs.items():
+        ids=[engine.resolve(images,pair[k]) for k in ('current','rollback') if pair[k] is not None]
+        if review.get('track_pairs',{}).get(name)==ids:
+            review['pair_sources'][name]='completed-mail-release:'+name.split('-')[1]
+    return dict(summary,**{k:v for k,v in review.items() if k!='available_images'})
+
+
+def exact_current_ref(image, row, repo):
+    refs=registry_refs(image,repo)
+    configured=row['Config']['Image']
+    if configured in refs:
+        return configured
+    if (len(refs)==1 and engine.repo_of(configured)==repo
+            and configured in (image.get('RepoTags') or [])):
+        return refs[0]
+    return None
+
+
+def commerce_migration_proposal(images, rows):
+    """Match the active commerce release's exact source tag, not image age.
+
+    This is an operator-reviewed release artifact, not proof a migration job
+    succeeded. External commerce deployments are still one-shot cleanup only.
+    """
+    repo=PREFIX+'zilecommerce-migrate'
+    tracks={'zilecommerce-contabo-administrator-1':PREFIX+'zilecommerce-admin',
+            'zilecommerce-contabo-commerce-api-1':PREFIX+'zilecommerce-commerce-api',
+            'zilecommerce-contabo-hamoc-1':PREFIX+'zilecommerce-hamoc-store'}
+    tags=set()
+    for name,source_repo in tracks.items():
+        row=rows.get(name)
+        if not row or not row['State']['Running'] or row['State'].get('Health',{}).get('Status') not in (None,'healthy'):
+            return None
+        ref=row['Config']['Image']
+        m=re.fullmatch(re.escape(source_repo)+r':(sha-[a-f0-9]{40})',ref)
+        image=next((im for im in images if im['Id']==row['Image']),None)
+        if not m or not image or ref not in (image.get('RepoTags') or []):return None
+        tags.add(m[1])
+    if len(tags)!=1:return None
+    tag=repo+':'+next(iter(tags))
+    candidates=[im for im in images if tag in (im.get('RepoTags') or [])]
+    if len(candidates)!=1:return None
+    refs=registry_refs(candidates[0],repo)
+    if len(refs)!=1:return None
+    return {'current':refs[0],'rollback':None}
+
+
+def enrollment_proposal(base,role,host,config,docker=engine.D):
+    """One-time explicit adoption where no verified previous release exists.
+
+    The plan names every proposed current-only track. Never select a rollback
+    by creation date, tag ordering or a guessed revision. Existing verified
+    pairs and completed jobs are not changed.
+    """
+    images,rows=snapshot(docker)
+    routines=engine.read_routines(base,role,host)
+    web_accepted=sorted(rid for rid,_,j in routines if j and j['status']=='passed' and j['events'] and j['events'][-1]['event']=='technical-health-passed') if role=='web' else []
+    pins,reasons=operation_protection(base,role,host,images,rows,routines,
+                                        retry_unverified=config['mode']=='enforce',docker=docker)
+    need(not any(r['reason']=='COORDINATED_RECOVERY_REVIEW_REQUIRED' for r in reasons),'HOUSEKEEPER_OPERATION_BLOCKED')
+    byid={im['Id']:im for im in images}
+    proposals={};artifacts={};observed={};unresolved={}
+    for repo in sorted(managed_repos(role)):
+        if not any(repo in image_repos(im) for im in images):continue
+        review=review_family(base,role,host,repo,config,images,rows,pins,web_accepted,docker,routines=routines)
+        missing=review['missing_pairs']
+        for m in missing:
+            name=m.get('service')
+            if m['reason']=='LAST_VERIFIED_IMAGE_REQUIRED' and name in rows and belongs(role,repo,name):
+                row=rows[name];state=row['State']
+                if not state['Running'] or state.get('Restarting') or state.get('OOMKilled') or state.get('Health',{}).get('Status') not in (None,'healthy'):
+                    continue
+                ref=exact_current_ref(byid[row['Image']],row,repo)
+                if ref:
+                    proposals[name]={'current':ref,'rollback':None}
+                    observed[name]={'container_id':row['Id'],'image_id':row['Image']}
+        if role=='web' and repo==PREFIX+'zilecommerce-migrate' and any(m['reason']=='NO_VERIFIED_RELEASE_TRACK' for m in missing):
+            pair=commerce_migration_proposal(images,rows)
+            if pair:artifacts[repo]=pair
+        if missing:unresolved[repo]=missing
+    return {'schema':1,'role':role,'host':host,'config_sha256':engine.digest(config),
+            'current_only_pairs':proposals,'current_only_artifacts':artifacts,
+            'observed_live_identities':observed,'original_missing_pairs':unresolved,
+            'no_verified_local_rollback_for_proposed_tracks':True}
+
+
+def adopt_enrollment(base,role,host,config,review,approved,manifest,docker=engine.D):
+    need(engine.digest(review)==approved,'HOUSEKEEPER_ENROLLMENT_PLAN_DRIFT')
+    pairs=review['current_only_pairs'];artifacts=review['current_only_artifacts']
+    need(bool(pairs or artifacts),'HOUSEKEEPER_NO_NEW_ENROLLMENT')
+    for ref in sorted({p['current'] for p in (*pairs.values(),*artifacts.values())}):
+        engine.registry_digest_proof(docker,ref)
+    need(enrollment_proposal(base,role,host,config,docker)==review,'HOUSEKEEPER_ENROLLMENT_PLAN_DRIFT')
+    new=dict(config,pairs=dict(config['pairs'],**pairs),artifacts=dict(config['artifacts'],**artifacts))
+    validate_config(new,manifest)
+    atomic_config(CONFIG,new)
+    return new
+
+
+def unmanaged_inventory(role, images):
+    byrepo={}; dangling=[]
+    for im in images:
+        repos=image_repos(im)
+        if not repos: dangling.append(im['Id'])
+        for repo in repos-managed_repos(role): byrepo.setdefault(repo,set()).add(im['Id'])
+    return {'repositories':{k:len(v) for k,v in sorted(byrepo.items())},'unattributed_images':sorted(dangling)}
+
+
+def disk_status(docker=engine.D):
+    root=engine.output(docker+['info','--format','{{.DockerRootDir}}'])
+    need(root.startswith('/'),'HOUSEKEEPER_DOCKER_ROOT')
+    usage=shutil.disk_usage(root)
+    used_pct=100*usage.used/max(1,usage.used+usage.free)
+    return {'used_percent':round(used_pct,1),'free_bytes':usage.free,
+            'warning':used_pct>=DISK_WARNING_PERCENT,'admission_block_recommended':used_pct>=DEPLOYMENT_DISK_BLOCK_PERCENT}
+
+
+def maintain_cache(base,role,host,used_percent,docker=engine.D, *, explicit=False):
+    """Use the existing cache engine, hourly on healthy hosts or immediately under pressure."""
+    path=base/'housekeeper-cache-last-success.json'
+    pressure=used_percent>=CACHE_PRESSURE_PERCENT
+    now=int(time.time())
+    if path.exists() or path.is_symlink():
+        last=engine.safe_json(path)
+        need(set(last)=={'schema','role','host','finished_unix'} and last['schema']==1
+             and last['role']==role and last['host']==host and type(last['finished_unix']) is int
+             and last['finished_unix']>=0,'HOUSEKEEPER_CACHE_RECEIPT_SCOPE')
+        if not explicit and not pressure and 0<=now-last['finished_unix']<CACHE_MAINTENANCE_INTERVAL_SECONDS:
+            emit('HOUSEKEEPER_CACHE_STATUS','INTERVAL_NOT_DUE');return False
+    engine.prune_host_build_cache(docker=docker,pressure=pressure)
+    atomic_config(path,{'schema':1,'role':role,'host':host,'finished_unix':int(time.time())})
+    emit('HOUSEKEEPER_CACHE_STATUS','PRESSURE_COMPLETE' if pressure else 'MAINTENANCE_COMPLETE')
+    return True
+
+
+def collect(base,role,host,config,docker=engine.D, *, reservation=None):
+    images,rows=snapshot(docker)
+    repos=sorted(r for r in managed_repos(role) if any(r in image_repos(im) for im in images))
+    try:
+        active=engine.pending_release_admission(base)
+        need(active is None or active==reservation,'HOUSEKEEPER_ADMISSION_RECOVERY_REQUIRED')
+        routines=engine.read_routines(base,role,host)
+        web_accepted=sorted(rid for rid,_,j in routines if j and j['status']=='passed' and j['events'] and j['events'][-1]['event']=='technical-health-passed') if role=='web' else []
+        pins,reasons=operation_protection(base,role,host,images,rows,routines,
+                                        retry_unverified=config['mode']=='enforce',docker=docker)
+        reviews={repo:review_family(base,role,host,repo,config,images,rows,pins,web_accepted,docker,routines=routines) for repo in repos}
+        # A coordinated recovery still in progress is not authority to evict
+        # images from its shared infrastructure; avoid automating through it.
+        blocked=any(r['reason']=='COORDINATED_RECOVERY_REVIEW_REQUIRED' for r in reasons)
+    except (RuntimeError, OSError, KeyError, ValueError, subprocess.SubprocessError) as exc:
+        reason=str(exc) if isinstance(exc,RuntimeError) and re.fullmatch(r'(?:RETENTION|HOUSEKEEPER)_[A-Za-z0-9_:-]+',str(exc)) else type(exc).__name__
+        reasons=[{'reason':reason,'images':[]}];blocked=True
+        reviews={repo:dict(family_summary(repo,images,rows),missing_pairs=[{'reason':'DEPLOYMENT_EVIDENCE_REVIEW_REQUIRED'}],eligible_count=0,images=[]) for repo in repos}
+    return {'schema':1,'role':role,'host':host,'families':reviews,'operation_protection':reasons,
+            'execution_blocked':blocked,'unmanaged':unmanaged_inventory(role,images)}
+
+
+
+def admission_plan(base,role,host,config,targets,docker=engine.D):
+    """Existing reviewed service tracks only; no registry writes or deletion."""
+    need(isinstance(targets,dict) and bool(targets),'HOUSEKEEPER_ADMISSION_TARGETS')
+    grouped={}
+    for name,ref in targets.items():
+        need(isinstance(name,str) and isinstance(ref,str) and '@' in ref,'HOUSEKEEPER_ADMISSION_TARGETS')
+        repo=engine.repo_of(ref)
+        need(repo in AUTO_COORDINATED[role] and belongs(role,repo,name),'HOUSEKEEPER_ADMISSION_SCOPE')
+        need(re.fullmatch(re.escape(repo)+r'@sha256:[a-f0-9]{64}',ref),'HOUSEKEEPER_ADMISSION_IMMUTABLE_REF')
+        grouped.setdefault(repo,{})[name]=ref
+    # Audit mode here disables the recovery registry retry/persistence path;
+    # do not mutate retirement receipts as a side effect of an admission plan.
+    report=collect(base,role,host,dict(config,mode='audit'),docker)
+    families={}
+    for repo,candidates in sorted(grouped.items()):
+        need(repo in report['families'],'HOUSEKEEPER_ADMISSION_FAMILY_MISSING')
+        families[repo]=engine.release_slot_review(report['families'][repo],candidates)
+    return {'schema':1,'role':role,'host':host,'families':families,
+            'execution_blocked':report['execution_blocked'],
+            'ready_without_eviction':not report['execution_blocked'] and all(r['ready_without_eviction'] for r in families.values()),
+            'mutation_authorized':False,'enforcement_implemented':False}
+
+
+def routine_stage_targets(key):
+    # Reuse the activation controller's authoritative component/service map.
+    # Do not sweep unrelated consumers of the same repository (hosted renewal,
+    # the learning runner or the shared Web scheduler).
+    folder=HERE/'deployment' if HERE==INSTALLED else HERE.parent/'hosts/zoebuild/production/deployment'
+    if HERE==INSTALLED:engine.safe_dir(folder)
+    contract=load_module('_housekeeper_activation_contract',folder/'activation.py')
+    names=(contract.SHARED_WEB_NAME,) if key=='shared_web' else tuple(n for n,k in contract.COMPONENTS.items() if k==key)
+    need(bool(names),'HOUSEKEEPER_STAGE_COMPONENT_SCOPE')
+    return names
+
+
+def stage_pull_guard(base,role,host,config,key,ref,docker=engine.D):
+    """Caller already holds deployment.lock. No retirement or reservation.
+
+    Legacy multi-phase staging must not evict a verified rollback before its
+    own durable reservation adapter exists. A genuinely free slot can be used:
+    the caller records its existing stage/preparation proof before unlocking.
+    """
+    need(config['mode']=='enforce' and config['role']==role and config['host']==host,
+         'HOUSEKEEPER_ADMISSION_ENFORCE_REQUIRED')
+    names=routine_stage_targets(key)
+    repo=engine.repo_of(ref)
+    need(repo in config['enabled'],'HOUSEKEEPER_STAGE_ENROLLMENT_REQUIRED')
+    plan=admission_plan(base,role,host,config,{name:ref for name in names},docker)
+    need(not plan['execution_blocked'],'HOUSEKEEPER_OPERATION_BLOCKED')
+    need(plan['ready_without_eviction'],'HOUSEKEEPER_STAGE_DURABLE_ADAPTER_REQUIRED')
+    need(not disk_status(docker)['admission_block_recommended'],'HOUSEKEEPER_ADMISSION_DISK_PRESSURE')
+    engine.registry_digest_proof(docker,ref)
+    # Recheck the exact canonical plan after network I/O. No mutation yet.
+    need(admission_plan(base,role,host,config,{name:ref for name in names},docker)==plan,
+         'HOUSEKEEPER_ADMISSION_PLAN_DRIFT')
+    emit('HOUSEKEEPER_STAGE_SLOT_READY',{'component':key,'reference':ref})
+    return plan
+
+
+def stage_pull_verify(plan,docker=engine.D):
+    """After pull, verify the projected union of independent local track slots."""
+    images,_=snapshot(docker)
+    for repo,p in plan['families'].items():
+        slots=[[engine.resolve(images,i) if '@' in i else i for i in pair] for pair in p['track_slots'].values()]
+        need(all(1<=len(set(pair))==len(pair)<=engine.POLICY['maximumSteadyStateVersions'] for pair in slots),
+             'HOUSEKEEPER_STAGE_SLOT_DRIFT')
+        expected={i for pair in slots for i in pair}
+        local={i['Id'] for i in images if repo in image_repos(i)}
+        need(local==expected,'HOUSEKEEPER_STAGE_SLOT_DRIFT')
+    emit('HOUSEKEEPER_STAGE_SLOT_VERIFIED',True)
+
+
+def admission_context():
+    manifest=engine.safe_json(manifest_path());config=engine.safe_json(CONFIG)
+    role=validate_config(config,manifest);host=config['host']
+    need(os.geteuid()==0 and socket.gethostname()==host,'HOUSEKEEPER_HOST_SCOPE')
+    need(config['mode']=='enforce','HOUSEKEEPER_ADMISSION_ENFORCE_REQUIRED')
+    return role,host,config
+
+
+def admission_intent(role,host,config,revision,targets,baseline):
+    need(config['mode']=='enforce' and config['role']==role and config['host']==host,'HOUSEKEEPER_ADMISSION_ENFORCE_REQUIRED')
+    need(isinstance(revision,str) and re.fullmatch('[a-f0-9]{40}',revision),'HOUSEKEEPER_ADMISSION_REVISION')
+    need(isinstance(targets,list) and targets and all(isinstance(t,list) and len(t)==5 and all(isinstance(v,str) for v in t) for t in targets),'HOUSEKEEPER_ADMISSION_TARGETS')
+    names={t[0] for t in targets}
+    need(len(names)==len(targets) and isinstance(baseline,dict) and set(baseline)==names,'HOUSEKEEPER_ADMISSION_BASELINE')
+    for name,project,svc,ref,repo in targets:
+        b=baseline[name]
+        need(repo in AUTO_COORDINATED[role] and repo in config['enabled'] and belongs(role,repo,name)
+             and re.fullmatch(re.escape(repo)+r'@sha256:[a-f0-9]{64}',ref)
+             and set(b)=={'container_id','image','revision','image_id','compose_sha256'}
+             and engine.HEX.fullmatch(b['container_id']) and engine.ID.fullmatch(b['image_id'])
+             and engine.HEX.fullmatch(b['compose_sha256']) and re.fullmatch(re.escape(repo)+r'@sha256:[a-f0-9]{64}',b['image']),
+             'HOUSEKEEPER_ADMISSION_BASELINE')
+    return {'role':role,'host':host,'revision':revision,'targets':targets,'baseline':baseline,'config_sha256':engine.digest(config)}
+
+
+def admission_baseline_check(doc,images,rows):
+    for name,b in doc['intent']['baseline'].items():
+        row=rows.get(name)
+        need(row is not None and row['Id']==b['container_id'] and row['Image']==b['image_id']
+             and row['State']['Running'] and engine.resolve(images,b['image'])==b['image_id'],
+             'HOUSEKEEPER_ADMISSION_BASELINE_DRIFT')
+    for repo,f in doc['families'].items():
+        actual={n:r['Id'] for n,r in rows.items() if r['Image'] in {i['Id'] for i in images if repo in image_repos(i)}}
+        need(actual==f['review']['live_containers'],'HOUSEKEEPER_ADMISSION_CONSUMER_DRIFT')
+
+
+def admission_inventory(doc,images, *, pulled=False, restore=False):
+    """Check the exact allowed image set, never count tags or remote digests as IDs."""
+    for repo,f in doc['families'].items():
+        original={r['image_id'] for r in f['review']['images']}
+        retire={r['image_id'] for r in f['projection']['evict_before_pull']}
+        local={i['Id'] for i in images if repo in image_repos(i)}
+        refs=set(f['projection']['requested'].values())
+        candidates={i['Id'] for i in images if refs.intersection(i.get('RepoDigests') or [])}
+        if restore:
+            need(candidates<=original and original-retire<=local<=original,'HOUSEKEEPER_ADMISSION_RESTORE_CANDIDATE_PRESENT')
+        elif pulled:
+            slots_by_track=[[engine.resolve(images,i) if '@' in i else i for i in slots] for slots in f['projection']['track_slots'].values()]
+            need(all(len(set(slots))==len(slots) for slots in slots_by_track),'HOUSEKEEPER_ADMISSION_CANDIDATE_ALIASES_CURRENT')
+            expected={i for slots in slots_by_track for i in slots}
+            need(local==expected and not local.intersection(retire),'HOUSEKEEPER_ADMISSION_SLOT_DRIFT')
+        else:
+            need(original-retire<=local<=original|candidates and not (local&retire and candidates-original),
+                 'HOUSEKEEPER_ADMISSION_INVENTORY_DRIFT')
+
+
+def admission_projected_review(review,targets):
+    projection=engine.release_slot_review(review,targets)
+    need(not projection['blockers'],'HOUSEKEEPER_ADMISSION_SLOT_BLOCKED')
+    ids={r['image_id'] for r in projection['evict_before_pull']}
+    # Admission starts from a reconciled family. At most one previous rollback
+    # per repository is displaced per transaction; multi-track bulk retirement
+    # needs a separate evidence transition, never speculative deletion.
+    need(family_complete(review) and len(ids)<=1 and ids<=set(review['rollback']),
+         'HOUSEKEEPER_ADMISSION_RECONCILE_FIRST')
+    projected=dict(review,images=[dict(r,action='eligible-after-revalidation',reasons=[]) if r['image_id'] in ids else r for r in review['images']],eligible_count=len(ids))
+    return projection,projected
+
+
+def admission_prepare(base,role,host,config,revision,targets,baseline,docker=engine.D):
+    """Caller owns deployment.lock through pull, replacement and finish.
+
+    Persist the exact intent and displaced digest BEFORE mutation. An exact
+    retry is possible only while all baseline containers remain unchanged.
+    """
+    intent=admission_intent(role,host,config,revision,targets,baseline)
+    active=engine.pending_release_admission(base)
+    if active is None:
+        report=collect(base,role,host,dict(config,mode='audit'),docker)
+        need(not report['execution_blocked'],'HOUSEKEEPER_OPERATION_BLOCKED')
+        families={}
+        for repo in sorted({t[4] for t in targets}):
+            need(repo in report['families'],'HOUSEKEEPER_ADMISSION_FAMILY_MISSING')
+            review=report['families'][repo];requested={t[0]:t[3] for t in targets if t[4]==repo}
+            projection,_=admission_projected_review(review,requested)
+            families[repo]={'review':review,'projection':projection}
+        active={'schema':1,'intent':intent,'id':engine.digest(intent),'families':families}
+        active['checksum']=engine.digest(active)
+        images,rows=snapshot(docker);admission_baseline_check(active,images,rows);admission_inventory(active,images)
+        # Verify all remote candidates and every displaced rollback before any mutation.
+        refs={t[3] for t in targets}|{ref for f in families.values() for r in f['projection']['evict_before_pull'] for ref in r['registry_refs']}
+        for ref in sorted(refs):engine.registry_digest_proof(docker,ref)
+        need(collect(base,role,host,dict(config,mode='audit'),docker)==report,'HOUSEKEEPER_ADMISSION_PLAN_DRIFT')
+        atomic_config(base/engine.ADMISSION_ACTIVE,active)
+    else:
+        need(active['intent']==intent,'HOUSEKEEPER_ADMISSION_RECOVERY_REQUIRED')
+        for ref in sorted({t[3] for t in targets}):engine.registry_digest_proof(docker,ref)
+    images,rows=snapshot(docker);admission_baseline_check(active,images,rows);admission_inventory(active,images)
+    # A retry cannot ignore a newly introduced global recovery blocker.
+    need(not collect(base,role,host,dict(config,mode='audit'),docker,reservation=active)['execution_blocked'],'HOUSEKEEPER_OPERATION_BLOCKED')
+    for repo,f in active['families'].items():
+        retire=f['projection']['evict_before_pull']
+        if not retire:continue
+        item=retire[0];i=item['image_id']
+        if i not in {r['Id'] for r in snapshot(docker)[0]}:continue
+        def refresh():
+            report=collect(base,role,host,dict(config,mode='audit'),docker,reservation=active)
+            need(not report['execution_blocked'],'HOUSEKEEPER_OPERATION_BLOCKED')
+            projection,review=admission_projected_review(report['families'][repo],f['projection']['requested'])
+            need(projection==f['projection'],'HOUSEKEEPER_ADMISSION_PLAN_DRIFT')
+            return review
+        original,review=admission_projected_review(f['review'],f['projection']['requested'])
+        need(original==f['projection'],'HOUSEKEEPER_ADMISSION_RECEIPT_DRIFT')
+        need(engine.apply_platform_review(base,role,repo,review,refresh,docker)==[i],'HOUSEKEEPER_ADMISSION_EVICTION_REFUSED')
+    images,rows=snapshot(docker);admission_baseline_check(active,images,rows);admission_inventory(active,images)
+    need(not any(r['image_id'] in {im['Id'] for im in images} for f in active['families'].values() for r in f['projection']['evict_before_pull']),'HOUSEKEEPER_ADMISSION_SLOT_NOT_FREE')
+    # Recheck capacity after eviction, before candidate pull.
+    need(not disk_status(docker)['admission_block_recommended'],'HOUSEKEEPER_ADMISSION_DISK_PRESSURE')
+    emit('HOUSEKEEPER_ADMISSION_RESERVED',active['id'])
+    return active
+
+
+def admission_archive(base,doc,state,journal=None):
+    need(engine.pending_release_admission(base)==doc,'HOUSEKEEPER_ADMISSION_RECEIPT_DRIFT')
+    receipt={'reservation':doc,'outcome':state,'journal':journal}
+    path=base/('release-admission-'+doc['id']+'-'+state+'-'+engine.digest(receipt)[:16]+'.json')
+    if path.exists():need(engine.safe_json(path)==receipt,'HOUSEKEEPER_ADMISSION_ARCHIVE_DRIFT')
+    else:atomic_config(path,receipt)
+    (base/engine.ADMISSION_ACTIVE).unlink()
+    fd=os.open(base,os.O_DIRECTORY|os.O_NOFOLLOW)
+    try:os.fsync(fd)
+    finally:os.close(fd)
+    emit('HOUSEKEEPER_ADMISSION_OUTCOME',state)
+
+
+def admission_verify_pulled(base,doc,docker=engine.D):
+    need(engine.pending_release_admission(base)==doc,'HOUSEKEEPER_ADMISSION_RECEIPT_DRIFT')
+    images,rows=snapshot(docker);admission_baseline_check(doc,images,rows);admission_inventory(doc,images,pulled=True)
+
+
+def admission_finish(base,doc,journal,docker=engine.D):
+    """Accept image replacement evidence only; health acceptance stays separate."""
+    intent=doc['intent'];folder=journal.parent
+    need(folder.parent==base/'direct-rollouts' and re.fullmatch(r'fast-[a-f0-9]{9}-[a-zA-Z0-9_]+',folder.name)
+         and folder.name.startswith('fast-'+intent['revision'][:9]+'-') and journal.name=='journal.json','HOUSEKEEPER_ADMISSION_JOURNAL_SCOPE')
+    engine.safe_dir(folder.parent);engine.safe_dir(folder);j=engine.safe_json(journal)
+    need(set(j)=={'revision','baseline','targets','events'} and all(j[k]==intent[k] for k in ('revision','baseline','targets')),'HOUSEKEEPER_ADMISSION_JOURNAL_DRIFT')
+    images,rows=snapshot(docker);admission_inventory(doc,images,pulled=True)
+    expected=[{'event':'prepared','service':None}]
+    for name,project,svc,ref,repo in intent['targets']:
+        b=intent['baseline'][name];row=rows.get(name);candidate=engine.resolve(images,ref)
+        need(row is not None and row['State']['Running'] and row['Image']==candidate,'HOUSEKEEPER_ADMISSION_ACTIVATION_DRIFT')
+        if candidate!=b['image_id']:
+            labels=row['Config'].get('Labels') or {}
+            image=next(im for im in images if im['Id']==candidate)
+            need(row['Id']!=b['container_id'] and row['Config']['Image']==ref
+                 and labels.get('com.docker.compose.project')==project and labels.get('com.docker.compose.service')==svc
+                 and str(folder/(name+'.json')) in labels.get('com.docker.compose.project.config_files','').split(',')
+                 and (image.get('Config',{}).get('Labels') or {}).get('org.opencontainers.image.revision')==intent['revision'],
+                 'HOUSEKEEPER_ADMISSION_ACTIVATION_DRIFT')
+            expected.append({'event':'replace-intent','service':name})
+            need(engine.safe_json(folder/(name+'.json'))=={'services':{svc:{'image':ref,'pull_policy':'never'}}},'HOUSEKEEPER_ADMISSION_OVERLAY_DRIFT')
+        else:need(row['Id']==b['container_id'],'HOUSEKEEPER_ADMISSION_ACTIVATION_DRIFT')
+        expected.append({'event':'image-replaced','service':name})
+    expected.append({'event':'images-replaced','service':None})
+    need(j['events']==expected,'HOUSEKEEPER_ADMISSION_JOURNAL_INCOMPLETE')
+    # Unchanged shared consumers must still retain their exact container identities.
+    for repo,f in doc['families'].items():
+        actual={n for n,r in rows.items() if r['Image'] in {im['Id'] for im in images if repo in image_repos(im)}}
+        need(actual==set(f['review']['live_containers']),'HOUSEKEEPER_ADMISSION_CONSUMER_DRIFT')
+        for name,cid in f['review']['live_containers'].items():
+            if name not in intent['baseline']:need(name in rows and rows[name]['Id']==cid,'HOUSEKEEPER_ADMISSION_CONSUMER_DRIFT')
+    admission_archive(base,doc,'replaced',str(journal))
+
+
+def admission_restore(base,doc,config,docker=engine.D):
+    """Explicit abandonment before candidate residency; never delete a candidate.
+
+    If a candidate was pulled, exact retry is required (or independently
+    reviewed forward recovery). Do not restore a third local release.
+    """
+    need(engine.pending_release_admission(base)==doc,'HOUSEKEEPER_ADMISSION_RECEIPT_DRIFT')
+    need(doc['intent']['config_sha256']==engine.digest(config),'HOUSEKEEPER_ADMISSION_CONFIG_DRIFT')
+    images,rows=snapshot(docker);admission_baseline_check(doc,images,rows);admission_inventory(doc,images,restore=True)
+    for f in doc['families'].values():
+        for r in f['projection']['evict_before_pull']:
+            ref=r['registry_refs'][0];engine.registry_digest_proof(docker,ref)
+            if not any(im['Id']==r['image_id'] and ref in (im.get('RepoDigests') or []) for im in images):
+                subprocess.run(docker+['pull','--platform','linux/amd64',ref],check=True,stdin=subprocess.DEVNULL,timeout=1200)
+                images,rows=snapshot(docker);need(engine.resolve(images,ref)==r['image_id'],'HOUSEKEEPER_ADMISSION_RESTORE_IDENTITY')
+                admission_baseline_check(doc,images,rows);admission_inventory(doc,images,restore=True)
+    for f in doc['families'].values():
+        need({r['image_id'] for r in f['review']['images']}<={im['Id'] for im in images},'HOUSEKEEPER_ADMISSION_RESTORE_INCOMPLETE')
+    admission_archive(base,doc,'restored')
+
+
+def verified_auto_enrollment(role,config,report):
+    """The operator's enforce mode covers declared coordinated families only.
+
+    A newly present family can join without a separate enrollment review only
+    when every track has live, validated deployment-controller evidence. A
+    completed Mail first-release receipt can prove a one-slot track. No
+    mutable tag, current-only guess, external writer, or artifact qualifies.
+    The declared scope is an explicit source policy, not a GHCR-name wildcard.
+    """
+    if config['mode']!='enforce' or not config['enabled'] or report['execution_blocked']:
+        return set()
+    eligible=set()
+    for repo,r in report['families'].items():
+        if repo not in AUTO_COORDINATED[role] or repo in config['enabled'] or r['missing_pairs']:
+            continue
+        pairs=r.get('track_pairs',{});sources=r.get('pair_sources',{})
+        if not pairs or set(pairs)!=set(sources):continue
+        if all(belongs(role,repo,name) and
+               ((len(pair)==2 and (sources[name]=='accepted-routine' or sources[name].startswith('completed-fast-rollout:')))
+                or (repo==MAIL and len(pair) in (1,2) and re.fullmatch(r'completed-mail-release:[a-f0-9]{32}',sources[name])))
+               for name,pair in pairs.items()):
+            # Additional real pins or registry-unavailable images still block
+            # eviction in the ordinary canonical planner; never hide them.
+            eligible.add(repo)
+    return eligible
+
+
+def family_complete(review):
+    # The cap is per logical track, not the union of independent consumers of
+    # one repository. Never report a leftover unassigned local image as PASS.
+    pairs=review.get('track_pairs',{})
+    return (not review['missing_pairs'] and bool(pairs)
+            and all(1<=len(set(p))==len(p)<=engine.POLICY['maximumSteadyStateVersions'] for p in pairs.values())
+            and {x['image_id'] for x in review['images']}=={i for p in pairs.values() for i in p})
+
+
+
+def scoped_result(report, selected, removed, deferred):
+    """Report the selected enforcement scope without hiding other families."""
+    families=report['families']
+    selected=set(selected)
+    incomplete=sorted(repo for repo in selected
+                      if repo not in families or not family_complete(families[repo]))
+    outside=sorted(set(families)-selected)
+    complete=bool(selected) and not incomplete and not deferred and not report['execution_blocked']
+    return {'status':'ENROLLED_FAMILIES_COMPLETE' if complete else 'DEFERRED',
+            'removed':removed,'deferred':deferred,'all_host_services_enrolled':False,
+            'selected':sorted(selected),'incomplete_selected':incomplete,
+            'outside_scope':outside,
+            'incomplete_outside_scope':[repo for repo in outside if not family_complete(families[repo])]}
+
+def safe_summary(report):
+    return {'role':report['role'],'execution_blocked':report['execution_blocked'],
+            'families':{repo:{'versions':r['versions'],'eligible':r['eligible_count'],
+            'complete':family_complete(r),'missing_pairs':r['missing_pairs'],
+            'retention_blockers':[{'image_id':x['image_id'],'reasons':x['reasons']} for x in r['images']
+               if x['action']=='keep' and not set(x['reasons']) <= {'active','rollback','container-reference'}]}
+            for repo,r in report['families'].items()},'operation_protection':report['operation_protection'],
+            'unmanaged':report['unmanaged'],'automatic_scope':sorted(AUTO_COORDINATED[report['role']]),'all_host_services_enrolled':False}
+
+
+def apply_report(base,role,host,config,report,selected,docker=engine.D):
+    need(not report['execution_blocked'],'HOUSEKEEPER_OPERATION_BLOCKED')
+    removed=[]; deferred=[]
+    for repo,review in report['families'].items():
+        if repo not in selected or review['missing_pairs']: continue
+        if not review['eligible_count']: continue
+        def refresh():
+            images,rows=snapshot(docker)
+            routines=engine.read_routines(base,role,host)
+            accepted=sorted(rid for rid,_,j in routines if j and j['status']=='passed' and j['events'] and j['events'][-1]['event']=='technical-health-passed') if role=='web' else []
+            pins,reasons=operation_protection(base,role,host,images,rows,routines,
+                                        retry_unverified=config['mode']=='enforce',docker=docker)
+            need(not any(r['reason']=='COORDINATED_RECOVERY_REVIEW_REQUIRED' for r in reasons),'HOUSEKEEPER_OPERATION_BLOCKED')
+            need(any(repo in image_repos(im) for im in images),'HOUSEKEEPER_FAMILY_DRIFT')
+            fresh=review_family(base,role,host,repo,config,images,rows,pins,accepted,docker,routines=routines)
+            need(not fresh['missing_pairs'],'HOUSEKEEPER_PAIR_DRIFT')
+            return fresh
+        for item in review['images']:
+            if item['action']!='eligible-after-revalidation':continue
+            # Independent exact images can be reclaimed even if a different
+            # historical manifest has disappeared from the registry. Reuse
+            # the canonical removal path and complete pre-removal revalidation.
+            one=dict(review,images=[item],eligible_count=1)
+            try:
+                result=engine.apply_platform_review(base,role,repo,one,refresh,docker)
+                removed.extend(result)
+                if item['image_id'] not in result:
+                    deferred.append({'repository':repo,'image_id':item['image_id'],'reason':'RETENTION_NONFORCE_REMOVAL_REFUSED'})
+            except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
+                reason=str(exc) if isinstance(exc,RuntimeError) and re.fullmatch(r'(?:RETENTION|HOUSEKEEPER)_[A-Za-z0-9_:-]+',str(exc)) else type(exc).__name__
+                deferred.append({'repository':repo,'image_id':item['image_id'],'reason':reason})
+    return removed,deferred
+
+
+def approve_phrase(prompt, phrase):
+    print(prompt,flush=True)
+    try:answer=input('Type '+phrase+' to approve, or press Enter to stop: ')
+    except EOFError:answer=''
+    need(answer.strip()==phrase,'HOUSEKEEPER_OPERATOR_DECLINED')
+
+
+def reconcile(base,role,host,config,manifest,docker=engine.D):
+    """One operator session for legacy adoption and permanent enforcement.
+
+    Called under the same exclusive deployment lock as all other actions.
+    Every mutation is bound to the immediately reviewed, fresh exact plan.
+    """
+    need(sys.stdin.isatty(),'HOUSEKEEPER_INTERACTIVE_TTY_REQUIRED')
+    report=collect(base,role,host,config,docker)
+    if report['execution_blocked']:
+        reasons={r['reason'] for r in report['operation_protection']}
+        need(role=='web' and 'COORDINATED_RECOVERY_REVIEW_REQUIRED' in reasons,
+             'HOUSEKEEPER_OPERATION_BLOCKED')
+        def fresh_retirement():
+            images,rows=snapshot(docker)
+            return recovery.proposal(base,role,host,images,rows,managed_repos(role))
+        plan=fresh_retirement();sha=engine.digest(plan)
+        emit('HOUSEKEEPER_RETIREMENT_PLAN',plan);print('HOUSEKEEPER_RETIREMENT_PLAN_SHA='+sha,flush=True)
+        approve_phrase('The original V20E21 journal will remain incomplete. This abandons its historical resume path; older proved images may be recovered by their recorded immutable registry digests, not assumed local. It does not certify browser, financial, backup or webhook acceptance.',
+                       'RETIRE-V20E21-LOCAL-RESIDENCY')
+        emit('HOUSEKEEPER_RETIREMENT_PROOF',recovery.prove_and_record(base,plan,sha,managed_repos(role),atomic_config,fresh_retirement,docker))
+        emit('HOUSEKEEPER_STATUS','HISTORICAL_LOCAL_RESIDENCY_RETIRED_NOT_CANONICAL_CLOSURE')
+    enrollment=enrollment_proposal(base,role,host,config,docker)
+    if enrollment['current_only_pairs'] or enrollment['current_only_artifacts']:
+        sha=engine.digest(enrollment)
+        emit('HOUSEKEEPER_ENROLLMENT_PLAN',enrollment);print('HOUSEKEEPER_ENROLLMENT_PLAN_SHA='+sha,flush=True)
+        approve_phrase('Only the listed tracks without a proved previous release will be adopted as current-only. No rollback is guessed by age. Registry-recoverable older images may be evicted after the next exact review. Already verified pairs are preserved.',
+                       'ADOPT-CURRENT-ONLY')
+        config=adopt_enrollment(base,role,host,config,enrollment,sha,manifest,docker)
+    report=collect(base,role,host,config,docker)
+    need(not report['execution_blocked'],'HOUSEKEEPER_OPERATION_BLOCKED')
+    selected={repo for repo,r in report['families'].items() if not r['missing_pairs']}
+    sha=engine.digest({'report':report,'config':config})
+    emit('HOUSEKEEPER_SUMMARY',safe_summary(report));print('HOUSEKEEPER_PLAN_SHA='+sha,flush=True)
+    # Exact planned IDs and refs, plus actual retained identities. No secret
+    # configuration is printed, and no force removal is permitted.
+    emit('HOUSEKEEPER_EVICTION_REVIEW', {repo:{'tracks':r.get('track_pairs',{}),'retained':
+         [i for i in r['images'] if i['action']=='keep'], 'evict_after_registry_proof':
+         [i for i in r['images'] if i['action']=='eligible-after-revalidation']}
+         for repo,r in report['families'].items() if repo in selected})
+    external=selected-AUTO_COORDINATED[role]
+    phrase='EVICT-AND-ENABLE' if not external else 'NO-EXTERNAL-DEPLOYMENT-EVICT-AND-ENABLE'
+    approve_phrase('Approve the exact listed non-force image evictions and permanent five-minute enforcement for the full listed coordinated scope (unproved pairs continue to defer). External families are one-shot only; if any are listed, confirm that no external ZileCommerce deployment is running. No container, volume, customer artifact, or journal will be deleted.',phrase)
+    need(collect(base,role,host,config,docker)==report and engine.safe_json(CONFIG)==config,'HOUSEKEEPER_PLAN_DRIFT')
+    removed,deferred=apply_report(base,role,host,config,report,selected,docker)
+    # Enroll the reviewed canonical *scope*, not only its currently proved
+    # pairs. Future accepted deployments become enforceable automatically;
+    # missing pairs still fail closed per family on every scheduled run.
+    enabled=sorted(AUTO_COORDINATED[role])
+    config.update(mode='enforce',enabled=enabled,cache=True)
+    atomic_config(CONFIG,config)
+    emit('HOUSEKEEPER_ENABLED',{'repositories':enabled,'cache':True})
+    final=collect(base,role,host,config,docker)
+    emit('HOUSEKEEPER_SUMMARY_AFTER',safe_summary(final));emit('HOUSEKEEPER_DISK_AFTER',disk_status(docker))
+    result=scoped_result(final,selected,removed,deferred)
+    emit('HOUSEKEEPER_RESULT',result)
+    return 0 if result['status']=='ENROLLED_FAMILIES_COMPLETE' else 1
+
+
+def main(argv=None):
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('action',choices=('plan','run','apply','enable','disable','cache','enable-cache','init-config',
+                                          'retirement-plan','retire-local','enrollment-plan','adopt-current','reconcile','admission-plan','admission-status','admission-restore','admission-finish'))
+    parser.add_argument('--role',choices=tuple(FAMILIES))
+    parser.add_argument('--plan-sha')
+    parser.add_argument('--reservation-id')
+    parser.add_argument('--direct-journal')
+    parser.add_argument('--targets-json',help='Admission-plan service to immutable registry reference map')
+    parser.add_argument('--cache-enabled',action='store_true')
+    parser.add_argument('--abandon-historical-resume',action='store_true')
+    parser.add_argument('--accept-no-verified-local-rollback',action='store_true')
+    args=parser.parse_args(argv)
+    need((args.action=='admission-plan')==(args.targets_json is not None),'HOUSEKEEPER_ADMISSION_OPTION_SCOPE')
+    need((args.action in ('admission-restore','admission-finish'))==(isinstance(args.reservation_id,str) and bool(engine.HEX.fullmatch(args.reservation_id))) and (args.action=='admission-finish')==(args.direct_journal is not None),'HOUSEKEEPER_ADMISSION_RECOVERY_OPTION_SCOPE')
+    need(os.geteuid()==0,'HOUSEKEEPER_ROOT_REQUIRED')
+    os.umask(0o077)
+    # Never inherit a caller's Docker endpoint or mutable Compose routing.
+    for key in ('DOCKER_HOST','DOCKER_CONTEXT','DOCKER_TLS_VERIFY','DOCKER_CERT_PATH','COMPOSE_FILE','COMPOSE_PROJECT_NAME','COMPOSE_ENV_FILES'):
+        os.environ.pop(key,None)
+    os.environ['HOME']='/root'
+    manifest=engine.safe_json(manifest_path())
+    if args.action=='init-config':
+        need(args.role is not None and not CONFIG.exists(),'HOUSEKEEPER_INIT_SCOPE')
+        config=new_config(args.role,manifest)
+        need(socket.gethostname()==config['host'],'HOUSEKEEPER_HOST_SCOPE')
+        atomic_config(CONFIG,config);emit('HOUSEKEEPER_CONFIG_INITIALIZED',config);return 0
+    need(args.role is None,'HOUSEKEEPER_ROLE_CONFIGURED')
+    config=engine.safe_json(CONFIG)
+    role=validate_config(config,manifest);host=config['host']
+    need(socket.gethostname()==host,'HOUSEKEEPER_HOST_SCOPE')
+    need((args.action in ('apply','enable','retire-local','adopt-current')) == (isinstance(args.plan_sha,str) and bool(engine.HEX.fullmatch(args.plan_sha))), 'HOUSEKEEPER_EXACT_PLAN_APPROVAL_REQUIRED')
+    need(not args.cache_enabled or args.action=='enable','HOUSEKEEPER_CACHE_OPTION_SCOPE')
+    need(args.abandon_historical_resume==(args.action=='retire-local'),'HOUSEKEEPER_EXPLICIT_HISTORICAL_RESUME_ABANDONMENT_REQUIRED')
+    need(args.accept_no_verified_local_rollback==(args.action=='adopt-current'),'HOUSEKEEPER_EXPLICIT_CURRENT_ONLY_APPROVAL_REQUIRED')
+    # Scheduled runs remain nonblocking. An interactive operator can wait
+    # briefly for a scheduled audit without touching the lock file or owner.
+    deadline=time.monotonic()+(180 if args.action=='reconcile' else 0)
+    while True:
+        try:fd=engine.acquire_deployment_lock(engine.BASE);break
+        except BlockingIOError:
+            if time.monotonic()>=deadline:
+                emit('HOUSEKEEPER_STATUS','BUSY_DEFERRED');return 75
+            time.sleep(2)
+    try:
+        config=engine.safe_json(CONFIG)
+        need(validate_config(config,manifest)==role and config['host']==host,'HOUSEKEEPER_CONFIG_DRIFT')
+        before=disk_status();emit('HOUSEKEEPER_DISK_BEFORE',before)
+        if args.action not in ('run','plan','admission-status','admission-restore','admission-finish'):
+            need(engine.pending_release_admission(engine.BASE) is None,'HOUSEKEEPER_ADMISSION_RECOVERY_REQUIRED')
+        if args.action=='reconcile':return reconcile(engine.BASE,role,host,config,manifest)
+        if args.action in ('admission-status','admission-restore','admission-finish'):
+            doc=engine.pending_release_admission(engine.BASE)
+            if args.action=='admission-status':
+                emit('HOUSEKEEPER_ADMISSION_ACTIVE',doc);return 0
+            need(doc is not None and doc['id']==args.reservation_id and doc['intent']['host']==host and doc['intent']['role']==role,'HOUSEKEEPER_ADMISSION_RECEIPT_DRIFT')
+            if args.action=='admission-restore':admission_restore(engine.BASE,doc,config)
+            else:admission_finish(engine.BASE,doc,Path(args.direct_journal))
+            return 0
+        if args.action=='admission-plan':
+            review=admission_plan(engine.BASE,role,host,config,json.loads(args.targets_json))
+            emit('HOUSEKEEPER_ADMISSION_PLAN',review);print('HOUSEKEEPER_ADMISSION_PLAN_SHA='+engine.digest(review),flush=True)
+            emit('HOUSEKEEPER_STATUS','ADMISSION_REVIEW_ONLY');return 0
+        if args.action=='disable':
+            config.update(mode='audit',enabled=[],cache=False);atomic_config(CONFIG,config)
+            emit('HOUSEKEEPER_STATUS','AUDIT_ONLY');return 0
+        if args.action=='enable-cache':
+            config['cache']=True;atomic_config(CONFIG,config)
+            emit('HOUSEKEEPER_STATUS','AUTOMATIC_CACHE_ENABLED');return 0
+        if args.action=='cache':
+            maintain_cache(engine.BASE,role,host,before['used_percent'],explicit=True)
+            emit('HOUSEKEEPER_DISK_AFTER',disk_status());emit('HOUSEKEEPER_STATUS','CACHE_ONLY_COMPLETE');return 0
+        if args.action in ('retirement-plan','retire-local'):
+            def fresh():
+                images,rows=snapshot()
+                return recovery.proposal(engine.BASE,role,host,images,rows,managed_repos(role))
+            review=fresh();sha=engine.digest(review)
+            emit('HOUSEKEEPER_RETIREMENT_PLAN',review);print('HOUSEKEEPER_RETIREMENT_PLAN_SHA='+sha,flush=True)
+            if args.action=='retire-local':
+                emit('HOUSEKEEPER_RETIREMENT_PROOF',recovery.prove_and_record(engine.BASE,review,args.plan_sha,managed_repos(role),atomic_config,fresh))
+                emit('HOUSEKEEPER_STATUS','HISTORICAL_LOCAL_RESIDENCY_RETIRED_NOT_CANONICAL_CLOSURE')
+            else:emit('HOUSEKEEPER_STATUS','RETIREMENT_REVIEW_ONLY')
+            return 0
+        if args.action in ('enrollment-plan','adopt-current'):
+            review=enrollment_proposal(engine.BASE,role,host,config)
+            emit('HOUSEKEEPER_ENROLLMENT_PLAN',review);print('HOUSEKEEPER_ENROLLMENT_PLAN_SHA='+engine.digest(review),flush=True)
+            if args.action=='adopt-current':
+                adopt_enrollment(engine.BASE,role,host,config,review,args.plan_sha,manifest)
+                emit('HOUSEKEEPER_STATUS','CURRENT_ONLY_ADOPTION_COMPLETE_NO_IMAGE_DELETION')
+            else:emit('HOUSEKEEPER_STATUS','ENROLLMENT_REVIEW_ONLY')
+            return 0
+        report=collect(engine.BASE,role,host,config)
+        plan_sha=engine.digest({'report':report,'config':config})
+        if args.action=='plan':emit('HOUSEKEEPER_PLAN',report)
+        emit('HOUSEKEEPER_SUMMARY',safe_summary(report));print('HOUSEKEEPER_PLAN_SHA='+plan_sha,flush=True)
+        if args.action=='plan' or args.action=='run' and config['mode']=='audit':
+            # Cache-only scheduling is independent of image/recovery approval.
+            if args.action=='run' and config['cache'] and engine.pending_release_admission(engine.BASE) is None:
+                maintain_cache(engine.BASE,role,host,before['used_percent'])
+                emit('HOUSEKEEPER_DISK_AFTER',disk_status())
+                emit('HOUSEKEEPER_STATUS','AUDIT_ONLY_CACHE_COMPLETE');return 0
+            emit('HOUSEKEEPER_STATUS','AUDIT_ONLY');return 0
+        if args.action in ('apply','enable'):
+            need(args.plan_sha==plan_sha,'HOUSEKEEPER_PLAN_DRIFT')
+            need(not report['execution_blocked'],'HOUSEKEEPER_OPERATION_BLOCKED')
+        if args.action=='run':
+            added=verified_auto_enrollment(role,config,report)
+            if added:
+                config['enabled']=sorted(set(config['enabled'])|added)
+                validate_config(config,manifest);atomic_config(CONFIG,config)
+                emit('HOUSEKEEPER_AUTO_ENROLLED',sorted(added))
+        selected={repo for repo,r in report['families'].items() if not r['missing_pairs']} if args.action in ('apply','enable') else set(config['enabled'])
+        if args.action=='enable':
+            selected &= AUTO_COORDINATED[role]
+            need(bool(selected) or args.cache_enabled,'HOUSEKEEPER_NO_ENFORCEABLE_FAMILIES')
+            config.update(mode='enforce',enabled=sorted(selected),cache=args.cache_enabled or config['cache'])
+            atomic_config(CONFIG,config);emit('HOUSEKEEPER_ENABLED',{'repositories':sorted(selected),'cache':args.cache_enabled})
+            # Configuration changes are explicit; actual mutations occur on the
+            # next scheduled or manually requested `run`, under a fresh plan.
+            return 0
+        if report['execution_blocked']:
+            removed=[];deferred=[{'reason':'HOUSEKEEPER_OPERATION_BLOCKED'}]
+        else:
+            removed,deferred=apply_report(engine.BASE,role,host,config,report,selected)
+        if args.action=='run' and config['cache'] and engine.pending_release_admission(engine.BASE) is None:
+            try:maintain_cache(engine.BASE,role,host,before['used_percent'])
+            except (RuntimeError,OSError,subprocess.SubprocessError) as exc:deferred.append({'reason':'BUILD_CACHE_'+type(exc).__name__})
+        final=collect(engine.BASE,role,host,config)
+        emit('HOUSEKEEPER_SUMMARY_AFTER',safe_summary(final))
+        emit('HOUSEKEEPER_DISK_AFTER',disk_status())
+        result=scoped_result(final,selected,removed,deferred)
+        emit('HOUSEKEEPER_RESULT',result)
+        return 0 if result['status']=='ENROLLED_FAMILIES_COMPLETE' else 1
+    finally:os.close(fd)
+
+
+if __name__=='__main__':
+    try:raise SystemExit(main())
+    except (RuntimeError, OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
+        # Do not print arbitrary exception strings (Docker/Compose output can
+        # contain environment or credential values).
+        reason=str(exc) if isinstance(exc,RuntimeError) and re.fullmatch(r'(?:RETENTION|HOUSEKEEPER)_[A-Za-z0-9_:-]+',str(exc)) else type(exc).__name__
+        emit('HOUSEKEEPER_ERROR',reason);raise SystemExit(1)

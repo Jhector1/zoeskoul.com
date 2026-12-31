@@ -1,0 +1,349 @@
+# Zoe housekeeper — operator-controlled enrollment
+
+The existing `image_retention.py` remains the single eviction engine. The new
+housekeeper uses its inventory, exact accepted current/rollback pairs, live
+container references, immutable GHCR verification, non-force eviction,
+revalidation, audit records and the same host `deployment.lock`. It also uses
+the existing retained-policy validator and corrective-release independent
+closure validator. No Docker image, database, Redis instance, or separate
+retention engine is introduced.
+
+## Policy and rollout boundaries
+
+- The existing canonical maximum is two local release images per logical
+  release track. Current and verified rollback are the ordinary pair. Shared
+  repositories may contain the union of distinct tracks, not two copies per tag.
+- Completed deployment history is not a retention exemption. A genuine running
+  or stopped container reference, an active reservation, a missing immutable
+  registry identity, or an unresolved recovery operation remains a reported
+  blocker until reconciled. A completed one-shot container does not get a new
+  permanent release slot. No container is removed by this controller.
+- Known Web release families: ZoeBuild, shared Web, Accounts, Payments, ZoeMail,
+  signer and the audited ZileCommerce release repositories. Known Infra families:
+  Runner and the independently pinned thumbnail renderer. The latter is audit
+  only pending integration with its executor pin authority. Unknown/third-party
+  images are reported, not automatically removed. Rootless customer execution,
+  previews, publication and hosted runtime images remain under their existing
+  authorities, not the rootful platform collector.
+- Cache cleanup reuses the canonical 2GB target. Normally only unused cache
+  older than 24h is selected; at >=85% disk utilization unused younger cache can
+  also be selected. Docker can retain active cache; the target is not a physical
+  space guarantee. No image/volume/system prune or containerd filesystem deletion.
+- The systemd timer invokes one rootful, lock-coordinated reconciliation every
+  five minutes. Audit-only is the installation/upgrade default. Enforcement is
+  explicitly enabled for reviewed first-party families. External ZileCommerce
+  deployment writers have not been demonstrated to share the lock, so they
+  remain audit/one-shot review only. Infra routine-only provenance requires
+  independently verified Web acceptance; the timer does not fabricate it.
+- This is the first housekeeping rollout, not a universal pre-pull admission
+  gate. Existing direct rollout post-deployment retention remains in place.
+  Pre-pull two-slot reservations across every deployment controller, external
+  writers, rootless preview enforcement, log rotation and retirement of actual
+  obsolete container dependencies require further integration. Do not report
+  complete platform-wide enforcement until those gates have been qualified.
+
+## Local verification
+
+```
+python3 -I -B zoe-infra/production/image_retention.py --self-test
+python3 -I -B zoe-infra/production/housekeeper_test.py
+bash -n zoe-infra/production/install-housekeeper.sh
+bash -n zoe-infra/production/housekeeper-hosts.sh
+git diff --check
+```
+
+## Operator installation and immediate cache recovery
+
+From the repository checkout, run:
+
+```
+bash zoe-infra/production/housekeeper-hosts.sh install both
+bash zoe-infra/production/housekeeper-hosts.sh cache web
+bash zoe-infra/production/housekeeper-hosts.sh plan both
+```
+
+Installation transports only the explicit reviewed source files and verifies
+its SHA-256 before root extraction. It checks the baseline host identity,
+executes offline self-tests, installs root-owned code/configuration, and starts
+an audit-only timer. No release deployment, restart, migration or data deletion.
+Cache cleanup is a separate, explicit operation; it takes the deployment lock.
+
+`HOUSEKEEPER_PLAN` includes image IDs, exact registry references, release revision,
+consumer names and reference blockers, not container environment variables.
+`HOUSEKEEPER_PLAN_SHA` binds the full review and root-owned configuration.
+`HOUSEKEEPER_SUMMARY` is the concise view. Check the plan for unresolved work,
+verify rollback provenance, and reconcile dependencies with the owning controller.
+
+## One-time pair adoption and automatic enforcement
+
+The config is `/etc/zoe-housekeeper/config.json` (root-owned 0600). For a legacy
+release track without usable accepted journal evidence, the operator may adopt
+an independently reviewed exact pair under `pairs`, e.g.:
+
+```
+"zoeskoul-payment": {
+  "current": "ghcr.io/jhector1/zoeskoul-payment@sha256:<64 lowercase hex>",
+  "rollback": "ghcr.io/jhector1/zoeskoul-payment@sha256:<64 lowercase hex>"
+}
+```
+
+Use actual reviewed digests only. A verified current-only adoption can set
+`rollback` to null when there is no valid rollback; it must not be guessed.
+Unreferenced migration/storefront release artifacts need an explicit reviewed
+pair in `artifacts`, keyed by exact repository. A previously reviewed pair
+cannot authorize cleanup of a different current image; the engine must find
+new accepted release evidence or defer. No guessed creation-date rollbacks.
+Edit config only while housekeeping/deployment are idle, then generate a fresh
+plan. Do not put registry credentials or other secrets in this file.
+
+On the relevant host, as the operator, after reviewing its exact plan:
+
+```
+sudo /usr/bin/python3 -I -B /usr/local/lib/zoe-housekeeper/housekeeper.py apply --plan-sha <reviewed-sha>
+# After apply, regenerate the plan because the inventory changed:
+sudo /usr/bin/python3 -I -B /usr/local/lib/zoe-housekeeper/housekeeper.py plan
+sudo /usr/bin/python3 -I -B /usr/local/lib/zoe-housekeeper/housekeeper.py enable --plan-sha <fresh-reviewed-sha> --cache-enabled
+sudo systemctl start zoe-housekeeper.service
+sudo systemctl list-timers zoe-housekeeper.timer --all --no-pager
+```
+
+`apply` performs only independently proven families, revalidating every removal;
+`enable` records approved automatic scope, and subsequent runs re-plan without
+requiring an operator to click/confirm every eviction. A deferred status is not
+an assertion of compliance. The timer continues, reports violations and retries
+only through fresh plans; it will not force-delete or restart production services.
+A host-busy exit (75) is a normal deferral. Actual unresolved recovery remains a
+blocker even when the filesystem is under severe pressure.
+
+To return to audit-only without affecting applications:
+
+```
+sudo /usr/bin/python3 -I -B /usr/local/lib/zoe-housekeeper/housekeeper.py disable
+```
+
+To disable scheduling entirely, `sudo systemctl disable --now
+zoe-housekeeper.timer`. There is no database rollback or production activation.
+
+## HK2 — one-time historical residency and release-track reconciliation
+
+HK2 preserves the original V20E21 journal and both manual operation receipts.
+It does **not** create `independent-closure.json` or `closure-evidence.json`,
+does not declare the historical cutover complete, and does not waive any
+financial, provider, backup, browser or webhook acceptance gate. An explicitly
+reviewed local-residency retirement may instead abandon historical V20E21
+resume, bind the exact canonical journal status and receipt bytes, observe the
+current healthy topology, and prove the immutable manifests of the older
+platform images before releasing their local storage pins. The separate
+`image-residency-retirement.json` record is under the historical journal's
+root-owned directory; the historical journal and manual receipts are unchanged.
+Unknown or registry-unavailable images remain pinned. Already approved exact
+registry references that were temporarily unavailable can be retried during
+scheduled enforcement; actual removal requires fresh registry verification.
+A changed journal or new abort/corrective journal fails closed.
+
+**Do not resume an old V20E21 executable/archive after approving retirement.**
+The updated coordinated activation source refuses that historical path, but
+already-built historical zipapps cannot be retroactively changed. A future
+independently reviewed recovery must rehydrate the exact historical image
+identities and reconcile the retirement record before any such resume.
+Retirement does not certify recoverability of the entire historical operation.
+
+The narrow stale-overlay correction rejects malformed/current-incomplete
+receipts while ignoring structurally valid historical Compose overlays that
+no longer describe the immutable live image/scope. Existing accepted pairs
+remain the canonical source of rollback identity. Tracks with no verified
+prior release may be adopted as current-only only after explicit operator
+approval and exact registry proof. This intentionally leaves **one** local
+release on that track, not a guessed rollback. A verified pair supplied by the
+operator in `pairs` remains supported. Migration artifacts may be proposed by
+matching an exact shared active Commerce source tag, not a timestamp; this
+is not evidence that a migration succeeded. External Commerce writers have
+not been integrated with the deployment lock and are eligible for reviewed
+one-shot cleanup only, never automatic deletion by this timer.
+
+From the same checkout, install the HK2 upgrade on both hosts, then use the
+single interactive reconciliation action on each host:
+
+```
+bash zoe-infra/production/housekeeper-hosts.sh install both
+bash zoe-infra/production/housekeeper-hosts.sh reconcile web
+bash zoe-infra/production/housekeeper-hosts.sh reconcile infra
+```
+
+This holds the existing lock; it displays the exact retirement, adoption and
+image-eviction plans only as needed and asks for distinct explicit approval
+phrases. Press Enter to stop a proposed transition. The final approval enables
+scheduled reconciliation for the full coordinated family scope, while still
+deferring any family with missing evidence or unsafe dependencies. External
+one-shot cleanup requires that no uncoordinated Commerce deployment is active.
+A partial/DEFERRED exit is not platform-wide compliance. Do not force removal
+or reset the lock to suppress blockers. The remaining universal pre-pull
+admission, external writer, rootless preview/renderer, and log rotation
+integrations are separate outstanding work.
+
+The cache policy can be enabled independently of release-image approval:
+
+```
+bash zoe-infra/production/housekeeper-hosts.sh enable-cache both
+```
+
+The controller discovers `--reserved-space` or the legacy `--keep-storage`
+from the installed Docker CLI help. The existing completion-relative timer
+is preserved; no production application is started, stopped, or recreated
+by this upgrade. A normal housekeeping lock conflict is a deferral.
+
+## HK3A: canonical admission review and automatic verified enrollment
+
+`image_retention.release_slot_review(review, candidates)` is the shared, pure
+pre-pull slot projection. Each changed track reserves the existing current and
+the incoming immutable reference. A no-op preserves its existing rollback. A
+shared repository retains the union of slots for all its tracks. Existing
+container references, unresolved operation pins, unknown aliases and missing
+registry identities remain blockers. Candidate manifest digests are never
+assumed to equal Docker image IDs.
+
+The host command is read-only and takes the existing deployment lock:
+
+```sh
+sudo /usr/bin/python3 -I -B /usr/local/lib/zoe-housekeeper/housekeeper.py \
+  admission-plan --targets-json '{"zoeskoul-web":"ghcr.io/jhector1/zoeskoul-web@sha256:REPLACE_WITH_64_HEX_DIGEST"}'
+```
+
+Use a real immutable candidate digest from the release build receipt.
+`evict_before_pull` lists proposed old local images; `blockers` lists protected
+images or missing evidence. `ready_without_eviction` is a projection, not
+permission to deploy. Every plan states `mutation_authorized:false` and
+`enforcement_implemented:false`. Actual registry availability is checked by
+the canonical eviction path, not certified by this review. Do not execute
+manual removals based on the projection. The next phase must bind the plan,
+registry proof and reservation to a durable recovery journal before removal
+and integrate it into the deployment controllers.
+
+Once image enforcement is enabled, a declared coordinated family with a
+complete, live journal-proved pair for every track joins the scheduled scope
+automatically. Cache-only mode, unknown families, external writers, artifacts
+and current-only guesses cannot enable this. New products must explicitly
+declare their host/repository/service ownership and publish deployment
+evidence; there is no wildcard enrollment of customer workloads. First-release
+creation receipts are not implemented in HK3A.
+
+The historical Web local mirror tag and its exact digest alias are recognized
+as owned aliases, not independent release tracks. Actual active, rollback and
+operation pins are not removed by alias classification. Canonical proof of an
+immediate predecessor can supersede a matching current-only adoption; a
+conflicting explicitly adopted rollback still fails closed.
+
+## HK3B — durable admission for the manual fast rollout
+
+The rootful `fast-rollout/fast_app_rollout.py --deploy` path now calls the
+installed canonical housekeeper under the **same** deployment lock before
+any candidate pull. `--plan` remains nonmutating; it does not authorize a
+reservation. This first integration is for already enrolled, healthy,
+reconciled release tracks. The direct controller cannot silently fall back to
+an unguarded pull if the installed housekeeper is missing or old.
+
+- The transaction binds the host, configuration hash, revision, exact target
+  digest(s), live container/Compose baseline and canonical per-track review.
+  All incoming and displaced digests are proved against GHCR before the
+  durable `release-admission-active.json` receipt is written.
+- The existing non-force eviction engine makes a slot available. Only a
+  displaced verified rollback is eligible. All unrelated/shared consumers,
+  real container references and operation pins remain protected. The first
+  integration refuses a family with unexplained surplus images or more than
+  one required rollback eviction per repository; reconcile it first.
+- Capacity is checked before pull (90% existing disk-pressure threshold).
+  After pulling, the exact local identity union must equal the projected
+  slots; unresolved/ambiguous candidate identities cannot activate.
+- Replacement completion is bound to the exact direct-rollout journal,
+  live Compose overlay, candidate revision and unchanged non-target consumers.
+  This is **image replacement evidence**, not application health or financial
+  acceptance. Normal scheduled retention continues after the receipt is archived.
+- If a process fails or the host reboots, the reservation remains. Both
+  scheduled housekeeping and the updated canonical retention CLI defer, not
+  guess or delete. No manual deletion of the active receipt is allowed.
+  Other deployment writers and old executable bundles must not be invoked
+  while this reservation is unresolved; those writers do not yet share the
+  new pre-pull contract.
+
+Under operator control, inspect a reservation on the relevant host:
+
+```
+sudo /usr/bin/python3 -I -B /usr/local/lib/zoe-housekeeper/housekeeper.py admission-status
+```
+
+An exact retry of the same fast rollout is supported only if all original
+container identities and the original configuration remain unchanged. If no
+new candidate is resident and the original live baseline is intact, an
+operator may explicitly restore the displaced rollback by immutable digest:
+
+```
+sudo /usr/bin/python3 -I -B /usr/local/lib/zoe-housekeeper/housekeeper.py admission-restore --reservation-id <exact-id>
+```
+
+If all replacements and the original direct journal already completed, but
+only reservation finalization was interrupted, verify that exact journal:
+
+```
+sudo /usr/bin/python3 -I -B /usr/local/lib/zoe-housekeeper/housekeeper.py admission-finish --reservation-id <exact-id> --direct-journal <exact-absolute-journal-path>
+```
+
+If some containers changed but the direct journal did not complete, or the
+candidate is resident and the baseline no longer matches, stop for explicit
+forward recovery. The controller does not fabricate completion or automatically
+stop containers. The reservation and displaced immutable references remain
+available. Do not run an older controller to bypass admission.
+
+Scheduled cache maintenance now runs hourly when the host is below the
+existing pressure threshold, on the next five-minute housekeeping cycle at or
+above 85% utilization, or immediately when the operator explicitly requests
+`cache`. A durable successful maintenance receipt prevents repeated no-op
+cache pruning after timer restarts. The existing 2GB target and 24-hour normal
+minimum age are unchanged. No additional timer or retention engine is added.
+
+Still pending: universal coordinated/Accounts/Payments/Mail deployment writer
+integration, first-release receipts, multiple rollback displacements in one
+repository, automatic partial-activation recovery, ZileCommerce locking,
+rootless/runtime/renderer enrollment and live failure-injection acceptance.
+The source-only upgrade does not activate a production application.
+
+## HK3C1: shared-controller admission boundary
+
+Newly packaged controllers that acquire `deploy.lock(BASE/'deployment.lock')`
+now consult the installed housekeeper's canonical pending reservation after
+acquiring that lock. An unresolved or invalid HK3B reservation blocks unrelated
+controller work; the original fast-rollout recovery remains responsible for
+resuming or restoring it. This does not modify historical executable archives.
+
+`checks.stage` uses the installed authority before a missing rootful platform
+image is pulled. It derives its service targets from `activation.COMPONENTS`
+and `SHARED_WEB_NAME`, reuses `admission_plan`/`release_slot_review`, checks disk
+pressure and verifies the registry digest, then verifies the actual local
+image union after pulling. No new eviction logic is introduced. Rootless
+runtime staging retains its separate contract. An already resident digest is
+still checked by the existing image identity/revision validator.
+
+This is deliberately a non-destructive adapter: it permits a genuinely free
+slot and rejects rollback displacement with
+`HOUSEKEEPER_STAGE_DURABLE_ADAPTER_REQUIRED`. The caller's existing stage
+receipt remains the candidate pin once written; a crash before that receipt
+can leave an orphan candidate eligible for ordinary cleanup and safe restage.
+A routine multi-phase rollback-displacement transaction and recovery-specific
+pull admission still require integration. Do not bypass these gates with a
+manual pull. Pre-existing unmodified deployment archives and external shell
+writers are not retroactively fenced by this source change.
+
+Mail enrollment now recognizes the existing completed `state.json` and
+`retained.json` controller receipts, with exact service lane, phase completion,
+revision, live immutable identity and retained-pair checks. A completed first
+release with no actual predecessor has one slot; a separately verified recovery
+candidate is not a previous deployed version. A valid subsequent pair can
+replace a current-only bootstrap; conflicting reviewed pairs fail closed.
+Automatic enrollment remains limited to declared coordinated families. A Mail
+controller rerun requiring a historical recovery candidate must rehydrate its
+immutable digest under reviewed recovery admission, not assume local residency.
+
+HK3C1 installs the housekeeper source and its matching installed `checks.py`
+and `deploy.py` dependencies only. New deployment packages use the updated
+source; existing executable archives are unchanged. It does not authorize a
+production activation, change enforcement configuration, or enroll external
+Commerce, customer runtimes, or third-party services.

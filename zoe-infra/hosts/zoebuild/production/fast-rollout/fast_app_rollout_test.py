@@ -10,7 +10,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import patch, Mock
 
 import fast_app_rollout as rollout
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"deployment"))
@@ -103,12 +103,14 @@ class FastImageOnlyTest(unittest.TestCase):
                 row.update(Image=newid,Id='6'*64,State={'Running':True,'Health':{'Status':'starting'}})
             source=rollout.REMOTE.replace("Path('/var/lib/zoebuild-deploy')",'Path('+repr(str(root/'base'))+')').replace('st_uid==0','st_uid=='+str(os.getuid()))
             def remote(mode,baseline):
-                ns={};stdout=io.StringIO()
-                with patch.object(sys,'argv',['remote',socket.gethostname(),mode,self.rev,json.dumps(targets),json.dumps(baseline),'1','{}']),patch.object(os,'geteuid',return_value=0),patch.object(os,'umask'),patch.dict(os.environ),patch.object(subprocess,'check_output',side_effect=output),patch.object(subprocess,'run',side_effect=run),contextlib.redirect_stdout(stdout):
+                ns={};stdout=io.StringIO();admission=Mock();admission.admission_context.return_value=('web',socket.gethostname(),{})
+                with patch.dict(sys.modules,{'housekeeper':admission}),patch.object(sys,'argv',['remote',socket.gethostname(),mode,self.rev,json.dumps(targets),json.dumps(baseline),'1','{}']),patch.object(os,'geteuid',return_value=0),patch.object(os,'umask'),patch.dict(os.environ),patch.object(subprocess,'check_output',side_effect=output),patch.object(subprocess,'run',side_effect=run),contextlib.redirect_stdout(stdout):
                     try:exec(compile(source,'remote','exec'),ns)
                     except SystemExit as e:self.assertEqual(e.code,0)
                     finally:
                         if 'lock' in ns:ns['lock'].close()
+                if mode=='deploy' and 'DIRECT_HOST_IMAGE_REPLACEMENT=PASS' in stdout.getvalue():
+                    self.assertEqual([c[0] for c in admission.method_calls],['admission_context','admission_prepare','admission_verify_pulled','admission_finish'])
                 return stdout.getvalue()
             baseline=rollout.parse_baseline(remote('inspect',{}).encode(),targets)
             self.assertEqual(baseline[name]['image'],old)
@@ -163,12 +165,14 @@ class FastImageOnlyTest(unittest.TestCase):
                 row['Config']['Env']=[k+'='+v for k,v in {**env,key:candidate}.items()]
             source=rollout.REMOTE.replace("Path('/var/lib/zoebuild-deploy')",'Path('+repr(str(base))+')').replace('st_uid==0','st_uid=='+str(os.getuid()))
             def remote(mode,baseline):
-                ns={};stdout=io.StringIO()
-                with patch.object(sys,'argv',['remote',socket.gethostname(),mode,self.rev,json.dumps(targets),json.dumps(baseline),'1',json.dumps(request)]),patch.object(os,'geteuid',return_value=0),patch.object(os,'umask'),patch.dict(os.environ),patch('pwd.getpwnam',return_value=SimpleNamespace(pw_name='zoebuild-exec',pw_uid=1001)),patch.object(subprocess,'check_output',side_effect=output),patch.object(subprocess,'run',side_effect=run),contextlib.redirect_stdout(stdout):
+                ns={};stdout=io.StringIO();admission=Mock();admission.admission_context.return_value=('web',socket.gethostname(),{})
+                with patch.dict(sys.modules,{'housekeeper':admission}),patch.object(sys,'argv',['remote',socket.gethostname(),mode,self.rev,json.dumps(targets),json.dumps(baseline),'1',json.dumps(request)]),patch.object(os,'geteuid',return_value=0),patch.object(os,'umask'),patch.dict(os.environ),patch('pwd.getpwnam',return_value=SimpleNamespace(pw_name='zoebuild-exec',pw_uid=1001)),patch.object(subprocess,'check_output',side_effect=output),patch.object(subprocess,'run',side_effect=run),contextlib.redirect_stdout(stdout):
                     try:exec(compile(source,'remote','exec'),ns)
                     except SystemExit as e:self.assertEqual(e.code,0)
                     finally:
                         if 'lock' in ns:ns['lock'].close()
+                if mode=='deploy' and 'DIRECT_HOST_IMAGE_REPLACEMENT=PASS' in stdout.getvalue():
+                    self.assertEqual([c[0] for c in admission.method_calls],['admission_context','admission_prepare','admission_verify_pulled','admission_finish'])
                 return stdout.getvalue()
             baseline=rollout.parse_baseline(remote('inspect',{}).encode(),targets)
             self.assertFalse(any('up' in cmd for cmd in commands))

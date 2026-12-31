@@ -97,12 +97,15 @@ def inventory(docker):
     images = []
     for offset in range(0, len(ids), 100):
         images.extend(json.loads(output(docker + ['image', 'inspect'] + ids[offset:offset+100])))
-    containers = output(docker + ['ps', '-aq', '--no-trunc']).splitlines()
-    refs = set()
-    for offset in range(0, len(containers), 100):
-        rows = json.loads(output(docker + ['container', 'inspect'] + containers[offset:offset+100]))
-        refs.update(row['Image'] for row in rows)
-    return images, refs
+    return images, {row['Image'] for row in container_rows(docker)}
+
+
+def container_rows(docker=D):
+    containers=output(docker+['ps','-aq','--no-trunc']).splitlines()
+    rows=[]
+    for offset in range(0,len(containers),100):
+        rows.extend(json.loads(output(docker+['container','inspect']+containers[offset:offset+100])))
+    return rows
 
 
 def resolve(images, ref):
@@ -791,10 +794,22 @@ def prune_web_build_cache(role, mode, accepted, docker=D):
     # does not delete images, containers, networks or volumes. --force
     # here means skip the interactive cache-prune confirmation, not rmi -f.
     if role!='web' or not accepted or mode!='apply':return
-    subprocess.run(docker+['builder','prune','--all','--force',
-                           '--filter','until='+POLICY['webBuildCacheMinimumAge'],
-                           '--keep-storage',POLICY['webBuildCacheKeepStorage']],
-                   check=True,stdin=subprocess.DEVNULL,timeout=600)
+    prune_host_build_cache(docker)
+
+
+def prune_host_build_cache(docker=D, *, pressure=False):
+    # Only unused cache, never an image/container/volume/system prune. A disk
+    # emergency can waive the minimum age, not the canonical cache budget.
+    args=docker+['builder','prune','--all','--force']
+    if not pressure:args+=['--filter','until='+POLICY['webBuildCacheMinimumAge']]
+    # Use the supported option advertised by the installed Docker client.
+    # Older clients expose only --keep-storage; never guess from a version.
+    help_text=output(docker+['builder','prune','--help'])
+    flag='--reserved-space' if re.search(r'(?m)^\s*--reserved-space(?:\s|=)',help_text) else '--keep-storage'
+    require(re.search(r'(?m)^\s*'+re.escape(flag)+r'(?:\s|=)',help_text) is not None,
+            'RETENTION_BUILD_CACHE_BUDGET_FLAG_UNAVAILABLE')
+    args+=[flag,POLICY['webBuildCacheKeepStorage']]
+    subprocess.run(args,check=True,stdin=subprocess.DEVNULL,timeout=600)
 
 
 # Only these platform families are enrolled by this release. Rootless customer
@@ -861,18 +876,34 @@ def completed_fast_pair(base, repo, name, row, images):
         target=next((t for t in targets if t[0]==name),None)
         require(target is not None,'RETENTION_FAST_SERVICE_SCOPE')
         _,project,svc,ref,target_repo=target
-        require(target_repo==repo and repo_of(ref)==repo and row['Config']['Image']==ref
-                and labels.get('com.docker.compose.project')==project
-                and labels.get('com.docker.compose.service')==svc,'RETENTION_FAST_SERVICE_SCOPE')
+        require(target_repo==repo and re.fullmatch(re.escape(repo)+r'@sha256:[a-f0-9]{64}',ref),'RETENTION_FAST_SERVICE_SCOPE')
+        require(safe_json(overlay)=={'services':{svc:{'image':ref,'pull_policy':'never'}}},'RETENTION_FAST_OVERLAY_DRIFT')
+        # A later operator/Compose replacement can inherit a previous overlay
+        # even after changing its Compose project/service identity. This is
+        # not the current release's rollback proof. Ignore ONLY structurally
+        # valid, stale scope when the actual image independently resolves to
+        # its immutable current reference. Never accept an old pair as new.
+        # Malformed overlays and an incomplete *current* journal still fail.
+        if (row['Config']['Image']!=ref or labels.get('com.docker.compose.project')!=project
+                or labels.get('com.docker.compose.service')!=svc):
+            actual=row['Config']['Image']
+            require(repo_of(actual)==repo and resolve(images,actual)==row['Image'],
+                    'RETENTION_FAST_SERVICE_SCOPE')
+            continue
         expected=[{'event':'prepared','service':None}]
         for t in targets:
             if {'event':'replace-intent','service':t[0]} in events:
                 expected.append({'event':'replace-intent','service':t[0]})
             expected.append({'event':'image-replaced','service':t[0]})
         expected.append({'event':'images-replaced','service':None})
-        require(events==expected and {'event':'replace-intent','service':name} in events,'RETENTION_FAST_JOURNAL_INCOMPLETE')
-        require(safe_json(overlay)=={'services':{svc:{'image':ref,'pull_policy':'never'}}},'RETENTION_FAST_OVERLAY_DRIFT')
+        require(events==expected,'RETENTION_FAST_JOURNAL_INCOMPLETE')
         b=journal['baseline'][name];old=b['image'];cur=row['Image'];prev=b['image_id']
+        if {'event':'replace-intent','service':name} not in events:
+            # A complete no-op replay cannot invent a different rollback.
+            require(cur==prev and row['Id']==b['container_id'] and repo_of(old)==repo
+                    and resolve(images,old)==cur and resolve(images,ref)==cur,
+                    'RETENTION_FAST_PAIR_DRIFT')
+            continue
         require(ID.fullmatch(cur) and ID.fullmatch(prev) and cur!=prev
                 and HEX.fullmatch(b['container_id']) and row['Id']!=b['container_id']
                 and repo_of(old)==repo and resolve(images,old)==prev and resolve(images,ref)==cur,
@@ -885,9 +916,23 @@ def completed_fast_pair(base, repo, name, row, images):
     return None
 
 
-def platform_family_plan(base,role,host,repo,names,overrides,web_accepted,docker=D):
-    images,refs=inventory(docker);live=service_rows(docker,names)
-    routines=read_routines(base,role,host)
+def platform_family_plan(base,role,host,repo,names,overrides,web_accepted,docker=D, *,
+                         enrolled=None, completed_jobs=(), artifact_pair=None, operation_pins=(),
+                         inventory_snapshot=None, routines_snapshot=None):
+    # Housekeeping enumerates a complete host snapshot once per review (and
+    # takes a fresh snapshot before every removal). Deployment callers keep
+    # their existing strict live-service inspection path unchanged.
+    if inventory_snapshot is None:
+        images,refs=inventory(docker);live=service_rows(docker,names)
+        all_container_rows=container_rows(docker)
+    else:
+        require(enrolled is not None and not names,'RETENTION_SNAPSHOT_SCOPE')
+        images,rows=inventory_snapshot;all_container_rows=list(rows.values());live={}
+        refs={r['Image'] for r in all_container_rows}
+        require(len({r['Name'] for r in all_container_rows})==len(rows)
+                and all(r['Name']=='/'+n for n,r in rows.items())
+                and refs<={r['Id'] for r in images},'RETENTION_SNAPSHOT_SCOPE')
+    routines=read_routines(base,role,host) if routines_snapshot is None else routines_snapshot
     # A bound, still-live routine is a real operation, not historical evidence.
     for rid,doc,j in routines:
         if j is None:
@@ -897,11 +942,7 @@ def platform_family_plan(base,role,host,repo,names,overrides,web_accepted,docker
     # Resolve each logical service independently, including shared repositories.
     # The legacy hard-coded historical review remains diagnostic only.
     family={r['Id']:r for r in images if any(repo_of(x)==repo for x in (r.get('RepoTags') or [])+(r.get('RepoDigests') or []))}
-    all_rows={}
-    containers=output(docker+['ps','-aq','--no-trunc']).splitlines()
-    for offset in range(0,len(containers),100):
-        for row in json.loads(output(docker+['container','inspect']+containers[offset:offset+100])):
-            if row['Image'] in family:all_rows[row['Name'].lstrip('/')]=row
+    all_rows={row['Name'].lstrip('/'):row for row in all_container_rows if row['Image'] in family}
     require(set(live)<=set(all_rows) and all(all_rows[n]['Id']==r['Id'] and all_rows[n]['Image']==r['Image'] for n,r in live.items()),'RETENTION_PLATFORM_INVENTORY_DRIFT')
     for rid,doc,j in routines:
         if j is None:
@@ -911,12 +952,19 @@ def platform_family_plan(base,role,host,repo,names,overrides,web_accepted,docker
     registry=safe_json(registry_path) if registry_path.exists() else {'schema':1,'host':host,'consumers':{}}
     require(registry.get('schema')==1 and registry.get('host')==host and isinstance(registry.get('consumers'),dict),'RETENTION_CONSUMER_REGISTRY_SCOPE')
     pairs={};missing=[];sources={}
+    allowed_consumers=PLATFORM_CONSUMERS if enrolled is None else set(enrolled)
+    enrolled=set(enrolled or ());completed_jobs=set(completed_jobs);job_refs=set()
     for name,row in sorted(all_rows.items()):
-        if name not in live and name not in PLATFORM_CONSUMERS:
+        if name not in live and name not in allowed_consumers:
             missing.append({'service':name,'reason':'UNENROLLED_CONTAINER_REFERENCE'});continue
-        require(row['State']['Running'] and not row['State'].get('Restarting') and not row['State'].get('OOMKilled'), 'RETENTION_PLATFORM_SERVICE_NOT_RUNNING:'+name)
-        require(row['State'].get('Health',{}).get('Status') in (None,'healthy'),'RETENTION_PLATFORM_SERVICE_UNHEALTHY:'+name)
         cur=row['Image'];entry=overrides.get(name);source='operator-reviewed-pair'
+        state=row['State']
+        # Completed, explicitly enrolled one-shot jobs still hold their image.
+        # They do not create an invented rollback or authorize container removal.
+        if name in completed_jobs and not state['Running'] and state.get('Status')=='exited' and state.get('ExitCode')==0:
+            job_refs.add(name);continue
+        require(state['Running'] and not state.get('Restarting') and not state.get('OOMKilled'), 'RETENTION_PLATFORM_SERVICE_NOT_RUNNING:'+name)
+        require(state.get('Health',{}).get('Status') in (None,'healthy'),'RETENTION_PLATFORM_SERVICE_UNHEALTHY:'+name)
         direct=completed_fast_pair(base,repo,name,row,images)
         previous=None
         if direct:
@@ -929,8 +977,28 @@ def platform_family_plan(base,role,host,repo,names,overrides,web_accepted,docker
                 if str(e)!='RETENTION_NO_UNAMBIGUOUS_ACCEPTED_PAIR':raise
         if entry is not None:
             require(set(entry)=={'current','rollback'} and resolve(images,entry['current'])==cur and repo_of(entry['current'])==repo,'RETENTION_OPERATOR_PAIR_SCOPE:'+name)
+            if entry['rollback'] is None and previous is not None:
+                # A current-only adoption was a bootstrap, not a permanent
+                # exception to a subsequently proved immediate predecessor.
+                # Only the already validated deployment journal may upgrade it.
+                require(name in enrolled and name not in live,
+                        'RETENTION_OPERATOR_PAIR_CONFLICT:'+name)
+                pairs[name]=[cur,previous];sources[name]=source if direct else 'accepted-routine';continue
             if entry['rollback'] is None:
                 frozen=registry['consumers'].get(name,{})
+                if name in enrolled:
+                    # Scheduled enrollment explicitly binds a current-only track.
+                    # No guessed rollback; the operator must approve this digest.
+                    # A tag-configured legacy container may be enrolled by
+                    # its exact running image ID and immutable registry ref.
+                    # The tag must still be an exact alias on that same image.
+                    configured=row['Config']['Image']
+                    require(previous is None and name not in live
+                            and (configured==entry['current'] or
+                                 repo_of(configured)==repo and configured in (family[cur].get('RepoTags') or []))
+                            and state.get('Health',{}).get('Status') in (None,'healthy'),
+                            'RETENTION_ENROLLED_CURRENT_ONLY_DRIFT:'+name)
+                    pairs[name]=[cur];sources[name]='operator-reviewed-enrolled-current-only';continue
                 require(previous is None and name not in live and name in PLATFORM_CONSUMERS
                         and row['Config']['Image']==entry['current']
                         and (not frozen or (frozen.get('mode')=='frozen' and frozen.get('repository')==repo
@@ -960,6 +1028,18 @@ def platform_family_plan(base,role,host,repo,names,overrides,web_accepted,docker
                 missing.append({'service':name,'current':cur,'reason':'LAST_VERIFIED_IMAGE_REQUIRED'});continue
         require(prev!=cur and prev in family,'RETENTION_PLATFORM_ROLLBACK_SCOPE:'+name)
         pairs[name]=[cur,prev];sources[name]=source
+    if artifact_pair is not None:
+        require(set(all_rows)<=job_refs,'RETENTION_ARTIFACT_HAS_CONTAINER_REFERENCES')
+        cur=resolve(images,artifact_pair['current'])
+        require(repo_of(artifact_pair['current'])==repo,'RETENTION_ARTIFACT_PAIR_SCOPE')
+        pair=[cur]
+        if artifact_pair['rollback'] is not None:
+            prev=resolve(images,artifact_pair['rollback'])
+            require(repo_of(artifact_pair['rollback'])==repo and prev!=cur,'RETENTION_ARTIFACT_PAIR_SCOPE')
+            pair.append(prev)
+        pairs['artifact:'+repo]=pair;sources['artifact:'+repo]='operator-reviewed-artifact-pair'
+    if not pairs and not missing:
+        missing.append({'reason':'NO_VERIFIED_RELEASE_TRACK'})
     proof=sorted(set(proof))
     # An unverified shared consumer prevents eviction from the whole repository.
     # A stopped or unrelated container is never removed by image retention.
@@ -971,7 +1051,7 @@ def platform_family_plan(base,role,host,repo,names,overrides,web_accepted,docker
     current={p[0] for p in pairs.values()};rollback={p[1] for p in pairs.values() if len(p)==2}
     # Historical journals deliberately do not become local pins. Current
     # deployment lock, actual references, and exact per-consumer pairs govern.
-    result=plan(repo,images,refs,current,rollback,accepted=True,track_pairs=pairs)
+    result=plan(repo,images,refs,current,rollback,protected=set(operation_pins)&set(family),accepted=True,track_pairs=pairs)
     for row in result['images']:
         im=family[row['image_id']];registry_refs=sorted(r for r in (im.get('RepoDigests') or []) if repo_of(r)==repo and ID.fullmatch(r.split('@')[-1]))
         row['registry_refs']=registry_refs
@@ -981,16 +1061,82 @@ def platform_family_plan(base,role,host,repo,names,overrides,web_accepted,docker
         aliases={r for r in (im.get('RepoTags') or [])+(im.get('RepoDigests') or []) if r not in DANGLING_REFS and repo_of(r)!=repo}
         row['other_aliases']=sorted(aliases)
         legacy_digest='zoebuild-local/runner@'+row['image_id']
+        web_alias='local/zoeskoul-web:db17-verified-'+row['image_id'][7:19]
+        web_digest='local/zoeskoul-web@'+row['image_id']
+        # The historical local mirror exposes both the tag and a digest alias.
+        # Only these exact identities are owned by this release track. Unknown
+        # aliases still block removal; current/rollback/container pins remain.
         known_alias=(repo=='ghcr.io/jhector1/zoeskoul-runner' and bool(aliases)
-                     and aliases<={legacy_alias,legacy_digest})
-        if known_alias and row['reasons']==['shared-repository-alias']:
-            row.update(action='eligible-after-revalidation',reasons=[])
+                     and aliases<={legacy_alias,legacy_digest}) or (repo=='ghcr.io/jhector1/zoeskoul-web'
+                     and bool(aliases) and aliases<={web_alias,web_digest})
+        if known_alias:
+            row['reasons'].remove('shared-repository-alias')
+            if not row['reasons']:row['action']='eligible-after-revalidation'
         row['local_tags']=sorted({r for r in (im.get('RepoTags') or []) if r not in DANGLING_REFS and repo_of(r)==repo and r not in registry_refs} | (aliases if known_alias else set()))
         if row['action']=='eligible-after-revalidation' and not registry_refs:
             row.update(action='keep',reasons=['immutable-registry-reference-required'])
     result.update(current=sorted(current),rollback=sorted(rollback),accepted_runs=proof,track_pairs=pairs,pair_sources=sources,
-                  live_containers={n:r['Id'] for n,r in all_rows.items()},missing_pairs=[],
+                  live_containers={n:r['Id'] for n,r in all_rows.items()},completed_job_references=sorted(job_refs),missing_pairs=[],
                   eligible_count=sum(r['action']=='eligible-after-revalidation' for r in result['images']))
+    return result
+
+
+
+def release_slot_review(review, candidates):
+    """Read-only projection for pre-pull admission, using the canonical review.
+
+    An incoming candidate takes the second slot; its baseline current becomes
+    the immediate predecessor. The former rollback is no longer a reservation
+    for a changing track, but may still be needed by another track or real pin.
+    No-op releases preserve their pair. A remote manifest digest is not a local
+    image ID. Unknown candidate IDs stay distinct until resolved after pull.
+    This is *not* eviction authorization: a crash-safe admission transaction
+    must record and reconcile the old rollback before any pre-pull removal.
+    """
+    repo=review['repository']
+    require(isinstance(candidates,dict) and bool(candidates), 'RETENTION_ADMISSION_TARGETS')
+    require(all(isinstance(n,str) and isinstance(ref,str) and
+                re.fullmatch(re.escape(repo)+r'@sha256:[a-f0-9]{64}',ref)
+                for n,ref in candidates.items()),'RETENTION_ADMISSION_IMMUTABLE_REF')
+    pairs=review.get('track_pairs',{})
+    result={'repository':repo,'requested':dict(sorted(candidates.items())),
+            'track_slots':{},'evict_before_pull':[],'blockers':[],
+            'ready_without_eviction':False,'mutation_authorized':False}
+    if review.get('missing_pairs'):
+        result['blockers']=[{'reason':'RETENTION_UNVERIFIED_PAIR','details':review['missing_pairs']}]
+        return result
+    require(bool(pairs) and all(n in pairs for n in candidates), 'RETENTION_ADMISSION_UNKNOWN_TRACK')
+    rows={r['image_id']:r for r in review['images']}
+    require(len(rows)==len(review['images']) and all(ID.fullmatch(i) for i in rows), 'RETENTION_ADMISSION_INVENTORY')
+    keep=set()
+    for name,pair in sorted(pairs.items()):
+        require(1<=len(set(pair))==len(pair)<=POLICY['maximumSteadyStateVersions'] and set(pair)<=set(rows),
+                'RETENTION_ADMISSION_PAIR_SCOPE')
+        cur=pair[0]
+        if name not in candidates:
+            slots=list(pair)
+        else:
+            ref=candidates[name]
+            found=[i for i,r in rows.items() if ref in r.get('registry_refs',[])]
+            require(len(found)<=1,'RETENTION_ADMISSION_CANDIDATE_AMBIGUOUS')
+            # A missing ref is a future slot, not a guessed Docker image ID.
+            if found and found[0]==cur:slots=list(pair)
+            else:slots=[found[0] if found else ref,cur]
+        result['track_slots'][name]=slots
+        keep.update(i for i in slots if i in rows)
+    for i,r in sorted(rows.items()):
+        if i in keep:continue
+        reasons=set(r['reasons'])-{'rollback'}
+        if not r.get('registry_refs'):reasons.add('immutable-registry-reference-required')
+        # The original canonical review is the sole source of actual pins and
+        # alias ownership. Only the old rollback role is released in projection.
+        if reasons:
+            result['blockers'].append({'image_id':i,'reasons':sorted(reasons)})
+        elif r['action']=='eligible-after-revalidation' or r['reasons']==['rollback']:
+            result['evict_before_pull'].append({'image_id':i,'registry_refs':r['registry_refs'],'local_tags':r['local_tags']})
+        else:
+            result['blockers'].append({'image_id':i,'reasons':['RETENTION_ADMISSION_UNKNOWN_PROTECTION']})
+    result['ready_without_eviction']=not result['blockers'] and not result['evict_before_pull']
     return result
 
 
@@ -1004,6 +1150,30 @@ def record_retention_event(base,role,key,review,event,image_id):
         os.write(af,(json.dumps(record,sort_keys=True)+'\n').encode());os.fsync(af)
     finally:os.close(af)
     print('RETENTION_EVENT='+json.dumps(record,sort_keys=True),flush=True)
+
+
+def apply_platform_review(base,role,key,review,refresh,docker=D, *, verify=True):
+    """Canonical strict eviction path shared by deployment and scheduled maintenance."""
+    require(not review['missing_pairs'],'RETENTION_UNVERIFIED_PAIR')
+    if verify:
+        for row in review['images']:
+            if row['action']=='eligible-after-revalidation':
+                for ref in row['registry_refs']:registry_digest_proof(docker,ref)
+    def remove(image_id):
+        # Non-force deletion; multiple same-repo tags can otherwise block ID removal.
+        row=next(x for x in review['images'] if x['image_id']==image_id)
+        for tag in row['local_tags']:
+            # Removing a tag can also remove its associated digest alias.
+            present=[im['Id'] for im in inventory(docker)[0]
+                     if tag in (im.get('RepoTags') or [])+(im.get('RepoDigests') or [])]
+            if not present:continue
+            require(present==[image_id],'RETENTION_TAG_DRIFT')
+            actual=json.loads(output(docker+['image','inspect',tag]))[0]
+            require(actual['Id']==image_id,'RETENTION_TAG_DRIFT')
+            subprocess.run(docker+['image','rm','--no-prune',tag],check=True,stdin=subprocess.DEVNULL,timeout=120)
+        if image_id in {r['Id'] for r in inventory(docker)[0]}:
+            subprocess.run(docker+['image','rm','--no-prune',image_id],check=True,stdin=subprocess.DEVNULL,timeout=120)
+    return execute_plan(review,refresh,remove,lambda event,i:record_retention_event(base,role,key,review,event,i))
 
 
 def platform_cleanup(base,role,manifest,mode,request,web_accepted,docker=D):
@@ -1040,21 +1210,7 @@ def platform_cleanup(base,role,manifest,mode,request,web_accepted,docker=D):
     removed=[];start=free_bytes(docker)
     for key,review in reviews.items():
         if review['missing_pairs']:continue
-        def remove(image_id):
-            # Non-force deletion; multiple same-repo tags can otherwise block ID removal.
-            row=next(x for x in review['images'] if x['image_id']==image_id)
-            for tag in row['local_tags']:
-                # Removing a tag can also remove its associated digest alias.
-                present=[im['Id'] for im in inventory(docker)[0]
-                         if tag in (im.get('RepoTags') or [])+(im.get('RepoDigests') or [])]
-                if not present:continue
-                require(present==[image_id],'RETENTION_TAG_DRIFT')
-                actual=json.loads(output(docker+['image','inspect',tag]))[0]
-                require(actual['Id']==image_id,'RETENTION_TAG_DRIFT')
-                subprocess.run(docker+['image','rm','--no-prune',tag],check=True,stdin=subprocess.DEVNULL,timeout=120)
-            if image_id in {r['Id'] for r in inventory(docker)[0]}:
-                subprocess.run(docker+['image','rm','--no-prune',image_id],check=True,stdin=subprocess.DEVNULL,timeout=120)
-        removed.extend(execute_plan(review,lambda:refresh(key),remove,lambda event,i:record_retention_event(base,role,key,review,event,i)))
+        removed.extend(apply_platform_review(base,role,key,review,lambda:refresh(key),docker,verify=False))
     final={key:refresh(key) for key in groups}
     complete=all(not r['missing_pairs'] and {x['image_id'] for x in r['images']}==set(r['current'])|set(r['rollback']) for r in final.values())
     # Persist explicitly approved shared-consumer pairs for future fast rollouts.
@@ -1130,6 +1286,19 @@ def fast_pair_selftest():
             with patch(__name__+'.registry_digest_proof') as verify,patch(__name__+'.record_retention_event'),patch(__name__+'.free_bytes',return_value=0),patch(__name__+'.subprocess.run',side_effect=rm),contextlib.redirect_stdout(io.StringIO()):
                 assert platform_cleanup(base,'infra',manifest,'auto',request,[])=='PASS'
                 assert verify.call_count==14 and {im['Id'] for im in images}==kept
+            # A subsequent operator image replacement can inherit an old
+            # Compose overlay. Exact immutable current identity allows us to
+            # ignore the historical overlay, never invent its rollback.
+            newer=image(17);images.append(newer)
+            stale=dict(row,Image=newer['Id'],Config=dict(row['Config'],Image=newer['RepoDigests'][0]))
+            assert completed_fast_pair(base,repo,name,stale,images) is None
+            stale_scope=dict(row,Config=dict(row['Config'],Labels=dict(row['Config']['Labels'],**{'com.docker.compose.project':'replacement-project'})))
+            assert completed_fast_pair(base,repo,name,stale_scope,images) is None
+            bad=dict(stale,Config=dict(stale['Config'],Image=repo+':mutable'))
+            try:completed_fast_pair(base,repo,name,bad,images)
+            except RuntimeError:pass
+            else:raise AssertionError('mutable stale overlay accepted')
+            images.pop()
             # Historical completed journals, stale blocked attempts and no-op replays
             # cannot replace the actual live overlay's predecessor.
             journal['events']=events[:-1];write(work/'journal.json',journal)
@@ -1223,6 +1392,36 @@ def strict_platform_selftest():
             else:raise AssertionError('incorrect remote digest accepted')
     print('IMAGE_RETENTION_STRICT_PLATFORM_SELF_TEST=PASS (two per track, shared consumer, historical eviction, registry proof, approval drift, customer exclusion; mocked Docker)',flush=True)
 
+ADMISSION_ACTIVE = 'release-admission-active.json'
+
+
+def pending_release_admission(base):
+    """Durable reservation survives lock release, reboot and a failed pull."""
+    path=base/ADMISSION_ACTIVE
+    if not path.exists() and not path.is_symlink():return None
+    doc=safe_json(path)
+    require(isinstance(doc,dict) and set(doc)=={'schema','intent','id','families','checksum'}
+            and doc['schema']==1 and isinstance(doc['intent'],dict)
+            and isinstance(doc['families'],dict) and doc['id']==digest(doc['intent'])
+            and doc['checksum']==digest({k:v for k,v in doc.items() if k!='checksum'}),
+            'RETENTION_ADMISSION_RECEIPT_INVALID')
+    return doc
+
+
+def acquire_deployment_lock(base=BASE):
+    """Shared exclusive root-owned deployment lock; no second housekeeping lock."""
+    safe_dir(base)
+    fd=os.open(base/'deployment.lock',os.O_RDWR|os.O_CREAT|os.O_NOFOLLOW,0o600)
+    try:
+        st=os.fstat(fd)
+        require(stat.S_ISREG(st.st_mode) and st.st_uid==0 and not st.st_mode&0o077,'RETENTION_LOCK_IDENTITY')
+        fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
 def cleanup(role, manifest, mode, extra):
     require(os.geteuid()==0 and socket.gethostname()==manifest['HOSTS'][role][1],'RETENTION_HOST_IDENTITY')
     require(mode in ('apply','plan','proof','auto'),'RETENTION_MODE')
@@ -1231,15 +1430,13 @@ def cleanup(role, manifest, mode, extra):
     require(nonce is None or isinstance(nonce,str) and re.fullmatch('[a-f0-9]{32}',nonce),'RETENTION_RECEIPT_NONCE')
     web_accepted=extra.get('web_accepted',[])
     require(isinstance(web_accepted,list) and all(isinstance(i,str) and HEX.fullmatch(i) for i in web_accepted),'RETENTION_WEB_ACCEPTED_SCOPE')
-    safe_dir(BASE)
-    fd=os.open(BASE/'deployment.lock',os.O_RDWR|os.O_CREAT|os.O_NOFOLLOW,0o600)
+    try:fd=acquire_deployment_lock(BASE)
+    except BlockingIOError:
+        if nonce is None:raise
+        print('RETENTION_HOST_BUSY=YES',flush=True)
+        raise SystemExit(75)
     try:
-        st=os.fstat(fd);require(stat.S_ISREG(st.st_mode) and st.st_uid==0 and not st.st_mode&0o077,'RETENTION_LOCK_IDENTITY')
-        try:fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
-        except BlockingIOError:
-            if nonce is None:raise
-            print('RETENTION_HOST_BUSY=YES',flush=True)
-            raise SystemExit(75)
+        require(pending_release_admission(BASE) is None,'RETENTION_ADMISSION_RECOVERY_REQUIRED')
         accepted=web_accepted
         def receipt(status):
             if nonce is not None:
@@ -1656,7 +1853,7 @@ if __name__ == '__main__':
         hosted_retention_selftest()
         retention_receipt_selftest()
         from unittest.mock import patch
-        with patch('subprocess.run') as run:
+        with patch('subprocess.run') as run, patch(__name__+'.output',return_value='  --keep-storage string'):
             prune_web_build_cache('web','plan',['accepted'])
             prune_web_build_cache('web','apply',[])
             prune_web_build_cache('infra','apply',['accepted'])
