@@ -1,0 +1,102 @@
+[
+  {
+    "source": "apps/zoehosting/src/authority/service.ts",
+    "writes": "ZoeHostingNonce",
+    "gate": "signed service claim"
+  },
+  {
+    "source": "apps/zoehosting/src/publication/hostedPublicationCommand.ts",
+    "writes": "BuildRun and artifact staging",
+    "gate": "owner, snapshot, CAS, feature and generation"
+  },
+  {
+    "source": "apps/zoehosting/src/publication/hostedManagementCommand.ts",
+    "writes": "management commands",
+    "gate": "fenced intent"
+  },
+  {
+    "source": "apps/zoehosting/src/publication/hostedFencedRelease.ts",
+    "writes": "deployment and activation evidence",
+    "gate": "validated target and acknowledgement"
+  },
+  {
+    "source": "apps/zoehosting/src/domains/hostedHostname.ts",
+    "writes": "BuildHostedHostname",
+    "gate": "project reservation"
+  },
+  {
+    "source": "apps/zoehosting/src/domains/hostedCustomDomain.ts",
+    "writes": "BuildCustomDomain and BuildProject routing",
+    "gate": "owner and operation CAS"
+  },
+  {
+    "source": "apps/zoehosting/src/domains/cloudflareCustomHostnameProvider.ts",
+    "writes": "Cloudflare custom hostnames",
+    "gate": "protected credential and write mode"
+  },
+  {
+    "source": "apps/zoehosting/src/runtime/privatePublishControl.ts",
+    "writes": "remote fenced host controller",
+    "gate": "pinned SSH identity and restricted verbs"
+  },
+  {
+    "source": "apps/zoehosting/src/renewal/hostedRuntimeGrantSupervisor.ts",
+    "writes": "renewal grants",
+    "gate": "independent renewal identity"
+  },
+  {
+    "source": "packages/platform-server/src/projects/standaloneDatabaseCoordinator.ts",
+    "writes": "customer PostgreSQL roles and allocation journal",
+    "gate": "isolated application system"
+  },
+  {
+    "source": "apps/zoestorage/src",
+    "writes": "immutable objects and mutation journals",
+    "gate": "Storage protocol and receipts"
+  },
+  {
+    "source": "apps/zoebuild/src/lib/build/hostedPublicationCommand.ts",
+    "writes": "legacy object store injection",
+    "gate": "embedded compatibility only"
+  },
+  {
+    "source": "apps/zoebuild/scripts/zoebuild-generation-worker.cjs",
+    "writes": "publication supervisor",
+    "gate": "embedded mode only"
+  },
+  {
+    "source": "apps/zoebuild/scripts/zoebuild-hosted-renewal-service.cjs",
+    "writes": "runtime and route grants",
+    "gate": "independent process"
+  },
+  {
+    "source": "zoe-infra/hosts/zoebuild/ingress-signer",
+    "writes": "ingress signatures",
+    "gate": "independent signer"
+  },
+  {
+    "source": "apps/runner",
+    "writes": "isolated execution and runtime operations",
+    "gate": "existing Runner policy"
+  },
+  {
+    "source": "zoe-infra/hosts/zoebuild/production/deployment/hosting_companions.py",
+    "writes": "signer or renewal replacement and Storage head",
+    "gate": "sealed scope, Housekeeper admission and operator drain receipt"
+  },
+  {
+    "source": "zoe-infra/hosts/zoebuild/production/deployment/storage_release.py",
+    "writes": "Storage and client transition",
+    "gate": "ordinary scope immutable, unqualified writer blocked"
+  },
+  {
+    "source": "zoe-infra/production/housekeeper.py",
+    "writes": "release image admission and retirement",
+    "gate": "deployment lock and canonical engine"
+  },
+  {
+    "source": ".github/workflows/build-images.yml",
+    "writes": "registry image",
+    "gate": "verified main and SHA tag"
+  }
+]

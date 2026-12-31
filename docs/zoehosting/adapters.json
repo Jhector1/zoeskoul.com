@@ -1,0 +1,510 @@
+[
+  {
+    "caller": "apps/zoebuild/src/app/api/build/projects/[buildProjectId]/custom-domain/route.ts",
+    "targets": [
+      "@zoeskoul/hosting-client/client",
+      "apps/zoehosting/src/domains/commands"
+    ],
+    "purpose": "Public Build adapter",
+    "retire": "Keep route. Remove embedded fallback after private cutover and rollback window"
+  },
+  {
+    "caller": "apps/zoebuild/src/lib/build/cloudflareCustomHostnameProvider.ts",
+    "targets": [
+      "apps/zoehosting/src/domains/cloudflareCustomHostnameProvider"
+    ],
+    "purpose": "Compatibility import",
+    "retire": "Migrate last consumer including renewal scripts and tests, then remove re-export"
+  },
+  {
+    "caller": "apps/zoebuild/src/lib/build/customerHostnamePolicy.ts",
+    "targets": [
+      "@zoeskoul/hosting-core/customerHostnamePolicy"
+    ],
+    "purpose": "Compatibility import",
+    "retire": "Migrate last consumer including renewal scripts and tests, then remove re-export"
+  },
+  {
+    "caller": "apps/zoebuild/src/lib/build/hostedActivationEvidence.ts",
+    "targets": [
+      "@zoeskoul/hosting-core/hostedActivationEvidence"
+    ],
+    "purpose": "Compatibility import",
+    "retire": "Migrate last consumer including renewal scripts and tests, then remove re-export"
+  },
+  {
+    "caller": "apps/zoebuild/src/lib/build/hostedActivationSelection.ts",
+    "targets": [
+      "apps/zoehosting/src/authority/hostedActivationSelection"
+    ],
+    "purpose": "Compatibility import",
+    "retire": "Migrate last consumer including renewal scripts and tests, then remove re-export"
+  },
+  {
+    "caller": "apps/zoebuild/src/lib/build/hostedCustomDomain.ts",
+    "targets": [
+      "apps/zoehosting/src/domains/hostedCustomDomain"
+    ],
+    "purpose": "Compatibility import",
+    "retire": "Migrate last consumer including renewal scripts and tests, then remove re-export"
+  },
+  {
+    "caller": "apps/zoebuild/src/lib/build/hostedCustomDomainPair.ts",
+    "targets": [
+      "@zoeskoul/hosting-core/hostedCustomDomainPair"
+    ],
+    "purpose": "Compatibility import",
+    "retire": "Migrate last consumer including renewal scripts and tests, then remove re-export"
+  },
+  {
+    "caller": "apps/zoebuild/src/lib/build/hostedDatabaseRollbackProof.ts",
+    "targets": [
+      "apps/zoehosting/src/recovery/hostedDatabaseRollbackProof"
+    ],
+    "purpose": "Compatibility import",
+    "retire": "Migrate last consumer including renewal scripts and tests, then remove re-export"
+  },
+  {
+    "caller": "apps/zoebuild/src/lib/build/hostedDependencyFrame.ts",
+    "targets": [
+      "apps/zoehosting/src/runtime/hostedDependencyFrame"
+    ],
+    "purpose": "Compatibility import",
+    "retire": "Migrate last consumer including renewal scripts and tests, then remove re-export"
+  },
+  {
+    "caller": "apps/zoebuild/src/lib/build/hostedDomainRedirectPolicy.ts",
+    "targets": [
+      "@zoeskoul/hosting-core/hostedDomainRedirectPolicy"
+    ],
+    "purpose": "Compatibility import",
+    "retire": "Migrate last consumer including renewal scripts and tests, then remove re-export"
+  },
+  {
+    "caller": "apps/zoebuild/src/lib/build/hostedFencedManagement.ts",
+    "targets": [
+      "@zoeskoul/hosting-client/client",
+      "apps/zoehosting/src/publication/management"
+    ],
+    "purpose": "Public Build adapter",
+    "retire": "Keep route. Remove embedded fallback after private cutover and rollback window"
+  },
+  {
+    "caller": "apps/zoebuild/src/lib/build/hostedFencedProtocol.ts",
+    "targets": [
+      "apps/zoehosting/src/publication/hostedFencedProtocol"
+    ],
+    "purpose": "Compatibility import",
+    "retire": "Migrate last consumer including renewal scripts and tests, then remove re-export"
+  },
+  {
+    "caller": "apps/zoebuild/src/lib/build/hostedFencedPublication.ts",
+    "targets": [
+      "apps/zoehosting/src/publication/hostedFencedPublication"
+    ],
+    "purpose": "Compatibility import",
+    "retire": "Migrate last consumer including renewal scripts and tests, then remove re-export"
+  },
+  {
+    "caller": "apps/zoebuild/src/lib/build/hostedFencedRelease.ts",
+    "targets": [
+      "apps/zoehosting/src/publication/hostedFencedRelease"
+    ],
+    "purpose": "Compatibility import",
+    "retire": "Migrate last consumer including renewal scripts and tests, then remove re-export"
+  },
+  {
+    "caller": "apps/zoebuild/src/lib/build/hostedHostname.ts",
+    "targets": [
+      "apps/zoehosting/src/domains/hostedHostname"
+    ],
+    "purpose": "Compatibility import",
+    "retire": "Migrate last consumer including renewal scripts and tests, then remove re-export"
+  },
+  {
+    "caller": "apps/zoebuild/src/lib/build/hostedManagementCommand.ts",
+    "targets": [
+      "apps/zoehosting/src/publication/hostedManagementCommand"
+    ],
+    "purpose": "Compatibility import",
+    "retire": "Migrate last consumer including renewal scripts and tests, then remove re-export"
+  },
+  {
+    "caller": "apps/zoebuild/src/lib/build/hostedManagementCommandProtocol.ts",
+    "targets": [
+      "@zoeskoul/hosting-core/hostedManagementCommandProtocol"
+    ],
+    "purpose": "Compatibility import",
+    "retire": "Migrate last consumer including renewal scripts and tests, then remove re-export"
+  },
+  {
+    "caller": "apps/zoebuild/src/lib/build/hostedProductionDatabasePreparation.ts",
+    "targets": [
+      "apps/zoehosting/src/runtime/hostedProductionDatabasePreparation"
+    ],
+    "purpose": "Compatibility import",
+    "retire": "Migrate last consumer including renewal scripts and tests, then remove re-export"
+  },
+  {
+    "caller": "apps/zoebuild/src/lib/build/hostedProductionPolicy.ts",
+    "targets": [
+      "apps/zoehosting/src/authority/hostedProductionPolicy"
+    ],
+    "purpose": "Compatibility import",
+    "retire": "Migrate last consumer including renewal scripts and tests, then remove re-export"
+  },
+  {
+    "caller": "apps/zoebuild/src/lib/build/hostedProductionRouteGrant.ts",
+    "targets": [
+      "apps/zoehosting/src/renewal/hostedProductionRouteGrant"
+    ],
+    "purpose": "Compatibility import",
+    "retire": "Migrate last consumer including renewal scripts and tests, then remove re-export"
+  },
+  {
+    "caller": "apps/zoebuild/src/lib/build/hostedProductionRuntimeGrant.ts",
+    "targets": [
+      "apps/zoehosting/src/renewal/hostedProductionRuntimeGrant"
+    ],
+    "purpose": "Compatibility import",
+    "retire": "Migrate last consumer including renewal scripts and tests, then remove re-export"
+  },
+  {
+    "caller": "apps/zoebuild/src/lib/build/hostedPublicationArchitecture.ts",
+    "targets": [
+      "apps/zoehosting/src/publication/hostedPublicationArchitecture"
+    ],
+    "purpose": "Compatibility import",
+    "retire": "Migrate last consumer including renewal scripts and tests, then remove re-export"
+  },
+  {
+    "caller": "apps/zoebuild/src/lib/build/hostedPublicationCommand.ts",
+    "targets": [
+      "apps/zoehosting/src/publication/hostedPublicationCommand"
+    ],
+    "purpose": "Embedded supervisor and legacy object store injection",
+    "retire": "Remove after Storage qualification and sole worker cutover including recovery"
+  },
+  {
+    "caller": "apps/zoebuild/src/lib/build/hostedPublicationCommandRoute.ts",
+    "targets": [
+      "@zoeskoul/hosting-client/client"
+    ],
+    "purpose": "Public Build adapter",
+    "retire": "Keep route. Remove embedded fallback after private cutover and rollback window"
+  },
+  {
+    "caller": "apps/zoebuild/src/lib/build/hostedPublicationCopiedMigration.ts",
+    "targets": [
+      "apps/zoehosting/src/runtime/hostedPublicationCopiedMigration"
+    ],
+    "purpose": "Compatibility import",
+    "retire": "Migrate last consumer including renewal scripts and tests, then remove re-export"
+  },
+  {
+    "caller": "apps/zoebuild/src/lib/build/hostedPublicationDatabaseBuild.ts",
+    "targets": [
+      "apps/zoehosting/src/runtime/hostedPublicationDatabaseBuild"
+    ],
+    "purpose": "Compatibility import",
+    "retire": "Migrate last consumer including renewal scripts and tests, then remove re-export"
+  },
+  {
+    "caller": "apps/zoebuild/src/lib/build/hostedPublicationDatabasePlan.ts",
+    "targets": [
+      "apps/zoehosting/src/runtime/hostedPublicationDatabasePlan"
+    ],
+    "purpose": "Compatibility import",
+    "retire": "Migrate last consumer including renewal scripts and tests, then remove re-export"
+  },
+  {
+    "caller": "apps/zoebuild/src/lib/build/hostedPublicationDatabaseRecovery.ts",
+    "targets": [
+      "apps/zoehosting/src/recovery/hostedPublicationDatabaseRecovery"
+    ],
+    "purpose": "Compatibility import",
+    "retire": "Migrate last consumer including renewal scripts and tests, then remove re-export"
+  },
+  {
+    "caller": "apps/zoebuild/src/lib/build/hostedPublicationExecutor.ts",
+    "targets": [
+      "apps/zoehosting/src/publication/hostedPublicationExecutor"
+    ],
+    "purpose": "Compatibility import",
+    "retire": "Migrate last consumer including renewal scripts and tests, then remove re-export"
+  },
+  {
+    "caller": "apps/zoebuild/src/lib/build/hostedPublicationFailureEvidence.ts",
+    "targets": [
+      "apps/zoehosting/src/publication/hostedPublicationFailureEvidence"
+    ],
+    "purpose": "Compatibility import",
+    "retire": "Migrate last consumer including renewal scripts and tests, then remove re-export"
+  },
+  {
+    "caller": "apps/zoebuild/src/lib/build/hostedPublicationRecovery.ts",
+    "targets": [
+      "@zoeskoul/hosting-core/hostedPublicationRecovery"
+    ],
+    "purpose": "Compatibility import",
+    "retire": "Migrate last consumer including renewal scripts and tests, then remove re-export"
+  },
+  {
+    "caller": "apps/zoebuild/src/lib/build/hostedPublicationSupersession.ts",
+    "targets": [
+      "apps/zoehosting/src/publication/hostedPublicationSupersession"
+    ],
+    "purpose": "Compatibility import",
+    "retire": "Migrate last consumer including renewal scripts and tests, then remove re-export"
+  },
+  {
+    "caller": "apps/zoebuild/src/lib/build/hostedPublishedVersions.ts",
+    "targets": [
+      "apps/zoehosting/src/publication/hostedPublishedVersions"
+    ],
+    "purpose": "Compatibility import",
+    "retire": "Migrate last consumer including renewal scripts and tests, then remove re-export"
+  },
+  {
+    "caller": "apps/zoebuild/src/lib/build/hostedRenewalCoverage.ts",
+    "targets": [
+      "apps/zoehosting/src/renewal/hostedRenewalCoverage"
+    ],
+    "purpose": "Compatibility import",
+    "retire": "Migrate last consumer including renewal scripts and tests, then remove re-export"
+  },
+  {
+    "caller": "apps/zoebuild/src/lib/build/hostedRetainedDependencyStream.ts",
+    "targets": [
+      "apps/zoehosting/src/publication/hostedRetainedDependencyStream"
+    ],
+    "purpose": "Compatibility import",
+    "retire": "Migrate last consumer including renewal scripts and tests, then remove re-export"
+  },
+  {
+    "caller": "apps/zoebuild/src/lib/build/hostedRetainedReleaseAdmission.ts",
+    "targets": [
+      "apps/zoehosting/src/publication/hostedRetainedReleaseAdmission"
+    ],
+    "purpose": "Compatibility import",
+    "retire": "Migrate last consumer including renewal scripts and tests, then remove re-export"
+  },
+  {
+    "caller": "apps/zoebuild/src/lib/build/hostedRuntimeGrantSupervisor.ts",
+    "targets": [
+      "apps/zoehosting/src/renewal/hostedRuntimeGrantSupervisor"
+    ],
+    "purpose": "Compatibility import",
+    "retire": "Migrate last consumer including renewal scripts and tests, then remove re-export"
+  },
+  {
+    "caller": "apps/zoebuild/src/lib/build/privatePublishControl.ts",
+    "targets": [
+      "apps/zoehosting/src/runtime/privatePublishControl"
+    ],
+    "purpose": "Compatibility import",
+    "retire": "Migrate last consumer including renewal scripts and tests, then remove re-export"
+  },
+  {
+    "caller": "apps/zoebuild/src/lib/build/verifiedHostedBundle.ts",
+    "targets": [
+      "apps/zoehosting/src/publication/verifiedHostedBundle"
+    ],
+    "purpose": "Compatibility import",
+    "retire": "Migrate last consumer including renewal scripts and tests, then remove re-export"
+  },
+  {
+    "caller": "apps/zoehosting/src/authority/hostedActivationSelection.ts",
+    "targets": [
+      "apps/zoebuild/src/lib/build/projectProductionRecordInsertJournal"
+    ],
+    "purpose": "Build source, entitlement or execution adapter",
+    "retire": "Replace with a stable Build port and verify identical snapshot, access and Runner receipts"
+  },
+  {
+    "caller": "apps/zoehosting/src/authority/hostedProductionPolicy.ts",
+    "targets": [
+      "apps/zoebuild/src/lib/build/reactPreviewApplicationOrigin"
+    ],
+    "purpose": "Build source, entitlement or execution adapter",
+    "retire": "Replace with a stable Build port and verify identical snapshot, access and Runner receipts"
+  },
+  {
+    "caller": "apps/zoehosting/src/authority/source.ts",
+    "targets": [
+      "apps/zoebuild/src/lib/build/readBuildProjects"
+    ],
+    "purpose": "Build source, entitlement or execution adapter",
+    "retire": "Replace with a stable Build port and verify identical snapshot, access and Runner receipts"
+  },
+  {
+    "caller": "apps/zoehosting/src/domains/commands.ts",
+    "targets": [
+      "apps/zoebuild/src/lib/billing/v1FeatureAccess"
+    ],
+    "purpose": "Build source, entitlement or execution adapter",
+    "retire": "Replace with a stable Build port and verify identical snapshot, access and Runner receipts"
+  },
+  {
+    "caller": "apps/zoehosting/src/publication/hostedFencedRelease.ts",
+    "targets": [
+      "apps/zoebuild/src/lib/billing/v1FeatureAccess",
+      "apps/zoebuild/src/lib/build/tanstackPublishArtifact"
+    ],
+    "purpose": "Build source, entitlement or execution adapter",
+    "retire": "Replace with a stable Build port and verify identical snapshot, access and Runner receipts"
+  },
+  {
+    "caller": "apps/zoehosting/src/publication/hostedManagementCommand.ts",
+    "targets": [
+      "apps/zoebuild/src/lib/billing/v1FeatureAccess"
+    ],
+    "purpose": "Build source, entitlement or execution adapter",
+    "retire": "Replace with a stable Build port and verify identical snapshot, access and Runner receipts"
+  },
+  {
+    "caller": "apps/zoehosting/src/publication/hostedPublicationCommand.ts",
+    "targets": [
+      "apps/zoebuild/src/lib/billing/v1FeatureAccess",
+      "apps/zoebuild/src/lib/build/buildExecutorValidation",
+      "apps/zoebuild/src/lib/build/projectProductionRecordInsertJournal",
+      "apps/zoebuild/src/lib/build/publicationProgress",
+      "apps/zoebuild/src/lib/build/quickSupport",
+      "apps/zoebuild/src/lib/build/saveBuildProjectSource",
+      "apps/zoebuild/src/lib/build/standaloneSyntheticBrowserDebug",
+      "apps/zoebuild/src/lib/build/tanstackPublishArtifact",
+      "apps/zoebuild/src/lib/build/zoeMediaPreviewReference",
+      "apps/zoebuild/src/lib/server/runnerActorKey"
+    ],
+    "purpose": "Build source, entitlement or execution adapter",
+    "retire": "Replace with a stable Build port and verify identical snapshot, access and Runner receipts"
+  },
+  {
+    "caller": "apps/zoehosting/src/publication/hostedPublicationExecutor.ts",
+    "targets": [
+      "apps/zoebuild/src/lib/build/projectProductionRecordInsertJournal"
+    ],
+    "purpose": "Build source, entitlement or execution adapter",
+    "retire": "Replace with a stable Build port and verify identical snapshot, access and Runner receipts"
+  },
+  {
+    "caller": "apps/zoehosting/src/publication/hostedRetainedDependencyStream.ts",
+    "targets": [
+      "apps/zoebuild/src/lib/build/tanstackPublishArtifact"
+    ],
+    "purpose": "Build source, entitlement or execution adapter",
+    "retire": "Replace with a stable Build port and verify identical snapshot, access and Runner receipts"
+  },
+  {
+    "caller": "apps/zoehosting/src/publication/hostedRetainedReleaseAdmission.ts",
+    "targets": [
+      "apps/zoebuild/src/lib/build/standaloneVerificationMigrationJournal"
+    ],
+    "purpose": "Build source, entitlement or execution adapter",
+    "retire": "Replace with a stable Build port and verify identical snapshot, access and Runner receipts"
+  },
+  {
+    "caller": "apps/zoehosting/src/publication/management.ts",
+    "targets": [
+      "apps/zoebuild/src/lib/billing/v1FeatureAccess"
+    ],
+    "purpose": "Build source, entitlement or execution adapter",
+    "retire": "Replace with a stable Build port and verify identical snapshot, access and Runner receipts"
+  },
+  {
+    "caller": "apps/zoehosting/src/recovery/hostedDatabaseRollbackProof.ts",
+    "targets": [
+      "apps/zoebuild/src/lib/billing/v1FeatureAccess",
+      "apps/zoebuild/src/lib/build/standaloneVerificationMigrationJournal"
+    ],
+    "purpose": "Build source, entitlement or execution adapter",
+    "retire": "Replace with a stable Build port and verify identical snapshot, access and Runner receipts"
+  },
+  {
+    "caller": "apps/zoehosting/src/recovery/hostedPublicationDatabaseRecovery.ts",
+    "targets": [
+      "apps/zoebuild/src/lib/build/standaloneDraftVerificationPlan",
+      "apps/zoebuild/src/lib/build/standaloneExistingDataVerification",
+      "apps/zoebuild/src/lib/build/standaloneSyntheticBrowserDebug",
+      "apps/zoebuild/src/lib/build/standaloneVerificationMigrationJournal",
+      "apps/zoebuild/src/lib/build/standaloneVerificationRuntimeJournal"
+    ],
+    "purpose": "Build source, entitlement or execution adapter",
+    "retire": "Replace with a stable Build port and verify identical snapshot, access and Runner receipts"
+  },
+  {
+    "caller": "apps/zoehosting/src/renewal/hostedProductionRouteGrant.ts",
+    "targets": [
+      "apps/zoebuild/scripts/zoebuild-worker-platform-identity.cjs",
+      "apps/zoebuild/src/lib/billing/v1FeatureAccess",
+      "apps/zoebuild/src/lib/build/projectSeoSettings"
+    ],
+    "purpose": "Build source, entitlement or execution adapter",
+    "retire": "Replace with a stable Build port and verify identical snapshot, access and Runner receipts"
+  },
+  {
+    "caller": "apps/zoehosting/src/renewal/hostedProductionRuntimeGrant.ts",
+    "targets": [
+      "apps/zoebuild/scripts/zoebuild-worker-platform-identity.cjs",
+      "apps/zoebuild/src/lib/billing/v1FeatureAccess"
+    ],
+    "purpose": "Build source, entitlement or execution adapter",
+    "retire": "Replace with a stable Build port and verify identical snapshot, access and Runner receipts"
+  },
+  {
+    "caller": "apps/zoehosting/src/renewal/hostedRenewalCoverage.ts",
+    "targets": [
+      "apps/zoebuild/src/lib/build/hostedCustomDomainPair.ts"
+    ],
+    "purpose": "Build source, entitlement or execution adapter",
+    "retire": "Replace with a stable Build port and verify identical snapshot, access and Runner receipts"
+  },
+  {
+    "caller": "apps/zoehosting/src/runtime/hostedProductionDatabasePreparation.ts",
+    "targets": [
+      "apps/zoebuild/scripts/zoebuild-worker-platform-identity.cjs",
+      "apps/zoebuild/src/lib/billing/v1FeatureAccess",
+      "apps/zoebuild/src/lib/build/standaloneAdditiveMigrationPolicy",
+      "apps/zoebuild/src/lib/build/standaloneDatabaseTransport",
+      "apps/zoebuild/src/lib/build/standaloneDevelopmentSchemaAdmission",
+      "apps/zoebuild/src/lib/build/standaloneProductionInitialMigration",
+      "apps/zoebuild/src/lib/build/standaloneVerificationMigrationJournal",
+      "apps/zoebuild/src/lib/build/tanstackPublishArtifact"
+    ],
+    "purpose": "Build source, entitlement or execution adapter",
+    "retire": "Replace with a stable Build port and verify identical snapshot, access and Runner receipts"
+  },
+  {
+    "caller": "apps/zoehosting/src/runtime/hostedPublicationCopiedMigration.ts",
+    "targets": [
+      "apps/zoebuild/src/lib/build/standaloneExistingDataVerification",
+      "apps/zoebuild/src/lib/build/standaloneVerificationMigrationJournal"
+    ],
+    "purpose": "Build source, entitlement or execution adapter",
+    "retire": "Replace with a stable Build port and verify identical snapshot, access and Runner receipts"
+  },
+  {
+    "caller": "apps/zoehosting/src/runtime/hostedPublicationDatabaseBuild.ts",
+    "targets": [
+      "apps/zoebuild/src/lib/build/operationVerificationPolicy",
+      "apps/zoebuild/src/lib/build/reactPreviewRunnerClient",
+      "apps/zoebuild/src/lib/build/standaloneExistingDataVerification",
+      "apps/zoebuild/src/lib/build/standaloneVerificationRuntimeJournal",
+      "apps/zoebuild/src/lib/build/zoeTanstackWorkerReceipt",
+      "apps/zoebuild/src/lib/build/zoeTanstackWorkerTransport",
+      "apps/zoebuild/src/lib/server/runnerActorKey"
+    ],
+    "purpose": "Build source, entitlement or execution adapter",
+    "retire": "Replace with a stable Build port and verify identical snapshot, access and Runner receipts"
+  },
+  {
+    "caller": "apps/zoehosting/src/runtime/hostedPublicationDatabasePlan.ts",
+    "targets": [
+      "apps/zoebuild/src/lib/build/standaloneDevelopmentSchemaAdmission",
+      "apps/zoebuild/src/lib/build/standaloneDraftVerificationPlan",
+      "apps/zoebuild/src/lib/build/standaloneVerificationRuntimeJournal"
+    ],
+    "purpose": "Build source, entitlement or execution adapter",
+    "retire": "Replace with a stable Build port and verify identical snapshot, access and Runner receipts"
+  }
+]
