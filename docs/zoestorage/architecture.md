@@ -12,6 +12,8 @@ V1F7 serializes the dispatch decision per key. The committed dispatch stays visi
 
 V1G extends the existing host controller. A drained journal and independent review bind an operator action to the same plan. Service deployment uses immutable local images, protected credentials and private networking. The legacy mode is an exclusive rollback configuration. All accepted production changes still require owner authorization and verified main provenance.
 
+V1H1 extends that same controller to independent product and gateway versions, recurring upgrades, reviewed rollback and interrupted recovery. The completed journal is also the source of release pairs for the scheduled Web housekeeper. See cutover.md, retention.md and the current acceptance report. Reclamation remains off until qualified for the exact configuration.
+
 ## Provenance and source decisions
 
 The clean local main tree at a51a11155aa015449f1ac570275622f698d21d52 merges

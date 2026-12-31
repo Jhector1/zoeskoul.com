@@ -10,12 +10,16 @@ This review covers application paths and host plans. It gives no assurance about
 | Build project screenshots, refresh and project deletion | Version and render operation or exact archived deletion run and cursor | Generated thumbnail identity. A bounded batch can be removed only during authorized deletion. No bucket sweep. |
 | Build inventory, verification and workers | Existing asset, intent, variant, revision, artifact or target, exact owner | Scoped measurement and digest readback. Reconciliation consumes existing resource reservations and uses the existing ledger. |
 | Hosted publication command | Release journal, source, bytes, deployment, artifact and rollback pins | Build peer, publication mode remote, separate publication bucket on gateway. See hosting.md. |
-| ZoeAI | AI execution, job, active grant and project | AI peer key plus expiring Build proof. Image reads only. Build persists provider outputs. |
+| ZoeAI | AI execution, job, active grant and project | Only the media lane receives the AI peer key. Reads require an expiring Build proof. Image reads only. Build persists provider outputs. |
 | Mail web, archive, sync, delivery, campaigns, projection, audit | Tenant login, namespace, operation, object, ticket and current grants | Existing tenant-specific plan and isolated internal network. One-use database ticket, no Build/AI secret. No persistent credential on any remote Mail lane. |
 | Accounts, Payments, admin, shared platform | Sessions, access, policy, purchase, funding, subscription and atomic ledger updates | No storage transport credential. Provider payment references, mail workflows and AI billing remain product concerns. |
 | Runner, editor, preview, inspection and compiler | Workspace, HMR, build cache, scratch files and staged verified content | Local operations retain their own confinement and lifetime. No authority over persistent bucket keys. |
 | ZoeStorage | Restricted PostgreSQL login, narrow projections, ticket functions, nonces and mutation evidence | Only remote data plane with private media, Mail and publish read-only credential file mounts. Distinct buckets. R2 operations still use storage-core signing and adapters. |
 | Operator and legacy rollback | Existing activation.py, mail_release.py, legacy config probes, adoption and offline recovery tools | Legacy product credential sources stay protected and detached after cutover. Keep rollback specs sealed. Old direct-mode probes do not establish remote readiness. |
+
+## V1H1 controller evidence
+
+Require protected files, canonical host control and trusted reviewers. The release digest binds the exact approved input and the completed predecessor. Local hashes do not prove a reviewer’s identity, that the CI environment was trusted or that a remote provider has settled a request. Compare the GitHub run, independently reviewed mixed-version report and destructive-operation evidence before activating. Keep the gateway database URL and peer secrets outside the journal. The controller checks both dispatch tables on the approved local primary after drain. A legacy rollback additionally requires no retirement tombstone. See cutover.md.
 
 ## Authorization review
 

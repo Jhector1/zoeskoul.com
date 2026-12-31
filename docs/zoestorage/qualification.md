@@ -2,6 +2,25 @@
 
 Each latency cell shows p50 / p95 / p99 in milliseconds for one run. Measurements use Node 23.11.0 and PostgreSQL 18.3 on the same macOS host. The application test suite used Node 22. Synthetic byte ports and loopback are the only provider substitutes. Local CPU, scheduler and database contention vary across runs. Do not use these measurements to promise a provider SLO.
 
+## V1H1 repeated mixed workload
+
+The following six pairs used the identical updated apps/zoestorage/load.mts harness against the e46ff481b publication checkpoint and the candidate. Both used the same stopped and restarted synthetic storage_retire database, port 58436 and Node 23.11.0. Each process warmed up three batches and measured 100. Each batch held two 4 MiB publication reads, two 1 MiB parts, one Mail PUT and one Mail inventory operation until both 64 KiB AI reads entered. The process verified bytes, exercised ten cancellations and drained. All twelve runs ended with zero busy connections and streams. Peak connections were six and peak queued count two. No resource or admission limit changed.
+
+| Pair | First | Checkpoint AI p99 ms | Candidate AI p99 ms | Checkpoint / candidate MiB/s |
+| --- | --- | ---: | ---: | ---: |
+| 1 | checkpoint | 375.318 | 120.719 | 36.5 / 50.9 |
+| 2 | candidate | 130.883 | 188.750 | 53.9 / 51.1 |
+| 3 | checkpoint | 234.163 | 130.428 | 51.1 / 63.0 |
+| 4 | candidate | 88.088 | 68.819 | 74.6 / 77.2 |
+| 5 | checkpoint | 76.190 | 73.516 | 79.0 / 86.5 |
+| 6 | candidate | 68.354 | 72.516 | 84.9 / 85.8 |
+
+Median run p99 was 109.486 ms at the checkpoint and 97.118 ms for the candidate. The candidate was slower in pairs 2 and 6. Both versions ran faster later in the experiment. Each run's p99 depends on only a few samples. It is sensitive to the host's changing conditions.
+
+The candidate's slower AI response in each batch correlated with maximum event-loop delay at 0.823 and total batch time at 0.825 across 600 batches. For the checkpoint those correlations were 0.765 and 0.892. The median maximum loop delay was 33 ms for the candidate and 74.5 ms among its 12 slowest AI batches. Checkpoint values were 36 and 143.5 ms. Shared-process scheduling and CPU contention are plausible contributors. This experiment cannot separate the client, hashing, server and host scheduler or establish provider latency. Keep a controlled Linux run with separate load generation, real private transport and the approved limits as an external gate.
+
+The raw reports under measurements/h1 record [batch duration, maximum event-loop delay, first completed AI duration, second completed AI duration] in rounded milliseconds and full run percentiles. Run `python3 scripts/zoestorage/latency.py` to recompute the comparison. The checkpoint and candidate use the same instrumented harness. For the checkpoint place the current harness in an isolated archive of the checkpoint with its own storage packages. Pass checkpoint or candidate followed by 100. Use only the disposable fixture documented in the harness.
+
 ## Original integration parent and candidate
 
 The archived a51a11155 component implementations and the candidate used the same scripts/zoestorage/probe.mts workload. The probe verifies the local PG data directory, uses a temporary indexed 100,000-row catalog and mock ownership, and signs local synthetic requests. See performance.md for fixture construction. Two runs per version in the order shown, 200 measurements after warmup for each operation and 100 per 16 MiB part. These direct adapter components stayed unchanged through the transport-only optimizations.

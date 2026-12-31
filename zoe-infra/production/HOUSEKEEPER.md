@@ -18,7 +18,7 @@ retention engine is introduced.
   registry identity, or an unresolved recovery operation remains a reported
   blocker until reconciled. A completed one-shot container does not get a new
   permanent release slot. No container is removed by this controller.
-- Known Web release families: ZoeBuild, shared Web, Accounts, Payments, ZoeMail,
+- Known Web release families include ZoeStorage, ZoeAI, ZoeBuild, shared Web, Accounts, Payments, ZoeMail,
   signer and the audited ZileCommerce release repositories. Known Infra families:
   Runner and the independently pinned thumbnail renderer. The latter is audit
   only pending integration with its executor pin authority. Unknown/third-party
@@ -347,3 +347,7 @@ and `deploy.py` dependencies only. New deployment packages use the updated
 source; existing executable archives are unchanged. It does not authorize a
 production activation, change enforcement configuration, or enroll external
 Commerce, customer runtimes, or third-party services.
+
+## ZoeStorage and ZoeAI
+
+The scheduled Web run consumes the protected storage-transition.json completed head under the deployment lock. Each release track retains the current and last distinct rollback digest. A pending storage reservation blocks eviction. Use the storage controller for recovery and see docs/zoestorage/retention.md for the enrollment, verification and exception policy.
