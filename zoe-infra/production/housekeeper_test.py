@@ -14,6 +14,7 @@ HERE=Path(__file__).resolve().parent
 spec=importlib.util.spec_from_file_location('housekeeper',HERE/'housekeeper.py')
 hk=importlib.util.module_from_spec(spec);sys.modules['housekeeper']=hk;spec.loader.exec_module(hk)
 e=hk.engine
+read_native_routines=e.read_routines
 REPO=hk.PREFIX+'zoeskoul-payment'
 IDS=['sha256:'+str(i)*64 for i in range(1,8)]
 
@@ -471,6 +472,108 @@ class HousekeeperTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):self.discard_call(doc)
             remove.assert_not_called();pull.assert_not_called()
         self.assertEqual(hk.stage_discard_intent(self.base,doc)['candidate_id'],IDS[3])
+
+    def native_rollback_fixture(self):
+        # Real root-owned-equivalent native binding and journal reader. Only
+        # Docker inventory, registry and removal during fixture setup mocked.
+        uid=patch.object(e,'EVIDENCE_UID',__import__('os').getuid());uid.start();self.addCleanup(uid.stop)
+        repo=hk.PREFIX+'zoeskoul-zoebuild-ingress-signer';ref=repo+'@'+IDS[3]
+        name=hk.routine_stage_targets('signer')[0];key='signer'
+        self.rows={name:row(name,IDS[0],repo=repo)}
+        self.images=[im(IDS[0],repo),im(IDS[1],repo)]
+        self.config.update(mode='enforce',enabled=[repo],pairs={name:{'current':repo+'@'+IDS[0],'rollback':repo+'@'+IDS[1]}})
+        stack=self.mocks();self.addCleanup(stack.close)
+        stack.enter_context(patch.object(hk,'disk_status',return_value={'admission_block_recommended':False}))
+        self.proof=stack.enter_context(patch.object(e,'registry_digest_proof'))
+        def remove(base,role,repo,review,refresh,docker):
+            def evict(i):
+                self.assertEqual(i,IDS[1]);self.images[:]=[im for im in self.images if im['Id']!=i]
+            return e.execute_plan(review,refresh,evict,lambda event,i:None)
+        with patch.object(e,'apply_platform_review',side_effect=remove):
+            plan=hk.stage_pull_guard(self.base,'web','fixture',self.config,key,ref)
+        self.images.append(im(IDS[3],repo));hk.stage_pull_verify(plan)
+        doc=plan['stage_reservation']['receipt']
+        policy={'Name':'unless-stopped','MaximumRetryCount':0};self.rows[name]['HostConfig']={'RestartPolicy':policy}
+        manifest=self.manifest;release='a'*40
+        svc={'name':name,'old_container_id':self.rows[name]['Id'],'old_image_id':IDS[0],
+             'rollback_image':repo+'@'+IDS[0],'candidate_image':ref,'candidate_image_id':IDS[3],
+             'project':'fixture','service':'signer','working_directory':'/fixture','compose_files':['/fixture/compose.yml'],
+             'overlays':{'rollback':{'services':{'signer':{'image':repo+'@'+IDS[0]}}}}}
+        prepared={'role':'web','host':'fixture','component_selected':True,'services':[svc],
+                  'baseline':{name:{'id':svc['old_container_id'],'image_id':IDS[0],'restart_policy':policy}},
+                  'kind':'routine-update-preparation','release':release,'activation_authorized':False,
+                  'baseline_manifest_sha256':e.digest(manifest)}
+        pin=e.digest(prepared);pins={'web':pin,'infra':'f'*64};tool='b'*64
+        rid=e.digest({'kind':'routine-update-v1','manifest_sha256':e.digest(manifest),'release':release,'prepared':pins,'tool_sha256':tool})
+        scope={'schema':1,'run_id':rid,'manifest_sha256':e.digest(manifest),'web_plan':pin,'infra_plan':pins['infra']}
+        folder=self.base/'runs'/rid;folder.mkdir(mode=0o700,parents=True)
+        (self.base/'update-prepared').mkdir(mode=0o700)
+        hk.atomic_config(self.base/'update-prepared'/(pin+'.json'),prepared)
+        hk.atomic_config(folder/'routine.json',{'schema':1,'role':'web','scope':scope,'manifest':manifest,'release':release,'prepared':pins,'tool_sha256':tool,'mutation_authorized':False})
+        journal={'schema':1,'role':'web','scope':scope,'status':'rolled-back','finished':'fixture',
+                 'events':[{'event':'rollback-health-passed','details':{'migrations_applied':0,'images_removed':False,'customer_acceptance':False}}]}
+        path=folder/'routine-journal.json';hk.atomic_config(path,journal)
+        stack.enter_context(patch.object(e,'read_routines',side_effect=read_native_routines))
+        return doc,name,svc,rid,journal,path
+
+    def native_review_call(self,doc,rid):
+        return hk.native_rollback_review(self.base,'web','fixture',doc['component'],doc['checksum'],rid,self.config)
+
+    def native_recreate_fixture(self,name,svc,journal,path):
+        folder=path.parent/'routine-overlays';folder.mkdir(mode=0o700)
+        overlay=folder/(name+'-rollback.json');hk.atomic_config(overlay,svc['overlays']['rollback'])
+        journal.update(restored=[name],containers={name:'e'*64},overlays={name:str(overlay)},
+                       overlay_hashes={name:hk.hashlib.sha256(overlay.read_bytes()).hexdigest()})
+        self.rows[name]['Id']='e'*64
+        self.rows[name]['Config']['Labels']={'com.docker.compose.project':svc['project'],
+            'com.docker.compose.service':svc['service'],'com.docker.compose.project.working_dir':svc['working_directory'],
+            'com.docker.compose.project.config_files':','.join(svc['compose_files']+[str(overlay)])}
+        hk.atomic_config(path,journal)
+        return overlay
+
+    def test_native_rollback_review_original_identity_read_only(self):
+        doc,name,svc,rid,journal,path=self.native_rollback_fixture()
+        before={p:p.read_bytes() for p in self.base.rglob('*.json')}
+        with patch.object(e,'apply_platform_review') as remove,patch.object(hk.subprocess,'run') as pull:
+            result=self.native_review_call(doc,rid)
+            self.assertEqual(result['status'],'LOCAL_WEB_TERMINAL_EVIDENCE_VERIFIED')
+            self.assertFalse(result['mutation_authorized']);self.assertTrue(result['pair_rebinding_required'])
+            self.assertEqual(result['recreated_targets'],[]);remove.assert_not_called();pull.assert_not_called()
+        self.assertEqual(before,{p:p.read_bytes() for p in self.base.rglob('*.json')})
+        self.assertEqual(hk.stage_reservations(self.base,'web','fixture')[doc['component']],doc)
+
+    def test_native_rollback_review_recreated_identity_and_overlay(self):
+        doc,name,svc,rid,journal,path=self.native_rollback_fixture()
+        overlay=self.native_recreate_fixture(name,svc,journal,path)
+        self.assertEqual(self.native_review_call(doc,rid)['recreated_targets'],[name])
+        self.rows[name]['Id']='d'*64
+        with self.assertRaisesRegex(RuntimeError,'HOUSEKEEPER_NATIVE_ROLLBACK_REPLACEMENT_IDENTITY'):self.native_review_call(doc,rid)
+        self.rows[name]['Id']='e'*64;hk.atomic_config(overlay,{'services':{}})
+        with self.assertRaisesRegex(RuntimeError,'HOUSEKEEPER_NATIVE_ROLLBACK_OVERLAY'):self.native_review_call(doc,rid)
+
+    def test_native_rollback_review_terminal_and_forward_boundary(self):
+        doc,name,svc,rid,journal,path=self.native_rollback_fixture()
+        journal['status']='passed';hk.atomic_config(path,journal)
+        with self.assertRaisesRegex(RuntimeError,'HOUSEKEEPER_NATIVE_ROLLBACK_TERMINAL'):self.native_review_call(doc,rid)
+        journal['status']='rolled-back';journal['events'].insert(0,{'event':'platform-migration-intent','details':{}});hk.atomic_config(path,journal)
+        with self.assertRaisesRegex(RuntimeError,'HOUSEKEEPER_NATIVE_ROLLBACK_FORWARD_REVIEW'):self.native_review_call(doc,rid)
+        journal['events'].pop(0);hk.atomic_config(path,journal)
+        with self.assertRaisesRegex(RuntimeError,'HOUSEKEEPER_NATIVE_ROLLBACK_RUN'):self.native_review_call(doc,'f'*64)
+        with self.assertRaisesRegex(RuntimeError,'HOUSEKEEPER_NATIVE_ROLLBACK_WEB_ONLY'):
+            hk.native_rollback_review(self.base,'infra','fixture',doc['component'],doc['checksum'],rid,self.config)
+
+    def test_native_rollback_review_refuses_health_consumer_registry_drift(self):
+        doc,name,svc,rid,journal,path=self.native_rollback_fixture()
+        self.rows[name]['State']['Health']['Status']='unhealthy'
+        with self.assertRaisesRegex(RuntimeError,'HOUSEKEEPER_NATIVE_ROLLBACK_HEALTH'):self.native_review_call(doc,rid)
+        self.rows[name]['State']['Health']['Status']='healthy'
+        self.rows['unexpected']=row('unexpected',IDS[3],repo=hk.engine.repo_of(doc['reference']))
+        with self.assertRaisesRegex(RuntimeError,'HOUSEKEEPER_STAGE_DISCARD_CONTAINER_REFERENCE'):self.native_review_call(doc,rid)
+        del self.rows['unexpected'];self.proof.side_effect=RuntimeError('RETENTION_REGISTRY_DIGEST')
+        with self.assertRaisesRegex(RuntimeError,'RETENTION_REGISTRY_DIGEST'):self.native_review_call(doc,rid)
+        self.proof.side_effect=None
+        self.config['cache']=not self.config['cache']
+        with self.assertRaisesRegex(RuntimeError,'HOUSEKEEPER_STAGE_CONFIG_DRIFT'):self.native_review_call(doc,rid)
 
     def test_routine_stage_disk_and_registry_and_plan_drift(self):
         repo,ref=self.routine_fixture()

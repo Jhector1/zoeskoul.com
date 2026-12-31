@@ -7,6 +7,7 @@ reported, never inferred to be platform releases. All mutations use the
 existing deployment lock and image_retention.apply_platform_review().
 """
 import argparse
+import hashlib
 import importlib.util
 import json
 import os
@@ -868,6 +869,94 @@ def discard_stage_candidate(base,role,host,key,checksum,config,docker=engine.D):
     emit('HOUSEKEEPER_STAGE_DISCARD_RESTORED',checksum)
 
 
+def native_rollback_review(base,role,host,key,checksum,run_id,config,docker=engine.D):
+    """Read-only local Web terminal evidence; never release a reservation.
+
+    A native rollback may recreate original-image containers. The old accepted
+    pair can therefore cease to bind their IDs. Do not rewrite a baseline or
+    infer permission to remove a candidate from this diagnostic.
+    """
+    need(role=='web' and config['role']==role and config['host']==host,
+         'HOUSEKEEPER_NATIVE_ROLLBACK_WEB_ONLY')
+    doc=stage_reservations(base,role,host).get(key)
+    need(doc is not None and doc['checksum']==checksum and doc['schema']==2,
+         'HOUSEKEEPER_NATIVE_ROLLBACK_RECEIPT')
+    need(stage_discard_intent(base,doc) is None,'HOUSEKEEPER_STAGE_DISCARD_RECOVERY_REQUIRED')
+    need(engine.HEX.fullmatch(run_id) is not None,'HOUSEKEEPER_NATIVE_ROLLBACK_RUN')
+    images,rows=stage_displacement_context(base,doc,config,docker)
+    routines=engine.read_routines(base,role,host)
+    matches=[(p,j) for rid,p,j in routines if rid==run_id]
+    need(len(matches)==1,'HOUSEKEEPER_NATIVE_ROLLBACK_RUN')
+    prepared,journal=matches[0]
+    need(journal is not None and journal['status']=='rolled-back' and journal.get('finished')
+         and journal['scope']['run_id']==run_id and journal['events']
+         and journal['events'][-1]['event']=='rollback-health-passed'
+         and journal['events'][-1]['details']=={'migrations_applied':0,'images_removed':False,'customer_acceptance':False},
+         'HOUSEKEEPER_NATIVE_ROLLBACK_TERMINAL')
+    events=[e['event'] for e in journal['events']]
+    need(events.count('rollback-health-passed')==1 and not any(
+         e in ('platform-migration-intent','platform-migrations-applied','renewal-paired-acl-intent')
+         or e.startswith(('renewal-refresh-','renewal-redirect-','occupied-redirect-protocol-')) for e in events),
+         'HOUSEKEEPER_NATIVE_ROLLBACK_FORWARD_REVIEW')
+    repo=engine.repo_of(doc['reference']);candidate=engine.resolve(images,doc['reference'])
+    targets=set(doc['targets']);plans={p['name']:p for p in engine.plans(prepared) if p['name'] in targets}
+    need(prepared['component_selected'] is True and set(plans)==targets,
+         'HOUSEKEEPER_NATIVE_ROLLBACK_TARGETS')
+    original=doc['family']['review'];retire=doc['family']['projection']['evict_before_pull'][0]
+    need(candidate not in {r['image_id'] for r in original['images']},'HOUSEKEEPER_STAGE_DISCARD_NOT_NEW')
+    admission_inventory({'families':{repo:doc['family']}},images,pulled=True)
+    need(not any(im['Id']==retire['image_id'] for im in images),'HOUSEKEEPER_NATIVE_ROLLBACK_INVENTORY')
+    need(all(r['Image']!=candidate for r in rows.values()),'HOUSEKEEPER_STAGE_DISCARD_CONTAINER_REFERENCE')
+    live=stage_consumers(images,rows,repo)
+    need(set(live)==set(doc['baseline']),'HOUSEKEEPER_NATIVE_ROLLBACK_CONSUMERS')
+    restored=journal.get('restored',[])
+    need(isinstance(restored,list) and len(restored)==len(set(restored)), 'HOUSEKEEPER_NATIVE_ROLLBACK_RESTORED')
+    for name,b in doc['baseline'].items():
+        r=rows[name]
+        if name not in targets:
+            need(live[name]==b,'HOUSEKEEPER_NATIVE_ROLLBACK_SHARED_DRIFT')
+            continue
+        p=plans[name];pb=prepared['baseline'][name];state=r['State']
+        need(p['candidate_image']==doc['reference'] and p['candidate_image_id']==candidate
+             and p['old_container_id']==pb['id']==b['container_id']
+             and p['old_image_id']==pb['image_id']==b['image_id']==r['Image']
+             and engine.repo_of(p['rollback_image'])==repo and engine.resolve(images,p['rollback_image'])==r['Image'],
+             'HOUSEKEEPER_NATIVE_ROLLBACK_BINDING')
+        need(state['Running'] and not state.get('Restarting') and not state.get('OOMKilled')
+             and state.get('Health',{}).get('Status')=='healthy'
+             and r['HostConfig']['RestartPolicy']==pb['restart_policy'],'HOUSEKEEPER_NATIVE_ROLLBACK_HEALTH')
+        if name not in restored:
+            need(r['Id']==b['container_id'] and name not in journal.get('containers',{}),
+                 'HOUSEKEEPER_NATIVE_ROLLBACK_ORIGINAL_IDENTITY')
+            continue
+        need(r['Id']!=b['container_id'] and r['Id']==journal.get('containers',{}).get(name),
+             'HOUSEKEEPER_NATIVE_ROLLBACK_REPLACEMENT_IDENTITY')
+        folder=base/'runs'/run_id/'routine-overlays';engine.safe_dir(folder)
+        overlay=folder/(name+'-rollback.json')
+        need(journal.get('overlays',{}).get(name)==str(overlay),'HOUSEKEEPER_NATIVE_ROLLBACK_OVERLAY')
+        need(engine.safe_json(overlay)==p['overlays']['rollback']
+             and hashlib.sha256(overlay.read_bytes()).hexdigest()==journal.get('overlay_hashes',{}).get(name),
+             'HOUSEKEEPER_NATIVE_ROLLBACK_OVERLAY')
+        labels=r['Config'].get('Labels') or {}
+        need(labels.get('com.docker.compose.project')==p['project']
+             and labels.get('com.docker.compose.service')==p['service']
+             and labels.get('com.docker.compose.project.working_dir')==p['working_directory']
+             and labels.get('com.docker.compose.project.config_files','').split(',')==p['compose_files']+[str(overlay)],
+             'HOUSEKEEPER_NATIVE_ROLLBACK_COMPOSE')
+    # Registry availability is observation, never permission to delete. Other
+    # recovery pins and the old pair's container identity still need review.
+    for ref in sorted({doc['reference'],*retire['registry_refs']}):engine.registry_digest_proof(docker,ref)
+    need(snapshot(docker)==(images,rows) and engine.read_routines(base,role,host)==routines
+         and stage_reservations(base,role,host).get(key)==doc and stage_discard_intent(base,doc) is None,
+         'HOUSEKEEPER_NATIVE_ROLLBACK_REVIEW_DRIFT')
+    return {'schema':1,'role':role,'host':host,'reservation':checksum,'run_id':run_id,
+            'prepared_sha256':engine.digest(prepared),'journal_sha256':engine.digest(journal),
+            'candidate_id':candidate,'displaced_rollback_id':retire['image_id'],
+            'live_consumers':live,'recreated_targets':sorted(targets.intersection(restored)),
+            'status':'LOCAL_WEB_TERMINAL_EVIDENCE_VERIFIED',
+            'mutation_authorized':False,'pair_rebinding_required':True,'peer_revalidation_required':True}
+
+
 def stage_pull_guard(base,role,host,config,key,ref,docker=engine.D):
     """Reserve the exact routine slots under deployment.lock before mutation.
 
@@ -1374,13 +1463,14 @@ def reconcile(base,role,host,config,manifest,docker=engine.D):
 def main(argv=None):
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('action',choices=('plan','run','apply','enable','disable','cache','enable-cache','init-config',
-                                          'retirement-plan','retire-local','enrollment-plan','adopt-current','reconcile','admission-plan','admission-status','admission-restore','admission-finish','stage-status','stage-abandon','stage-discard-candidate'))
+                                          'retirement-plan','retire-local','enrollment-plan','adopt-current','reconcile','admission-plan','admission-status','admission-restore','admission-finish','stage-status','stage-abandon','stage-discard-candidate','stage-native-rollback-review'))
     parser.add_argument('--role',choices=tuple(FAMILIES))
     parser.add_argument('--plan-sha')
     parser.add_argument('--reservation-id')
     parser.add_argument('--direct-journal')
     parser.add_argument('--stage-component',choices=sorted(STAGE_KEYS))
     parser.add_argument('--stage-checksum')
+    parser.add_argument('--native-run-id')
     parser.add_argument('--targets-json',help='Admission-plan service to immutable registry reference map')
     parser.add_argument('--cache-enabled',action='store_true')
     parser.add_argument('--abandon-historical-resume',action='store_true')
@@ -1388,9 +1478,12 @@ def main(argv=None):
     args=parser.parse_args(argv)
     need((args.action=='admission-plan')==(args.targets_json is not None),'HOUSEKEEPER_ADMISSION_OPTION_SCOPE')
     need((args.action in ('admission-restore','admission-finish'))==(isinstance(args.reservation_id,str) and bool(engine.HEX.fullmatch(args.reservation_id))) and (args.action=='admission-finish')==(args.direct_journal is not None),'HOUSEKEEPER_ADMISSION_RECOVERY_OPTION_SCOPE')
-    need((args.action in ('stage-abandon','stage-discard-candidate'))==(args.stage_component is not None)==(args.stage_checksum is not None)
+    need((args.action in ('stage-abandon','stage-discard-candidate','stage-native-rollback-review'))==(args.stage_component is not None)==(args.stage_checksum is not None)
          and (args.stage_checksum is None or bool(engine.HEX.fullmatch(args.stage_checksum))),
          'HOUSEKEEPER_STAGE_OPTION_SCOPE')
+    need((args.action=='stage-native-rollback-review')==(args.native_run_id is not None)
+         and (args.native_run_id is None or bool(engine.HEX.fullmatch(args.native_run_id))),
+         'HOUSEKEEPER_NATIVE_ROLLBACK_OPTION_SCOPE')
     need(os.geteuid()==0,'HOUSEKEEPER_ROOT_REQUIRED')
     os.umask(0o077)
     # Never inherit a caller's Docker endpoint or mutable Compose routing.
@@ -1430,6 +1523,9 @@ def main(argv=None):
             docs=stage_reservations(engine.BASE,role,host)
             emit('HOUSEKEEPER_STAGE_RESERVATIONS',docs)
             emit('HOUSEKEEPER_STAGE_DISCARD_INTENTS',{key:i for key,doc in docs.items() if (i:=stage_discard_intent(engine.BASE,doc)) is not None});return 0
+        if args.action=='stage-native-rollback-review':
+            review=native_rollback_review(engine.BASE,role,host,args.stage_component,args.stage_checksum,args.native_run_id,config)
+            emit('HOUSEKEEPER_NATIVE_ROLLBACK_REVIEW',review);return 0
         if args.action=='stage-discard-candidate':
             discard_stage_candidate(engine.BASE,role,host,args.stage_component,args.stage_checksum,config);return 0
         if args.action=='stage-abandon':

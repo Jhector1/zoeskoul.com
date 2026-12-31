@@ -509,3 +509,41 @@ preparation, changed baseline, or terminal native rollback evidence involving
 that candidate. Post-native transaction reconciliation, including replacement
 container IDs and cross-host rollback proof, still belongs to the owning native
 controller and is not implemented by this checkpoint. Do not install alone.
+
+
+### HK3C2E: local native rollback evidence review (read-only)
+
+A native rollback can recreate containers with their original immutable image
+but different IDs. Do not modify the original staging reservation or treat
+an older accepted pair as automatically bound to these replacement IDs.
+The pre-native candidate discard command remains unchanged and refuses native
+journal evidence.
+
+Under the same deployment lock, an operator can review the exact schema-2
+staging checksum and native Web run ID:
+
+```sh
+sudo /usr/bin/python3 -I -B /usr/local/lib/zoe-housekeeper/housekeeper.py stage-native-rollback-review \
+  --stage-component signer --stage-checksum <64-hex-checksum> --native-run-id <64-hex-run-id>
+```
+
+This diagnostic uses the existing canonical routine binding reader. It requires
+a terminal `rolled-back` Web journal with the exact final zero-migration,
+no-image-removal rollback-health event; refuses migration dispatch, renewal
+refresh/redirect and paired ACL evidence; verifies the selected plans and
+baseline against the staging receipt; checks the resident candidate and original
+rollback inventory; and verifies restored container IDs, health, restart
+policy and exact rollback overlay contents and Compose labels when recreated.
+Other consumers must remain unchanged and no container may reference the
+candidate. Immutable registry availability and final snapshot stability are
+checked again. Unknown or incomplete evidence is a refusal.
+
+`LOCAL_WEB_TERMINAL_EVIDENCE_VERIFIED` is diagnostic only. It is not a new
+accepted release pair or permission to remove an image, archive a receipt,
+restore an older image, change a journal or activate a service. The result
+explicitly carries `mutation_authorized=false`, `pair_rebinding_required=true`
+and `peer_revalidation_required=true`. It does not qualify Runner terminal
+rollback or substitute for current cross-host, workload or native recovery
+health checks. Those, other operation pins, and accepted-pair rebinding must
+be resolved before implementing post-native destructive recovery. No timer
+or deployment writer invokes this command automatically.
