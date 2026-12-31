@@ -4,7 +4,12 @@
     "types": [
       "node"
     ],
-    "jsx": "react-jsx"
+    "jsx": "react-jsx",
+    "paths": {
+      "@/*": [
+        "../../apps/zoebuild/src/*"
+      ]
+    }
   },
   "include": [
     "src/**/*.ts"

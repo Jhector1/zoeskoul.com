@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 const route = readFileSync(new URL("./zoeAssistantEditService.ts",import.meta.url),"utf8");
-const agent = readFileSync(new URL("./zoeProjectAgentLoop.ts",import.meta.url),"utf8");
+const agent = readFileSync(new URL("../../../../../packages/ai-core/src/buildAgent.ts",import.meta.url),"utf8");
 
 describe("P3B7E4B2E TanStack editing ownership and metering",()=>{
   it("checks owner permissions, CSRF, entitlement, archive and CAS before TanStack proposal",()=>{

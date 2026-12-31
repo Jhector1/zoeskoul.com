@@ -6,7 +6,7 @@ describe("Free text routes: server-owned funding and authorization",()=>{
   it.each(["answer","intent"] as const)("%s is platform-funded but still checks owner and execution",name=>{
     const route=read(name);const post=route.slice(route.indexOf(`export async function executeZoe${serviceNames[name]}`));
     expect(post.indexOf("getBuildProjectCommand({")).toBeGreaterThan(0);
-    expect(post.indexOf("createZoeConversationTransport()")).toBeGreaterThan(post.indexOf("getBuildProjectCommand({"));
+    expect(post.indexOf("createZoeConversationTransport({userId:access.userId!")).toBeGreaterThan(post.indexOf("getBuildProjectCommand({"));
     expect(post).toContain("durableGenerationBinding(req)");
     expect(post).not.toContain("createRequiredZoeBuildAssistantTransport");
     expect(post).not.toContain("admitV1FreeTextOperation");

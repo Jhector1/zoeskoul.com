@@ -2,7 +2,7 @@ import {readFileSync} from "node:fs";
 import {describe,it,expect} from "vitest";
 const read=(path:string)=>readFileSync(new URL(path,import.meta.url),"utf8");
 describe("Shopify agent discovery boundaries",()=>{
- it("keeps exact binding in checkpoint and paid generation path",()=>{const loop=read("./zoeProjectAgentLoop.ts"),route=read("./zoeAssistantEditService.ts"),store=read("./zoeAgentCheckpointStore.ts");expect(loop).toContain("shopifyDiscoveryBinding:input.shopifyDiscovery.binding");expect(route).toContain("if(shopifyDiscovery)await shopifyDiscovery.assertCurrent()");expect(route).toContain("expectedBinding:restored?.state.shopifyDiscoveryBinding");expect(store).toContain("previousVerification.shopifyDiscoveryBinding!==state.shopifyDiscoveryBinding");});
+ it("keeps exact binding in checkpoint and paid generation path",()=>{const loop=read("../../../../../packages/ai-core/src/buildAgent.ts"),route=read("./zoeAssistantEditService.ts"),store=read("./zoeAgentCheckpointStore.ts");expect(loop).toContain("shopifyDiscoveryBinding:input.shopifyDiscovery.binding");expect(route).toContain("if(shopifyDiscovery)await shopifyDiscovery.assertCurrent()");expect(route).toContain("expectedBinding:restored?.state.shopifyDiscoveryBinding");expect(store).toContain("previousVerification.shopifyDiscoveryBinding!==state.shopifyDiscoveryBinding");});
  it("uses owner Admin discovery only, not raw mutation ports",()=>{const tool=read("./zoeShopifyDiscoveryTool.ts");expect(tool).toContain("discoverBoundShopifyOwnerContent");expect(tool).toContain("await assertCurrent()");expect(tool).not.toMatch(/mutateShopifyOwnerContent|publishShopifyOwnerFile/);});
 });
 

@@ -82,7 +82,7 @@ describe("ZoeBuild multimodal AI planning boundary", () => {
 
   it("keeps Build provider selection independent from curriculum provider env", () => {
     const planner = source(
-      "apps/zoebuild/src/lib/build/createZoeBuildAiPlanner.ts",
+      "packages/ai-core/src/config.ts",
     );
 
     expect(planner).toContain("ZOEBUILD_AI_PROVIDER");
