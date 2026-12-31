@@ -40,11 +40,18 @@ TMPDIR="$root" python3 -B scripts/zoehosting/transition-rehearsal.py
 cd apps/zoehosting
 clean=(env -i HOME="$HOME" PATH="$PATH" TMPDIR="$app" LANG=C)
 "${clean[@]}" DATABASE_URL="$owner_url" node --import tsx lifecycle-probe.ts seed
+vault="$(openssl rand -base64 32)"
+probe_authority(){
 "${clean[@]}" NODE_ENV=development DATABASE_URL="postgresql://zoeskoul_app:$AUTH_PASS@127.0.0.1:58439/$PGDATABASE" \
  ZOEHOSTING_JOURNAL_PASSWORD="$JOURNAL_PASS" ZOEHOSTING_DELEGATE_SECRET="$(openssl rand -hex 32)" \
- ZOEBUILD_SECRET_MASTER_KEY_B64="$(openssl rand -base64 32)" ZOEBUILD_PREVIEW_AUTHORITY_SHARED_SECRET="$(openssl rand -hex 32)" \
+ ZOEBUILD_SECRET_MASTER_KEY_B64="$vault" ZOEBUILD_PREVIEW_AUTHORITY_SHARED_SECRET="$(openssl rand -hex 32)" \
  ZOEBUILD_APP_DB_PLATFORM_SYSTEM_ID="$platform" ZOEBUILD_APP_DB_SYSTEM_ID="$application" \
  ZOEBUILD_APP_DB_ADMIN_HOST=127.0.0.1 ZOEBUILD_APP_DB_ADMIN_PORT=58440 ZOEBUILD_APP_DB_ADMIN_USER=synthetic_admin \
  ZOEBUILD_APP_DB_ADMIN_PASSWORD="$(cat "$app/pass")" ZOEBUILD_APP_DB_ADMIN_CA_B64="$(openssl base64 -A -in "$app/cert")" \
  ZOEBUILD_APP_DB_RECOVERY_ARCHIVE_KEY="$(openssl rand -hex 32)" ZOEBUILD_APP_DB_COPY_BIN_DIR="$(dirname "$(command -v pg_dump)")" ZOEBUILD_APP_DB_RECOVERY_ARCHIVE_DIR="$app/recovery" \
- node --import tsx lifecycle-probe.ts authority
+ node --import tsx lifecycle-probe.ts "$1"
+}
+probe_authority authority
+"${clean[@]}" DATABASE_URL="$owner_url" node --import tsx lifecycle-probe.ts seed-next
+# Cold restart with a new signing key, same canonical vault and allocation.
+probe_authority restart

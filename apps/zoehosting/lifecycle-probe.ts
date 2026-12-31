@@ -12,10 +12,14 @@ const marker=pathToFileURL(require.resolve("next/dist/compiled/server-only/empty
 registerHooks({resolve(s,c,next){return s==="server-only"?{url:marker,shortCircuit:true}:next(s,c)}});
 const hash=(s:string)=>createHash("sha256").update(s).digest("hex");
 const ownerId="hosting-owner",projectId="hosting-physical",provider="zoebuild-hosted-publication-command-v1";
-const operationId="afa76307-e513-4432-ad2b-5ab5cda590ab",sourceVersion=1,snapshotSha256=hash("physical");
+const second=["seed-next","restart"].includes(process.argv[2]??"");
+const operationId=second?"afa76307-e513-4432-ad2b-5ab5cda590ac":"afa76307-e513-4432-ad2b-5ab5cda590ab";
+const sourceVersion=second?2:1,snapshotSha256=hash("physical"+sourceVersion),expectedGeneration=second?"1":"0";
 const scope={ownerId,projectId,sourceVersion},verification={...scope,attemptId:operationId,snapshotSha256},production={...scope,environment:"production" as const};
 const id="hosted-command:"+hash(projectId);
-const meta={...scope,kind:provider,operationId,snapshotSha256,expectedGeneration:"0"};
+const initialSql='CREATE TABLE "Item" ("id" TEXT NOT NULL, CONSTRAINT "Item_pkey" PRIMARY KEY ("id"));';
+const supplierSql='CREATE TABLE "Supplier" ("id" TEXT NOT NULL, CONSTRAINT "Supplier_pkey" PRIMARY KEY ("id"));';
+const meta={...scope,kind:provider,operationId,snapshotSha256,expectedGeneration};
 const selection=(db:PrismaClient)=>db.buildRun.findUniqueOrThrow({where:{id},include:{buildProject:{select:{codeProject:{select:{ownerId:true}}}}}});
 async function work(worker:PrismaClient){
  const authority=databaseAuthority(worker),ticket=privateWorkerAdmissionTicket()!;
@@ -28,13 +32,48 @@ async function work(worker:PrismaClient){
  await coordinator.verifyStandaloneDatabaseAdmission(worker,admin);
  const journal=coordinator.createStandaloneDatabaseJournal(authority);
  const base={...admin,journal,authorize};
+ if(second){
+  const row=await worker.buildResource.findFirstOrThrow({where:{buildProjectId:projectId,type:"database",config:{path:["environment"],equals:"production"}}});
+  const ready=await coordinator.ensureProductionDatabase({...base,scope:production});
+  assert.equal(ready.resourceId,row.id);
+  const proof={ticket,operationId,snapshotSha256,expectedGeneration};
+  const bound=await coordinator.readOwnedProductionDatabaseBinding(worker,production,fence,row.id,proof);
+  await assert.rejects(()=>coordinator.readOwnedProductionDatabaseBinding(worker,production,fence,row.id,{...proof,expectedGeneration:"0"}),/SCOPE_STALE/);
+  const {database,allocationId,resourceId}=bound;
+  assert.equal(allocationId,row.providerRef);
+  const ctx={scope:production,database,allocationId,admin,authorize,fenceBinding:initialProductionRuntimeFenceBinding(projectId,allocationId)};
+  const baseline=[
+   {name:"init",checksum:hash(initialSql)},
+   {name:"next",checksum:hash(supplierSql)}
+  ];
+  const {verifyOpenProductionMigrationRuntime}=require("../zoebuild/src/lib/build/standaloneVerificationMigrationJournal");
+  await verifyOpenProductionMigrationRuntime({...ctx,history:baseline});
+  const content='CREATE TABLE "Delivery" ("id" TEXT NOT NULL, CONSTRAINT "Delivery_pkey" PRIMARY KEY ("id"));';
+  const target=[...baseline,{name:"revision2",checksum:hash(content)}];
+  const {applyProductionOnlineMigration}=require("../zoebuild/src/lib/build/standaloneProductionInitialMigration");
+  await applyProductionOnlineMigration({...ctx,baseline,target,files:[{path:"prisma/migrations/revision2/migration.sql",content}]});
+  await verifyOpenProductionMigrationRuntime({...ctx,history:target});
+  await coordinator.createStandaloneDatabaseCredentialResolver(authority).withProductionRuntimeCredential(
+   {scope:production,fence,resourceId,allocationId,authorize},async credential=>{
+    const {Client}=createRequire(require.resolve("@zoeskoul/db"))("pg");
+    const db=new Client({host:"127.0.0.1",port:58440,user:credential.username,password:credential.password,database,
+     ssl:{ca:Buffer.from(process.env.ZOEBUILD_APP_DB_ADMIN_CA_B64!,"base64").toString(),rejectUnauthorized:true}});
+    await db.connect();
+    try{
+     assert.deepEqual((await db.query('SELECT id FROM public."Item"')).rows,[{id:"persistent"}]);
+     assert.equal((await db.query('SELECT * FROM public."Delivery"')).rows.length,0);
+    }finally{await db.end()}
+   });
+  console.log("RESTART_REVISION_TWO_SAME_ALLOCATION_NEW_SCHEMA_RECOVERED_LOGIN_PERSISTENCE=PASS");
+  return;
+ }
  const dev=await coordinator.ensureDevelopmentDatabase({...base,scope});
  const names=async(resourceId:string,env:"development"|"verification")=>{
   const row=await worker.buildResource.findUniqueOrThrow({where:{id:resourceId}});
   return {...deriveAppDatabaseNames(projectId,env,row.providerRef!),allocationId:row.providerRef!};
  };
  const d=await names(dev.resourceId,"development");
- const sql='CREATE TABLE "Item" ("id" TEXT NOT NULL, CONSTRAINT "Item_pkey" PRIMARY KEY ("id"));';
+ const sql=initialSql;
  const history=[{name:"init",checksum:hash(sql)}],plan={baseline:history,target:history};
  await connect(d.database,async session=>{
   await session.query('SET ROLE "'+d.migrationRole+'"');
@@ -61,9 +100,10 @@ async function work(worker:PrismaClient){
   await s.query('DELETE FROM public."Item"');
  });
  await connect(d.database,async s=>assert.equal((await s.query('SELECT id FROM public."Item"')).rows[0]?.id,"synthetic-development"));
- console.log("VERIFICATION_ENCRYPTED_COPY_AND_ISOLATION=PASS");
+ assert.equal((await coordinator.retireVerificationAllocation({client:authority,scope:verification,resourceId:v.resourceId,admin,authorize})).state,"deleted");
+ console.log("VERIFICATION_ENCRYPTED_COPY_AND_ISOLATION_RETIREMENT=PASS");
  const first=await coordinator.ensureProductionDatabase({...base,scope:production});
- const proof={ticket,operationId,snapshotSha256,expectedGeneration:"0"};
+ const proof={ticket,operationId,snapshotSha256,expectedGeneration};
  const binding=await coordinator.readOwnedProductionDatabaseBinding(worker,production,fence,first.resourceId,proof);
  const {resourceId,allocationId,database}=binding;
  assert.notEqual(database,d.database);assert.notEqual(database,target.database);
@@ -103,7 +143,7 @@ async function work(worker:PrismaClient){
  await connect(database,async s=>assert.equal((await s.query("SELECT to_regclass('public.\"Aborted\"') IS NULL AS ok")).rows[0]?.ok,true));
  await runtime.verifyOpenProductionMigrationRuntime(ctx);
  await login();
- const updated=await online('CREATE TABLE "Supplier" ("id" TEXT NOT NULL, CONSTRAINT "Supplier_pkey" PRIMARY KEY ("id"));');
+ const updated=await online(supplierSql);
  await runtime.verifyOpenProductionMigrationRuntime({...ctx,history:updated.history});
  await assert.rejects(()=>runtime.verifyOpenProductionMigrationRuntime(ctx));
  await login();
@@ -161,6 +201,17 @@ async function gatewayReceipt(worker:PrismaClient){
 async function main(){
  const url=new URL(process.env.DATABASE_URL!);
  assert.equal(url.host,"127.0.0.1:58439");assert.equal(url.pathname,"/zoe_fresh_hosting01");
+ if(process.argv[2]==="seed-next"){
+  assert.equal(url.username,"hosting_test");
+  const previous=await prisma.buildHostedPublicationOperation.findFirstOrThrow({where:{buildProjectId:projectId,completedAt:{not:null}}});
+  const project=await prisma.buildProject.findUniqueOrThrow({where:{id:projectId}});
+  assert.equal((await selection(prisma)).status,"succeeded");
+  await prisma.buildHostedActivation.create({data:{buildProjectId:projectId,generation:1n,deploymentId:previous.targetDeploymentId,activationToken:previous.activationToken}});
+  await prisma.codeProjectRevision.create({data:{projectId:project.codeProjectId,version:2,snapshot:{revision:2}}});
+  await prisma.codeProject.update({where:{id:project.codeProjectId},data:{currentVersion:2}});
+  await prisma.buildRun.update({where:{id},data:{status:"running",sourceVersion,meta,completedAt:null,startedAt:new Date()}});
+  return;
+ }
  if(process.argv[2]==="seed"){
   assert.equal(url.username,"hosting_test");
   const cp=await prisma.codeProject.create({data:{ownerId,title:projectId,language:"web",currentVersion:1,workspace:{}}});
@@ -207,7 +258,7 @@ async function main(){
   await leave(ticket);
   await assert.rejects(()=>phase(prisma,ticket,id,digest,"claim"));
   assert.equal(executions,1);
-  await gatewayReceipt(worker);
+  if(!second)await gatewayReceipt(worker);
   console.log("SIGNED_DISPATCH_REPLAY_CONCURRENT_CLAIM_RELEASE_PIN=PASS");
  }finally{await worker.$disconnect()}
 }

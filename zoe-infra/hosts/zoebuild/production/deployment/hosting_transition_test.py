@@ -65,6 +65,24 @@ class Transition(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError,'UNREVIEWED'):
             gate.observe(engine,[],dict(instances={}),"open")
 
+    def test_peer_receipt_binds_exact_host_and_generation(self):
+        hk=Mock()
+        folder=Mock()
+        folder.is_symlink.return_value=False
+        folder.__truediv__=Mock(side_effect=lambda name:name)
+        docs={}
+        for name in self.doc['receipts']:
+            record=dict(check=name,web='example',source=self.doc['main'],generation=6,target='private',ticket=None,
+                        expires=self.doc['expires'],result='pass',evidence='b'*64,host='infra' if name=='peerBarrier' else 'example')
+            self.doc['receipts'][name]=gate.digest(record)
+            docs[name+'.json']=record
+        hk.engine.safe_json.side_effect=docs.get
+        gate.attestations(hk,folder,self.doc,'example')
+        docs['peerBarrier.json']['host']='example'
+        with self.assertRaisesRegex(RuntimeError,'DRIFT'):gate.attestations(hk,folder,self.doc,'example')
+        self.doc['receipts']['peerBarrier']=gate.digest(docs['peerBarrier.json'])
+        with self.assertRaisesRegex(RuntimeError,'PEER'):gate.attestations(hk,folder,self.doc,'example')
+
     def test_no_release_changes_during_storage_work(self):
         self.state['pending']=copy.deepcopy(self.state['current'])
         with self.assertRaisesRegex(RuntimeError,'BUSY'):self.review()

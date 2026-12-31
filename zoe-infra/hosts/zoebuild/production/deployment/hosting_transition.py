@@ -177,11 +177,31 @@ def plan(engine,ctx,state,doc,query):
     return dict(doc,snapshot=snapshot,host=host,housekeeper=digest(config))
 
 
+def attestations(hk,folder,doc,host):
+    """Read immutable, protected review evidence. No shell or operator-provided URLs."""
+    need(folder.is_dir() and not folder.is_symlink(), 'HOSTING_ATTESTATION_DIRECTORY')
+    peer=None
+    for name,sha in doc['receipts'].items():
+        evidence=hk.engine.safe_json(folder/(name+'.json'))
+        need(digest(evidence)==sha and set(evidence)=={'check','web','source','generation','target','ticket',
+             'expires','result','evidence','host'} and evidence['check']==name and evidence['web']==host
+             and evidence['source']==doc['main'] and evidence['generation']==doc['generation']
+             and evidence['target']==doc['target'] and evidence['ticket']==doc['ticket']
+             and evidence['expires']==doc['expires'] and evidence['result']=='pass'
+             and HEX.fullmatch(evidence['evidence']), 'HOSTING_ATTESTATION_DRIFT')
+        if name=='peerBarrier':
+            peer=evidence['host']
+        else:
+            need(evidence['host']==host,'HOSTING_WEB_RECEIPT')
+    need(peer and peer!=host and re.fullmatch('[a-zA-Z0-9.-]{1,128}',peer),'HOSTING_INDEPENDENT_PEER')
+
+
 def main(c,argv):
     parser=argparse.ArgumentParser()
     parser.add_argument('action',choices=['status','plan','apply','receipt'])
     parser.add_argument('--manifest',type=Path)
     parser.add_argument('--sha256')
+    parser.add_argument('--evidence',type=Path)
     args=parser.parse_args(argv)
     hk=c.c.host_housekeeper()
     ctx=hk.admission_context()
@@ -202,6 +222,8 @@ def main(c,argv):
             return
         state=storage.load_state(c,c.BASE/'storage-transition.json')
         review=plan(engine,ctx,state,hk.engine.safe_json(args.manifest),lambda s:json.loads(sql(s)))
+        need(args.evidence is not None,'HOSTING_RECEIPTS_REQUIRED')
+        attestations(hk,args.evidence,review,ctx[1])
         if args.action=='apply':
             need(args.sha256==digest(review) and time.time()<review['expires'] and
                  state==storage.load_state(c,c.BASE/'storage-transition.json'),'HOSTING_REVIEW_CHANGED')
