@@ -5,7 +5,7 @@ SET LOCAL search_path = pg_catalog,public;
 SET LOCAL TIME ZONE 'UTC';
 SET LOCAL statement_timeout = '120s';
 WITH watched(name) AS (
-  VALUES ('BuildProject'), ('CodeProject'), ('ZoeBuildChatLineage'), ('ZoeBuildChatMessage'),
+  VALUES ('User'), ('PlatformBusiness'), ('PlatformBusinessResource'), ('PlatformBusinessMember'), ('PlatformBusinessPermission'), ('MailTenant'), ('ZoeBuildGenerationAccountAuthority'), ('ZoeBuildGenerationSessionAuthority'), ('BuildProject'), ('CodeProject'), ('ZoeBuildChatLineage'), ('ZoeBuildChatMessage'),
     ('ZoeBuildAgentCheckpoint'), ('BuildMediaAsset'), ('BuildMediaGenerationJob'),
     ('AiCreditWallet'), ('AiCreditLot'), ('AiCreditReservation'), ('AiCreditReservationAllocation'),
     ('AiCreditLedgerEntry'), ('AiCreditProviderRequest'), ('AiCreditResultJournal'),
