@@ -54,6 +54,78 @@ class ProductionPlan(unittest.TestCase):
                     keys.add(n['name'])
                 self.assertNotIn('password',cfg.read_text().lower())
 
+    def test_storage_plan(self):
+        namespace='a'*32+'/zoemail-r2'
+        with tempfile.TemporaryDirectory() as tmp:
+            out=Path(tmp)/'plan'
+            path=Path(tmp)/'input.json'
+            path.write_text(json.dumps(self.m))
+            mail.main(deploy,['plan',str(path),'--output',str(out),'--storage-namespace',namespace])
+            review=json.loads((out/'storage-mail.review.json').read_text())
+            self.assertFalse(review['activation_authorized'])
+            self.assertEqual(review['namespace'],namespace)
+            overlay=json.loads((out/'storage-mail.overlay.json').read_text())
+            storage=overlay['services']['zoestorage']
+            self.assertEqual(storage['environment']['ZOESTORAGE_MAIL_ENABLED'],'1')
+            self.assertEqual(storage['volumes'][0]['target'],mail.STORAGE_CREDENTIAL)
+            self.assertTrue(storage['volumes'][0]['read_only'])
+            self.assertEqual(len(overlay['networks']),2)
+            self.assertEqual(set(review['networks']),{mail.storage_network(t) for t in (self.a,self.b)})
+            for t in (self.a,self.b):
+                key=mail.route(t)
+                spec=json.loads(subprocess.check_output(self.compose+['--env-file','/dev/null','-f',str(out/(key+'.json')),
+                        '--profile','*','config','--format','json'],timeout=30))
+                self.assertEqual(spec['networks']['mail_storage']['name'],mail.storage_network(t))
+                for n,service in spec['services'].items():
+                    self.assertEqual('mail_storage' in service.get('networks',{}),n in mail.STORAGE_LANES)
+                    if not n.startswith('zoemail'):
+                        continue
+                    self.assertEqual(service['environment']['ZOEMAIL_RUNTIME_LOGIN'],'zoe_mail_tenant_'+key)
+                    mounts=[v for v in service.get('volumes',[]) if v['target']==mail.STORAGE_CREDENTIAL]
+                    self.assertEqual(len(mounts),int(n=='zoemail-inventory'))
+                    if n=='zoemail-inventory':
+                        self.assertEqual(service['environment']['ZOEMAIL_STORAGE_MODE'],'local')
+                        self.assertNotIn('ZOESTORAGE_INTERNAL_URL',service['environment'])
+                    else:
+                        self.assertEqual(service['environment']['ZOEMAIL_STORAGE_MODE'],'remote')
+                        self.assertEqual(service['environment']['ZOEMAIL_STORAGE_NAMESPACE'],namespace)
+                        self.assertEqual(service['environment']['ZOESTORAGE_INTERNAL_URL'],'http://zoestorage:8078')
+            # Compose config resolves env_file even without a running daemon.
+            # Use disposable, non-secret fixtures rather than nonexistent host paths.
+            storage_env=Path(tmp)/'storage.env'
+            media_file=Path(tmp)/'media.json'
+            mail_file=Path(tmp)/'mail.json'
+            storage_env.write_text('')
+            media_file.write_text('{}\n')
+            mail_file.write_text('{}\n')
+            env=dict(os.environ,ZOESTORAGE_DIGEST='a'*64,ZOESTORAGE_PRIVATE_NETWORK='fixture-private',
+                     ZOESTORAGE_ENV=str(storage_env),ZOESTORAGE_MEDIA_FILE=str(media_file),
+                     ZOESTORAGE_MAIL_FILE=str(mail_file))
+            merged=json.loads(subprocess.check_output(self.compose+['--env-file','/dev/null',
+                '-f',str(mail.ROOT/'zoe-infra/hosts/zoestorage/compose.yaml'),
+                '-f',str(out/'storage-mail.overlay.json'),'config','--format','json'],env=env,timeout=30))
+            gateway=merged['services']['zoestorage']
+            self.assertNotIn('ports',gateway)
+            self.assertEqual(len(gateway['networks']),3)
+            self.assertEqual(len(gateway['volumes']),2)
+            self.assertTrue(all(v['read_only'] for v in gateway['volumes']))
+            self.assertEqual({Path(v['source']).resolve() for v in gateway['volumes']},
+                             {media_file.resolve(),mail_file.resolve()})
+            self.assertEqual(gateway['environment']['ZOESTORAGE_MAIL_ENABLED'],'1')
+
+    def test_storage_plan_rejects_activation_and_drift(self):
+        namespace='a'*32+'/zoemail-r2'
+        # Rejected before opening any manifest or contacting a runtime.
+        with self.assertRaisesRegex(RuntimeError,'MAIL_STORAGE_PLAN_ONLY'):
+            mail.main(deploy,['activate','/nonexistent','--storage-namespace',namespace])
+        for invalid in ('', 'a'*32+'/builder-media','https://example.com'):
+            with self.assertRaisesRegex(RuntimeError,'MAIL_STORAGE_NAMESPACE'):
+                mail.storage_namespace(invalid)
+        spec=mail.compose(self.m,self.a,self.compose)
+        spec['services']['zoemail']['environment']['ZOEMAIL_STORAGE_MODE']='local'
+        with self.assertRaisesRegex(RuntimeError,'MAIL_STORAGE_ENV_DRIFT'):
+            mail.remote_storage_plan(spec,self.a,namespace)
+
     def test_fail_closed(self):
         for changes in [dict(owner='../x'),dict(business='tenant-a'),dict(projects=self.a['projects']),dict(sources=self.a['sources']),
                         dict(features=['ai']),dict(sites={'mail.zoeskoul.com':'project-b'}),dict(sites={'x.invalid':'project-a'}),

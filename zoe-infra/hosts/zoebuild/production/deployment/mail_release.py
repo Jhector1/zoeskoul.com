@@ -123,6 +123,63 @@ def compose(m,t,binary,rollback=False):
                                 ZOEMAIL_DB_SYSTEM_ID=m['cluster'],ZOEMAIL_LANE='' if web else lane)
     return spec
 
+# Plan-only candidate: keep the existing activation/rollback controller on
+# its reviewed local mode until the storage network and rollback are accepted.
+STORAGE_LANES = {'zoemail','zoemail-archive','zoemail-sync','zoemail-projection',
+                 'zoemail-transactional','zoemail-marketing'}
+STORAGE_CREDENTIAL = '/home/node/.zoeskoul/secrets/zoemail-r2.json'
+
+def storage_namespace(value):
+    require(isinstance(value,str) and re.fullmatch(r'[a-f0-9]{32}/zoemail-r2(?:-[a-z0-9]+)*',value),
+            'MAIL_STORAGE_NAMESPACE')
+    return value
+
+def storage_network(t):
+    return 'zoemail-'+route(t)+'-mail_storage'
+
+def remote_storage_plan(spec,t,namespace):
+    namespace=storage_namespace(namespace)
+    require(spec.get('name')=='zoemail-'+route(t),'MAIL_STORAGE_PROJECT')
+    require('mail_storage' not in spec['networks'],'MAIL_STORAGE_NETWORK_DRIFT')
+    require(set(spec['services'])=={'zoemail','clamd','listmonk',*('zoemail-'+lane for lane in LANES)},'LANE_DRIFT')
+    spec['networks']['mail_storage']={'external':True,'name':storage_network(t)}
+    for name,s in spec['services'].items():
+        if not name.startswith('zoemail'):
+            continue
+        env=s['environment']
+        require(env.get('ZOEMAIL_RUNTIME_LOGIN')=='zoe_mail_tenant_'+route(t),'MAIL_STORAGE_LOGIN')
+        require(not any(k in env for k in ('ZOEMAIL_STORAGE_MODE','ZOEMAIL_STORAGE_NAMESPACE','ZOESTORAGE_INTERNAL_URL')),
+                'MAIL_STORAGE_ENV_DRIFT')
+        mounts=s.get('volumes',[])
+        credentials=[v for v in mounts if v.get('target')==STORAGE_CREDENTIAL]
+        require(len(credentials)==int(name in {'zoemail','zoemail-archive','zoemail-inventory','zoemail-sync'}),
+                'MAIL_STORAGE_MOUNT_DRIFT')
+        if name=='zoemail-inventory':
+            env['ZOEMAIL_STORAGE_MODE']='local'
+            continue
+        s['volumes']=[v for v in mounts if v.get('target')!=STORAGE_CREDENTIAL]
+        env.update(ZOEMAIL_STORAGE_MODE='remote',ZOEMAIL_STORAGE_NAMESPACE=namespace,
+                   ZOESTORAGE_INTERNAL_URL='http://zoestorage:8078')
+        if name in STORAGE_LANES:
+            require('mail_storage' not in s['networks'],'MAIL_STORAGE_NETWORK_DRIFT')
+            s['networks']['mail_storage']=None
+    return spec
+
+def storage_overlay(tenants):
+    # The base service retains its original database/egress network. Only the
+    # gateway joins each dedicated internal tenant network, with a scoped alias.
+    networks={'private':None}
+    external={}
+    for t in tenants:
+        key='mail_'+route(t)
+        require(key not in networks,'MAIL_STORAGE_NETWORK_DRIFT')
+        networks[key]={'aliases':['zoestorage']}
+        external[key]={'external':True,'name':storage_network(t)}
+    return {'services':{'zoestorage':{'environment':{'ZOESTORAGE_MAIL_ENABLED':'1'},
+        'volumes':[{'type':'bind','source':'${ZOESTORAGE_MAIL_FILE:?reviewed Mail credential file required}',
+                    'target':STORAGE_CREDENTIAL,'read_only':True,'bind':{'create_host_path':False}}],
+        'networks':networks}},'networks':external}
+
 def active(t):
     if t['suspended']:
         return ['zoemail']
@@ -350,7 +407,7 @@ def preflight(docker,m,t,spec,selected,rollback):
         require(info['Internal'] and info['Labels'].get('zoemail.tenant')==route(t) and
                 info['Labels'].get('zoemail.scope')==network,'MAIL_NETWORK')
 
-def render(controller,m,d,binary):
+def render(controller,m,d,binary,namespace=None):
     d.mkdir(mode=0o700,parents=True,exist_ok=True)
     text,sites=ingress(m['tenants'])
     (d/'mail.caddy').write_text(text)
@@ -358,7 +415,14 @@ def render(controller,m,d,binary):
     for host,body in sites.items():
         (d/(host+'.site.caddy')).write_text(body)
     for t in m['tenants']:
-        controller.atomic(d/(route(t)+'.json'),compose(m,t,binary))
+        spec=compose(m,t,binary)
+        if namespace is not None:
+            remote_storage_plan(spec,t,namespace)
+        controller.atomic(d/(route(t)+'.json'),spec)
+    if namespace is not None:
+        controller.atomic(d/'storage-mail.overlay.json',storage_overlay(m['tenants']))
+        controller.atomic(d/'storage-mail.review.json',dict(mode='plan-only',namespace=namespace,
+            networks=[storage_network(t) for t in m['tenants']],activation_authorized=False))
     controller.atomic(d/'routes.json',[{'route':route(t),'projects':t['projects'],'features':t['features']}
                                       for t in m['tenants'] if not t['suspended']])
 
@@ -374,7 +438,11 @@ def main(c,argv):
     parser.add_argument('--business')
     parser.add_argument('--approve')
     parser.add_argument('--backup')
+    parser.add_argument('--storage-namespace',help='Plan-only remote storage candidate; never activates')
     a=parser.parse_args(argv)
+    require(a.storage_namespace is None or a.action=='plan','MAIL_STORAGE_PLAN_ONLY')
+    if a.storage_namespace is not None:
+        storage_namespace(a.storage_namespace)
     os.umask(0o077)
     raw=a.manifest.read_bytes()
     require(len(raw)<=1048576,'MAIL_MANIFEST_LIMIT')
@@ -383,8 +451,11 @@ def main(c,argv):
     digest=c.sha(raw)
     if a.action=='plan':
         require(a.output and not a.output.exists(),'NEW_PLAN_DIRECTORY_REQUIRED')
-        render(c,m,a.output,[os.environ['ZOEMAIL_COMPOSE']] if os.environ.get('ZOEMAIL_COMPOSE') else ['docker','compose'])
-        print('MAIL_PLAN_SHA256='+digest)
+        render(c,m,a.output,[os.environ['ZOEMAIL_COMPOSE']] if os.environ.get('ZOEMAIL_COMPOSE') else ['docker','compose'],a.storage_namespace)
+        if a.storage_namespace is None:
+            print('MAIL_PLAN_SHA256='+digest)
+        else:
+            print('MAIL_STORAGE_PLAN_ONLY=PASS')
         return
     require(os.geteuid()==0 and a.release and a.business,'WEB_OPERATOR_REQUIRED')
     release=c.manifest(a.release)

@@ -171,3 +171,34 @@ end-to-end restricted-role Mail acceptance remain separate cutover gates.
 Existing Mail inventory and local object paths are unchanged in this slice.
 On refusal, timeout or lost completion, the existing journal/source bytes
 remain the recovery authority; a retry needs a fresh tenant-issued grant.
+
+### Mail credential cutover plan (V1F3D, no activation)
+
+The existing `deploy.py mail plan` accepts `--storage-namespace` for an offline
+candidate plan only. It writes tenant Compose specifications and the paired
+`storage-mail.overlay.json` for the existing ZoeStorage Compose file, with
+`storage-mail.review.json` explicitly recording `activation_authorized=false`.
+Normal plan, activate, first-tenant, suspend and rollback behavior is unchanged;
+passing this option to any non-plan action is rejected before reading the
+manifest. Do not use the candidate plan to start containers directly.
+
+Use the exact existing Mail account/bucket namespace, not a new bucket. The
+reviewed storage host must receive its existing separate Mail credential file
+as `ZOESTORAGE_MAIL_FILE`; the overlay mounts it read-only at the canonical
+path. No secret value is embedded in generated JSON. Every tenant gets a
+distinct named `mail_storage` network. Only its object-consuming Mail lanes and
+the private ZoeStorage gateway may join that network; the inventory and DNS
+lanes do not join it. The inventory worker alone retains its direct Mail R2
+credential mount and local mode. No non-inventory Mail worker retains that
+mount in the candidate plan, and all use explicit remote mode (no fallback).
+The gateway keeps the existing private database/egress network. The tenant
+network must be internal and the gateway alias must be exactly `zoestorage`.
+
+Before activation, the canonical controller must be extended with separately
+reviewed exact peer membership, credential source/mode, namespace and image
+checks, network lifecycle, health, drain and rollback receipts. Existing
+private env files must also be checked for conflicting settings or credential
+material. Run real Compose rendering, restricted-role Mail exchange and
+runtime acceptance without production credentials. The plan itself neither
+creates networks nor starts, stops or modifies services. Inventory credential
+retirement requires its own authorized listing and reconciliation boundary.
