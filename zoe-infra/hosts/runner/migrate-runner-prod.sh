@@ -14,6 +14,10 @@ for arg in "$@"; do
   esac
 done
 [[ -n "$MODE" ]] || { echo "Usage: sudo bash $0 {--check|--prepare|--apply|--resume|--rollback} [--config=/etc/zoeskoul/runner-prod-migration.conf]" >&2; exit 2; }
+# Historical cutover/rollback must not bypass the current release authority.
+if [[ "$MODE" != --check ]]; then
+  python3 -I -B "$(dirname "$0")/../../production/legacy_writer_guard.py" runner-legacy-migration
+fi
 [[ "$(id -u)" = 0 ]] || { echo 'Run as root (sudo bash ...)' >&2; exit 1; }
 [[ -f "$CONFIG" && ! -L "$CONFIG" ]] || { echo "Missing private config: $CONFIG" >&2; exit 1; }
 [[ "$(stat -c %u "$CONFIG")" = 0 ]] || { echo 'Config must be owned by root' >&2; exit 1; }

@@ -2,6 +2,7 @@
 set -Eeuo pipefail
 umask 077
 cd "$(dirname "$0")"
+python3 -I -B ../../production/legacy_writer_guard.py web-migrate
 ./db17-guard.sh
 TAG=${IMAGE_TAG:-prod}
 [[ "$TAG" =~ ^[A-Za-z0-9_.-]+$ ]]

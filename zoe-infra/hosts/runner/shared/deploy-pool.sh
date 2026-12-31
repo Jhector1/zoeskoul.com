@@ -1,6 +1,15 @@
 #!/usr/bin/env bash
 set -euo pipefail
 POOL="${1:?pool required}"; shift
+case "$POOL" in zoebuild|zoeskoul-learning) ;; *) echo 'Invalid pool' >&2; exit 1;; esac
+if [[ "$#" == 1 && "$1" == '--check' ]]; then
+  CHECK_ONLY=true
+elif [[ "$#" == 0 ]]; then
+  CHECK_ONLY=false
+  python3 -I -B "$(dirname "$0")/../../../production/legacy_writer_guard.py" runner-pool
+else
+  echo 'Usage: deploy.sh [--check]' >&2; exit 2
+fi
 cd "$(dirname "$0")/../$POOL"
 ROOT="$(pwd -P)"
 # shellcheck disable=SC1091
@@ -14,9 +23,6 @@ case "$POOL" in
 esac
 pool_check_not_shared "$OTHER"
 pool_require_isolated_executor
-
-[ "${1:-}" = '--check' ] && CHECK_ONLY=true || CHECK_ONLY=false
-[ "$#" -eq 0 ] || [ "$1" = '--check' ] || { echo 'Usage: deploy.sh [--check]' >&2;exit 2; }
 
 docker compose --env-file .env -f compose.yml config --quiet
 # Reject mutable/fallback images before any pull, restart, or service replacement.

@@ -691,3 +691,42 @@ the new peer RPC operations fail closed. Direct external writers and old
 self-contained executables which bypass the installed admission check are not
 qualified by this patch. No rootless/customer container, volume, database,
 publication artifact, or native journal is deleted or rewritten by recovery.
+
+## HK3C3A — Retire legacy production writer entry points
+
+The legacy Web and Runner development deploy scripts are **not** canonical
+release controllers. On the canonical Web/Infra host identities in
+`release-v1.json`, or any host with the housekeeper installation marker, the
+following updated checkout entry points refuse mutation before reading private
+`.env` files, pulling images, changing pins, or starting workloads:
+
+- `hosts/web/deploy.sh` and `hosts/web/migrate.sh` (mutable-tag deploy/migrate);
+- `hosts/runner/deploy.sh all`, `hosts/runner/zoebuild/deploy.sh` (including
+  `--pinned`), and direct `hosts/runner/shared/deploy-pool.sh` calls for either
+  execution pool (including the Learning wrapper);
+- `hosts/runner/migrate-runner-prod.sh` preparation, application, resume and
+  historical rollback modes.
+
+The single checkout helper `production/legacy_writer_guard.py` derives host
+identities from the existing deployment manifest and treats even a partial
+housekeeper installation as managed. Missing/unreadable manifest or helper is
+not permission to proceed. Read-only Runner checks and unmanaged development
+hosts retain their existing paths. The helper does not acquire a competing
+lock, pull images, remove anything, authorize a release, or grant an exception
+based on an environment flag. It is invoked before the legacy mutation path.
+
+This is a source-level retirement gate, not a Docker daemon authorization
+boundary. It does not modify scripts already installed/copied to production,
+intercept arbitrary root commands, authorize gateway-only/renderer/rootless
+operations, or qualify external Commerce writers. Existing native ZoeBuild
+release and fast rollout paths are not changed. The Learning Runner needs a
+qualified independent release adapter before retiring its last operational
+writer in production; do not distribute the guarded scripts independently.
+Accounts/Payments coordinated admission, Mail release admission, ZoeAI first
+release/worker roster and external Commerce adapters remain separate open gates.
+
+Offline acceptance (no Docker or host access):
+
+```
+python3 -I -B zoe-infra/production/legacy_writer_guard_test.py
+```

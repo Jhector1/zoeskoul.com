@@ -10,6 +10,8 @@ cd "$HERE"
 if [[ "${1:-}" == '--check' ]]; then
   exec "$POOL_ROOT/shared/deploy-pool.sh" zoebuild --check
 fi
+# No tag pulls or pin changes on a managed production host, including --pinned.
+python3 -I -B "$POOL_ROOT/../../production/legacy_writer_guard.py" runner-zoebuild
 if [[ "${1:-}" == '--pinned' && "$#" -eq 1 ]]; then
   echo 'WARNING: deploying existing pins by explicit operator request; not verifying latest' >&2
   exec "$POOL_ROOT/shared/deploy-pool.sh" zoebuild

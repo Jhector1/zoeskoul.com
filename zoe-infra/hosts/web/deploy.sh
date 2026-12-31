@@ -2,6 +2,7 @@
 set -euo pipefail
 
 cd "$(dirname "$0")"
+python3 -I -B ../../production/legacy_writer_guard.py web-deploy
 
 if [ ! -f .env ]; then
   echo "Missing .env. Copy .env.example to .env and edit it first." >&2

@@ -9,6 +9,16 @@ One TypeScript runner image, two independently authenticated-by-platform, rootle
 
 **No database/source-version migration is performed.** This is a development-environment cutover. Existing runner containers are stopped and recreated; old running previews do not survive. No `docker volume prune` and no Docker-wide `image prune -a` during deploys.
 
+## Managed production boundary
+
+The development commands below are not the production release authority.
+HK3C3A refuses legacy pool mutation on the canonical Web/Infra host or a
+host with the housekeeper installed, including pinned deployments and the
+historical migration script. Read-only checks remain available. Do not copy
+these updated entry points into production independently; the Learning pool
+requires a qualified release adapter before its old writer is retired. See
+`../../production/HOUSEKEEPER.md` for the release-admission scope.
+
 ## Required preflight
 
 1. Install patch in *both* `zoe-infra` and the Zoéskoul application repo, then run the app runner tests. Build and publish the runner image that contains `executionPoolGuard.ts` before enabling the two-pool architecture.
