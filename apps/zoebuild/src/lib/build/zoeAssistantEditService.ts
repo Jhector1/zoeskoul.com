@@ -1,4 +1,4 @@
-import {runWorkflow} from "@zoeskoul/ai-client/workflow";
+import {runWorkflow,WorkflowUnavailable} from "@zoeskoul/ai-client/workflow";
 import {aiProjectScope} from "./aiProjectScope";
 import {sourceWarningForCheckpoint,sourceOnlyCheckpointAllowed,isSourceSaveWarning} from "@/lib/build/zoeSourceSaveWarning";
 import {hasSourceOnlyDatabaseResource,sourceOnlyWorkspaceAllowed} from "@/lib/build/zoeSourceOnlySave";
@@ -552,19 +552,26 @@ export async function executeZoeEdit(req: Request, ctx: { params: Promise<{build
         return true;
       };
       let failedInputCountOrdinal:number|undefined;
-      const deferModelInputCount=async(error:unknown):Promise<ZoeGenerationPause|null>=>{
-        if(failedInputCountOrdinal===undefined||!recoverableMeteredInputCount(error)||!backgroundAuthorized||!execution||!checkpointStore||!binding||
+      const deferInterruptedCheckpoint=async(error:unknown):Promise<ZoeGenerationPause|null>=>{
+        // The client only supplies this evidence after the checkpoint callback
+        // returned successfully and before it invoked another product tool.
+        // Reconstruct the saved ordinal, never the lost JavaScript continuation.
+        const gatewayLost=error instanceof WorkflowUnavailable&&error.checkpointReplyLost&&durableWorking;
+        const ordinal=gatewayLost?durableNextStep:recoverableMeteredInputCount(error)?failedInputCountOrdinal:undefined;
+        if(ordinal===undefined||!backgroundAuthorized||!execution||!checkpointStore||!binding||
           !canRecover())return null;
         await recheckFundingAuthority();
         const current=await checkpointStore.read();
-        if(!current||current.state.phase!=="working"||current.state.nextStep!==failedInputCountOrdinal||current.state.pendingImage||current.funding!==funding)return null;
-        // The canonical count boundary failed before reserve/dispatch. Keep the
-        // saved ordinal and grant, and let the existing supervisor reconstruct it.
-        // finish() retains this epoch and schedules its existing bounded retry.
+        if(!current||current.state.phase!=="working"||current.state.nextStep!==ordinal||current.state.pendingImage||current.funding!==funding)return null;
+        // Keep the same sealed grant and checkpoint. The existing supervisor
+        // owns reconstruction, epoch fencing, the retry limit and funding checks.
+        // Neither a failed provider call nor an uncertain tool outcome is replayed here.
         recoveryPending=true;
-        console.warn("[ZOE-GENERATION-SUPERVISOR] model input count deferred",{requestId,nextStep:current.state.nextStep,diagnostic:diagnoseZoeEditFailure(error,"agent_inspection")});
+        console.warn("[ZOE-GENERATION-SUPERVISOR] checkpoint recovery deferred",{requestId,nextStep:current.state.nextStep,reason:gatewayLost?"gateway-continuation-lost":"model-input-count",
+          ...(!gatewayLost?{diagnostic:diagnoseZoeEditFailure(error,"agent_inspection")}:{})});
         return {nextStep:current.state.nextStep,stagedFiles:current.state.stagedEdits.length,madeProgress:false,
-          message:"Temporary model input check interruption. The saved task will retry automatically within its existing authorization."};
+          message:gatewayLost?"Temporary AI service interruption. The saved task will resume from its retained checkpoint within its existing authorization.":
+            "Temporary model input check interruption. The saved task will retry automatically within its existing authorization."};
       };
       const recoveryMessage="Temporary verification interruption. The saved candidate is preserved and the worker will retry automatically within the current authorization. No new AI request is needed for this retry.";
 
@@ -1245,7 +1252,7 @@ export async function executeZoeEdit(req: Request, ctx: { params: Promise<{build
             ? {ok:true,clarification:outcome.clarification}
             : {ok:true,proposal:outcome.proposal};
         } catch(error) {
-          const deferred=await deferModelInputCount(error);
+          const deferred=await deferInterruptedCheckpoint(error);
           if(deferred)return {ok:true,paused:deferred};
           const paused=normalPause(error);
           if(paused)return {ok:true,paused};

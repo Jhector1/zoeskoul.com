@@ -19,7 +19,9 @@ export function responseProof(secret:string,nonce:string,body:string){
   return createHmac('sha256',secret).update('zoeai-workflow-v1/'+nonce+'/').update(body).digest('hex')
 }
 export class WorkflowUnavailable extends Error{
-  constructor(){super('ZOEAI_WORKFLOW_UNAVAILABLE')}
+  // True only when a successful project checkpoint callback was the last
+  // local operation and its continuation response was lost. Not a retry grant.
+  constructor(readonly checkpointReplyLost=false){super('ZOEAI_WORKFLOW_UNAVAILABLE')}
 }
 export async function runWorkflow(authority:Authority,flow:Workflow,input:object,
     config=peer()):Promise<Exclude<Reply,{kind:'domain'|'call'|'failed'|'abandoned'}>>{
@@ -42,6 +44,7 @@ export async function runWorkflow(authority:Authority,flow:Workflow,input:object
     return {res,nonce:h['x-ai-nonce']}
   }
   let pendingKey:string|undefined
+  let checkpointAcknowledged=false
   // Best-effort abandonment, not a retry or a financial cancellation. An
   // independent short deadline lets us release a known turn after local abort.
   // If the previous answer reached the gateway, only its next key can be freed.
@@ -64,13 +67,24 @@ export async function runWorkflow(authority:Authority,flow:Workflow,input:object
       signal?.throwIfAborted()
       const body=JSON.stringify(request)
       const timeout=AbortSignal.timeout(60000)
-      const reply=await (async()=>{
-        const {res,nonce}=await send(body,signal?AbortSignal.any([signal,timeout]):timeout)
-        const raw=await res.text(),mac=res.headers.get('x-ai-response')??''
-        if(!res.ok||!/^[a-f0-9]{64}$/.test(mac)||
-           !timingSafeEqual(Buffer.from(mac),Buffer.from(responseProof(config.secret,nonce,raw))))throw new WorkflowUnavailable()
-        return JSON.parse(raw) as Reply
-      })().catch(()=>{signal?.throwIfAborted();throw new WorkflowUnavailable()})
+      const requestSignal=signal?AbortSignal.any([signal,timeout]):timeout
+      const unavailable=(lost=false)=>{
+        signal?.throwIfAborted()
+        return new WorkflowUnavailable(lost&&checkpointAcknowledged)
+      }
+      const {res,nonce}=await send(body,requestSignal).catch(()=>{throw unavailable(true)})
+      if(!res.ok){
+        // A restarted gateway may no longer own this continuation. A service
+        // outage is also recoverable at a proven checkpoint, but a refusal,
+        // rate limit or malformed response must not grant reconstruction.
+        await res.body?.cancel().catch(()=>{})
+        throw unavailable(res.status===404||res.status===503)
+      }
+      const raw=await res.text().catch(()=>{throw unavailable(true)}),mac=res.headers.get('x-ai-response')??''
+      if(!/^[a-f0-9]{64}$/.test(mac)||
+         !timingSafeEqual(Buffer.from(mac),Buffer.from(responseProof(config.secret,nonce,raw))))throw unavailable()
+      let reply:Reply
+      try{reply=JSON.parse(raw) as Reply}catch{throw unavailable()}
       pendingKey=reply.kind==='call'?reply.key:undefined
       signal?.throwIfAborted()
       if(reply.kind==='domain'&&errors.has(reply.key))throw errors.get(reply.key)
@@ -80,8 +94,10 @@ export async function runWorkflow(authority:Authority,flow:Workflow,input:object
       if(!callback)throw new WorkflowUnavailable()
       await authority.check()
       signal?.throwIfAborted()
+      checkpointAcknowledged=false
       try{
         request={key:reply.key,value:await callback(...reply.args)}
+        checkpointAcknowledged=flow==='project'&&reply.operation==='checkpoint'
       }catch(error){
         errors.set(reply.key,error)
         const code=error instanceof Error&&'code' in error?String(error.code):''
