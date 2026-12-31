@@ -1,4 +1,3 @@
-import {answerPrompt} from "@zoeskoul/ai-core/projectPrompts";
 import {aiProjectScope} from "./aiProjectScope";
 import {checkV1DatabaseAuthoring} from "@/lib/billing/v1DatabaseAuthoringAccess";
 import {createZoeConversationTransport,searchZoeConversation,zoePublicWebSearchEnabled} from "./zoeConversationTransport";
@@ -19,8 +18,6 @@ import { createPrismaBuildProjectReader } from "@/lib/build/readBuildProjects";
 import { selectZoeAssistantSourceEvidence } from "@/lib/build/zoeAssistantSourceEvidence";
 import { zoeProviderDirectoryEvidence } from "@/lib/build/zoeAssistantServiceIntent";
 import {resolveZoeCapabilityReality} from "@/lib/build/zoeCapabilityReality";
-import {ZOE_CAPABILITY_CONVERSATION_POLICY} from "@/lib/build/zoeCapabilityEvidence";
-import {ZOE_NATURAL_CONVERSATION_POLICY} from "@/lib/build/zoeConversationV2";
 import {resolveZoeDeploymentReality} from "@/lib/build/zoeDeploymentReality";
 import { deserializeZoeConversationHistory } from "@/lib/build/zoeConversationContext";
 import { ZOE_CHAT_MESSAGE_MAX_UTF8_BYTES } from "@/lib/build/zoeChatHistoryContract";
@@ -152,11 +149,11 @@ export async function executeZoeAnswer(req:Request,ctx:{params:Promise<{buildPro
     await checkAuthority();
     const output=await measureZoeAssistantPhase("answer_transport", () => transport.generateJsonText({schemaName:"ZoeProfessionalAnswerV1",
       responseJsonSchema:schema,
-      system:answerPrompt({ZOE_CAPABILITY_CONVERSATION_POLICY,ZOE_NATURAL_CONVERSATION_POLICY,
-        projectFileEvidence:!!projectFileEvidence}),
-      user:JSON.stringify({project:{title:project.title,stackId:project.stackId,
+      facts:{
+        projectFileEvidence:!!projectFileEvidence},
+      context:{project:{title:project.title,stackId:project.stackId,
         sourceVersion:project.sourceVersion,activePath:project.activePath,filePaths:paths,
-        sourceEvidence:evidence},providerDirectory:zoeProviderDirectoryEvidence(),capabilityEvidence,deploymentEvidence,conversation,...(projectFileEvidence?{projectFileEvidence:projectFileEvidence.files}:{}),instruction:projectFileEvidence?.instruction??prompt}),
+        sourceEvidence:evidence},providerDirectory:zoeProviderDirectoryEvidence(),capabilityEvidence,deploymentEvidence,conversation,...(projectFileEvidence?{projectFileEvidence:projectFileEvidence.files}:{}),instruction:projectFileEvidence?.instruction??prompt},
     }), {requestId});
     const parsed:unknown=parseAiJsonText(output.text);
     if (!parsed||typeof parsed!=="object"||Array.isArray(parsed)||

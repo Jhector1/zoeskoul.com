@@ -1,6 +1,6 @@
 import { it, expect, vi } from "vitest";
 import { readFileSync, writeFileSync } from "node:fs";
-import { runZoeProjectAgent, zoeProjectAgentResponseSchema } from "./zoeProjectAgentLoop";
+import { runZoeProjectAgent, zoeProjectAgentResponseSchema } from "../../../tests/agentFixture";
 import { reviewProposal } from "@zoeskoul/platform-server/mail/sdk";
 it("generates a review-only native form and binds the proposed website to its stable ID", async () => {
   vi.stubEnv("ZOEMAIL_AI_ENABLED", "0");

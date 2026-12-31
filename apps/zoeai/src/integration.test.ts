@@ -1,3 +1,4 @@
+import {runWorkflow} from '@zoeskoul/ai-client/workflow'
 import {it,expect,describe,afterAll,beforeAll,vi} from 'vitest'
 import {Pool} from 'pg'
 import {spawn} from 'node:child_process'
@@ -133,11 +134,15 @@ describe.skipIf(!host)('private PostgreSQL attempt protocol',()=>{
       await vi.waitFor(async()=>expect((await store.status(id,auth)).state).toBe('pending'))
       await step(store,'interactive',resolve)
       expect(await result).toMatchObject({text:'{"ok":true}',metadata:{providerResponseId:'resp_fixture',model}})
-      expect(provider).toHaveBeenCalledOnce()
+      const answer=client(auth).converse({schemaName:'ZoeProfessionalAnswerV1',facts:{projectFileEvidence:false},
+        context:{instruction:'Tell me'},responseJsonSchema:{type:'object'}})
+      await vi.waitFor(async()=>expect(await step(store,'interactive',resolve)).toBe(true))
+      expect(await answer).toMatchObject({text:'{"ok":true}'})
+      expect(provider).toHaveBeenCalledTimes(2)
       await db.query(`UPDATE "ZoeBuildGenerationSessionAuthority" SET "revokedAt"=now() WHERE "userId"='speaker'`)
       await expect(client(auth).events(id).next()).rejects.toThrow('403')
       await expect(chat.generateJsonText({...request,schemaName:'ZoeProfessionalAnswerV1'})).rejects.toThrow('403')
-      expect(provider).toHaveBeenCalledOnce()
+      expect(provider).toHaveBeenCalledTimes(2)
     }finally{real.close();vi.unstubAllGlobals();vi.unstubAllEnvs()}
   },15000)
   it('binds media to the funded job, transports multiple encrypted chunks and preserves usage once',async()=>{
@@ -413,4 +418,152 @@ describe.skipIf(!host)('private PostgreSQL attempt protocol',()=>{
     const p95=(a:number[])=>a.sort((a,b)=>a-b)[47]
     process.stdout.write(JSON.stringify({p95ms:{http:p95(http),gateway:p95(admit),submit:p95(submit),relay:p95(relay)}})+'\n')
   },30000)
+  it('requires current workspace grants, ownership, scope and Accounts for every operation',async()=>{
+    const epoch=randomUUID(),sessionHash='a'.repeat(64)
+    await db.query(`INSERT INTO "PlatformBusiness" VALUES ('co','boss');
+      INSERT INTO "CodeProject" VALUES ('workspace-code',7,'boss',NULL);
+      INSERT INTO "BuildProject" VALUES ('shared','workspace-code','draft');
+      INSERT INTO "PlatformBusinessResource" VALUES ('co','project','shared');
+      INSERT INTO "MailTenant" VALUES ('co','boss',true);
+      INSERT INTO "MailProject" VALUES ('co','shared');
+      INSERT INTO "PlatformBusinessMember" VALUES ('co','boss','owner',NULL),('co','admin','admin',NULL),
+        ('co','writer','member',NULL),('co','limited','member',NULL),('co','removed','member',now());
+      INSERT INTO "PlatformBusinessPermission" VALUES ('co','boss','workspace','co','mail.studio'),
+        ('co','boss','workspace','co','mail.open'),('co','writer','project','shared','project.edit'),
+        ('co','admin','project','shared','project.read'),('co','removed','project','shared','project.edit')`)
+    await db.query(`INSERT INTO "ZoeBuildGenerationAccountAuthority" SELECT "userId",$1 FROM "PlatformBusinessMember"`,[epoch])
+    await db.query(`INSERT INTO "ZoeBuildGenerationSessionAuthority" SELECT "userId",$1,$2,NULL FROM "PlatformBusinessMember"`,[epoch,sessionHash])
+    const shared={...scope,projectId:'shared',userId:'writer',workspaceId:'co',sessionHash,revision:7,expiresAt:Date.now()+60000}
+    const mail={...shared,userId:'boss',epoch,capability:'email.design' as const,mailRequestId:'req'}
+    await authorizeProject(db,shared)
+    await authorizeProject(db,mail)
+    await authorizeProject(db,{...shared,userId:'admin',capability:'chat.respond'})
+    for(const change of [{userId:'admin'},{userId:'limited'},{userId:'removed'},{projectId:'first'},{sessionHash:'x'},
+      {workspaceId:'elsewhere'},{revision:6},{expiresAt:1},{capability:'chat.respond' as const}])
+      await expect(authorizeProject(db,{...shared,...change})).rejects.toThrow()
+    await expect(authorizeProject(db,{...mail,userId:'writer'})).rejects.toThrow()
+    await db.query(`UPDATE "MailTenant" SET enabled=false WHERE id='co'`)
+    await expect(authorizeProject(db,mail)).rejects.toThrow()
+    const service=gateway({store,secret,models,resolve,authorize:s=>authorizeProject(db,s),ready:async()=>true,maxBytes:16384})
+    service.listen(0,'127.0.0.1')
+    await once(service,'listening')
+    const addr=service.address()
+    if(!addr||typeof addr==='string')throw Error()
+    const caller=client(shared,{origin:'http://127.0.0.1:'+addr.port,secret})
+    const task=job()
+    try{
+      await store.submit(shared,task)
+      expect((await caller.status(task.id)).state).toBe('pending')
+      await db.query(`UPDATE "PlatformBusinessMember" SET "revokedAt"=now() WHERE "userId"='writer'`)
+      await expect(caller.status(task.id)).rejects.toThrow('403')
+      await expect(caller.cancel(task.id)).rejects.toThrow('403')
+      await expect(caller.events(task.id).next()).rejects.toThrow('403')
+      await db.query(`UPDATE "CodeProject" SET "ownerId"='new' WHERE id='workspace-code'`)
+      await expect(authorizeProject(db,{...shared,userId:'admin',capability:'chat.respond'})).rejects.toThrow()
+    }finally{await store.status(task.id,shared,true);service.close()}
+  })
+  it('executes the bundled project loop and Mail prompt over authenticated turns, preserving domain exceptions',async()=>{
+    const config={secret,origin}
+    const authority={scope:{...scope,revision:2},check:async()=>{}}
+    const data={workspace:{version:2,language:'web',nodes:[{id:'home',kind:'file',name:'index.tsx',parentId:null,content:'export const value=1;',createdAt:1,updatedAt:1}]},conversation:[],userRequest:'Create the landing page',system:'Build',
+      project:{title:'Fixture',stackId:'react-v1',sourceVersion:2,activePath:null},maxSteps:2}
+    const generation=vi.fn(async(_r:unknown,step:number)=>({text:JSON.stringify(step===0?{kind:'read',path:'index.tsx',query:'',prefix:'',offset:0,limit:24000,summary:'',edits:[]}:{kind:'propose',path:'',query:'',prefix:'',offset:0,limit:0,summary:'Ready',
+      edits:[{path:'landing.html',create:true,content:'<h1>Welcome</h1>'}]})}))
+    const result=await runWorkflow(authority,'project',{...data,generate:generation},config)
+    expect(result.kind).toBe('done')
+    expect(generation).toHaveBeenCalledTimes(2)
+    const fault=Error('denied by product')
+    await expect(runWorkflow(authority,'project',{...data,generate:async()=>{throw fault}},config)).rejects.toBe(fault)
+    const m={scope:{...scope,mailRequestId:'mail1',capability:'email.design' as const},check:async()=>{}}
+    const mail=await runWorkflow(m,'mail',{title:'Shop',input:{projectId:'first',requestId:'mail1',prompt:'new',media:[]},
+      generate:async(r:{schemaName:string})=>{expect(r.schemaName).toBe('ZoeMailDesignV1');return {text:'{"subject":"Hi"}'}}},config)
+    expect(mail).toEqual({kind:'done',value:{subject:'Hi'}})
+    await expect(runWorkflow(m,'project',{...data,generate:generation},config)).rejects.toThrow('UNAVAILABLE')
+    expect(generation).toHaveBeenCalledTimes(2)
+  })
+  it('plans through the service and delegates the numbered, priced attempt',async()=>{
+    const base={version:1,name:'Simulation',projectType:'fullstack-app',targets:['web'],
+      requirements:{backend:false,database:false,auth:false,storage:false,payments:false,email:false,commerce:false},
+      pages:['Play'],stackId:'tanstack-start-v1',deployment:{preference:'managed-runtime'}}
+    const model='gpt-6-luna'
+    const generate=vi.fn(async()=>({text:JSON.stringify(base),metadata:{...output.metadata,model}}))
+    vi.stubEnv('OPENAI_API_KEY','fixture')
+    try{
+      const result=await runWorkflow({scope:{userId:'owner',workspaceId:'owner',capability:'website.generate'},check:async()=>{}},'plan',
+        {prompt:'Create a simulation',metering:{pinnedCandidate:{provider:'openai',model,tier:'economy',reason:'test'}},generate},{secret,origin})
+      expect(generate).toHaveBeenCalledWith(expect.objectContaining({model}),0,expect.objectContaining({system:expect.any(String)}))
+      expect(result).toMatchObject({kind:'done',value:{routing:{selected:{model}}}})
+    }finally{vi.unstubAllEnvs()}
+  })
+  it('selects a browser command remotely after admission and journals before returning',async()=>{
+    const recordSelection=vi.fn(async()=>{})
+    const command={op:'navigate',path:'/purchasing'}
+    const result=await runWorkflow({scope,check:async()=>{}},'debug',{
+      identity:{attemptId:randomUUID(),snapshotSha256:'a'.repeat(64),executionId:'synthetic-test'},
+      checks:[command,{op:'assert-text',text:'Purchasing'}],userRequest:'Test purchasing',
+      observation:{kind:'debug-observation',sequence:0,outcome:'ready',state:{route:'/',cookieCount:0,pendingRpc:0,rpcResponses:0,
+        postSuccess:0,postFailure:0,lastRpcStatus:0},diagnostics:[],text:'Synthetic page',accessibility:'button Create',jpeg:null,viewport:{width:1280,height:720}},
+      assertSyntheticAdmission:async()=>{},claim:async(a:{requestSha256:string})=>({...a,ordinal:77,sequence:0}),
+      generate:async()=>({text:JSON.stringify({commandJson:JSON.stringify(command)})}),recordOutcome:async()=>{},recordSelection
+    },{secret,origin})
+    expect(result).toMatchObject({kind:'done',value:{command}})
+    expect(recordSelection).toHaveBeenCalledOnce()
+  })
+  it('measures concurrent Build and Mail traffic with real durable dispatch',async()=>{
+    const stop=new AbortController()
+    const sqlBefore=await db.query('SELECT xact_commit,blks_hit,blks_read FROM pg_stat_database WHERE datname=current_database()')
+    const samples:number[]=[],mail:number[]=[],build:number[]=[]
+    let active=0,peak=0,clients=0,waiting=0,rss=0
+    const slow:Resolve=async(...args)=>{
+      const adapter=await resolve(...args)
+      if(!('generateJsonText' in adapter))throw Error()
+      return {...adapter,async generateJsonText(r){
+        active++;peak=Math.max(peak,active)
+        try{
+          await new Promise(done=>setTimeout(done,r.schemaName==='build'?100:5))
+          return await adapter.generateJsonText(r)
+        }finally{active--}
+      }}
+    }
+    const monitor=setInterval(()=>{
+      clients=Math.max(clients,db.totalCount)
+      waiting=Math.max(waiting,db.waitingCount)
+      rss=Math.max(rss,process.memoryUsage.rss())
+    },5)
+    const wakeQueue=await store.listen('zoeai_queue')
+    const workers=[work(store,'application-generation',slow,stop.signal),work(store,'interactive',slow,stop.signal)]
+    try{
+      await Promise.all(Array.from({length:16},async(_,i)=>{
+        const isMail=i%2===1
+        const d=job()
+        const start=performance.now()
+        const auth={...scope,capability:isMail?'email.design' as const:'application.generate' as const}
+        const r={...request,schemaName:isMail?'mail':'build'}
+        const output=await api(auth).run({...d,request:r},{...r,onReasoningSummaryDelta:()=>{samples.push(performance.now()-start)}})
+        expect(output.text).toBe('{"ok":true}')
+        ;(isMail?mail:build).push(performance.now()-start)
+      }))
+    }finally{clearInterval(monitor);stop.abort();await Promise.all(workers);await wakeQueue()}
+    expect(samples).toHaveLength(16)
+    expect(peak).toBeGreaterThan(1)
+    const after=await db.query('SELECT xact_commit,blks_hit,blks_read FROM pg_stat_database WHERE datname=current_database()')
+    const delta=Object.fromEntries(Object.keys(after.rows[0]).map(k=>[k,Number(after.rows[0][k])-Number(sqlBefore.rows[0][k])]))
+    process.stdout.write(JSON.stringify({concurrency:{samples,mail,build,peak,clients,waiting,rss,delta}})+'\n')
+  },30000)
+  it('allows only one use of an agent continuation and checks current authority again',async()=>{
+    const s={...scope,capability:'chat.respond' as const}
+    const path='/v1/workflows'
+    const send=async(data:object,ctx=s)=>{
+      const body=JSON.stringify(data)
+      return fetch(origin+path,{method:'POST',headers:headers(secret,path,ctx,body),body})
+    }
+    const first=await send({flow:'classification',data:{},operations:['generate']})
+    const {key}=await first.json()
+    expect(key).toBeTruthy()
+    const answer={key,value:{action:'answer'}}
+    expect((await send(answer,{...s,projectId:'other'})).status).toBe(404)
+    expect(await (await send(answer)).json()).toEqual({kind:'done',value:answer.value})
+    expect((await send(answer)).status).toBe(404)
+    expect((await send({flow:'classification',data:{},operations:['generate','publish']})).status).toBe(400)
+  })
 })

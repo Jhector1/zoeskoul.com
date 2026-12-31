@@ -4,7 +4,7 @@ const registry = readFileSync(new URL("../../../../../packages/build-template-re
 const template = readFileSync(new URL("../../../../../packages/build-template-registry/src/tanstackStartTemplate.ts", import.meta.url), "utf8");
 const app = readFileSync(new URL("../../../../../packages/build-application/src/index.ts", import.meta.url), "utf8");
 const specs = readFileSync(new URL("./starterProjectSpecifications.ts", import.meta.url), "utf8");
-const planner = readFileSync(new URL("./costAwareZoeBuildPlanning.ts", import.meta.url), "utf8");
+const planner = readFileSync(new URL("../../../../../packages/ai-core/src/planning.ts", import.meta.url), "utf8");
 
 describe("TanStack Start-only project creation", () => {
   it("registers exactly one full-stack template, without a legacy runtime", () => {

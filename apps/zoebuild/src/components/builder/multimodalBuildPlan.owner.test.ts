@@ -65,7 +65,7 @@ describe("ZoeBuild multimodal AI planning boundary", () => {
     expect(route).toContain("planCostAwareZoeBuildProject({");
 
     const costAwarePlanner = source(
-      "apps/zoebuild/src/lib/build/costAwareZoeBuildPlanning.ts",
+      "packages/ai-core/src/planning.ts",
     );
 
     expect(costAwarePlanner).toContain("planBuildProjectFromPrompt({");

@@ -1,5 +1,5 @@
 import {describe,expect,it,vi} from "vitest";
-import {buildZoeBrowserDebugRequest,createZoeBrowserDebugAgent,parseZoeBrowserDebugAction} from "./zoeBrowserDebugAgent";
+import {buildZoeBrowserDebugRequest,createZoeBrowserDebugAgent,parseZoeBrowserDebugAction} from "../../../../zoeai/src/browserAgent";
 import type {BrowserDebugCommand,BrowserDebugObservation,BrowserFunctionalChecks} from "@zoeskoul/build-executor-contracts";
 const identity={attemptId:"8e113822-8d72-4d62-a3af-000000000000",snapshotSha256:"a".repeat(64),executionId:"synthetic-test"};
 const checks:BrowserFunctionalChecks=[{op:"navigate",path:"/purchasing"},{op:"assert-text",text:"Purchasing"}];

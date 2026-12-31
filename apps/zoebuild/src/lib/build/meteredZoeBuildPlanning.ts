@@ -1,7 +1,5 @@
 import { generationReservationKey, type GenerationFundingScope } from "./generationFundingIdentity";
 import type { PrismaClient } from "@zoeskoul/db";
-import type { BuildAiPlanner } from "@zoeskoul/build-ai";
-import { createBuildAiPlannerFromJsonTransport } from "@zoeskoul/build-ai";
 import {
   assertAiJsonInputEnvelope,
   type AiJsonRequest,
@@ -65,11 +63,11 @@ function snapshotJsonRequest(request: AiJsonRequest): AiJsonRequest {
  * This refactor makes complete-input review possible. It does NOT prove an
  * upper bound on provider-billed tokens or enable production charging.
  */
-export function createMeteredZoeBuildAttemptPlanner(input: Readonly<{
+export function meterPlanAttempt(input: Readonly<{
   candidate: BuildModelCandidate;
   attemptIndex: number;
   metering: ZoeBuildMeteredPlanningContext;
-}>): BuildAiPlanner {
+}>): AiJsonTransport {
   const { candidate, attemptIndex, metering } = input;
   if (!Number.isSafeInteger(attemptIndex) || attemptIndex < 0) {
     throw new Error("BUILD_AI_METERING_ATTEMPT_INVALID");
@@ -82,13 +80,6 @@ export function createMeteredZoeBuildAttemptPlanner(input: Readonly<{
   const operationKey = `${metering.operationId}:attempt:${attemptIndex}`;
   const idempotencyKey = generationReservationKey(metering.userId, operationKey, fundingScope);
 
-  return {
-    async generateProjectSpecification(request) {
-      if (request.media?.length) {
-        throw new Error("BUILD_AI_METERING_MULTIMODAL_UNPRICED");
-      }
-      // This metadata-only facade cannot dispatch to a provider. The real
-      // transport is created exclusively AFTER verified policy resolution.
       const facade: AiJsonTransport = {
         providerId: candidate.provider,
         model: candidate.model,
@@ -144,8 +135,5 @@ export function createMeteredZoeBuildAttemptPlanner(input: Readonly<{
           });
         },
       };
-      return createBuildAiPlannerFromJsonTransport(facade)
-        .generateProjectSpecification(request);
-    },
-  };
+  return facade;
 }

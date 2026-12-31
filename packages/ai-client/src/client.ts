@@ -3,6 +3,7 @@ import {AiJsonIncompleteResponseError,AiJsonResponseRejectedError,AiJsonOpenAiSt
   AiJsonInputCountError,type AiJsonRequest,type AiJsonTransport,type AiJsonTextResult} from '@zoeskoul/ai-json'
 import {headers,peer,type Dispatch,type TextDispatch,type Frame,type Scope} from './protocol'
 
+type Conversation={id:string,context:object,facts:object,schemaName:string,responseJsonSchema:AiJsonRequest["responseJsonSchema"]}
 export function client(scope:Scope,config=peer()){
   async function call(path:string,data?:unknown,signal?:AbortSignal){
     const body=data===undefined?'':JSON.stringify(data)
@@ -36,14 +37,14 @@ export function client(scope:Scope,config=peer()){
       }
     }finally{await reader.cancel().catch(()=>{})}
   }
-  async function *execute(payload:Dispatch,signal=AbortSignal.timeout(300000)):AsyncGenerator<Frame>{
+  async function *execute(payload:Dispatch|Conversation,signal=AbortSignal.timeout(300000)):AsyncGenerator<Frame>{
     signal=AbortSignal.any([signal,AbortSignal.timeout(300000)])
     signal.throwIfAborted()
     const path='/v1/executions/'+payload.id
     const cancel=()=>{void call(path+'/cancel',{}).then(r=>r.body?.cancel()).catch(()=>{})}
     signal.addEventListener('abort',cancel,{once:true})
     try{
-      await (await call('/v1/executions',payload,signal)).json()
+      await (await call('facts' in payload?'/v1/conversation':'/v1/executions',payload,signal)).json()
       let cursor=0
       for(let reconnect=0;reconnect<3;reconnect++){
         try{
@@ -58,7 +59,7 @@ export function client(scope:Scope,config=peer()){
       throw Error('ZOEAI_OUTCOME_UNKNOWN')
     }finally{signal.removeEventListener('abort',cancel)}
   }
-  async function run(payload:TextDispatch,request:AiJsonRequest,signal?:AbortSignal):Promise<AiJsonTextResult>{
+  async function run(payload:TextDispatch|Conversation,request:AiJsonRequest,signal?:AbortSignal):Promise<AiJsonTextResult>{
     for await(const frame of execute(payload,signal)){
             switch(frame.kind){
               case 'summary': try{await request.onReasoningSummaryDelta?.(frame.delta)}catch{} break
@@ -74,6 +75,7 @@ export function client(scope:Scope,config=peer()){
     throw Error('ZOEAI_OUTCOME_UNKNOWN')
   }
   return {run,events,execute,
+    converse:(input:Omit<Conversation,'id'>,signal?:AbortSignal)=>run({...input,id:'zb-'+randomUUID()},{system:'',user:'',schemaName:input.schemaName},signal),
     models:async()=> (await call('/v1/models')).json(),
     capabilities:async()=> (await call('/v1/capabilities')).json(),
     status:async(id:string)=>(await call('/v1/executions/'+encodeURIComponent(id))).json(),

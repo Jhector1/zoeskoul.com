@@ -12,7 +12,7 @@ describe("E17L.5 professional answer architecture",()=>{
     expect(parseZoeSemanticIntent({action:"answer",pagePath:"none",provider:"",reply:"",conversationMode:"discuss"}).action).toBe("answer");
     expect(parseZoeSemanticIntent({action:"answer",pagePath:"none",provider:"",reply:"A long speculative answer",conversationMode:"discuss"}).reply).toBe("");
     const intent=source("./zoeAssistantIntentService.ts");
-    expect(intent).toContain("system: intentPrompt(");
+    expect(source("../../../../zoeai/src/conversation.ts")).toContain("intentPrompt({...input.facts,...policyText}");
     expect(intentExamples).toContain('For action=answer return reply as an empty string');
     const shell=source("../../app/[locale]/projects/[buildProjectId]/ProjectBuilderShell.tsx");
     expect(intent).toContain('intent.action==="answer"');

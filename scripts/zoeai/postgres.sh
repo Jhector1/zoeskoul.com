@@ -20,11 +20,23 @@ history_snapshot() {
 history_snapshot > "$root/before"
 psql -Xq -d zoeai_schema -v ON_ERROR_STOP=1 -v runtime_role=zoeai_runtime \
   -f packages/db/prisma/migrations/20261231100000_zoeai_attempts/migration.sql \
+  -f packages/db/prisma/migrations/20261231110000_zoeai_workspace/migration.sql \
   -c 'CREATE ROLE zoeai_runtime NOLOGIN' -f scripts/zoeai/grants.sql \
   -c 'SET ROLE zoeai_runtime' -f scripts/zoeai/preflight.sql
 history_snapshot > "$root/after"
 cmp "$root/before" "$root/after"
+sh scripts/zoeai/restore.sh
+if [ "${ZOEAI_PREVIEW:-}" = 1 ]; then
+  pnpm --filter @zoeskoul/zoeai build
+  ZOEAI_TEST_SOCKET="$root" pnpm --filter @zoeskoul/zoeai exec tsx preview.mts
+fi
 psql -X -v ON_ERROR_STOP=1 <<'SQL'
+CREATE TABLE "PlatformBusiness"(id text,"ownerId" text);
+CREATE TABLE "PlatformBusinessMember"("businessId" text,"userId" text,role text,"revokedAt" timestamp);
+CREATE TABLE "PlatformBusinessResource"("businessId" text,kind text,"resourceId" text);
+CREATE TABLE "PlatformBusinessPermission"("businessId" text,"userId" text,kind text,"resourceId" text,permission text);
+CREATE TABLE "MailTenant"(id text,"ownerId" text,enabled boolean);
+CREATE TABLE "MailProject"("tenantId" text,"projectId" text);
 CREATE TYPE "UserRole" AS ENUM ('admin','user');
 CREATE TABLE "User"(id text PRIMARY KEY,roles "UserRole"[]);
 CREATE TABLE "ZoeBuildSupportSession"("sessionHash" text,"ticketHash" text,"revokedAt" timestamp,"expiresAt" timestamp,"actorId" text,"targetId" text,"targetEpoch" uuid,"actorEpoch" uuid);
@@ -38,4 +50,5 @@ CREATE TABLE "AiCreditReservation"(id text PRIMARY KEY,"userId" text,"pricingVer
 CREATE TABLE "AiCreditProviderRequest"("clientRequestId" text PRIMARY KEY,"requestSha256" text,provider text,model text,"reservationId" text,"providerResponseId" text,"createdAt" timestamp DEFAULT now());
 SQL
 psql -X -v ON_ERROR_STOP=1 -f packages/db/prisma/migrations/20261231100000_zoeai_attempts/migration.sql
+psql -X -v ON_ERROR_STOP=1 -f packages/db/prisma/migrations/20261231110000_zoeai_workspace/migration.sql
 ZOEAI_TEST_SOCKET="$root" pnpm --filter @zoeskoul/zoeai test

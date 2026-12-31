@@ -10,7 +10,8 @@ it('keeps production product code free of direct providers, shadow agents and pa
     for(const name of readdirSync(root,{recursive:true,encoding:'utf8'})){
       if(!/\.[cm]?[jt]sx?$/.test(name)||/\.(test|spec)\./.test(name))continue
       const code=readFileSync(new URL(name.replaceAll('#','%23'),root),'utf8')
-      if(/(?:\bfrom\s*|\b(?:require|import)\s*\(?\s*)['"](?:openai|@anthropic-ai\/sdk|@google\/genai|@zoeskoul\/ai-core\/(?:realOpenAiUsageEvidence|providers|zoeOpenAiImageGeneration|zoeGeminiVideoGeneration))['"]/.test(code)||
+      if(/import\s+(?!type\b)[^;]*?from\s*['"]@zoeskoul\/ai-core\/(?:buildAgent|providers|mail|intentRecovery|planProject|planning)['"]/.test(code)||
+        /(?:\bfrom\s*|\b(?:require|import)\s*\(?\s*)['"](?:openai|@anthropic-ai\/sdk|@google\/genai|@zoeskoul\/ai-core\/(?:realOpenAiUsageEvidence|providers|zoeOpenAiImageGeneration|zoeGeminiVideoGeneration))['"]/.test(code)||
         /create(?:OpenAi|ClaudeAi|DeepSeekAi|GeminiAi)JsonTransport|api\.(?:openai|deepseek|anthropic)\.com|generativelanguage\.googleapis\.com|function\s+(?:executeMeteredAiJsonRequest|runZoeProjectAgent|settleAiCreditReservation|reserveAiCredits)\b/.test(code))violations.push(product+'/'+name)
     }
   }
@@ -29,4 +30,20 @@ it('only offers authorized tools and gives the model no direct publish or send a
   expect(offeredProjectTools({...grants,mediaAvailable:true,mail:true})).toContain('media_generate')
   expect(projectTools.mail_prepare.approval).toBe('product review')
   expect(Object.keys(projectTools).filter(k=>/send|publish/.test(k))).toEqual([])
+})
+it('keeps provider SDKs, service entry points and live keys out of product deployments',()=>{
+  const root=new URL('../../../',import.meta.url)
+  const host=new URL('zoe-infra/hosts/web/',root)
+  for(const product of ['zoebuild','zoemail']){
+    const pkg=JSON.parse(readFileSync(new URL('apps/'+product+'/package.json',root),'utf8'))
+    const modules=Object.keys({...pkg.dependencies,...pkg.optionalDependencies})
+    expect(modules.filter(m=>/^(openai|@anthropic-ai\/sdk|@google\/genai|@zoeskoul\/zoeai)$/.test(m))).toEqual([])
+    for(const name of readdirSync(host).filter(n=>n.includes(product)&&n.endsWith('.yml'))){
+      expect(readFileSync(new URL(name,host),'utf8')).not.toMatch(/(?:OPENAI|ANTHROPIC|GEMINI|DEEPSEEK)_API_KEY|ZOEAI_DATA_KEY|ZOEAI_ROLE/)
+    }
+  }
+  const compose=readFileSync(new URL('zoe-infra/hosts/zoeai/compose.yaml',root),'utf8')
+  expect(compose).not.toMatch(/^\s*ports:/m)
+  expect(compose.match(/ZOEAI_ROLE: worker/g)).toHaveLength(4)
+  expect(compose).toContain('ZOEAI_ROLE: gateway')
 })

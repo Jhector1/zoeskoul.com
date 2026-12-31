@@ -1,3 +1,4 @@
+import {reviewedConversation} from './conversation'
 import {generationReservationKey,mailOperationId} from '@zoeskoul/ai-core/generationFundingIdentity'
 import {mediaExecution,mediaModel,mediaAvailable} from "./media"
 import type {Pool} from 'pg'
@@ -67,19 +68,31 @@ export async function checkBinding(pool:Pool,scope:Scope,d:TextDispatch){
   return {pricingVersionId,free}
 }
 export async function authorizeProject(pool:Pool,scope:Scope){
-  if(capabilities[scope.capability].route==='media'){
+  const {product,permission,route}=capabilities[scope.capability]
+  if(product==='zoemail'||scope.workspaceId!==scope.userId){
+    const mail=product==='zoemail'
+    if(!scope.projectId||route==='media'||!Number.isSafeInteger(scope.expiresAt)||scope.expiresAt!<=Date.now()||
+       (mail?!scope.epoch||!scope.mailRequestId:!scope.sessionHash||!Number.isSafeInteger(scope.revision)))throw new Refused()
+    const access=await pool.query(`SELECT 1 FROM "ZoeAiWorkspaceAccess" w
+      JOIN "ZoeAiActiveGrant" a ON a."userId"=w.actor
+      WHERE w.workspace=$1 AND w.project=$2 AND w.actor=$3 AND w.permission=$4
+        AND CASE WHEN $5 THEN a.epoch::text=$6 ELSE a."sessionHash"=$7 AND w.revision=$8 END LIMIT 1`,
+      [scope.workspaceId,scope.projectId,scope.userId,permission,mail,scope.epoch,scope.sessionHash,scope.revision])
+    if(!access.rowCount)throw new Refused()
+    return
+  }
+  if(route==='media'){
     const owned=await pool.query('SELECT 1 FROM "ZoeAiAuthorizedProject" WHERE id=$1 AND "ownerId"=$2',[scope.projectId,scope.userId])
     if(!owned.rowCount)throw new Refused()
     return
   }
     if(scope.projectId){
       if(typeof scope.expiresAt!=='number'||!Number.isSafeInteger(scope.expiresAt)||scope.expiresAt<=Date.now())throw new Refused()
-      const mail=capabilities[scope.capability].product==='zoemail'
-      if(mail?!scope.epoch:!scope.sessionHash||!Number.isSafeInteger(scope.revision))throw new Refused()
+      if(!scope.sessionHash||!Number.isSafeInteger(scope.revision))throw new Refused()
       const owner=await pool.query(`SELECT 1 FROM "ZoeAiAuthorizedProject" p JOIN "ZoeAiActiveGrant" a
         ON a."userId"=p."ownerId" WHERE p.id=$1 AND p."ownerId"=$2 AND
-        (CASE WHEN $3 THEN a.epoch::text=$4 ELSE a."sessionHash"=$5 AND p."currentVersion"=$6 END) LIMIT 1`,
-        [scope.projectId,scope.userId,mail,scope.epoch,scope.sessionHash,scope.revision])
+        a."sessionHash"=$3 AND p."currentVersion"=$4 LIMIT 1`,
+        [scope.projectId,scope.userId,scope.sessionHash,scope.revision])
       if(!owner.rowCount)throw new Refused()
     }
 }
@@ -127,6 +140,6 @@ export function resolver(pool:Pool):Resolve{
     if(d.provider!=='openai'&&d.provider!=='deepseek')throw new Refused()
     const transport=createProvider({provider:d.provider,model:d.model})
     if(transport.billingEndpointBaseUrl!==(d.provider==='openai'?'https://api.openai.com/v1':'https://api.deepseek.com'))throw new Refused()
-    return transport
+    return route==='conversation'?reviewedConversation(transport):transport
   }
 }

@@ -124,7 +124,7 @@ async function performStudio(actor: Actor, input: Input) {
     });
     const body=JSON.stringify(payload);
     need(Buffer.byteLength(body)<=mailDesignLimits.wireBytes,"TOO_LARGE");
-    const r=await mailDraft(gateway,mailAiServicePath,projectId,body,signal);
+    const r=await mailDraft(gateway,mailAiServicePath,projectId,body,signal,tenantId);
     need(r.ok, "MAIL_POLICY_UNAVAILABLE");
     const bytes=await readBoundedRequestBody(r,mailDesignLimits.wireBytes,{signal});
     need(bytes,"TOO_LARGE");

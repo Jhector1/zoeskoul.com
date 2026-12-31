@@ -771,6 +771,15 @@ importers:
       '@zoeskoul/ai-json':
         specifier: 'workspace:*'
         version: link:../../packages/ai-json
+      '@zoeskoul/build-application':
+        specifier: 'workspace:*'
+        version: link:../../packages/build-application
+      '@zoeskoul/build-executor-contracts':
+        specifier: 'workspace:*'
+        version: link:../../packages/build-executor-contracts
+      '@zoeskoul/build-preparation':
+        specifier: 'workspace:*'
+        version: link:../../packages/build-preparation
       pg:
         specifier: 8.22.0
         version: 8.22.0
@@ -784,6 +793,9 @@ importers:
       '@types/pg':
         specifier: 8.11.11
         version: 8.11.11
+      esbuild:
+        specifier: 0.27.4
+        version: 0.27.4
       typescript:
         specifier: 6.0.2
         version: 6.0.2

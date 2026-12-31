@@ -226,6 +226,7 @@ export async function POST(req: Request) {
       plan,
       routing,
     } = await planCostAwareZoeBuildProject({
+      signal:req.signal,
       prompt: input.prompt,
       media: input.media,
       ...(requiredMetering ? {

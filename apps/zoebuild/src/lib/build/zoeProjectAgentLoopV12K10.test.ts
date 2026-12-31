@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { assertAiJsonInputEnvelope } from "@zoeskoul/ai-json";
 import type { WorkspaceStateV2 } from "@zoeskoul/learner-workspace/ide/types";
 import {upgradeZoeAgentExistingMediaState,type ZoeAgentCheckpointState} from "./zoeAgentCheckpointState";
-import { runZoeProjectAgent, ZoeProjectAgentError } from "./zoeProjectAgentLoop";
+import { runZoeProjectAgent, ZoeProjectAgentError } from "../../../tests/agentFixture";
 import { createZoeProjectFileTools } from "./zoeProjectFileTools";
 import { parseRunnerBuildDiagnostic } from "@zoeskoul/platform-server/server/runnerClient";
 import { classifyZoeAgentBuildFeedback } from "./zoeAgentBuildFeedback";

@@ -1,4 +1,5 @@
-import {draftMail} from "@zoeskoul/ai-core/mail";
+import {runWorkflow,WorkflowUnavailable} from "@zoeskoul/ai-client/workflow";
+import type {Scope} from "@zoeskoul/ai-client/protocol";
 import {mailDesignLimits,parseMailAiRequest} from "@zoeskoul/platform-server/mail/sdk";
 import {mailAiGateway,mailAiServicePath,mailApplicationRequestAllowed} from "@zoeskoul/app-config/mail";
 import {activeAccountsSessionProof} from "@zoeskoul/platform-server/auth/accountsSessionProof";
@@ -38,9 +39,14 @@ export async function POST(req:Request){
  if(!owned)throw Error();return owned;
  };
  const project=await check();
- const transport=createRequiredZoeBuildAssistantTransport({transport:createZoeBuildAiJsonTransport(await resolveProjectAssistantTextModel(userId),{userId,workspaceId:userId,projectId,mailRequestId:requestId,epoch:session.epoch,expiresAt:session.expiresAt,capability:plan?"email.propose":"email.design"},req.signal),userId,operationId:mailOperationId(userId,projectId,plan===true,requestId),purpose:"edit",beforeReserve:async()=>{await check();}});
- const draft=await draftMail(input,project.title,transport);
+ const scope:Scope={userId,workspaceId:req.headers.get("x-zoemail-workspace")??"",projectId,mailRequestId:requestId,epoch:session.epoch,expiresAt:session.expiresAt,capability:plan?"email.propose":"email.design"};
+ const transport=createRequiredZoeBuildAssistantTransport({transport:createZoeBuildAiJsonTransport(await resolveProjectAssistantTextModel(userId),scope,req.signal),userId,operationId:mailOperationId(userId,projectId,plan===true,requestId),purpose:"edit",beforeReserve:async()=>{await check();}});
+ const {identity:_identity,...facts}=input;
+ const result=await runWorkflow({scope,signal:req.signal,check:async()=>{await check();}},"mail",
+   {input:facts,title:project.title,generate:transport.generateJsonText.bind(transport)});
+ if(result.kind!=="done")throw Error();
+ const draft=result.value;
  await check();
  return Response.json(draft,{headers:{"Cache-Control":"no-store"}});
- }catch{return new Response(null,{status:403});}
+ }catch(e){return new Response(null,{status:e instanceof WorkflowUnavailable?503:403});}
 }

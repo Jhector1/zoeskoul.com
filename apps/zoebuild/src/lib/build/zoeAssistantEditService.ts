@@ -1,4 +1,4 @@
-import {pageEditPrompt, agentEditPrompt} from "@zoeskoul/ai-core/projectPrompts";
+import {runWorkflow} from "@zoeskoul/ai-client/workflow";
 import {aiProjectScope} from "./aiProjectScope";
 import {sourceWarningForCheckpoint,sourceOnlyCheckpointAllowed,isSourceSaveWarning} from "@/lib/build/zoeSourceSaveWarning";
 import {hasSourceOnlyDatabaseResource,sourceOnlyWorkspaceAllowed} from "@/lib/build/zoeSourceOnlySave";
@@ -45,8 +45,7 @@ import {readDurablePlacementReceipt,revalidateDurablePlacement} from "./zoeDurab
 import {assertZoeMediaPlacementReference,type ZoeMediaPlacementReceipt} from "@/lib/build/zoeMediaPlacement";
 import { measureZoeAssistantPhase, recordZoeAssistantElapsed } from "@/lib/build/zoeAssistantPerformance";
 import {resolveZoeCapabilityReality} from "@/lib/build/zoeCapabilityReality";
-import {ZOE_CAPABILITY_CONVERSATION_POLICY} from "@/lib/build/zoeCapabilityEvidence";
-import {ZOE_NATURAL_CONVERSATION_POLICY,describeZoeActionReceipt} from "@/lib/build/zoeConversationV2";
+import {describeZoeActionReceipt} from "@/lib/build/zoeConversationV2";
 import {zoeTanstackEditRuntimeGate} from "@/lib/build/zoeTanstackEditProposal";
 import {generateTanstackAgentProposal,generateStandaloneApplicationDraft} from "@/lib/build/zoeTanstackAgentProposal";
 import {bindStandaloneDraftVerificationPlan} from "@/lib/build/standaloneDraftVerificationPlan";
@@ -783,8 +782,7 @@ export async function executeZoeEdit(req: Request, ctx: { params: Promise<{build
         databaseSchema=await createZoeDatabaseSchemaTool({observe,expectedBinding:restored?.state.databaseSchemaBinding,authorize:async()=>{await executionCheck();const fresh=await loadCurrentBuildAccessSnapshot(req,{requireAuthority:true});return fresh.userId===ownerId;},admitRead:async()=>{const limit=await rateLimit(`zoebuild-database-schema:${buildProjectId}`,{bucket:"zoebuild-database-schema",limit:60,window:"1 h"}).catch(()=>null);return limit?.ok===true;},read:(request,schemaBinding)=>requestProjectDatabaseBrowser({ownerId,projectId:buildProjectId,request,schemaBinding})});
         if(restored?.state.databaseSchemaBinding&&!databaseSchema)return result(requestId,{ok:false,code:"DATABASE_SCHEMA_SCOPE_CHANGED",message:"The development database allocation or authorization changed. The saved task remains intact."},409);
       }
-      const system = agentEditPrompt({ZOE_CAPABILITY_CONVERSATION_POLICY,ZOE_NATURAL_CONVERSATION_POLICY,
-        placement, savedRepair});
+      const editPolicy={placement:placement?{receipt:placement.receipt}:null,savedRepair:savedRepair?{paths:savedRepair.paths}:null};
       const upgradeMedia=upgradeRequested && restored?.state.mediaOptimization!==true;
       if(upgradeMedia && (!restored || !canUpgradeZoeAgentExistingMedia(restored.state)))
         return result(requestId,{ok:false,code:"AGENT_CHECKPOINT_MEDIA_UPGRADE_CONFLICT",message:"This task cannot change its media capability in its current state. Use ordinary Resume; its draft is preserved."},409);
@@ -863,11 +861,13 @@ export async function executeZoeEdit(req: Request, ctx: { params: Promise<{build
         let evidenceEdits:readonly {path:string;content:string;create?:boolean}[]=[];
         generationStage = "agent_inspection";
         const outcome = await generateTanstackAgentProposal({
+          authority:{scope:aiProjectScope(req,access.userId!,buildProjectId,project.sourceVersion,project.sourceVersion===0?"application.generate":"website.edit"),check:executionCheck,signal:backgroundAuthorized?undefined:req.signal},
+
           workspace:placement?.workspace ?? project.workspace,
           ...(requiredMetering ? {contextPayloadBytes:MAX_METERED_AGENT_CONTEXT_PAYLOAD_UTF8_BYTES} : {}),
           project:{title:project.title,stackId:project.stackId,sourceVersion:project.sourceVersion,
             activePath:project.activePath},
-          userRequest:prompt,conversation,requestedPage,system,generate,capabilityEvidence,
+          userRequest:prompt,conversation,requestedPage,system:"",editPolicy,generate,capabilityEvidence,
           ...(savedRepair?{savedRepairPaths:savedRepair.paths}:{}),
           ...(placementReceipt?{validateFinalEdits:(edits:readonly {content:string}[])=>requirePlacementReference(edits,placementReceipt)}:{}),
           ...(verificationOnly?{verificationOnly:true as const}:{}),
@@ -1004,7 +1004,9 @@ export async function executeZoeEdit(req: Request, ctx: { params: Promise<{build
             const repairBefore=standaloneCompilerRepairFinalizeRequested?restored:null;
             const repairedCandidate=repairBefore?finalizeStandaloneCompilerRepair(repairBefore.state):null;
             if(standaloneCompilerRepairFinalizeRequested&&(!repairBefore||!repairedCandidate))throw new ZoeAgentCheckpointError("AGENT_CHECKPOINT_CONFLICT");
-            const draft=await measureZoeAssistantPhase("draft_authoring",()=>generateStandaloneApplicationDraft({workspace:project.workspace,
+            const draft=await measureZoeAssistantPhase("draft_authoring",()=>generateStandaloneApplicationDraft({
+          authority:{scope:aiProjectScope(req,access.userId!,buildProjectId,project.sourceVersion,project.sourceVersion===0?"application.generate":"website.edit"),check:executionCheck,signal:backgroundAuthorized?undefined:req.signal},
+          workspace:project.workspace,
               project:{title:project.title,stackId:project.stackId,sourceVersion:project.sourceVersion,activePath:project.activePath},
               userRequest:prompt,conversation,requestedPage,capabilityEvidence,generate:standaloneMigrationRequested?async()=>{throw new ZoeAgentCheckpointError("AGENT_CHECKPOINT_CONFLICT");}:standaloneCompilerPreflightRequested?async()=>{throw new ZoeAgentCheckpointError("AGENT_CHECKPOINT_CONFLICT");}:standaloneCompilerRepairFinalizeRequested?async()=>{throw new ZoeAgentCheckpointError("AGENT_CHECKPOINT_CONFLICT");}:generate,contextPayloadBytes:MAX_METERED_AGENT_CONTEXT_PAYLOAD_UTF8_BYTES,
               recoverModelStep:recoverableMeteredAgentStep,restoreCheckpoint:repairedCandidate??restored?.state,resumeCheckpoint:continueSlice,requireStandaloneVerificationPlan:automaticRepairAllowed||verificationOnly,
@@ -1203,6 +1205,7 @@ export async function executeZoeEdit(req: Request, ctx: { params: Promise<{build
                       try{
                         await persistActivity(`debug:${attemptId}:start`,{kind:"commentary",text:"I’m opening a separate synthetic browser session to investigate the failed check. Your saved data remains unchanged."});
                         syntheticDebug=await candidate.executeScopedBrowserDebug(attemptId,browserChecks,{
+                          authority:{scope:aiProjectScope(req,access.userId!,buildProjectId,project.sourceVersion,project.sourceVersion===0?"application.generate":"website.edit"),check:recheckFundingAuthority,signal:backgroundAuthorized?undefined:req.signal},
                           userRequest:`${prompt}\nThe independent browser rejected step ${evidence.failedStep+1}: ${JSON.stringify(evidence.checks[evidence.failedStep])}. Investigate its cause using fictional test data.`,
                           assertFunding:recheckFundingAuthority,
                           generate:async(request,ordinal,debugAttemptId)=>{
@@ -1470,11 +1473,11 @@ export async function executeZoeEdit(req: Request, ctx: { params: Promise<{build
     const capabilityEvidence = await resolveZoeCapabilityReality({ownerId:access.userId??"",buildProjectId,project,
       aiEditAllowed:!requiredMetering||resolveBuildAccess(access).canEditWithAi});
     const makeProposal = async (onSummary?: (delta: string) => void) => {
+      const page={reactPage,pagePath,targetPageSource,pageAlreadyExists,isReactProject:!!isReactProject};
+      const authority={scope:aiProjectScope(req,access.userId!,buildProjectId,project.sourceVersion,project.sourceVersion===0?"application.generate" as const:"website.edit" as const),check:executionCheck,signal:backgroundAuthorized?undefined:req.signal};
       const editRequest = {
         schemaName: "ZoeTargetedSourceEditV2", responseJsonSchema: editSchema(),
-        requestReasoningSummary: Boolean(onSummary), onReasoningSummaryDelta: onSummary,
-        system: pageEditPrompt({ZOE_CAPABILITY_CONVERSATION_POLICY,ZOE_NATURAL_CONVERSATION_POLICY,
-        reactPage, pagePath, targetPageSource, pageAlreadyExists, isReactProject:!!isReactProject}),
+        requestReasoningSummary: Boolean(onSummary),
         user: JSON.stringify({ project: { title: project.title, stackId: project.stackId, sourceVersion: project.sourceVersion, activePath: project.activePath }, conversation, capabilityEvidence, instruction: prompt, requestedPage: pagePath, pageExists: pageAlreadyExists, files: staticPageContext, editPlan: reactEditPlan, designEvidence: reactDesignEvidence ? {sourceCoverage:reactDesignEvidence.sourceCoverage, omittedPaths:reactDesignEvidence.omittedPaths, sourceInventory:reactDesignEvidence.sourceInventory, designPrinciples:reactDesignEvidence.designPrinciples} : null }),
       };
       // Every React edit, including page creation, can discover and read the
@@ -1482,19 +1485,25 @@ export async function executeZoeEdit(req: Request, ctx: { params: Promise<{build
       // Static routes retain their separate standalone-document workflow.
       generationStage = "agent_inspection";
       const agentOutput = isReactProject ? await runZoeProjectAgent({
+          authority:{scope:aiProjectScope(req,access.userId!,buildProjectId,project.sourceVersion,project.sourceVersion===0?"application.generate":"website.edit"),check:executionCheck,signal:backgroundAuthorized?undefined:req.signal},
+
         workspace: project.workspace,
         userRequest: prompt,
         conversation,
         project: {title:project.title,stackId:project.stackId,sourceVersion:project.sourceVersion,
           activePath:project.activePath},
-        system: editRequest.system,
+        system:"",editPolicy:{page},
         generate: (request, stepIndex) => (requiredMetering
           ? createRequiredZoeBuildAssistantTransport({
               transport:selectedTransport,userId:access.userId!,operationId:meteringOperationId,
               purpose:"edit",stepIndex,
             }) : selectedTransport).generateJsonText(request),
       }) : null;
-      const output = agentOutput ?? await transport.generateJsonText(editRequest);
+      const output = agentOutput ?? await (async()=>{
+        const result=await runWorkflow(authority,"page",{page,editRequest,generate:(request:Parameters<typeof transport.generateJsonText>[0])=>transport.generateJsonText({...request,onReasoningSummaryDelta:onSummary})});
+        if(result.kind!=="done")throw Error("ZOEAI_PAGE_UNAVAILABLE");
+        return result.value as Awaited<ReturnType<typeof transport.generateJsonText>>;
+      })();
       generationStage = "proposal_validation";
       const fullyInspected = new Set(agentOutput?.fullyReadPaths ?? []);
       const inspectedContents = agentOutput ? new Map(project.workspace.nodes.flatMap(node =>

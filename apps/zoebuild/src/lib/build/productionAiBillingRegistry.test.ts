@@ -3,7 +3,7 @@ import type { AiPricingVersion } from "@zoeskoul/ai-json";
 import { ZOEBUILD_OWNER_APPROVED_COMMERCIAL_TARGET } from "@zoeskoul/platform-server/ai-credits/math";
 import type {AiJsonTransport} from "@zoeskoul/ai-json";
 import {createRequiredZoeBuildPlanningMetering,createRequiredZoeBuildAssistantTransport} from "./serverOwnedZoeBuildMetering";
-import {createMeteredZoeBuildAttemptPlanner} from "./meteredZoeBuildPlanning";
+import {createMeteredZoeBuildAttemptPlanner} from "../../../tests/meteredPlanFixture";
 const mocked=vi.hoisted(()=>({file:"",marker:"",read:vi.fn(),reserve:vi.fn(),settle:vi.fn(),transport:vi.fn(),preserve:vi.fn()}));
 vi.mock("@zoeskoul/platform-server/prisma",()=>({prisma:{}}));
 vi.mock("@zoeskoul/platform-server/ai-credits/ledger",async original=>({

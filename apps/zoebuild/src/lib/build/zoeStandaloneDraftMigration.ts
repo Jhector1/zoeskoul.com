@@ -284,7 +284,7 @@ export async function prepareOwnedStandaloneDraftMigration(input:Parameters<type
   * Migrations use the existing independent cluster and signed worker. No source
   * database is copied. This child cannot satisfy final verification or apply. */
  async function executeScopedBrowserDebug(parentAttemptId:string,browserChecks:unknown,args:Readonly<{
-  userRequest:string;assertFunding:()=>Promise<void>;
+  authority:import("@zoeskoul/ai-client/workflow").Authority;userRequest:string;assertFunding:()=>Promise<void>;
   generate:(request:AiJsonRequest,ordinal:number,attemptId:string)=>Promise<Readonly<{text:string}>>;
   onActivity?:(attemptId:string,activity:ZoeBrowserDebugActivity)=>void;
  }>){
@@ -313,7 +313,7 @@ export async function prepareOwnedStandaloneDraftMigration(input:Parameters<type
   let latest:BrowserDebugObservation|undefined;
   const agent=createZoeBrowserDebugAgent({identity:{attemptId,snapshotSha256:scope.snapshotSha256,executionId:marker.executionId},userRequest:args.userRequest,checks,
    ...journal,assertSyntheticAdmission:async identity=>{await assertAuthorized();await journal.assertSyntheticAdmission(identity);},
-   generate:async(request,ordinal)=>{await assertAuthorized();return args.generate(request,ordinal,attemptId);},onActivity:activity=>args.onActivity?.(attemptId,activity)});
+   generate:async(request,ordinal)=>{await assertAuthorized();return args.generate(request,ordinal,attemptId);},onActivity:activity=>args.onActivity?.(attemptId,activity)},args.authority);
   const result=await executeScopedBrowserDebugAtRunner({ownerId:scope.ownerId,attemptId,request:{...request,browserChecks:checks},assertAuthorized,
    nextCommand:async observation=>{latest={...observation,jpeg:null};return agent.nextCommand(observation);}});
   need(result.snapshotSha256===scope.snapshotSha256&&result.attemptId===attemptId,"APP_DATABASE_BROWSER_DEBUG_RECONCILIATION_REQUIRED");

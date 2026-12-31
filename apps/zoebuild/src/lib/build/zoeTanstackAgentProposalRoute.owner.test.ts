@@ -22,7 +22,7 @@ describe("P3B7E4B2E TanStack editing ownership and metering",()=>{
       'send("proposal"', 'send("clarification"']) expect(post).toContain(marker);
     expect(post).toContain("resolveZoeCapabilityReality({");
     expect(post).toContain("aiEditAllowed:freeFunding || resolveBuildAccess(access).canEditWithAi");
-    expect(post).toContain("system,generate,capabilityEvidence");
+    expect(post).toContain("system:\"\",editPolicy,generate,capabilityEvidence");
     expect(post).toContain("{recoverModelStep:recoverableMeteredAgentStep}");
     expect(post.indexOf("resolveZoeCapabilityReality({")).toBeLessThan(post.indexOf("generateTanstackAgentProposal({"));
     expect(post).not.toContain("saveBuildProjectSourceCommand");

@@ -1,3 +1,4 @@
+import {loadAgent} from './workflows'
 import {createServer} from "node:http"
 import {Pool} from 'pg'
 import {lanes} from '@zoeskoul/ai-client/protocol'
@@ -22,10 +23,11 @@ if(role==='worker'&&(!assigned.length||assigned.length!==enabled.length))throw E
 const ready=async()=>{
   await pool.query('SELECT id FROM "ZoeAiAttempt" LIMIT 0')
   await pool.query('SELECT "clientRequestId" FROM "ZoeAiBoundRequest" LIMIT 0')
-  await pool.query('SELECT 1 FROM "ZoeAiAuthorizedProject","ZoeAiActiveGrant","ZoeAiFundedMedia","ZoeAiPrivateImage" LIMIT 0')
+  await pool.query('SELECT 1 FROM "ZoeAiAuthorizedProject","ZoeAiWorkspaceAccess","ZoeAiActiveGrant","ZoeAiFundedMedia","ZoeAiPrivateImage" LIMIT 0')
   return !stop.signal.aborted
 }
 await ready()
+if(role==='gateway')await loadAgent()
 const unlisten=await store.listen(role==='gateway'?'zoeai_frame':'zoeai_queue')
 const server=role==='gateway'?gateway({store,authorize:scope=>authorizeProject(pool,scope),resolve,models,secret:secret??'',ready,maxBytes:2*ZOE_EDIT_REQUEST_MAX_BYTES+4096})
   :createServer(async(req,res)=>{

@@ -17,10 +17,21 @@ vi.mock("@/lib/build/serverOwnedZoeBuildMetering",()=>({
     },
   }),
 }));
+vi.mock("@zoeskoul/ai-client/workflow",async(importOriginal)=>{
+  const {draftMail}=await import("@zoeskoul/ai-core/mail");
+  return {...await importOriginal<typeof import("@zoeskoul/ai-client/workflow")>(),
+    runWorkflow:async(auth:{scope:{workspaceId:string}},flow:string,payload:{
+      input:Parameters<typeof draftMail>[0],title:string,generate:Parameters<typeof draftMail>[2]["generateJsonText"]})=>{
+      expect(auth.scope.workspaceId).toBe("workspace");
+      expect(flow).toBe("mail");
+      expect(payload.input).not.toHaveProperty("identity");
+      return {kind:"done",value:await draftMail(payload.input,payload.title,{generateJsonText:payload.generate} as Parameters<typeof draftMail>[2])};
+    }};
+});
 const secret="f".repeat(64),route="a".repeat(32),id="11111111-1111-4111-8111-111111111111";
 function request(overrides:Record<string,unknown>={},project="one"){
   return new Request("http://zoebuild:3004/api/zoemail",{method:"POST",
-    headers:{host:"zoebuild:3004","content-type":"application/json","x-zoemail-ai":secret,"x-zoemail-project":project},
+    headers:{"x-zoemail-workspace":"workspace",host:"zoebuild:3004","content-type":"application/json","x-zoemail-ai":secret,"x-zoemail-project":project},
     body:JSON.stringify({projectId:"one",requestId:id,prompt:"Draft an update",plan:true,
       identity:{userId:"owner",authority:{browser:"b".repeat(64),epoch:id,expiresAt:Date.now()+60000}},...overrides})});
 }

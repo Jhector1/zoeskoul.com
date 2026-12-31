@@ -8,7 +8,7 @@ function source(relative: string): string {
 
 describe("ZoeBuild semantic planning ownership", () => {
   it("sends model output through the canonical validator without pre-classifying the user", () => {
-    const owner = source("./costAwareZoeBuildPlanning.ts");
+    const owner = source("../../../../../packages/ai-core/src/planning.ts");
     expect(owner).not.toContain("classify" + "BuildRequest");
     expect(owner).not.toContain("lock" + "Architecture");
     expect(owner).toContain("planBuildProjectFromPrompt({");
@@ -16,13 +16,13 @@ describe("ZoeBuild semantic planning ownership", () => {
     expect(owner).not.toContain("profile.requirements");
   });
   it("uses automatic routing and preserves the independent billing gate", () => {
-    const owner = source("./costAwareZoeBuildPlanning.ts");
+    const owner = source("../../../../../packages/ai-core/src/planning.ts");
     expect(owner).toContain("resolveBuildModelRoute");
     expect(owner).toContain("BUILD_AI_CREDITS_METERING_REQUIRED");
     expect(owner).toContain("createMeteredZoeBuildAttemptPlanner");
   });
   it("does not retry an incompatible architecture hoping a model drops a requirement", () => {
-    const owner = source("./costAwareZoeBuildPlanning.ts");
+    const owner = source("../../../../../packages/ai-core/src/planning.ts");
     expect(owner).toContain("isRetryableProviderFailure");
     expect(owner).toContain('"BUILD_AI_SPEC_INVALID"');
     expect(owner).not.toContain('"BUILD_AI_STACK_INCOMPATIBLE"');
@@ -30,28 +30,23 @@ describe("ZoeBuild semantic planning ownership", () => {
 });
 
 import { afterEach, beforeEach, vi } from "vitest";
-import { planCostAwareZoeBuildProject } from "./costAwareZoeBuildPlanning";
-import { createZoeBuildAiPlannerFromConfig } from "./createZoeBuildAiPlanner";
-import { createMeteredZoeBuildAttemptPlanner, type ZoeBuildMeteredPlanningContext } from "./meteredZoeBuildPlanning";
-vi.mock("./meteredZoeBuildPlanning",()=>({createMeteredZoeBuildAttemptPlanner:vi.fn()}));
-
-vi.mock("./createZoeBuildAiPlanner", () => ({
-  createZoeBuildAiPlannerFromConfig: vi.fn(),
-  ZoeBuildAiConfigurationError: class extends Error {},
-}));
+import {planningWorkflow} from "@zoeskoul/ai-core/planning";
+import type {ZoeBuildMeteredPlanningContext} from "./meteredZoeBuildPlanning";
+const createMeteredZoeBuildAttemptPlanner=vi.fn();
+const planCostAwareZoeBuildProject=planningWorkflow(createMeteredZoeBuildAttemptPlanner);
 const base = {
   version: 1, name: "Simulation", projectType: "fullstack-app", targets: ["web"],
   requirements: {backend: false, database: false, auth: false, storage: false, payments: false, email: false, commerce: false},
   pages: ["Play"], stackId: "tanstack-start-v1", deployment: {preference: "managed-runtime"},
 } as const;
-const createPlanner = vi.mocked(createZoeBuildAiPlannerFromConfig);
+
 const paidMetering={userId:"paid-owner",operationId:"paid-plan"} as ZoeBuildMeteredPlanningContext;
 
 beforeEach(() => {
   vi.stubEnv("ZOEBUILD_AI_CREDITS_ENFORCEMENT", "");
   vi.stubEnv("OPENAI_API_KEY", "test-credential");
   vi.stubEnv("GEMINI_API_KEY", "test-credential");
-  createPlanner.mockReset();
+
   vi.mocked(createMeteredZoeBuildAttemptPlanner).mockReset();
 });
 afterEach(() => vi.unstubAllEnvs());
@@ -76,7 +71,7 @@ describe("model-led architecture behavior", () => {
     expect(result.plan.specification).toEqual(base);
     expect(result.routing.profile.requirements).toEqual(base.requirements);
     expect(createMeteredZoeBuildAttemptPlanner).toHaveBeenCalledWith(expect.objectContaining({candidate:expect.objectContaining({provider:"openai",model:"gpt-6-luna"}),metering:paidMetering}));
-    expect(createPlanner).not.toHaveBeenCalled();
+    expect(source("./createZoeBuildAiPlanner.ts")).not.toContain("createBuildAiPlannerFromJsonTransport");
   });
   it("does not silently downgrade missing runtime capabilities or retry them", async () => {
     const generate = respond({...base, requirements: {...base.requirements, database: true}});
@@ -89,7 +84,7 @@ describe("model-led architecture behavior", () => {
     const generate = respond();
     await expect(planCostAwareZoeBuildProject({prompt: "Build anything"})).rejects.toThrow("BUILD_AI_CREDITS_METERING_REQUIRED");
     expect(generate).not.toHaveBeenCalled();
-    expect(createPlanner).not.toHaveBeenCalled();
+    expect(source("./createZoeBuildAiPlanner.ts")).not.toContain("createBuildAiPlannerFromJsonTransport");
   });
   it("reports automatic provider selection", async () => {
     respond();
@@ -114,19 +109,19 @@ describe("Free generation uses the canonical metered planner",()=>{
     const result=await planCostAwareZoeBuildProject({prompt:"Build a calculator",metering});
     expect(result.routing.selected).toEqual({provider:"openai",model:"gpt-6-luna"});
     expect(createMeteredZoeBuildAttemptPlanner).toHaveBeenCalledWith(expect.objectContaining({candidate:expect.objectContaining({provider:"openai",model:"gpt-6-luna"}),attemptIndex:0,metering}));
-    expect(createPlanner).not.toHaveBeenCalled();
+    expect(source("./createZoeBuildAiPlanner.ts")).not.toContain("createBuildAiPlannerFromJsonTransport");
   });
   it("does not retry on another model if the metered attempt fails",async()=>{
     vi.mocked(createMeteredZoeBuildAttemptPlanner).mockReturnValue({generateProjectSpecification:vi.fn(async()=>{throw Error("provider unavailable");})});
     await expect(planCostAwareZoeBuildProject({prompt:"Build a calculator",metering})).rejects.toThrow("provider unavailable");
     expect(createMeteredZoeBuildAttemptPlanner).toHaveBeenCalledTimes(1);
-    expect(createPlanner).not.toHaveBeenCalled();
+    expect(source("./createZoeBuildAiPlanner.ts")).not.toContain("createBuildAiPlannerFromJsonTransport");
   });
   it("does not use another provider when the configured reviewed provider is missing",async()=>{
     vi.stubEnv("OPENAI_API_KEY","");
     await expect(planCostAwareZoeBuildProject({prompt:"Build a calculator",metering})).rejects.toThrow();
     expect(createMeteredZoeBuildAttemptPlanner).not.toHaveBeenCalled();
-    expect(createPlanner).not.toHaveBeenCalled();
+    expect(source("./createZoeBuildAiPlanner.ts")).not.toContain("createBuildAiPlannerFromJsonTransport");
   });
 });
 
@@ -137,6 +132,6 @@ describe("Bounded local paid planning",()=>{
     await expect(planCostAwareZoeBuildProject({prompt:"Build a calculator",metering})).rejects.toThrow("local fixture unavailable");
     expect(createMeteredZoeBuildAttemptPlanner).toHaveBeenCalledTimes(1);
     expect(createMeteredZoeBuildAttemptPlanner).toHaveBeenCalledWith(expect.objectContaining({candidate:metering.pinnedCandidate,attemptIndex:0,metering}));
-    expect(createPlanner).not.toHaveBeenCalled();
+    expect(source("./createZoeBuildAiPlanner.ts")).not.toContain("createBuildAiPlannerFromJsonTransport");
   });
 });

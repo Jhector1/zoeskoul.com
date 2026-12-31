@@ -1,4 +1,3 @@
-import {intentPrompt} from "@zoeskoul/ai-core/projectPrompts";
 import {aiProjectScope} from "./aiProjectScope";
 import {billingDenial,billingFailureReason,generationDenial} from "./zoeBillingDiagnostic";
 import {retryZoeReadOnlyIntent,isRecoverableIntentCategory} from "./zoeReadOnlyIntentRecovery";
@@ -62,8 +61,6 @@ import { resolveTanstackIntentPagePath } from "./zoeTanstackEditProposal";
 import { selectZoeAssistantSourceEvidence } from "@/lib/build/zoeAssistantSourceEvidence";
 import { zoeProviderDirectoryEvidence } from "@/lib/build/zoeAssistantServiceIntent";
 import {resolveZoeCapabilityReality} from "@/lib/build/zoeCapabilityReality";
-import {ZOE_CAPABILITY_CONVERSATION_POLICY} from "@/lib/build/zoeCapabilityEvidence";
-import {ZOE_NATURAL_CONVERSATION_POLICY} from "@/lib/build/zoeConversationV2";
 import { deserializeZoeConversationHistory } from "@/lib/build/zoeConversationContext";
 import { diagnoseZoeIntentFailure, type ZoeIntentFailurePhase } from "@/lib/build/zoeIntentFailureDiagnostic";
 import { requireZoeAiBillingOperationId, ZOE_AI_OPERATION_HEADER, ZoeAiOperationIdentityError } from "@/lib/build/aiBillingOperationIdentity";
@@ -414,6 +411,7 @@ export async function executeZoeIntent(req: Request, ctx: {params: Promise<{buil
     try{
     let correctionField:string|undefined;
     let intent = await retryZoeReadOnlyIntent({
+      scope:aiProjectScope(req,userId,buildProjectId,project.sourceVersion,"chat.respond"),signal:req.signal,
       shouldRetry:error=>{
         const diagnostic=diagnoseZoeIntentFailure(error,phase);
         correctionField=diagnostic.contractField;
@@ -433,10 +431,10 @@ export async function executeZoeIntent(req: Request, ctx: {params: Promise<{buil
         phase="model_request";
     const output = await measureZoeAssistantPhase("intent_transport", () => transport.generateJsonText({
       schemaName: "ZoeSemanticIntentV1", responseJsonSchema: zoeSemanticIntentSchema(mediaEnabled,videoEnabled,videoPlacementEnabled,imageReferencePlacementEnabled,imageEnabled,creditMedia,agentImageGenerationAvailable,standaloneDraftAvailable,Boolean(mediaScope),databaseProposalAvailable,project.stackId==="tanstack-start-v1"),
-      system: intentPrompt({ZOE_CAPABILITY_CONVERSATION_POLICY,ZOE_NATURAL_CONVERSATION_POLICY,
-        agentImageGenerationAvailable:!!agentImageGenerationAvailable, imagePlanDenied:!!imagePlanDenied, videoPlanDenied:!!videoPlanDenied, databaseProposalAvailable:!!databaseProposalAvailable, imageEnabled:!!imageEnabled, imageReferencePlacementEnabled:!!imageReferencePlacementEnabled, videoEnabled:!!videoEnabled, creditMedia:!!creditMedia, mediaEnabled:!!mediaEnabled, videoPlacementEnabled:!!videoPlacementEnabled, correctionField, standaloneDraftAvailable:!!standaloneDraftAvailable, mediaScope:!!mediaScope, projectFileCommandGuidance}),
-      user: JSON.stringify({project:{title:project.title, stackId:project.stackId, sourceVersion:project.sourceVersion,
-        activePath:project.activePath, filePaths:paths, sourceEvidence}, providerDirectory:zoeProviderDirectoryEvidence(), connectorDirectory:connectorAuthorizationEvidence(), capabilityEvidence:{...capabilityEvidence,imageGenerationReadiness:imageReadiness,videoGenerationReadiness:videoReadiness}, conversation, ...(mediaEnabled?{imageReferences,imageReferenceEvidence}:{}),...(videoPlacementEnabled?{videoEvidence}:{}), instruction:prompt}),
+      facts:{
+        agentImageGenerationAvailable:!!agentImageGenerationAvailable, imagePlanDenied:!!imagePlanDenied, videoPlanDenied:!!videoPlanDenied, databaseProposalAvailable:!!databaseProposalAvailable, imageEnabled:!!imageEnabled, imageReferencePlacementEnabled:!!imageReferencePlacementEnabled, videoEnabled:!!videoEnabled, creditMedia:!!creditMedia, mediaEnabled:!!mediaEnabled, videoPlacementEnabled:!!videoPlacementEnabled, correctionField, standaloneDraftAvailable:!!standaloneDraftAvailable, mediaScope:!!mediaScope, projectFileCommandGuidance},
+      context:{project:{title:project.title, stackId:project.stackId, sourceVersion:project.sourceVersion,
+        activePath:project.activePath, filePaths:paths, sourceEvidence}, providerDirectory:zoeProviderDirectoryEvidence(), connectorDirectory:connectorAuthorizationEvidence(), capabilityEvidence:{...capabilityEvidence,imageGenerationReadiness:imageReadiness,videoGenerationReadiness:videoReadiness}, conversation, ...(mediaEnabled?{imageReferences,imageReferenceEvidence}:{}),...(videoPlacementEnabled?{videoEvidence}:{}), instruction:prompt},
     }), {requestId});
     phase="response_validation";
     return parseZoeSemanticIntent(parseAiJsonText<unknown>(output.text),mediaEnabled,imageReferences,videoEnabled,videoPlacementEnabled,videoEvidence.map(v=>v.id),imageReferencePlacementEnabled,imageEnabled,creditMedia,agentImageGenerationAvailable,standaloneDraftAvailable,Boolean(mediaScope),databaseProposalAvailable,project.stackId==="tanstack-start-v1");

@@ -1,3 +1,8 @@
+vi.mock("./zoeProjectAgentLoop",async(importOriginal)=>{
+  const original=await importOriginal<typeof import("./zoeProjectAgentLoop")>();
+  const {createProjectAgent}=await import("@zoeskoul/ai-core/buildAgent");
+  return {...original,...createProjectAgent(await import("./zoeProjectAgentPorts"))};
+});
 import {healthHttpEvidence} from "@zoeskoul/build-executor-contracts";
 import { afterEach, beforeEach, vi, describe, expect, it } from "vitest";
 import type { WorkspaceStateV2 } from "@zoeskoul/learner-workspace/ide/types";

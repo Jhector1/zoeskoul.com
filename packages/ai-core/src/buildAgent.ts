@@ -58,124 +58,9 @@ const ZOE_PROJECT_AGENT_INSPECT_RESPONSE_FILES = 40;
 
 
 
-export type ZoeAgentResult = Readonly<{
-  text: string;
-  metadata: {reasoningSummary?: string};
-  steps: number;
-  fullyReadPaths: readonly string[];
-  /** Server-generated terminal read result, never an application proposal. */
-  databaseInspection?: string;
-}>;
-
-export type ZoeAgentFailureProgress = Readonly<{
-  modelSteps: number;
-  fullyReadFiles: number;
-  stagedFiles: number;
-  lastAction: string | null;
-  actionCounts: Readonly<Record<string, number>>;
-  madeProgress?: boolean;
-  retainedMediaCount?: number;
-  editConvergenceStalled?: true;
-  equivalentRejectionBudgetExhausted?: true;
-  equivalentRejectionCategory?: ZoeProposalRejectionCategory;
-}>;
-
-export class ZoeProjectAgentError extends Error {
-  constructor(
-    readonly code: "AGENT_INVALID_RESPONSE" | "AGENT_INSPECTION_INCOMPLETE" | "AGENT_BUILD_PAUSED" | "AGENT_MEDIA_PAUSED" | "AGENT_SHOPIFY_APPROVAL_REQUIRED",
-    readonly progress?: ZoeAgentFailureProgress,
-    readonly verificationPause?: ZoeAgentCheckpointState["verificationPause"],
-  ) {
-    super(code);
-    this.name = "ZoeProjectAgentError";
-  }
-}
-
 import {applicationMailPath,mailProposals,reviewProposal} from "@zoeskoul/platform-server/mail/sdk";
-function enabledMailProposals(){return process.env.NODE_ENV==="production" ? process.env.ZOEMAIL_PRODUCTION_ENABLED==="1" && process.env.ZOEMAIL_AI_ENABLED==="1" && !!process.env.ZOEMAIL_AI_ROUTES : process.env.ZOEMAIL_AI_ENABLED==="1" && !!process.env.ZOEMAIL_GATEWAY_SECRET;}
-/** A server-supplied media catalog/selection tool. Optional existing-image optimization uses a separately admitted storage operation. Never generation or source save. */
-export type ZoeAgentMediaTool = (action:Readonly<{kind:"media_list"|"media_select";path:string;query:string}>)=>Promise<unknown>;
-export type ZoeShopifyDiscoveryPort=Readonly<{binding:string;read:(action:Readonly<{path:string;query:string}>)=>Promise<unknown>;approval?:Readonly<{media?:true;propose:(query:string)=>Promise<ShopifyApprovalProposal|null>;receipt:(write:ShopifyApprovalProposal)=>Promise<unknown>}>}>;
-export type ZoeDatabaseSchemaPort=Readonly<{binding:string;read:(path:string)=>Promise<unknown>}>;
-export function zoeProjectAgentResponseSchema(mediaAvailable=false,mediaGeneration=false,functionalVerification=false,publicProgress=false,shopifyDiscovery=false,databaseSchema=false,pagePlanning=false) {
-  return {
-    type: "object", additionalProperties: false,
-    required: ["kind", "path", "query", "prefix", "offset", "limit", "summary", "edits", "patches", "reads", ...(publicProgress?["publicUpdate"]:[])],
-    properties: {
-      kind: {type: "string", enum: offeredProjectTools({pagePlanning,mediaAvailable,mediaGeneration,functionalVerification,shopifyDiscovery,databaseSchema,mail:enabledMailProposals()})},
-      path: {type: "string"},
-      query: {type: "string"},
-      prefix: {type: "string"},
-      offset: {type: "integer"},
-      limit: {type: "integer"},
-      summary: {type: "string"},
-      ...(publicProgress?{publicUpdate:{type:"string"}}:{}),
-      edits: {type: "array", items: {
-        type: "object", additionalProperties: false, required: ["path", "content", "create"],
-        properties: {path: {type: "string"}, content: {type: "string"}, create: {type: "boolean"}},
-      }},
-      patches: {type: "array", items: {
-        type: "object", additionalProperties: false, required: ["path", "before", "after", "offset", "sha256"],
-        properties: {path: {type: "string"}, before: {type: "string"}, after: {type: "string"}, offset: {type: "integer"}, sha256: {type: "string"}},
-      }},
-      reads: {type: "array", items: {
-        type: "object", additionalProperties: false, required: ["path", "offset", "limit"],
-        properties: {path: {type: "string"}, offset: {type: "integer"}, limit: {type: "integer"}},
-      }},
-    },
-  };
-}
-
-type InspectionAction = Readonly<{
-  kind: ProjectAction;
-  path: string; query: string; prefix: string; offset: number; limit: number;
-  summary: string; edits: unknown[]; patches: unknown[]; reads: unknown[]; publicUpdate?:unknown;
-}>;
-
-class ZoeAgentActionValidationError extends ZoeProjectAgentError {
-  constructor(readonly correction: string, readonly diagnosticCode="AGENT_ACTION_SCHEMA_INVALID") {
-    super("AGENT_INVALID_RESPONSE");
-  }
-}
-
-function parseAction(text: string, mediaAvailable=false,mediaGeneration=false,functionalVerification=false,publicProgress=false,shopifyDiscovery=false,databaseSchema=false,pagePlanning=false): InspectionAction {
-  let value: unknown;
-  if (!text.trim()) throw new ZoeAgentActionValidationError("Return one complete JSON action object.");
-  try {
-    value = parseAiJsonText<unknown>(text);
-  } catch (error) {
-    if (error instanceof SyntaxError ||
-        (typeof error === "object" && error !== null && "name" in error && error.name === "SyntaxError")) {
-      // Never replay the provider here. The authorized agent loop may use a
-      // separate remaining ordinal for a corrective action.
-      throw new ZoeAgentActionValidationError("The JSON could not be parsed. Escape source strings and close every string, array, and object.");
-    }
-    throw error;
-  }
-  if (!value || typeof value !== "object" || Array.isArray(value)) {
-    throw new ZoeAgentActionValidationError("Return an action object rather than an array or scalar.");
-  }
-  const item = value as Record<string, unknown>;
-  const schema=zoeProjectAgentResponseSchema(mediaAvailable,mediaGeneration,functionalVerification,publicProgress,shopifyDiscovery,databaseSchema,pagePlanning);
-  if (typeof item.kind!=="string" || !schema.properties.kind.enum.includes(item.kind))
-    throw new ZoeAgentActionValidationError("Choose an action kind offered in the response schema.");
-  if (Object.keys(item).some(key=>!Object.hasOwn(schema.properties,key)))
-    throw new ZoeAgentActionValidationError("Remove fields outside the action schema.");
-  for (const field of ["path","query","prefix","summary"] as const)
-    if(typeof item[field]!=="string")throw new ZoeAgentActionValidationError(`The ${field} field must be a string.`);
-  for (const field of ["offset","limit"] as const)
-    if(!Number.isSafeInteger(item[field]))throw new ZoeAgentActionValidationError(`The ${field} field must be an integer.`);
-  for (const field of ["edits","patches","reads"] as const)
-    if((field==="edits" || item[field]!==undefined) && !Array.isArray(item[field]))
-      throw new ZoeAgentActionValidationError(`The ${field} field must be an array.`);
-  // Previous in-process fixtures omit fields introduced by later structured schemas.
-  // Live structured provider output always includes both empty arrays.
-  return { ...item, patches: item.patches ?? [], reads: item.reads ?? [] } as InspectionAction;
-}
-
-/** Read-only presentation classification using the SAME structured action
- * parser and actual offered tools. Invalid responses have no semantic label.
- * No request or checkpoint field changes; never use this result as authority. */
+import {ZoeProjectAgentError,ZoeAgentActionValidationError,enabledMailProposals,parseAction,zoeProjectAgentResponseSchema,type InspectionAction,type ZoeAgentMediaTool,type ZoeAgentResult,type ZoeAgentFailureProgress,type ZoeShopifyDiscoveryPort,type ZoeDatabaseSchemaPort} from "./buildAgentContract";
+export * from "./buildAgentContract";
 /** Capture only reviewed server ports, never tools named by a model or HTTP body. */
 export function createProjectAgent(ports: BuildAgentPorts) {
  const {
@@ -229,16 +114,6 @@ export function createProjectAgent(ports: BuildAgentPorts) {
    normalizeZoeAgentPublicUpdate,
    publicZoeActivityText
  }=ports;
-
-function readZoeProjectAgentActivityAction(text:string,mediaAvailable:boolean,mediaGeneration:boolean,functionalVerification:boolean,publicProgress=false,shopifyDiscovery=false,databaseSchema=false,pagePlanning=false):{action:InspectionAction["kind"];publicUpdate?:string}|undefined {
-  try{
-    const selected=parseAction(text,mediaAvailable,mediaGeneration,functionalVerification,publicProgress,shopifyDiscovery,databaseSchema,pagePlanning);
-    // Page planning is not accepted until the agent validates and checkpoints it.
-    // Never show an unaccepted proposed sitemap as a customer-facing decision.
-    const publicUpdate=publicProgress&&selected.kind!=="page_plan"?publicZoeActivityText(normalizeZoeAgentPublicUpdate(selected.publicUpdate),400):undefined;
-    return {action:selected.kind,...(publicUpdate?{publicUpdate}:{})};
-  }catch{return undefined;}
-}
 
 async function runZoeProjectAgent(input: Readonly<{
   workspace: WorkspaceStateV2;
@@ -1019,7 +894,7 @@ async function runZoeProjectAgent(input: Readonly<{
       ...(proposalSummary===undefined?{}:{proposalSummary}),
       ...(verificationPurpose?{verificationPurpose}:{})});
   }
-  function repairedStandaloneCandidate(state:ZoeAgentCheckpointState){
+  async function repairedStandaloneCandidate(state:ZoeAgentCheckpointState){
     if(input.sourceScope!=="standalone-draft"||!input.checkpoint||!input.validateCandidate)return null;
     const prepared=finalizeStandaloneRepair(state);
     if(!prepared)return null;
@@ -1027,7 +902,7 @@ async function runZoeProjectAgent(input: Readonly<{
     const response=last.response as {summary:string;verificationPlan?:unknown};
     if(input.requireStandaloneVerificationPlan&&!response.verificationPlan)return null;
     const candidate={summary:response.summary,edits:[...prepared.stagedEdits],fullyReadPaths:[...prepared.fullyReadPaths]};
-    if(input.validateCandidate(candidate))return null;
+    if(await input.validateCandidate(candidate))return null;
     return {prepared,candidate,result:{text:JSON.stringify({summary:candidate.summary,edits:candidate.edits}),metadata:{reasoningSummary:summary},steps:prepared.nextStep,fullyReadPaths:candidate.fullyReadPaths}};
   }
   async function preserveCheckpoint(nextStep:number, proposalSummary?:string,
@@ -1090,7 +965,7 @@ async function runZoeProjectAgent(input: Readonly<{
     const candidate={summary:state.proposalSummary,edits,fullyReadPaths,...(intermediate?{verificationPurpose:"intermediate" as const}:state.browserChecks?{browserChecks:state.browserChecks}:{})};
     const replayingBuild=state.proposalSummary===BUILD_REVERIFICATION_SUMMARY;
     const validate=intermediate?input.validateIntermediateCandidate??input.validateCandidate:input.validateCandidate;
-    if(!edits.length || validate?.(candidate))throw new ZoeProjectAgentError("AGENT_INVALID_RESPONSE");
+    if(!edits.length || await validate?.(candidate))throw new ZoeProjectAgentError("AGENT_INVALID_RESPONSE");
     const syntax = input.project.stackId === "tanstack-start-v1" ? stagedSyntaxDiagnostics() : [];
     if (syntax.length) {
       recordSyntaxRejection(syntax);
@@ -1210,7 +1085,7 @@ async function runZoeProjectAgent(input: Readonly<{
     return !!latest && ["candidate-syntax-rejected","candidate-build-rejected","candidate-build-investigation"].includes(latest.action) &&
       latest.arguments.draftSha256!==draftDigest();
   }
-  function intermediateCandidate() {
+  async function intermediateCandidate() {
     if(!input.verifyCandidate || !input.checkpoint || !input.validateIntermediateCandidate || !stagedEdits.size)return null;
     const syntax = stagedSyntaxDiagnostics();
     if (syntax.length) { recordSyntaxRejection(syntax); return null; }
@@ -1226,7 +1101,7 @@ async function runZoeProjectAgent(input: Readonly<{
     // preflight failures still use the existing intermediate verifier.
     if(finalFirst && !["candidate-syntax-rejected","candidate-build-rejected","candidate-build-investigation","candidate-runtime-rejected","candidate-browser-rejected","candidate-source-investigation","candidate-intermediate-preflight"].includes(previous?.action??""))return null;
     const candidate={summary:"Intermediate working draft verification",edits:[...stagedEdits.values()],fullyReadPaths:inspectedPaths()};
-    const code=input.validateIntermediateCandidate(candidate);
+    const code=await input.validateIntermediateCandidate(candidate);
     if(code){
       const response={code,...stagedSourcePolicyFeedback(),instruction:"The staged code remains private. Correct the indicated structural constraint using the existing tools. No build or source promotion occurred."};
       if(previous?.action!=="candidate-intermediate-preflight" || previous.arguments.draftSha256!==digest ||
@@ -1289,7 +1164,7 @@ async function runZoeProjectAgent(input: Readonly<{
       const plan=pagePlanning?readZoePublicPagePlan(observations):null;
       if(plan&&plannedMissingPages(plan).length)throw new ZoeProjectAgentError("AGENT_INVALID_RESPONSE");
       const merged=[...stagedEdits.values()],fullyReadPaths=inspectedPaths();
-      if(merged.length&&input.validateCandidate?.({summary:restored.proposalSummary,edits:merged,fullyReadPaths}))
+      if(merged.length&&await input.validateCandidate?.({summary:restored.proposalSummary,edits:merged,fullyReadPaths}))
         throw new ZoeProjectAgentError("AGENT_INVALID_RESPONSE");
       if(hasDatabaseSchemaCompletion(restored.observations)){
         const databaseInspection=readDatabaseSchemaCompletion(restored);
@@ -1299,7 +1174,7 @@ async function runZoeProjectAgent(input: Readonly<{
       return {text:JSON.stringify({summary:restored.proposalSummary,edits:merged}),metadata:{reasoningSummary:summary},steps:startStep,fullyReadPaths};
     }
     if(input.resumeCheckpoint&&restored.phase==="working"&&!pendingApproval){
-      const repaired=repairedStandaloneCandidate(input.restoreCheckpoint);
+      const repaired=await repairedStandaloneCandidate(input.restoreCheckpoint);
       if(repaired){
         await input.checkpoint(repaired.prepared,input.restoreCheckpoint);
         return repaired.result;
@@ -1312,7 +1187,7 @@ async function runZoeProjectAgent(input: Readonly<{
   // return to working state and stop this request without a paid model call.
   if(input.resumeCheckpoint && input.restoreCheckpoint && !pendingShopifyContentApproval(input.restoreCheckpoint) && input.verifyCandidate && input.checkpoint){
     const pending=agentReverificationState(input.restoreCheckpoint);
-    if(pending && !input.validateCandidate?.({summary:pending.proposalSummary!,edits:pending.stagedEdits,fullyReadPaths:pending.fullyReadPaths})){
+    if(pending && !await input.validateCandidate?.({summary:pending.proposalSummary!,edits:pending.stagedEdits,fullyReadPaths:pending.fullyReadPaths})){
       await input.checkpoint(pending,input.restoreCheckpoint);
       const resolved=await resolvePendingBuild(pending);
       if(resolved)return resolved;
@@ -1326,7 +1201,7 @@ async function runZoeProjectAgent(input: Readonly<{
     if(input.project.stackId!=="tanstack-start-v1" || !input.functionalVerification || !input.checkpoint ||
       !input.verifyCandidate || !input.validateCandidate)return {attempted:false,result:null};
     const pending=agentStalledFinalizationState(state);
-    if(!pending || stagedSyntaxDiagnostics().length || input.validateCandidate({summary:pending.proposalSummary!,edits:pending.stagedEdits,fullyReadPaths:pending.fullyReadPaths}))return {attempted:false,result:null};
+    if(!pending || stagedSyntaxDiagnostics().length || await input.validateCandidate({summary:pending.proposalSummary!,edits:pending.stagedEdits,fullyReadPaths:pending.fullyReadPaths}))return {attempted:false,result:null};
     await input.checkpoint(pending,state);
     return {attempted:true,result:await resolvePendingBuild(pending)};
   }
@@ -1339,7 +1214,7 @@ async function runZoeProjectAgent(input: Readonly<{
   if(!equivalentRejectionBudgetExhausted() && input.resumeCheckpoint && input.restoreCheckpoint?.phase==="working" && !input.restoreCheckpoint.pendingImage && startStep>0 &&
       (startStep % ZOE_AGENT_STEPS_PER_SLICE===0 || hasUnverifiedCompilerRepair()) && startStep<maxSteps && input.validateIntermediateCandidate &&
       !(input.mediaOptimization && input.restoreCheckpoint.observations.at(-1)?.action==="existing-media-capability-upgraded")){
-    const candidate=intermediateCandidate();
+    const candidate=await intermediateCandidate();
     if(candidate){
       const pending=await preserveCheckpoint(startStep,candidate.summary,"verification-pending",input.restoreCheckpoint,"intermediate");
       if(!pending)throw new ZoeProjectAgentError("AGENT_INVALID_RESPONSE");
@@ -1780,7 +1655,7 @@ async function runZoeProjectAgent(input: Readonly<{
           instruction:"Keep the staged source. Create or repair the missing planned public route files before proposing. A section or navigation link alone is not a page."}});
         compactStagedReadObservations();continue;
       }
-      const rejection = merged.length ? input.validateCandidate?.({summary:action.summary,edits:merged,fullyReadPaths}) : null;
+      const rejection = merged.length ? await input.validateCandidate?.({summary:action.summary,edits:merged,fullyReadPaths}) : null;
       if (rejection) {
         // Candidate validation is a promotion gate, not a reason to discard
         // authorized generated files. Keep the private draft for AI repair.
@@ -1857,7 +1732,7 @@ async function runZoeProjectAgent(input: Readonly<{
         compactStagedReadObservations();
         if(input.sourceScope==="standalone-draft"){
           responseCorrections=0;
-          const repaired=repairedStandaloneCandidate(checkpointState(step+1));
+          const repaired=await repairedStandaloneCandidate(checkpointState(step+1));
           if(repaired){
             // First durably consume the already settled patch ordinal. Then use
             // the same-ordinal reservation fence before preparing verification.
@@ -2044,7 +1919,7 @@ async function runZoeProjectAgent(input: Readonly<{
         // then let the model act on fresh evidence. The existing guard remains
         // in force for an unchanged failure or already verified candidate.
         const repairBoundary=(consecutiveIneffectiveActions>=3||repeatedStandaloneRepairReads>=3) && hasUnverifiedCompilerRepair();
-        const candidate=!editConvergenceStalled && !equivalentRejectionBudgetExhausted() && proposalSummary===undefined && (step+1===maxSteps || repairBoundary) ? intermediateCandidate() : null;
+        const candidate=!editConvergenceStalled && !equivalentRejectionBudgetExhausted() && proposalSummary===undefined && (step+1===maxSteps || repairBoundary) ? await intermediateCandidate() : null;
         if(candidate){
           const pending=await preserveCheckpoint(step+1,candidate.summary,"verification-pending",undefined,"intermediate");
           if(!pending)throw new ZoeProjectAgentError("AGENT_INVALID_RESPONSE");
@@ -2090,5 +1965,5 @@ async function runZoeProjectAgent(input: Readonly<{
       (lastResponseCorrectionStep===maxSteps-1 && responseCorrections>0)))),
   });
 }
- return {runZoeProjectAgent, readZoeProjectAgentActivityAction};
+ return {runZoeProjectAgent};
 }

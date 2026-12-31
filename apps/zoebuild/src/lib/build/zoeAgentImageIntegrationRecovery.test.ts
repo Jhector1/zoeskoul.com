@@ -1,6 +1,6 @@
 import {describe,it,expect} from "vitest";
 import type {WorkspaceStateV2} from "@zoeskoul/learner-workspace/ide/types";
-import {runZoeProjectAgent} from "./zoeProjectAgentLoop";
+import {runZoeProjectAgent} from "../../../tests/agentFixture";
 import {agentImageObservation,retainedAgentImageEvidence,needsAgentImageIntegrationRecovery,type ZoeAgentImageIntent} from "./zoeAgentMediaIntent";
 import type {ZoeAgentCheckpointState} from "./zoeAgentCheckpointState";
 import {compactZoeAgentContext} from "./zoeAgentContextWindow";

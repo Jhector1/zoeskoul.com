@@ -1,3 +1,6 @@
+import {prepareConversation} from './conversation'
+import {workflows} from './workflows'
+import {responseProof} from '@zoeskoul/ai-client/workflow'
 import {createServer,type IncomingMessage,type ServerResponse} from 'node:http'
 import {timingSafeEqual} from 'node:crypto'
 import {once} from 'node:events'
@@ -17,7 +20,8 @@ function authenticate(req:IncomingMessage,secret:string){
      !timingSafeEqual(Buffer.from(supplied),Buffer.from(proof(secret,req.method!,req.url!,raw,hash,time,nonce))))throw new Refused()
   const scope=JSON.parse(Buffer.from(raw,'base64url').toString()) as Scope
   const valid=(s:string)=>typeof s==='string'&&/^[a-zA-Z0-9._:@-]{1,128}$/.test(s)
-  if(!scope||!valid(scope.userId)||!valid(scope.workspaceId)||scope.workspaceId!==scope.userId||
+  if(!scope||!valid(scope.userId)||!valid(scope.workspaceId)||
+    (scope.workspaceId!==scope.userId&&(!scope.projectId||(!scope.epoch&&!scope.sessionHash)))||
     typeof scope.capability!=='string'||!Object.hasOwn(capabilities,scope.capability)||
     (scope.capability==='website.generate'?scope.projectId!==undefined:!valid(scope.projectId!))||
     Object.keys(scope).some(k=>!['userId','workspaceId','projectId','capability','revision','sessionHash','epoch','mailRequestId','expiresAt'].includes(k)))throw new Refused()
@@ -29,6 +33,7 @@ function reply(res:ServerResponse,code:number,data:unknown){
 }
 export function gateway({authorize,store,secret,resolve,models,ready,maxBytes}:Dependencies){
   if(!/^[a-f0-9]{64}$/.test(secret))throw Error('ZOEAI_SECRET_REQUIRED')
+  const workflow=workflows(authorize)
   let active=0,counts=0,readingBytes=0
   const server=createServer({requestTimeout:15000,headersTimeout:10000,maxHeaderSize:8192},async(req,res)=>{
     const start=Date.now()
@@ -58,10 +63,15 @@ export function gateway({authorize,store,secret,resolve,models,ready,maxBytes}:D
       }
       const body=Buffer.concat(chunks).toString()
       if(wireDigest(body)!==hash)throw new Refused()
+      if(!get&&path==='/v1/workflows'){
+        const result=JSON.stringify(await workflow(scope,JSON.parse(body)))
+        res.writeHead(200,{'content-type':'application/json','cache-control':'no-store','x-ai-response':responseProof(secret,nonce,result)})
+        return res.end(result)
+      }
       if(get&&path==='/v1/models')return reply(res,200,models(scope))
       if(get&&path==='/v1/capabilities')return reply(res,200,Object.entries(capabilities).filter(([,c])=>c.product===capabilities[scope.capability].product))
-      if(!get&&(path==='/v1/executions'||path==='/v1/count')){
-        const d=JSON.parse(body) as Dispatch
+      if(!get&&(path==='/v1/executions'||path==='/v1/count'||path==='/v1/conversation')){
+        const d:Dispatch=path==='/v1/conversation'?prepareConversation(scope,JSON.parse(body)):JSON.parse(body)
         if(typeof d.id!=='string'||!idPattern.test(d.id)||(!d.media&&(typeof d.summary!=='boolean'||typeof d.commentary!=='boolean')))throw new Refused(400)
         const count=path==='/v1/count'
         const transport=await resolve(scope,d,count)
@@ -81,7 +91,7 @@ export function gateway({authorize,store,secret,resolve,models,ready,maxBytes}:D
       const match=/^\/v1\/executions\/([^/?]+)(?:\/(cancel|events\?after=(\d{1,9})))?$/.exec(path)
       if(!match||!idPattern.test(match[1]!)||get===(match[2]==='cancel'))throw new Refused(404)
       const id=match[1]!
-      if(get)await authorize(scope)
+      await authorize(scope)
       let checked=Date.now()
       let status=await store.status(id,scope,!get)
       if(match[3]===undefined)return reply(res,200,status)

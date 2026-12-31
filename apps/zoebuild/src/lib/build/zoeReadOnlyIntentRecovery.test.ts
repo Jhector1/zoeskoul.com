@@ -1,5 +1,5 @@
 import {expect,it,vi} from "vitest";
-import {retryZoeReadOnlyIntent} from "./zoeReadOnlyIntentRecovery";
+import {retryZoeReadOnlyIntent} from "@zoeskoul/ai-core/intentRecovery";
 it("recovers a transient transport and invalid classification before routing once",async()=>{
  const classify=vi.fn().mockRejectedValueOnce(new Error("network")).mockRejectedValueOnce(new SyntaxError()).mockResolvedValueOnce("edit");
  const authorize=vi.fn(async()=>{}),sleep=vi.fn(async(_ms:number)=>{});
