@@ -41,6 +41,9 @@ def canonical():
         '20261230130000_zoemail_private_payload_refs',
         '20261230140000_zoemail_submission_archive',
         '20261230150000_zoemail_publication_and_delivery',
+        '20261230160000_zoemail_project_catalog',
+        '20261231100000_zoeai_attempts',
+        '20261231110000_zoeai_workspace',
     ], 'Review candidate migration boundary')
     return checks, pending, bootstrap['FAILED']
 
@@ -82,7 +85,7 @@ def self_test(checks, pending, historical):
                           *rows, 'COMMIT', MARKER])
     before = report('before')
     assert verify(before, system_id, 'before', checks, pending, historical)[0] == 191
-    assert verify(report('after'), system_id, 'after', checks, pending, historical)[0] == 203
+    assert verify(report('after'), system_id, 'after', checks, pending, historical)[0] == 206
     assert verify(report('baseline'), system_id, 'baseline', checks, pending, historical)[0] == 202
     for phase in ['before','after']:
         try: verify(report('baseline'), system_id, phase, checks, pending, historical)
