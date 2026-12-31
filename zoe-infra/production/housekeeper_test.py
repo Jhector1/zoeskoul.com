@@ -629,6 +629,87 @@ class HousekeeperTests(unittest.TestCase):
         self.assertIn('INDEPENDENT_CANDIDATE_PIN',result['blockers'])
         self.assertFalse(result['mutation_authorized'])
 
+    def reserve_fixture(self):
+        doc,name,svc,rid,journal,path=self.native_rollback_fixture()
+        self.native_recreate_fixture(name,svc,journal,path)
+        proof=self.native_peer_fixture(doc,rid,path)
+        peer=patch.object(hk,'native_peer_observation',return_value=proof);mock=peer.start();self.addCleanup(peer.stop)
+        plan=self.native_plan_call(doc,rid)
+        return doc,rid,path,plan,mock
+
+    def reserve_call(self,doc,rid,plan):
+        return hk.reserve_native_recovery(self.base,'web','fixture',doc['component'],doc['checksum'],rid,plan['plan_sha256'],self.config)
+
+    def test_native_recovery_intent_durable_exact_retry_and_cancel(self):
+        doc,rid,path,plan,_=self.reserve_fixture()
+        before={p:p.read_bytes() for p in self.base.rglob('*.json')}
+        with patch.object(e,'apply_platform_review') as remove,patch.object(hk.subprocess,'run') as pull:
+            intent=self.reserve_call(doc,rid,plan)
+            self.assertEqual(e.native_recovery_intent(self.base,'web','fixture'),intent)
+            self.assertEqual(self.reserve_call(doc,rid,plan),intent)
+            with self.assertRaisesRegex(RuntimeError,'HOUSEKEEPER_NATIVE_RECOVERY_INTENT_DRIFT'):
+                hk.cancel_native_recovery(self.base,'web','fixture','a'*64)
+            hk.cancel_native_recovery(self.base,'web','fixture',intent['checksum'])
+            remove.assert_not_called();pull.assert_not_called()
+        self.assertIsNone(e.native_recovery_intent(self.base,'web','fixture'))
+        folder=self.base/e.STAGE_DIRECTORY/'native-recovery'
+        self.assertEqual(e.safe_json(folder/('cancelled-'+intent['checksum']+'.json')),intent)
+        self.assertEqual(before,{p:p.read_bytes() for p in before})
+        self.assertEqual(hk.stage_reservations(self.base,'web','fixture')[doc['component']],doc)
+
+    def test_native_recovery_intent_rejects_plan_drift_and_conflict(self):
+        doc,rid,path,plan,peer=self.reserve_fixture()
+        with self.assertRaisesRegex(RuntimeError,'HOUSEKEEPER_NATIVE_RECOVERY_APPROVAL_DRIFT'):
+            self.reserve_call(doc,rid,dict(plan,plan_sha256='a'*64))
+        self.assertIsNone(e.native_recovery_intent(self.base,'web','fixture'))
+        intent=self.reserve_call(doc,rid,plan)
+        with self.assertRaisesRegex(RuntimeError,'HOUSEKEEPER_NATIVE_RECOVERY_INTENT_CONFLICT'):
+            self.reserve_call(doc,'f'*64,plan)
+        peer.return_value=dict(peer.return_value,peer_status='rolled-back',peer_phase_ready=False)
+        with self.assertRaisesRegex(RuntimeError,'HOUSEKEEPER_NATIVE_RECOVERY_APPROVAL_DRIFT'):
+            self.reserve_call(doc,rid,plan)
+        self.assertEqual(e.native_recovery_intent(self.base,'web','fixture'),intent)
+
+    def test_native_recovery_intent_independent_blockers(self):
+        doc,rid,path,plan,peer=self.reserve_fixture()
+        peer.return_value=dict(peer.return_value,peer_status='rolled-back',peer_phase_ready=False)
+        with self.assertRaisesRegex(RuntimeError,'HOUSEKEEPER_NATIVE_RECOVERY_INDEPENDENT_BLOCKER'):
+            self.reserve_call(doc,rid,self.native_plan_call(doc,rid))
+        peer.return_value=dict(peer.return_value,peer_status='new',peer_phase_ready=True)
+        with patch.object(hk,'operation_protection',return_value=({IDS[3]},[])):
+            with self.assertRaisesRegex(RuntimeError,'HOUSEKEEPER_NATIVE_RECOVERY_INDEPENDENT_BLOCKER'):
+                self.reserve_call(doc,rid,self.native_plan_call(doc,rid))
+        self.assertIsNone(e.native_recovery_intent(self.base,'web','fixture'))
+
+    def test_native_recovery_intent_fences_local_mutations_and_retention(self):
+        doc,rid,path,plan,_=self.reserve_fixture()
+        self.reserve_call(doc,rid,plan)
+        repo=e.repo_of(doc['reference']);self.images.append(im(IDS[5],repo))
+        pins=e.stage_reservation_pins(self.base,'web','fixture',self.images,self.rows)
+        self.assertEqual(pins[doc['component']],{IDS[0],IDS[3],IDS[5]})
+        funcs=[lambda:hk.stage_pull_guard(self.base,'web','fixture',self.config,doc['component'],doc['reference']),
+               lambda:hk.abandon_stage(self.base,'web','fixture',doc['component'],doc['checksum'],config=self.config),
+               lambda:hk.discard_stage_candidate(self.base,'web','fixture',doc['component'],doc['checksum'],self.config),
+               lambda:hk.archive_stage(self.base,doc,'canonical-pair-handoff'),
+               lambda:hk.verify_routine_stage_admission(self.base,'web','fixture',self.config,{}),
+               lambda:hk.admission_prepare(self.base,'web','fixture',self.config,'a'*40,[],{}),
+               lambda:hk.apply_report(self.base,'web','fixture',self.config,{},set())]
+        with patch.object(e,'apply_platform_review') as remove,patch.object(hk.subprocess,'run') as pull:
+            for func in funcs:
+                with self.assertRaisesRegex(RuntimeError,'HOUSEKEEPER_NATIVE_RECOVERY_INTENT_ACTIVE'):func()
+            remove.assert_not_called();pull.assert_not_called()
+
+    def test_native_recovery_intent_corruption_fails_closed(self):
+        doc,rid,path,plan,_=self.reserve_fixture()
+        intent=self.reserve_call(doc,rid,plan)
+        active=self.base/e.STAGE_DIRECTORY/'native-recovery'/'active.json'
+        bad=dict(intent,run_id='f'*64);hk.atomic_config(active,bad)
+        with self.assertRaisesRegex(RuntimeError,'RETENTION_NATIVE_RECOVERY_INTENT_INVALID'):
+            e.stage_reservation_pins(self.base,'web','fixture',self.images,self.rows)
+        bad['checksum']=e.digest({k:v for k,v in bad.items() if k!='checksum'});hk.atomic_config(active,bad)
+        with self.assertRaisesRegex(RuntimeError,'RETENTION_NATIVE_RECOVERY_INTENT_SCOPE'):
+            hk.require_no_native_recovery(self.base,'web','fixture')
+
     def test_native_peer_observation_verifies_exact_package(self):
         import io,zipfile,os
         stack=contextlib.ExitStack();self.addCleanup(stack.close)

@@ -367,13 +367,49 @@ def stage_discard_intent(base,doc):
     return intent
 
 
+def native_recovery_intent(base,role,host,*,receipts=None):
+    """One durable Web recovery intent, never an accepted-pair receipt."""
+    folder=base/STAGE_DIRECTORY/'native-recovery'
+    if not folder.exists() and not folder.is_symlink():return None
+    safe_dir(folder);path=folder/'active.json'
+    if not path.exists() and not path.is_symlink():return None
+    intent=safe_json(path)
+    require(isinstance(intent,dict) and set(intent)=={'schema','role','host','component','reservation','run_id','plan','checksum'}
+         and intent['schema']==1 and role=='web' and intent['role']==role and intent['host']==host
+         and isinstance(intent['component'],str) and intent['component'] in STAGE_KEYS
+         and isinstance(intent['reservation'],str) and HEX.fullmatch(intent['reservation'])
+         and isinstance(intent['run_id'],str) and HEX.fullmatch(intent['run_id'])
+         and intent['checksum']==digest({k:v for k,v in intent.items() if k!='checksum'}),
+         'RETENTION_NATIVE_RECOVERY_INTENT_INVALID')
+    receipts=stage_reservations(base,role,host) if receipts is None else receipts
+    doc=receipts.get(intent['component']);p=intent['plan']
+    require(doc is not None and doc['schema']==2 and doc['checksum']==intent['reservation']
+         and isinstance(p,dict) and p.get('schema')==1 and p.get('status')=='CROSS_HOST_RECOVERY_PLAN_REVIEWED'
+         and p.get('plan_sha256')==digest({k:v for k,v in p.items() if k!='plan_sha256'})
+         and p.get('mutation_authorized') is False and p.get('candidate_discard_authorized') is False and p.get('pair_rebound') is False
+         and p['local']['role']==role and p['local']['host']==host and p['local']['reservation']==intent['reservation']
+         and p['local']['run_id']==intent['run_id'] and p['peer']['scope']['run_id']==intent['run_id']
+         and p['peer']['peer_status']=='new' and p['peer']['peer_active'] is False
+         and p['blockers']==['DURABLE_NATIVE_RECOVERY_AND_PAIR_REBINDING_REQUIRED']
+         and p['other_stage_reservations']=={} and set(receipts)=={intent['component']},
+         'RETENTION_NATIVE_RECOVERY_INTENT_SCOPE')
+    require(stage_discard_intent(base,doc) is None,'RETENTION_NATIVE_RECOVERY_DISCARD_CONFLICT')
+    return intent
+
+
 def stage_reservation_pins(base,role,host,images,rows,*,receipts=None,pairs=None):
     receipts=stage_reservations(base,role,host) if receipts is None else receipts
+    recovery=native_recovery_intent(base,role,host,receipts=receipts)
     result={}
     for key,doc in receipts.items():
         intent=stage_discard_intent(base,doc)
-        if intent is None and stage_pair_handoff(doc,images,rows,pairs or {}):continue
+        if recovery is None and intent is None and stage_pair_handoff(doc,images,rows,pairs or {}):continue
         result[key]=reference_ids([doc['reference'],{n:doc['baseline'][n] for n in doc['targets']},intent],images)
+        if recovery is not None:
+            # Even the legacy retention caller must preserve all resident
+            # images of the affected family while a recovery is reserved.
+            repo=repo_of(doc['reference'])
+            result[key].update(im['Id'] for im in images if any(repo_of(ref)==repo for ref in (im.get('RepoDigests') or [])+(im.get('RepoTags') or [])))
     return result
 
 

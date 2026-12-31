@@ -604,6 +604,7 @@ def stage_consumers(images,rows,repo):
 
 
 def archive_stage(base,doc,outcome):
+    require_no_native_recovery(base,doc['role'],doc['host'])
     folder=base/STAGE_DIRECTORY;engine.safe_dir(folder)
     path=folder/(doc['component']+'.json')
     need(engine.safe_json(path)==doc,'HOUSEKEEPER_STAGE_RECEIPT_DRIFT')
@@ -626,6 +627,10 @@ def archive_stage(base,doc,outcome):
 
 stage_discard_intent = engine.stage_discard_intent
 
+
+def require_no_native_recovery(base,role,host):
+    need(engine.native_recovery_intent(base,role,host) is None,'HOUSEKEEPER_NATIVE_RECOVERY_INTENT_ACTIVE')
+
 def abandon_stage(base,role,host,key,checksum,docker=engine.D, *, config=None):
     """Release only this extra staging pin, not native controller evidence.
 
@@ -633,6 +638,7 @@ def abandon_stage(base,role,host,key,checksum,docker=engine.D, *, config=None):
     exact prior image set only before a new candidate occupies the slot.
     A partially replaced baseline requires owning-controller recovery.
     """
+    require_no_native_recovery(base,role,host)
     doc=stage_reservations(base,role,host).get(key)
     need(doc is not None and doc['checksum']==checksum,'HOUSEKEEPER_STAGE_RECEIPT_DRIFT')
     need(stage_discard_intent(base,doc) is None,'HOUSEKEEPER_STAGE_DISCARD_RECOVERY_REQUIRED')
@@ -798,6 +804,7 @@ def discard_stage_candidate(base,role,host,key,checksum,config,docker=engine.D):
     removal, then restore the original rollback using the existing adapter.
     A crash leaves the original reservation and discard intent intact.
     """
+    require_no_native_recovery(base,role,host)
     doc=stage_reservations(base,role,host).get(key)
     need(doc is not None and doc['checksum']==checksum and doc['schema']==2,
          'HOUSEKEEPER_STAGE_DISCARD_RECEIPT_REQUIRED')
@@ -1055,12 +1062,65 @@ def native_recovery_plan(base,role,host,key,checksum,run_id,config,docker=engine
     result['plan_sha256']=engine.digest(result);return result
 
 
+def reserve_native_recovery(base,role,host,key,checksum,run_id,approved,config,docker=engine.D):
+    """Persist explicit local recovery approval; exact retry only.
+
+    The peer observation is not a peer lock. This transaction deliberately
+    stops before image removal, pair rebinding or release of either pin.
+    Caller holds deployment.lock; no native history is modified.
+    """
+    active=engine.native_recovery_intent(base,role,host)
+    if active is not None:
+        need((active['component'],active['reservation'],active['run_id'],active['plan']['plan_sha256'])==
+             (key,checksum,run_id,approved),'HOUSEKEEPER_NATIVE_RECOVERY_INTENT_CONFLICT')
+    plan=native_recovery_plan(base,role,host,key,checksum,run_id,config,docker)
+    need(plan['plan_sha256']==approved,'HOUSEKEEPER_NATIVE_RECOVERY_APPROVAL_DRIFT')
+    need(plan['blockers']==['DURABLE_NATIVE_RECOVERY_AND_PAIR_REBINDING_REQUIRED']
+         and plan['peer']['peer_status']=='new' and plan['other_stage_reservations']=={},
+         'HOUSEKEEPER_NATIVE_RECOVERY_INDEPENDENT_BLOCKER')
+    intent={'schema':1,'role':role,'host':host,'component':key,'reservation':checksum,'run_id':run_id,'plan':plan}
+    intent['checksum']=engine.digest(intent)
+    if active is not None:
+        need(active==intent,'HOUSEKEEPER_NATIVE_RECOVERY_INTENT_DRIFT')
+    else:
+        folder=base/STAGE_DIRECTORY/'native-recovery'
+        if not folder.exists():
+            folder.mkdir(mode=0o700)
+            fd=os.open(folder.parent,os.O_DIRECTORY|os.O_NOFOLLOW)
+            try:os.fsync(fd)
+            finally:os.close(fd)
+        engine.safe_dir(folder)
+        atomic_config(folder/'active.json',intent)
+        need(engine.native_recovery_intent(base,role,host)==intent,'HOUSEKEEPER_NATIVE_RECOVERY_INTENT_DRIFT')
+    emit('HOUSEKEEPER_NATIVE_RECOVERY_RESERVED',intent['checksum'])
+    emit('HOUSEKEEPER_NATIVE_RECOVERY_STATUS','LOCAL_INTENT_RESERVED_PEER_LOCK_REQUIRED')
+    return intent
+
+
+def cancel_native_recovery(base,role,host,checksum):
+    """Cancel only local intent; original stage/native pins remain untouched."""
+    intent=engine.native_recovery_intent(base,role,host)
+    need(intent is not None and intent['checksum']==checksum,'HOUSEKEEPER_NATIVE_RECOVERY_INTENT_DRIFT')
+    folder=base/STAGE_DIRECTORY/'native-recovery'
+    history=folder/('cancelled-'+checksum+'.json')
+    if history.exists() or history.is_symlink():need(engine.safe_json(history)==intent,'HOUSEKEEPER_NATIVE_RECOVERY_ARCHIVE_DRIFT')
+    # One atomic rename: there is no gap between recording cancellation and
+    # removing the active fence. Repeated identical approved intents have
+    # identical evidence; never overwrite a differing history record.
+    os.replace(folder/'active.json',history)
+    fd=os.open(folder,os.O_DIRECTORY|os.O_NOFOLLOW)
+    try:os.fsync(fd)
+    finally:os.close(fd)
+    emit('HOUSEKEEPER_NATIVE_RECOVERY_CANCELLED',checksum)
+
+
 def stage_pull_guard(base,role,host,config,key,ref,docker=engine.D):
     """Reserve the exact routine slots under deployment.lock before mutation.
 
     A displaced rollback has a durable original plan and immutable digest.
     Only the native activation controller may replace baseline workloads.
     """
+    require_no_native_recovery(base,role,host)
     need(config['mode']=='enforce' and config['role']==role and config['host']==host,
          'HOUSEKEEPER_ADMISSION_ENFORCE_REQUIRED')
     need(key in STAGE_KEYS,'HOUSEKEEPER_STAGE_COMPONENT_SCOPE')
@@ -1128,6 +1188,7 @@ def stage_pull_verify(plan,docker=engine.D):
         reservation=plan['stage_reservation'];doc=reservation['receipt']
         need(stage_reservations(Path(reservation['base']),doc['role'],doc['host']).get(doc['component'])==doc,
              'HOUSEKEEPER_STAGE_RECEIPT_DRIFT')
+        require_no_native_recovery(Path(reservation['base']),doc['role'],doc['host'])
         if doc['schema']==2:stage_displacement_inventory(doc,images,rows,pulled=True)
     for repo,p in plan['families'].items():
         need(stage_consumers(images,rows,repo)==plan['stage_baseline'],'HOUSEKEEPER_STAGE_BASELINE_DRIFT')
@@ -1147,6 +1208,7 @@ def verify_routine_stage_admission(base,role,host,config,prepared,docker=engine.
     durable reservation and live image inventory. A configuration-only no-op
     needs no new image reservation. Never create, evict, pull or archive here.
     """
+    require_no_native_recovery(base,role,host)
     need(config['mode']=='enforce' and config['role']==role and config['host']==host
          and prepared['role']==role and prepared['host']==host,
          'HOUSEKEEPER_STAGE_ACTIVATION_SCOPE')
@@ -1266,6 +1328,7 @@ def admission_prepare(base,role,host,config,revision,targets,baseline,docker=eng
     Persist the exact intent and displaced digest BEFORE mutation. An exact
     retry is possible only while all baseline containers remain unchanged.
     """
+    require_no_native_recovery(base,role,host)
     intent=admission_intent(role,host,config,revision,targets,baseline)
     staged=stage_reservations(base,role,host)
     relevant={k:d for k,d in staged.items() if engine.repo_of(d['reference']) in {t[4] for t in targets}}
@@ -1460,6 +1523,7 @@ def safe_summary(report):
 
 
 def apply_report(base,role,host,config,report,selected,docker=engine.D):
+    require_no_native_recovery(base,role,host)
     need(not report['execution_blocked'],'HOUSEKEEPER_OPERATION_BLOCKED')
     removed=[]; deferred=[]
     for repo,review in report['families'].items():
@@ -1561,7 +1625,7 @@ def reconcile(base,role,host,config,manifest,docker=engine.D):
 def main(argv=None):
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('action',choices=('plan','run','apply','enable','disable','cache','enable-cache','init-config',
-                                          'retirement-plan','retire-local','enrollment-plan','adopt-current','reconcile','admission-plan','admission-status','admission-restore','admission-finish','stage-status','stage-abandon','stage-discard-candidate','stage-native-rollback-review','stage-native-recovery-plan'))
+                                          'retirement-plan','retire-local','enrollment-plan','adopt-current','reconcile','admission-plan','admission-status','admission-restore','admission-finish','stage-status','stage-abandon','stage-discard-candidate','stage-native-rollback-review','stage-native-recovery-plan','stage-native-recovery-reserve','stage-native-recovery-cancel'))
     parser.add_argument('--role',choices=tuple(FAMILIES))
     parser.add_argument('--plan-sha')
     parser.add_argument('--reservation-id')
@@ -1569,6 +1633,8 @@ def main(argv=None):
     parser.add_argument('--stage-component',choices=sorted(STAGE_KEYS))
     parser.add_argument('--stage-checksum')
     parser.add_argument('--native-run-id')
+    parser.add_argument('--native-recovery-plan-sha')
+    parser.add_argument('--native-recovery-intent-sha')
     parser.add_argument('--targets-json',help='Admission-plan service to immutable registry reference map')
     parser.add_argument('--cache-enabled',action='store_true')
     parser.add_argument('--abandon-historical-resume',action='store_true')
@@ -1576,12 +1642,17 @@ def main(argv=None):
     args=parser.parse_args(argv)
     need((args.action=='admission-plan')==(args.targets_json is not None),'HOUSEKEEPER_ADMISSION_OPTION_SCOPE')
     need((args.action in ('admission-restore','admission-finish'))==(isinstance(args.reservation_id,str) and bool(engine.HEX.fullmatch(args.reservation_id))) and (args.action=='admission-finish')==(args.direct_journal is not None),'HOUSEKEEPER_ADMISSION_RECOVERY_OPTION_SCOPE')
-    need((args.action in ('stage-abandon','stage-discard-candidate','stage-native-rollback-review','stage-native-recovery-plan'))==(args.stage_component is not None)==(args.stage_checksum is not None)
+    need((args.action in ('stage-abandon','stage-discard-candidate','stage-native-rollback-review','stage-native-recovery-plan','stage-native-recovery-reserve'))==(args.stage_component is not None)==(args.stage_checksum is not None)
          and (args.stage_checksum is None or bool(engine.HEX.fullmatch(args.stage_checksum))),
          'HOUSEKEEPER_STAGE_OPTION_SCOPE')
-    need((args.action in ('stage-native-rollback-review','stage-native-recovery-plan'))==(args.native_run_id is not None)
+    need((args.action in ('stage-native-rollback-review','stage-native-recovery-plan','stage-native-recovery-reserve'))==(args.native_run_id is not None)
          and (args.native_run_id is None or bool(engine.HEX.fullmatch(args.native_run_id))),
          'HOUSEKEEPER_NATIVE_ROLLBACK_OPTION_SCOPE')
+    need((args.action=='stage-native-recovery-reserve')==(isinstance(args.native_recovery_plan_sha,str) and bool(engine.HEX.fullmatch(args.native_recovery_plan_sha)))
+         and (args.action=='stage-native-recovery-cancel')==(isinstance(args.native_recovery_intent_sha,str) and bool(engine.HEX.fullmatch(args.native_recovery_intent_sha)))
+         and (args.native_recovery_plan_sha is None or bool(engine.HEX.fullmatch(args.native_recovery_plan_sha)))
+         and (args.native_recovery_intent_sha is None or bool(engine.HEX.fullmatch(args.native_recovery_intent_sha))),
+         'HOUSEKEEPER_NATIVE_RECOVERY_OPTION_SCOPE')
     need(os.geteuid()==0,'HOUSEKEEPER_ROOT_REQUIRED')
     os.umask(0o077)
     # Never inherit a caller's Docker endpoint or mutable Compose routing.
@@ -1614,13 +1685,21 @@ def main(argv=None):
     try:
         config=engine.safe_json(CONFIG)
         need(validate_config(config,manifest)==role and config['host']==host,'HOUSEKEEPER_CONFIG_DRIFT')
+        active_native=engine.native_recovery_intent(engine.BASE,role,host)
+        if active_native is not None and args.action not in ('plan','stage-status','stage-native-rollback-review','stage-native-recovery-plan','stage-native-recovery-reserve','stage-native-recovery-cancel','admission-status'):
+            emit('HOUSEKEEPER_STATUS','NATIVE_RECOVERY_INTENT_ACTIVE');return 75
         before=disk_status();emit('HOUSEKEEPER_DISK_BEFORE',before)
         if args.action not in ('run','plan','admission-status','admission-restore','admission-finish','stage-status'):
             need(engine.pending_release_admission(engine.BASE) is None,'HOUSEKEEPER_ADMISSION_RECOVERY_REQUIRED')
         if args.action=='stage-status':
             docs=stage_reservations(engine.BASE,role,host)
             emit('HOUSEKEEPER_STAGE_RESERVATIONS',docs)
+            emit('HOUSEKEEPER_NATIVE_RECOVERY_INTENT',active_native)
             emit('HOUSEKEEPER_STAGE_DISCARD_INTENTS',{key:i for key,doc in docs.items() if (i:=stage_discard_intent(engine.BASE,doc)) is not None});return 0
+        if args.action=='stage-native-recovery-reserve':
+            reserve_native_recovery(engine.BASE,role,host,args.stage_component,args.stage_checksum,args.native_run_id,args.native_recovery_plan_sha,config);return 0
+        if args.action=='stage-native-recovery-cancel':
+            cancel_native_recovery(engine.BASE,role,host,args.native_recovery_intent_sha);return 0
         if args.action=='stage-native-recovery-plan':
             plan=native_recovery_plan(engine.BASE,role,host,args.stage_component,args.stage_checksum,args.native_run_id,config)
             emit('HOUSEKEEPER_NATIVE_RECOVERY_PLAN',plan);return 0

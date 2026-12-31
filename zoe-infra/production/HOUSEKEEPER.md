@@ -592,3 +592,51 @@ proof and independent pins, persist a resumable discard/restore intent, and
 commit accepted-pair rebinding without changing the historical native journals.
 This checkpoint does not implement that mutation, Runner-local recovery, or
 universal writer enrollment. Do not install it alone.
+
+### HK3C2G: durable local native recovery intent (no image mutation)
+
+A reviewed HK3C2F plan is diagnostic evidence, not a distributed lock. An
+operator may now reserve that exact plan under the Web deployment lock. The
+reservation requires a fresh identical plan hash, an inactive `new` Runner
+peer, no other stage reservations, and no independent candidate blocker.
+A rolled-back Runner requires separate peer reconciliation and is refused.
+The durable `release-stage-reservations/native-recovery/active.json` binds
+one stage checksum, native run, both observations and the original pair
+proposal. An identical reserve command revalidates the plan and returns the
+same intent; drift or a competing approval is refused without replacement.
+
+After the consolidated release is installed and host-qualified, the operator
+can inspect and explicitly reserve the plan using the existing installed
+housekeeper (placeholders are the exact hashes from the live review):
+
+```sh
+sudo /usr/bin/python3 -I -B /usr/local/lib/zoe-housekeeper/housekeeper.py stage-native-recovery-plan \
+  --stage-component signer --stage-checksum <stage-sha> --native-run-id <run-id>
+sudo /usr/bin/python3 -I -B /usr/local/lib/zoe-housekeeper/housekeeper.py stage-native-recovery-reserve \
+  --stage-component signer --stage-checksum <stage-sha> --native-run-id <run-id> \
+  --native-recovery-plan-sha <plan-sha>
+sudo /usr/bin/python3 -I -B /usr/local/lib/zoe-housekeeper/housekeeper.py stage-status
+```
+
+While the local intent is active, the installed housekeeper defers scheduled
+mutation and config changes; native pre-maintenance admission, stage
+pull/discard/abandon/handoff and direct admission refuse. The common retention
+planner additionally pins the affected repository's resident images. This
+fence only covers the integrated writers: it does not stop an unqualified
+external writer or a remote peer from acting independently. Native rollback
+and diagnostic inspection remain separate from new activation.
+
+Cancellation is an explicit local evidence operation, not recovery success:
+
+```sh
+sudo /usr/bin/python3 -I -B /usr/local/lib/zoe-housekeeper/housekeeper.py stage-native-recovery-cancel \
+  --native-recovery-intent-sha <intent-sha>
+```
+
+Cancellation atomically archives the exact intent in the same directory and
+leaves the original stage receipt and all native evidence untouched. No
+candidate is discarded, rollback pulled, pair rebound or native journal
+rewritten. `LOCAL_INTENT_RESERVED_PEER_LOCK_REQUIRED` is deliberately not a
+completion result. A durable authenticated peer fence and recovery execution
+under both hosts' deployment authorities are still required. Do not use this
+intermediate checkpoint as an independently qualified production release.
