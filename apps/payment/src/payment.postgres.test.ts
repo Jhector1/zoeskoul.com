@@ -575,10 +575,59 @@ describe.runIf(process.env.PAYMENT_TEST_DATABASE === "payment_v18")("isolated Po
     await expect(credential(stale, ownerId)).rejects.toThrow();
     expect(fetcher.mock.calls.filter(([url]) => url.endsWith("/oauth2/token"))).toHaveLength(0);
     await disconnect(stale);
-    expect((await owned(ownerId, c.id)).status).toBe("revoked");
+    const revoked = await owned(ownerId, c.id);
+    expect(revoked.status).toBe("revoked");
     expect(await prisma.paymentCredential.findUnique({ where: { connectionId: c.id } })).toBeNull();
+    await expect(credential(c, ownerId)).rejects.toThrow();
+    await disconnect(revoked);
+    expect(fetcher.mock.calls.filter(([url]) => url.endsWith("/oauth2/revoke"))).toHaveLength(1);
+    expect(await prisma.paymentAudit.count({ where: { subject: c.id, action: "disconnected" } })).toBe(1);
     expect((await owned(ownerId, connectionId)).status).toBe("active");
+    expect(await prisma.paymentCredential.findUnique({ where: { connectionId } })).not.toBeNull();
   }, 20000);
+  test.each(["refused", "lost-response"] as const)(
+    "Square disconnect preserves encrypted recovery evidence on %s",
+    async (outcome) => {
+      const c = await prisma.paymentConnection.create({
+        data: {
+          ownerId, provider: "square", accountRef: "uncertain_" + randomUUID(),
+          environment: "test", status: "active", capabilities: ["checkout"], locations: ["loc_123"],
+        },
+      });
+      const vault = await prisma.paymentCredential.create({
+        data: {
+          connectionId: c.id,
+          ...seal({ access: "prior_access", refresh: "single_use" }, context(c)),
+          expiresAt: new Date(Date.now() + 3 * 86400000),
+        },
+      });
+      await bind(c, t, "loc_123");
+      const active = await owned(ownerId, c.id);
+      const observations: unknown[] = [];
+      const fetcher = vi.fn(async (url: string, init: RequestInit) => {
+        observations.push({ url, merchant: JSON.parse(String(init.body)).merchant_id,
+          status: (await owned(ownerId, c.id)).status,
+          vault: await prisma.paymentCredential.findUnique({ where: { connectionId: c.id } }) });
+        if (outcome === "lost-response") throw Error("simulated revocation response loss");
+        return Response.json({ success: false });
+      });
+      vi.stubGlobal("fetch", fetcher);
+      vi.stubEnv("PAYMENT_SQUARE_SECRET", "local_fixture");
+      await expect(disconnect(active)).rejects.toThrow();
+      expect(observations).toEqual([{ url: expect.stringMatching(/\/oauth2\/revoke$/),
+        merchant: c.accountRef, status: "revoking", vault }]);
+      const pending = await owned(ownerId, c.id);
+      expect(pending.status).toBe("revoking");
+      expect(pending.revokedAt).toBeNull();
+      expect(await prisma.paymentCredential.findUnique({ where: { connectionId: c.id } })).toEqual(vault);
+      expect(await prisma.paymentBinding.count({ where: { connectionId: c.id, revokedAt: null } })).toBe(0);
+      expect(await prisma.paymentAudit.count({ where: { subject: c.id, action: "disconnected" } })).toBe(0);
+      await expect(credential(active, ownerId)).rejects.toThrow();
+      await expect(disconnect(pending)).rejects.toThrow();
+      expect(fetcher).toHaveBeenCalledTimes(1);
+    },
+    20000,
+  );
   test("Zile inactive import, repeat, conflict, key rotation and preservation", async () => {
     vi.stubEnv("ZILECOMMERCE_PROVIDER_TOKEN_KEY", "dc".repeat(32));
     const organizationId = randomUUID(),

@@ -308,7 +308,15 @@ export async function disconnect(c: Connection) {
       where: { id: c.id, status: "revoking" },
       data: { status: "revoked", revokedAt: new Date() },
     });
-    // Retain the encrypted record for recovery. credential() checks the active row again.
+    // Square confirms merchant-wide revocation using the application secret, not
+    // the stored grant. Dispose of that grant (including an abandoned refresh
+    // lease) in the same transaction as the terminal status and audit receipt.
+    // An uncertain provider response never reaches this transaction.
+    if (provider === "square") {
+      await tx.paymentCredential.deleteMany({ where: { connectionId: c.id } });
+    }
+    // Other provider retention policies are unchanged; MonCash has no remote
+    // revocation acknowledgement in revoke().
     await tx.paymentAudit.create({ data: { actor: c.ownerId, subject: c.id, action: "disconnected" } });
   });
 }

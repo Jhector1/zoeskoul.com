@@ -69,3 +69,18 @@ Keep the existing isolated staging PostgreSQL, handoff Redis, internal CA and Ca
 5. Monitor authenticated `GET /internal/worker` for queued and dead events, reviews, connection health problems, refund review and unacknowledged deliveries. Alert on any dead event, identity discrepancy, orphaned credential, stuck revocation, persistent backlog or repeated signature and refresh failures. Track structured service authorization and replay events by signed nonce, sweep duration and provider response status and latency. Legacy billing uses its existing ledgers and diagnostics. Central dashboards, alert thresholds, request tracing across deployed systems and load budgets still need acceptance.
 6. During an incident freeze new admissions, drain, preserve receipts, check provider state on the exact seller and environment and reconcile forward. Webhook processing retries up to ten claims with backoff. Checkpoints protect concurrent settlement. Expired Square refresh leases require reauthorization. Never retry an ambiguous checkout or refund as a new request. A signed notification can recover a missing Square order or Stripe checkout reference and a missing Connect refund reference after independent provider reads. Unknown Square refund IDs, external refunds, unbound projects, disputed payments and unresolved provider revocations need operator investigation. Store evidence privately and review any replay or manual correction under dual control.
 7. An image rollback is safe only if its schema, credentials, receipts and pending operations are compatible. Switch authority back through a freeze and drain only when every accepted effect is accounted for. Keep the additive schema, ledger, outbox, ciphertext and audit. Rolling back software cannot undo an accepted charge, issued refund, consumed token, subscription change or credit grant. Never erase or resubmit these to force consistency.
+
+### Square credential disposal after confirmed disconnect
+
+A newly completed Square disconnect removes only its own encrypted credential
+and any abandoned refresh lease in the same transaction as `revoked` and the
+`disconnected` audit entry. The provider revocation uses the Square application
+secret and merchant identity, not the stored grant. Connection identity,
+revoked bindings, merchant payments, refunds and audit history remain intact.
+A refusal, lost provider response or failed final database transaction leaves
+`revoking` and retains recovery evidence; ordinary credential reads and new
+bindings remain denied. There is no automatic retry or terminal inference on
+uncertainty. Resolve such cases using separately reviewed provider evidence.
+Do not bulk-delete historical revoked credentials or change another provider's
+retention policy as part of this change. Existing Square revocation/refresh
+concurrency behavior is not expanded by this policy correction.
