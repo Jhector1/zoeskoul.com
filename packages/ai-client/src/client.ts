@@ -1,20 +1,20 @@
 import {randomUUID} from 'node:crypto'
 import {AiJsonIncompleteResponseError,AiJsonResponseRejectedError,AiJsonOpenAiStreamError,
   AiJsonInputCountError,type AiJsonRequest,type AiJsonTransport,type AiJsonTextResult} from '@zoeskoul/ai-json'
-import {headers,peer,type Dispatch,type TextDispatch,type Frame,type Scope} from './protocol'
+import {headers,peer,wireDigest,isTerminalFrame,type Dispatch,type TextDispatch,type Frame,type Scope} from './protocol'
 
 type Conversation={id:string,context:object,facts:object,schemaName:string,responseJsonSchema:AiJsonRequest["responseJsonSchema"]}
 export function client(scope:Scope,config=peer()){
-  async function call(path:string,data?:unknown,signal?:AbortSignal){
-    const body=data===undefined?'':JSON.stringify(data)
+  async function send(path:string,body:string,signal?:AbortSignal){
     const response=await fetch(config.origin+path,{method:body?'POST':'GET',headers:headers(config.secret,path,scope,body),
       body:body||undefined,signal:signal??AbortSignal.timeout(15000),redirect:'error',cache:'no-store'})
     if(!response.ok){
-      await response.body?.cancel()
+      await response.body?.cancel().catch(()=>{})
       throw Error('ZOEAI_REQUEST_FAILED_'+response.status)
     }
     return response
   }
+  const call=(path:string,data?:unknown,signal?:AbortSignal)=>send(path,data===undefined?'':JSON.stringify(data),signal)
   async function *events(id:string,after=0,signal?:AbortSignal){
     const response=await call('/v1/executions/'+encodeURIComponent(id)+'/events?after='+after,undefined,signal)
     const reader=response.body!.pipeThrough(new TextDecoderStream()).getReader()
@@ -44,13 +44,28 @@ export function client(scope:Scope,config=peer()){
     const cancel=()=>{void call(path+'/cancel',{}).then(r=>r.body?.cancel()).catch(()=>{})}
     signal.addEventListener('abort',cancel,{once:true})
     try{
-      await (await call('facts' in payload?'/v1/conversation':'/v1/executions',payload,signal)).json()
+      const conversation='facts' in payload
+      const body=JSON.stringify(payload)
+      try{
+        await (await send(conversation?'/v1/conversation':'/v1/executions',body,signal)).json()
+      }catch(error){
+        // An admission response can be lost after the INSERT commits. Never
+        // resubmit a possibly paid operation. Only attach to an existing,
+        // exact-scope attempt whose immutable request fingerprint matches the
+        // serialized dispatch. Conversation input is transformed server-side,
+        // so its wire digest cannot prove the stored dispatch identity.
+        if(conversation||signal.aborted||!(error instanceof TypeError||error instanceof SyntaxError))throw error
+        const retained=await call(path,undefined,signal).then(r=>r.json()).catch(()=>null)
+        signal.throwIfAborted()
+        if(retained?.fingerprint!==wireDigest(body))throw error
+      }
       let cursor=0
       for(let reconnect=0;reconnect<3;reconnect++){
         try{
           for await(const {cursor:next,frame} of events(payload.id,cursor,signal)){
             cursor=next
             yield frame
+            if(isTerminalFrame(frame))return
           }
         }catch(error){
           if(signal.aborted||!(error instanceof TypeError))throw error

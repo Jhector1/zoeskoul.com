@@ -165,7 +165,7 @@ export class Store {
     if(cancel)await this.pool.query(`UPDATE "ZoeAiAttempt" SET state=CASE WHEN state='pending' THEN 'cancelled' ELSE 'cancelling' END,
       finished=CASE WHEN state='pending' THEN now() ELSE NULL END,payload=NULL
       WHERE id=$1 AND scope=$2 AND state IN ('pending','running')`,args)
-    const row=(await this.pool.query(`SELECT state,cursor,finished FROM "ZoeAiAttempt" WHERE id=$1 AND scope=$2`,args)).rows[0]
+    const row=(await this.pool.query(`SELECT state,cursor,finished,fingerprint FROM "ZoeAiAttempt" WHERE id=$1 AND scope=$2`,args)).rows[0]
     if(!row)throw new Refused(404)
     return row
   }

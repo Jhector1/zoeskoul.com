@@ -370,6 +370,55 @@ describe.skipIf(!host)('private PostgreSQL attempt protocol',()=>{
     }
     await expect(store.submit(scope,{...d,model:'other'})).rejects.toThrow()
   })
+  it.each(['network','body','pending'] as const)('reattaches to an exact committed admission after losing the %s response',async mode=>{
+    const d=job(),nativeFetch=globalThis.fetch
+    const invoked=vi.fn(),paths:string[]=[]
+    const finish=async()=>expect(await step(store,'live-edit',async()=>({...metadata,async generateJsonText(){invoked();return output}}))).toBe(true)
+    const spy=vi.spyOn(globalThis,'fetch').mockImplementation(async(url,init)=>{
+      const path=new URL(String(url)).pathname
+      paths.push(path)
+      if(mode==='pending'&&path.endsWith('/events'))await finish()
+      const response=await nativeFetch(url,init)
+      if(path==='/v1/executions'){
+        expect(response.status).toBe(202)
+        await response.body?.cancel()
+        // The provider finishes before the client learns whether admission
+        // committed. Read the original durable frames, not a second dispatch.
+        if(mode!=='pending')await finish()
+        if(mode!=='body')throw new TypeError('admission connection lost')
+        return new Response('{',{status:202})
+      }
+      return response
+    })
+    try{
+      const frames=[]
+      for await(const frame of api().execute(d))frames.push(frame)
+      expect(frames).toEqual([{kind:'result',output}])
+      expect(invoked).toHaveBeenCalledOnce()
+      expect(paths).toEqual(['/v1/executions','/v1/executions/'+d.id,'/v1/executions/'+d.id+'/events'])
+      expect(await store.claim('live-edit')).toBeUndefined()
+    }finally{spy.mockRestore()}
+  })
+  it.each(['missing','conflict','refusal','cross-scope'] as const)('does not attach or replay on %s admission',async mode=>{
+    const d=job(),nativeFetch=globalThis.fetch
+    const retainedScope=mode==='cross-scope'?{...scope,projectId:'other'}:scope
+    if(mode!=='missing')await store.submit(retainedScope,mode==='cross-scope'?d:{...d,request:{...request,user:'other request'}})
+    const paths:string[]=[]
+    const spy=vi.spyOn(globalThis,'fetch').mockImplementation(async(url,init)=>{
+      const path=new URL(String(url)).pathname
+      paths.push(path)
+      if(path==='/v1/executions'&&mode!=='refusal')throw new TypeError('admission connection lost')
+      return nativeFetch(url,init)
+    })
+    try{
+      await expect(api().run(d,request)).rejects.toThrow(mode==='refusal'?'ZOEAI_REQUEST_FAILED_409':'admission connection lost')
+      expect(paths).toEqual(mode==='refusal'?['/v1/executions']:['/v1/executions','/v1/executions/'+d.id])
+      if(mode!=='missing')expect((await store.status(d.id,retainedScope)).state).toBe('pending')
+    }finally{
+      spy.mockRestore()
+      if(mode!=='missing')await store.status(d.id,retainedScope,true)
+    }
+  })
   it('reconstructs typed terminal receipts without replaying partial content',async()=>{
     const d=job()
     await store.submit(scope,d)
