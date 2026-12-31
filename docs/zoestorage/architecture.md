@@ -199,3 +199,43 @@ The absent-URL local compatibility path remains until deployment cutover.
 
 ### Project screenshot storage (V1F5C)
 Current-revision and bounded three-version historical reads use the private thumbnail service when delegated. The existing Build authorization and invalid-JPEG fallback remain. A new write is admitted only against the exact running BuildRun journal, including operation UUID, replace mode, digest and current owner/revision. A non-expiring dispatch receipt is inserted before external PUT, so a lost response or new nonce cannot repeat even a mutable refresh. The product still owns its generation lock and journal completion. An uncertain write remains running and blocks deletion; this patch does not introduce automatic recovery or delegate destructive reclamation. No raw object key or R2 credential is sent by the product in remote mode.
+
+### V1F5D — Publication artifact streaming
+
+The hosted publication command selects `ZOEBUILD_PUBLICATION_STORAGE_MODE=remote`
+explicitly. Absence of the setting (or `local`) preserves the reviewed legacy
+worker for mixed-version rollout; a remote refusal never constructs the local
+publish adapter. The separate opt-in `ZOESTORAGE_PUBLICATION_ENABLED=1` enables
+only the private signed publication routes, with an independently provisioned
+publication R2 credential (the existing `builder-publish` namespace). The
+`zoe-infra/hosts/zoestorage/publication.overlay.yaml` is a render-only optional
+configuration input, not an activation command.
+
+Uploads authorize the exact running command, current saved head, activation
+generation and existing serialized-byte reservation before consuming the body.
+Reads authorize that same command or an exact pending retained artifact and
+ready deployment, including historical releases which predate ledger adoption.
+Foreign keys, other phases, archived projects, purge fences, wrong reservation
+sizes, superseded intents and mismatched generations fail closed. The runtime
+receives SELECT on three narrow views, never publication/ledger mutation access.
+
+The body is streamed and hashed in bounded canonical chunks; the final chunk
+is withheld until length, digest and final authority agree. Conditional PUT
+and retained collision semantics are unchanged. A successful transport
+acknowledgement is not settlement: the original product command still performs
+immutable readback and only then settles its existing reservation. Runtime
+handoff independently verifies the same immutable object. A lost response
+retains evidence and the reservation; it is never translated into activation.
+
+Two concurrent publication streams fit within the existing six background
+handlers, preserving the two protected AI slots and leaving four background
+slots for other work. The normal 10-second request body deadline is retained;
+publication receiving uses the canonical maximum R2 deadline plus 10 seconds.
+Saturation is a refusal, not silent local fallback or a new unlimited queue.
+No live multi-tenant throughput, container or R2 acceptance is claimed.
+
+Publication inventory/adoption and destructive reclamation retain their
+reviewed local lanes. Activation, rollback and existing hosted runtime serving
+are not moved by this change. Production configuration and credential removal
+must follow an independently reviewed cutover, after the remaining consumers
+have equivalent remote capabilities.

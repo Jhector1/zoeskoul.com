@@ -10,11 +10,13 @@
  */
 import { BuildMediaR2Error, refuse } from "./r2Errors";
 import { hex, sha256 } from "./objectDigest";
+import {PUBLISH_UPLOAD_CHUNK_BYTES,PUBLISH_BUNDLE_BYTES_LIMIT} from "./publicationLimits";
+export {PUBLISH_UPLOAD_CHUNK_BYTES,PUBLISH_BUNDLE_BYTES_LIMIT} from "./publicationLimits";
 import { MAIL_PRIVATE_KEY, MAIL_INVENTORY_MAX_ITEMS, createMailObjectIdentity, type MailPrivateObjectKind, type MailPrivateObjectReference } from "./mailIdentity";
 export { BuildMediaR2Error } from "./r2Errors";
 export type { MailPrivateObjectKind, MailPrivateObjectReference } from "./mailIdentity";
 import type { BuildMediaPrivateObjectStore } from "./projectMediaStorage";
-import { NATIVE_AV_MIME_BY_EXTENSION,WEBSITE_PASSIVE_ASSET_MIME_BY_EXTENSION,PROJECT_FILE_MIMES,PRIVATE_ORIGINAL_PART_BYTES,PRIVATE_ORIGINAL_RANGE_BYTES,PRIVATE_ORIGINAL_MAX_PARTS,ZOEBUILD_PROJECT_LIMITS,ZOEBUILD_HOSTING_LIMITS,ZOEBUILD_TIMING,ZOEBUILD_RENDERER_LIMITS } from "@zoeskoul/build-contracts";
+import { NATIVE_AV_MIME_BY_EXTENSION,WEBSITE_PASSIVE_ASSET_MIME_BY_EXTENSION,PROJECT_FILE_MIMES,PRIVATE_ORIGINAL_PART_BYTES,PRIVATE_ORIGINAL_RANGE_BYTES,PRIVATE_ORIGINAL_MAX_PARTS,ZOEBUILD_PROJECT_LIMITS,ZOEBUILD_TIMING,ZOEBUILD_RENDERER_LIMITS } from "@zoeskoul/build-contracts";
 
 export type BuildMediaR2Configuration = Readonly<{
   accountId: string;
@@ -49,7 +51,6 @@ const KEY = /^project-media\/[A-Za-z0-9_-]{4,128}\/[A-Za-z0-9_-]{4,128}\/[A-Za-z
 const VARIANT_KEY = /^project-media-variants\/[A-Za-z0-9_-]{4,128}\/[A-Za-z0-9_-]{4,128}\/[A-Za-z0-9_-]{10,128}\/[0-9a-f]{64}\/(?:image-(?:thumb|card|hero)|video-(?:desktop|mobile|background-mobile|poster))-v1\/[0-9a-f]{64}$/;
 const THUMBNAIL_KEY = /^project-thumbnails\/[0-9a-f]{64}\/[A-Za-z0-9_-]{4,128}\/[1-9][0-9]{0,15}\/homepage-v1$/;
 const PUBLISH_KEY = /^published-artifacts\/[A-Za-z0-9_-]{4,128}\/[A-Za-z0-9_-]{4,128}\/[1-9][0-9]{0,15}\/[0-9a-f]{64}\/[0-9a-f]{64}$/;
-export const PUBLISH_BUNDLE_BYTES_LIMIT = ZOEBUILD_HOSTING_LIMITS.publicationObjectBytes;
 const BUCKET = /^[a-z0-9](?:[a-z0-9-]{1,61}[a-z0-9])$/;
 const HEX_ACCOUNT = /^[0-9a-f]{32}$/;
 const ACCESS_KEY = /^[A-Za-z0-9]{16,128}$/;
@@ -137,17 +138,16 @@ export type PublishBundleChunkUpload = Readonly<{
   /** Repeatable, pre-attested canonical bytes, in bounded chunks. */
   chunks: Iterable<Uint8Array>;
 }>;
-// Transport working buffer, not a new publication resource limit.
-export const PUBLISH_UPLOAD_CHUNK_BYTES = 64 * 1024;
+export type PublishBundleStreamUpload = Omit<PublishBundleChunkUpload,"chunks"> & {chunks:AsyncIterable<Uint8Array>;signal?:AbortSignal};
 export type BuildPublishBundleStore = BuildMediaPrivateObjectStore & {
   /** Fixed-length signed upload. Caller must verify immutable readback. */
   putChunksIfAbsent(input: PublishBundleChunkUpload): Promise<"created" | "already-exists">;
   /** Trusted immutable bundle readback; throws on absent or incomplete objects. */
   readChunks(key: string,signal?:AbortSignal): AsyncIterable<Uint8Array>;
 };
-export function createCloudflareR2PublishBundleStore(rawConfig: BuildMediaR2Configuration, options: R2Options = {}): BuildPublishBundleStore {
+export function createCloudflareR2PublishBundleStore(rawConfig: BuildMediaR2Configuration, options: R2Options = {}): BuildPublishBundleStore & {putStreamIfAbsent(input:PublishBundleStreamUpload):Promise<"created"|"already-exists">} {
   const {store, readChunks, putPublishChunks} = createPrivateStore(rawConfig, options, PUBLISH_KEY, PUBLISH_BUNDLE_BYTES_LIMIT, new Set(["application/json"]));
-  return {...store, readChunks, putChunksIfAbsent: putPublishChunks};
+  return {...store, readChunks, putChunksIfAbsent: putPublishChunks,putStreamIfAbsent:putPublishChunks};
 }
 
 /** Only the thumbnail adapter can replace an object, for an explicit refresh. */
@@ -355,40 +355,41 @@ function createPrivateStore(rawConfig: BuildMediaR2Configuration, options: R2Opt
         throw new BuildMediaR2Error("BUILD_MEDIA_R2_WRITE_FAILED", response.status);
       } finally { await response.body?.cancel().catch(() => {}); }
   }
-  async function putPublishChunks(input: PublishBundleChunkUpload): Promise<"created" | "already-exists"> {
+  async function putPublishChunks(input: PublishBundleChunkUpload|PublishBundleStreamUpload): Promise<"created" | "already-exists"> {
     const {key, byteLength, sha256: expectedDigest, chunks} = input;
     if (keyPattern !== PUBLISH_KEY) refuse("BUILD_MEDIA_R2_UPLOAD_INVALID");
     safeKey(key, keyPattern);
     if (!Number.isSafeInteger(byteLength) || byteLength <= 0 || byteLength > maxBytes ||
         !/^[0-9a-f]{64}$/.test(expectedDigest) || key.split("/").at(-1) !== expectedDigest)
       refuse("BUILD_MEDIA_R2_UPLOAD_INVALID");
-    const iterator = chunks[Symbol.iterator]();
-    let total = 0, complete = false, stopped = false;
-    const stop = () => {
-      if (!stopped) { stopped = true; iterator.return?.(); }
-    };
+    const iterator = (async function*(){yield* chunks})();
+    const signal="signal" in input?input.signal:undefined;
+    let total = 0, complete = false;
+    let stopping:Promise<void>|undefined;
+    const stop = () => stopping??=(async()=>{await iterator.return(undefined)})();
     const body = new ReadableStream<Uint8Array>({
-      pull(controller) {
+      async pull(controller) {
         try {
-          const next = iterator.next();
+          signal?.throwIfAborted();
+          const next = await iterator.next();
           if (next.done || !(next.value instanceof Uint8Array) || !next.value.byteLength ||
               next.value.byteLength > PUBLISH_UPLOAD_CHUNK_BYTES || total + next.value.byteLength > byteLength)
             refuse("BUILD_MEDIA_R2_UPLOAD_LENGTH_INVALID");
           const chunk = Uint8Array.from(next.value);
           total += chunk.byteLength;
           if (total === byteLength) {
-            if (!iterator.next().done) refuse("BUILD_MEDIA_R2_UPLOAD_LENGTH_INVALID");
+            if (!(await iterator.next()).done) refuse("BUILD_MEDIA_R2_UPLOAD_LENGTH_INVALID");
             complete = true;
           }
           controller.enqueue(chunk);
           if (complete) controller.close();
-        } catch (error) { stop(); controller.error(error); }
+        } catch (error) { await stop(); controller.error(error); }
       },
-      cancel() { stop(); },
+      cancel() { return stop(); },
     }, {highWaterMark: 0});
     try {
       const response = await signedRequest({method: "PUT", key, mimeType: "application/json",
-        publishStream: {body, byteLength, sha256: expectedDigest}});
+        publishStream: {body, byteLength, sha256: expectedDigest},signal});
       try {
         if (response.status === 412) return "already-exists";
         if (response.status === 200 || response.status === 201 || response.status === 204) {
@@ -398,7 +399,7 @@ function createPrivateStore(rawConfig: BuildMediaR2Configuration, options: R2Opt
         throw new BuildMediaR2Error("BUILD_MEDIA_R2_WRITE_FAILED", response.status);
       } finally { await response.body?.cancel().catch(() => {}); }
     } finally {
-      stop();
+      await stop();
       if (!body.locked) await body.cancel().catch(() => {});
     }
   }

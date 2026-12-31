@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
 import type { Prisma, PrismaClient } from "@zoeskoul/db";
 import { BUILDER_FREE_STORAGE_BYTES } from "../billing/platformBuilderFreePolicy";
+import {publicationOperationKey} from "@zoeskoul/storage-core/publicationIdentity";
+export {publicationOperationKey} from "@zoeskoul/storage-core/publicationIdentity";
 import { evaluateResourceGrowth, projectResourceCapacity } from "@zoeskoul/storage-core/resourceCapacityPolicy";
 
 type PlatformResourceKey = Prisma.PlatformResourceAccountCreateInput["resource"];
@@ -687,9 +689,6 @@ function publishedBundleRows(tx:Tx,userId:string){
       ORDER BY 4,5`;
 }
 
-export function publicationOperationKey(key:string){
- return "publication:"+createHash("sha256").update(key).digest("hex");
-}
 function publicationOperation(userId:string,key:string){
  if(!key.startsWith("published-artifacts/"+userId+"/"))throw Error("RESOURCE_INVALID_OPERATION");
  return {userId,resource:MANAGED_BINARY_RESOURCE,operationKey:publicationOperationKey(key)};

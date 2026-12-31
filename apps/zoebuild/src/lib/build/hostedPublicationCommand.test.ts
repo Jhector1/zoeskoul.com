@@ -4,7 +4,7 @@ import {isDeepStrictEqual} from "node:util";
 import {beforeEach,afterEach,test,vi} from "vitest";
 import {createHash} from "node:crypto";
 import type {PrismaClient} from "@zoeskoul/db";
-const h=vi.hoisted(()=>({saved:vi.fn(),build:vi.fn(),feature:vi.fn(),compile:vi.fn(),databaseCompile:vi.fn(),databaseRecovery:vi.fn(),stage:vi.fn(),read:vi.fn(),hostname:vi.fn(),publish:vi.fn(),recover:vi.fn(),stream:vi.fn(),media:vi.fn(),predecessor:vi.fn(),quiescent:vi.fn(),restoreHealth:vi.fn(),acquire:vi.fn(),check:vi.fn(),close:vi.fn(),sourceWriter:vi.fn(),saveSource:vi.fn(),retainedDependency:vi.fn()}));
+const h=vi.hoisted(()=>({saved:vi.fn(),build:vi.fn(),feature:vi.fn(),compile:vi.fn(),databaseCompile:vi.fn(),databaseRecovery:vi.fn(),stage:vi.fn(),read:vi.fn(),hostname:vi.fn(),publish:vi.fn(),recover:vi.fn(),stream:vi.fn(),media:vi.fn(),predecessor:vi.fn(),quiescent:vi.fn(),restoreHealth:vi.fn(),acquire:vi.fn(),check:vi.fn(),close:vi.fn(),sourceWriter:vi.fn(),saveSource:vi.fn(),retainedDependency:vi.fn(),localStore:vi.fn(),remoteStore:vi.fn()}));
 vi.mock("server-only",()=>({}));
 vi.mock("@zoeskoul/build-preparation",async importOriginal=>({...await importOriginal<typeof import("@zoeskoul/build-preparation")>(),
  createRegisteredProductionBuildJob:h.build,
@@ -20,7 +20,8 @@ vi.mock("./buildExecutorValidation",()=>({executeTrustedProductionBuildAtRunner:
 vi.mock("./hostedPublicationDatabaseBuild",()=>({executeHostedPublicationDatabaseBuild:h.databaseCompile}));
 vi.mock("./standaloneSyntheticBrowserDebug",()=>({confirmRunnerQuiescent:h.quiescent}));
 vi.mock("./hostedPublicationDatabaseRecovery",()=>({reconcileExpiredHostedPublicationDatabase:h.databaseRecovery}));
-vi.mock("./cloudflareR2MediaServer",()=>({createZoeBuildPrivateR2PublishBundleStore:()=>({read:h.read})}));
+vi.mock("./cloudflareR2MediaServer",()=>({createZoeBuildPrivateR2PublishBundleStore:h.localStore}));
+vi.mock("@zoeskoul/storage-client/client",()=>({remotePublicationStore:h.remoteStore}));
 vi.mock("./tanstackPublishArtifact",()=>({stageTanstackPublishArtifact:h.stage}));
 vi.mock("./hostedHostname",()=>({reserveHostedHostname:h.hostname}));
 vi.mock("./hostedFencedRelease",()=>({publishFencedRelease:h.publish,recoverFailedFencedRelease:h.recover}));
@@ -29,7 +30,7 @@ vi.mock("./hostedManagementCommand",()=>({advanceHostedManagement:async()=>false
 vi.mock("./hostedPublicationSupersession",()=>({readSupersessionPredecessor:h.predecessor}));
 import {enqueueHostedPublication,advanceHostedPublication,readHostedPublicationCommand,startHostedPublicationSupervisor,readActiveHostedPublicationBuild} from "./hostedPublicationCommand";
 const s={ownerId:"owner-fixture",projectId:"project-fixture"};
-const env={NODE_ENV:"production",ZOEBUILD_GENERATION_WORKER_PROCESS:"1",ZOEBUILD_RUNTIME_DEPENDENCY_EXPORT:"1",ZOEBUILD_PUBLISH_ENABLED:"false",ZOEBUILD_HOSTED_FENCED_PRODUCTION:"1",ZOEBUILD_HOSTED_PRODUCTION_HTTPS_READY:"1",ZOEBUILD_HOSTED_PRODUCTION_PUBLIC_ORIGIN:"https://example.site",ZOEBUILD_HOSTED_PRODUCTION_CONTROL_ORIGIN:"https://build.example.com"};
+const env={ZOEBUILD_PUBLICATION_STORAGE_MODE:"local",NODE_ENV:"production",ZOEBUILD_GENERATION_WORKER_PROCESS:"1",ZOEBUILD_RUNTIME_DEPENDENCY_EXPORT:"1",ZOEBUILD_PUBLISH_ENABLED:"false",ZOEBUILD_HOSTED_FENCED_PRODUCTION:"1",ZOEBUILD_HOSTED_PRODUCTION_HTTPS_READY:"1",ZOEBUILD_HOSTED_PRODUCTION_PUBLIC_ORIGIN:"https://example.site",ZOEBUILD_HOSTED_PRODUCTION_CONTROL_ORIGIN:"https://build.example.com"};
 const original={...process.env};
 const request={files:[{path:"src/index.ts",content:"fixture"}]};
 const sha=(v:string|Uint8Array)=>createHash("sha256").update(v).digest("hex");
@@ -57,7 +58,7 @@ beforeEach(()=>{
  Object.assign(process.env,env);row=null;committed=null;prior=null;archived=[];owned=true;version=1;generation=0n;mutationBusy=false;unresolved=false;
  for(const m of Object.values(h))m.mockReset();
  h.saved.mockImplementation(async()=>({sourceVersion:version,stackId:"tanstack-start-v1",status:"draft",workspace:{},specification:{requirements:{database:false}}}));
- h.build.mockReturnValue(request);h.feature.mockResolvedValue(null);h.media.mockReturnValue(false);h.compile.mockResolvedValue(execution);h.databaseCompile.mockResolvedValue(execution);h.databaseRecovery.mockResolvedValue(false);h.quiescent.mockResolvedValue(true);h.stage.mockResolvedValue(ref);h.read.mockResolvedValue(bytes);h.hostname.mockResolvedValue("fixture.sites.zoebuild.test");h.stream.mockResolvedValue({});h.recover.mockResolvedValue(false);h.predecessor.mockResolvedValue(null);h.retainedDependency.mockResolvedValue(vi.fn(async()=>({})));
+ h.build.mockReturnValue(request);h.feature.mockResolvedValue(null);h.media.mockReturnValue(false);h.compile.mockResolvedValue(execution);h.databaseCompile.mockResolvedValue(execution);h.databaseRecovery.mockResolvedValue(false);h.quiescent.mockResolvedValue(true);h.stage.mockResolvedValue(ref);h.read.mockResolvedValue(bytes);h.localStore.mockReturnValue({read:h.read});h.hostname.mockResolvedValue("fixture.sites.zoebuild.test");h.stream.mockResolvedValue({});h.recover.mockResolvedValue(false);h.predecessor.mockResolvedValue(null);h.retainedDependency.mockResolvedValue(vi.fn(async()=>({})));
  h.publish.mockImplementation(async(_client,_scope,_generation,_ref,_bytes,dependencies,operationId)=>{await dependencies(new AbortController().signal);committed={id:operationId};prior=null;return {state:"completed",operation:{operationId},generation:_generation+1n};});
 });
 afterEach(()=>{for(const k of Object.keys(env))if(original[k]===undefined)delete process.env[k];else process.env[k]=original[k];});
@@ -578,4 +579,28 @@ test("unresolved production mutations and pending operations block deterministic
  await assert.rejects(enqueueHostedPublication(client,s,f.access));assert.equal(h.saveSource.mock.calls.length,0);assert.equal(row,null);
  mutationBusy=false;prior={id:"prior-operation"};
  await assert.rejects(enqueueHostedPublication(client,s,f.access));assert.equal(h.saveSource.mock.calls.length,0);assert.equal(row,null);
+});
+
+
+test("remote publication is bound to the exact command",async()=>{
+ process.env.ZOEBUILD_PUBLICATION_STORAGE_MODE="remote";
+ const store={read:async()=>bytes,async *readChunks(){yield bytes},putChunksIfAbsent:vi.fn(),putIfAbsent:vi.fn()};
+ h.remoteStore.mockReturnValue(store);
+ h.stage.mockResolvedValue({...ref,objectKey:"fixture/"+sha(bytes)});
+ await enqueueHostedPublication(client,s);const operationId=row!.meta.operationId;
+ await advanceHostedPublication(client);
+ assert.deepEqual(h.remoteStore.mock.calls[0],[{ownerId:s.ownerId,buildProjectId:s.projectId,sourceVersion:1,operationId}]);
+ assert.equal(h.stage.mock.calls[0][0].store,store);assert.equal(h.localStore.mock.calls.length,0);
+ assert.equal((await readHostedPublicationCommand(client,s))?.status,"succeeded");
+});
+
+test("remote publication failure never uses local R2 or dispatches publication",async()=>{
+ process.env.ZOEBUILD_PUBLICATION_STORAGE_MODE="remote";
+ h.remoteStore.mockImplementation(()=>{throw Error("unavailable")});
+ await enqueueHostedPublication(client,s);const operationId=row!.meta.operationId;
+ await advanceHostedPublication(client);
+ assert.equal(h.remoteStore.mock.calls.length,1);
+ assert.deepEqual(h.remoteStore.mock.calls[0],[{ownerId:s.ownerId,buildProjectId:s.projectId,sourceVersion:1,operationId}]);
+ assert.equal((await readHostedPublicationCommand(client,s))?.status,"failed");
+ assert.equal(h.localStore.mock.calls.length,0);assert.equal(h.publish.mock.calls.length,0);assert.equal(h.stage.mock.calls.length,0);
 });

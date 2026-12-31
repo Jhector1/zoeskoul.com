@@ -14,6 +14,7 @@ import {createPrismaBuildProjectReader} from "./readBuildProjects";
 import {hasUnpublishedZoeMediaReferences} from "./zoeMediaPreviewReference";
 import {executeTrustedProductionBuildAtRunner} from "./buildExecutorValidation";
 import {createZoeBuildPrivateR2PublishBundleStore} from "./cloudflareR2MediaServer";
+import {remotePublicationStore} from "@zoeskoul/storage-client/client";
 import {stageTanstackPublishArtifact,type TanstackPublishArtifactReference} from "./tanstackPublishArtifact";
 import {readVerifiedHostedBundle} from "./verifiedHostedBundle";
 import {productionHostedConfig,productionHostedScope} from "./hostedProductionPolicy";
@@ -299,6 +300,12 @@ export async function advanceHostedPublication(client:PrismaClient){
  need(selected(s));
  const meta=decode(s,row);
  const {sourceVersion,operationId}=meta,expectedGeneration=BigInt(meta.expectedGeneration);
+ const publicationStore=()=>{
+   const mode=process.env.ZOEBUILD_PUBLICATION_STORAGE_MODE;
+   if(mode===undefined||mode==="local")return createZoeBuildPrivateR2PublishBundleStore();
+   if(mode!=="remote")throw Error("HOSTED_PUBLICATION_STORAGE_CONFIGURATION");
+   return remotePublicationStore({ownerId:s.ownerId,buildProjectId:s.projectId,sourceVersion,operationId});
+ };
  const running={...commandWhere(s),sourceVersion,status:"running" as const,completedAt:null,meta:{equals:meta}};
  // A worker crash after journal commit can be recovered without provider IO.
  if(row.status==="running"||row.status==="failed"){
@@ -382,11 +389,11 @@ export async function advanceHostedPublication(client:PrismaClient){
    // this can race a live worker and therefore must never dispatch or rebuild.
    const probe=await client.buildRun.updateMany({where:{...exact,completedAt:null,summary:publicationPhaseSummary("HOSTED_RUNTIME"),updatedAt:{lt:new Date(Date.now()-30_000)}},data:{updatedAt:new Date()}});
    if(probe.count!==1)return;
-   try{recovered=await recoverFailedFencedRelease(client,s,{operationId,sourceVersion,expectedGeneration,snapshotSha256:meta.snapshotSha256},createZoeBuildPrivateR2PublishBundleStore,undefined,"acknowledgement-only");}catch{/* Keep the exact pending intent until provider evidence is available. */}
+   try{recovered=await recoverFailedFencedRelease(client,s,{operationId,sourceVersion,expectedGeneration,snapshotSha256:meta.snapshotSha256},publicationStore,undefined,"acknowledgement-only");}catch{/* Keep the exact pending intent until provider evidence is available. */}
   }
   if(!recovered&&row.status==="failed"){
    // Existing runtime claims are never redispatched. Probe rotated above.
-   try{recovered=await recoverFailedFencedRelease(client,s,{operationId,sourceVersion,expectedGeneration,snapshotSha256:meta.snapshotSha256},createZoeBuildPrivateR2PublishBundleStore,async (expected:TanstackPublishArtifactReference,retainedBundle)=>{
+   try{recovered=await recoverFailedFencedRelease(client,s,{operationId,sourceVersion,expectedGeneration,snapshotSha256:meta.snapshotSha256},publicationStore,async (expected:TanstackPublishArtifactReference,retainedBundle)=>{
     const authorize=async()=>{
       need(await client.buildRun.findFirst({where:exact,select:{id:true}}));
       const saved=await savedRequest(client,s);need(saved.sourceVersion===sourceVersion&&saved.snapshotSha256===meta.snapshotSha256);
@@ -404,7 +411,7 @@ export async function advanceHostedPublication(client:PrismaClient){
     // rebuilt, but only a byte-identical, fully verified bundle can continue.
     const execution=verifiedExecution(await executeTrustedProductionBuildAtRunner({actorKey,request:saved.request,requestId:operationId}));
     const {receipt,ticket}=dependencyTicket(execution);
-    const store=createZoeBuildPrivateR2PublishBundleStore();
+    const store=publicationStore();
     const ref=await stageTanstackPublishArtifact({ownerId:s.ownerId,request:saved.request,execution,store:{read:key=>store.read(key),putIfAbsent:async candidate=>{
       need(candidate.key===expected.objectKey&&candidate.sha256===expected.objectSha256&&hash(candidate.bytes)===expected.objectSha256);
       const retained=await store.read(candidate.key);need(retained&&hash(retained)===expected.objectSha256);return "already-exists" as const;
@@ -438,7 +445,7 @@ export async function advanceHostedPublication(client:PrismaClient){
   await enterPhase("HOSTNAME");
   const hostname=await reserveHostedHostname(client,{ownerId:s.ownerId,buildProjectId:s.projectId});
   await authorize();
-  const store=createZoeBuildPrivateR2PublishBundleStore();
+  const store=publicationStore();
   const actorKey=await requireRunnerActorKey(s.ownerId);
   // The shared Runner transport still declares the static artifact response.
   // Inspect the actual wire discriminant, then use the canonical staging

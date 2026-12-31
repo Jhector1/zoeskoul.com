@@ -1,0 +1,11 @@
+# Explicit opt-in. Render only with the canonical service compose file.
+services:
+  zoestorage:
+    environment:
+      ZOESTORAGE_PUBLICATION_ENABLED: "1"
+    volumes:
+      - type: bind
+        source: ${ZOESTORAGE_PUBLICATION_FILE:?read-only publication credential file required}
+        target: /home/node/.zoeskoul/secrets/zoebuild-publish-r2.json
+        read_only: true
+        bind: {create_host_path: false}

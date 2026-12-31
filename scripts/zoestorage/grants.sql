@@ -14,3 +14,5 @@ GRANT SELECT ON "ZoeStorageCatalogRead" TO zoestorage_runtime;
 
 GRANT SELECT ON "ZoeStorageThumbnailScope","ZoeStorageThumbnailWrite" TO zoestorage_runtime;
 GRANT INSERT ON "ZoeStorageThumbnailDispatch" TO zoestorage_runtime;
+
+GRANT SELECT ON "ZoeStoragePublicationStage","ZoeStoragePublicationReservation","ZoeStoragePublicationRetained" TO zoestorage_runtime;

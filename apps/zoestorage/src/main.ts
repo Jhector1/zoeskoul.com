@@ -1,12 +1,13 @@
 import {Pool} from 'pg'
 import {secret} from '@zoeskoul/storage-client/protocol'
 import {readPrivateR2Configuration} from '@zoeskoul/storage-core/cloudflareR2ServerConfig'
-import {createCloudflareR2ThumbnailStore,createCloudflareR2PrivateObjectStore,createCloudflareR2VariantStore,createCloudflareR2OriginalMultipartStore,createCloudflareR2MailObjectStore} from '@zoeskoul/storage-core/cloudflareR2ObjectStore'
+import {createCloudflareR2PublishBundleStore,createCloudflareR2ThumbnailStore,createCloudflareR2PrivateObjectStore,createCloudflareR2VariantStore,createCloudflareR2OriginalMultipartStore,createCloudflareR2MailObjectStore} from '@zoeskoul/storage-core/cloudflareR2ObjectStore'
 import {authority} from './authority'
 import {gateway} from './http'
 import {mailAuthority} from './mailAuthority'
 import {originalWrites} from './originalWrites'
 import {thumbnailAuthority} from './thumbnailAuthority'
+import {publicationAuthority} from './publicationAuthority'
 
 function databaseUrl(){
   try{return new URL(process.env.ZOESTORAGE_DATABASE_URL??'')}
@@ -28,7 +29,12 @@ if(mode!==undefined&&mode!=='0'&&mode!=='1')throw Error('STORAGE_MAIL_CONFIGURAT
 const mailConfig=mode==='1'?readPrivateR2Configuration('mail'):undefined
 const mail=mailConfig&&mailAuthority(db,mailConfig.accountId+'/'+mailConfig.bucket,
   scope=>createCloudflareR2MailObjectStore(mailConfig,scope))
-const api=gateway(db,keys,service,mail,originalWrites(db,originals),thumbnailAuthority(db,createCloudflareR2ThumbnailStore(config)))
+const publicationMode=process.env.ZOESTORAGE_PUBLICATION_ENABLED
+if(publicationMode!==undefined&&publicationMode!=='0'&&publicationMode!=='1')throw Error('STORAGE_PUBLICATION_CONFIGURATION')
+const publicationConfig=publicationMode==='1'?readPrivateR2Configuration('builder-publish'):undefined
+if(publicationConfig&&[config,mailConfig].some(c=>c&&c.accountId===publicationConfig.accountId&&c.bucket===publicationConfig.bucket))throw Error('STORAGE_PUBLICATION_CONFIGURATION')
+const publication=publicationConfig&&publicationAuthority(db,createCloudflareR2PublishBundleStore(publicationConfig))
+const api=gateway(db,keys,service,mail,originalWrites(db,originals),thumbnailAuthority(db,createCloudflareR2ThumbnailStore(config)),publication)
 let maintenance:Promise<void>|undefined
 const timer=setInterval(()=>{
   if(maintenance)return

@@ -1,3 +1,5 @@
+import {checkedPublication,publicationMetadataHeader,publicationReadRoute,publicationWriteRoute,type PublicationScope} from './protocol'
+import {verifiedPublicationChunks} from '@zoeskoul/storage-core/publicationIdentity'
 import {createHash} from 'node:crypto'
 import {BuildMediaR2Error} from '@zoeskoul/storage-core/r2Errors'
 import {thumbnailReadRoute,thumbnailWriteRoute,thumbnailBytesMax,validThumbnailRead,validThumbnailWrite,type ThumbnailRead,type ThumbnailWrite,headers,routes,catalogReadRoute,catalogReadIdentity,catalogReadLimit,type CatalogRead,inspectionRoute,deliveryRoute,completionRoute,secret,validInspection,originalStartRoute,originalPartRoute,originalWriteMetadataMax,validOriginalStart,validOriginalPart,type OriginalStart,type OriginalPart,type Peer,type Grant,type Verification,type OriginalInspection,type InspectionRequest} from './protocol'
@@ -156,4 +158,45 @@ export async function writeThumbnail(input:ThumbnailWrite,bytes:Uint8Array,signa
   const result=response.headers.get('x-storage-result')
   if(response.status!==204||response.headers.get('x-storage-digest')!==input.sha256||(result!=='created'&&result!=='already-exists')||(input.replace&&result!=='created')){await response.body?.cancel();fail()}
   return result
+}
+
+/** Scoped publication byte port. The consumer retains its original journal,
+ * reservation/settlement and verified runtime handoff. Never a raw bucket API. */
+export function remotePublicationStore(scope:PublicationScope){
+  const bound={...scope}
+  storageOrigin()
+  async function* readChunks(key:string,signal?:AbortSignal):AsyncGenerator<Uint8Array>{
+    const input={...bound,key},id=checkedPublication(input,false)
+    const response=await request('build',input,signal,publicationReadRoute)
+    if(response.status!==200||!response.body||response.headers.get('content-type')!=='application/octet-stream'||response.headers.get('x-storage-digest')!==id.sha256){await response.body?.cancel();fail()}
+    const reader=response.body.getReader()
+    async function* source(){for(;;){const next=await reader.read();if(next.done)return;yield next.value}}
+    try{yield* verifiedPublicationChunks(source(),id.sha256,undefined,signal)}finally{await reader.cancel().catch(()=>{});reader.releaseLock()}
+  }
+  async function putChunksIfAbsent(upload:{key:string;byteLength:number;sha256:string;chunks:Iterable<Uint8Array>}):Promise<'created'|'already-exists'>{
+    const input={...bound,key:upload.key,byteLength:upload.byteLength},id=checkedPublication(input,true)
+    if(upload.sha256!==id.sha256)fail()
+    const body=JSON.stringify(input),signal=AbortSignal.timeout(900_000)
+    const iterator=verifiedPublicationChunks(upload.chunks,id.sha256,input.byteLength,signal)
+    let complete=false
+    const stream=new ReadableStream<Uint8Array>({async pull(controller){
+      try{const next=await iterator.next();if(next.done){complete=true;controller.close()}else controller.enqueue(next.value)}catch(e){controller.error(e)}
+    },async cancel(){await iterator.return(undefined)}},{highWaterMark:0})
+    try{
+      const init={method:'POST',headers:{...headers('build',secret('build'),body,publicationWriteRoute),
+        'content-type':'application/octet-stream','content-length':String(input.byteLength),[publicationMetadataHeader]:body},
+        body:stream,duplex:'half' as const,signal,redirect:'error' as const,cache:'no-store' as const}
+      const response=await fetch(storageOrigin()+publicationWriteRoute,init)
+      const result=response.headers.get('x-storage-result')
+      if(response.status!==204||!complete||response.headers.get('x-storage-digest')!==id.sha256||(result!=='created'&&result!=='already-exists')){await response.body?.cancel();fail()}
+      return result
+    }finally{await iterator.return(undefined);if(!stream.locked)await stream.cancel().catch(()=>{})}
+  }
+  return {readChunks,putChunksIfAbsent,
+    async read(key:string){const chunks:Uint8Array[]=[];for await(const chunk of readChunks(key))chunks.push(chunk);return Buffer.concat(chunks)},
+    async putIfAbsent(input:{key:string;bytes:Uint8Array;mimeType:string;sha256:string}){
+      if(input.mimeType!=='application/json')fail()
+      return putChunksIfAbsent({key:input.key,byteLength:input.bytes.byteLength,sha256:input.sha256,chunks:[input.bytes]})
+    }
+  }
 }

@@ -1,3 +1,4 @@
+import {publicationIdentity,validPublicationLength} from '@zoeskoul/storage-core/publicationIdentity'
 import {randomUUID,timingSafeEqual} from 'node:crypto'
 import {serviceProof,wireDigest} from '@zoeskoul/app-config/service-proof'
 import {BUILD_MEDIA_LIMITS,BUILD_MEDIA_OPTIMIZATION_MAX_BYTES,buildMediaObjectKey,variantKey,buildMediaOptimizationProfile,PRIVATE_ORIGINAL_RANGE_BYTES,PRIVATE_ORIGINAL_PART_BYTES,PRIVATE_ORIGINAL_MAX_PARTS,ZOEBUILD_RENDERER_LIMITS} from '@zoeskoul/build-contracts'
@@ -121,4 +122,20 @@ export function validThumbnailWrite(v:ThumbnailWrite){
   return validThumbnailRead(scope)&&v.currentVersion===v.sourceVersion&&typeof replace==='boolean'&&typeof operationId==='string'&&
     /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(operationId)&&
     typeof sha256==='string'&&/^[a-f0-9]{64}$/.test(sha256)&&Number.isSafeInteger(byteLength)&&byteLength>=16&&byteLength<=thumbnailBytesMax
+}
+
+// Publication objects are separately scoped, never accepted by catalog reads.
+export const publicationReadRoute='/v1/publication/read' as const
+export const publicationWriteRoute='/v1/publication/write' as const
+export const publicationMetadataHeader='x-storage-publication'
+export type PublicationScope={ownerId:string;buildProjectId:string;sourceVersion:number;operationId:string}
+export type PublicationRead=PublicationScope & {key:string}
+export type PublicationWrite=PublicationRead & {byteLength:number}
+export function checkedPublication(v:PublicationRead|PublicationWrite,write:boolean){
+  if(!v||typeof v!=='object'||Object.keys(v).sort().join(',')!==(write?'buildProjectId,byteLength,key,operationId,ownerId,sourceVersion':'buildProjectId,key,operationId,ownerId,sourceVersion')||
+     typeof v.operationId!=='string'||! /^[A-Za-z0-9_-]{4,128}$/.test(v.operationId))throw Error('STORAGE_PUBLICATION_IDENTITY')
+  const id=publicationIdentity(v.key)
+  if(id.ownerId!==v.ownerId||id.buildProjectId!==v.buildProjectId||id.sourceVersion!==v.sourceVersion||
+     (write&&!validPublicationLength((v as PublicationWrite).byteLength)))throw Error('STORAGE_PUBLICATION_IDENTITY')
+  return id
 }

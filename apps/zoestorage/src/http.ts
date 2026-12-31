@@ -1,4 +1,9 @@
 import {createServer} from 'node:http'
+import {once} from 'node:events'
+import {publicationReadRoute,publicationWriteRoute,publicationMetadataHeader,checkedPublication,type PublicationWrite} from '@zoeskoul/storage-client/protocol'
+import {validPublicationLength} from '@zoeskoul/storage-core/publicationIdentity'
+import {ZOEBUILD_TIMING} from '@zoeskoul/build-contracts'
+import type {publicationAuthority} from './publicationAuthority'
 import type {Pool} from 'pg'
 import {thumbnailReadRoute,thumbnailWriteRoute,thumbnailFrameMax,routes,catalogReadRoute,inspectionRoute,deliveryRoute,completionRoute,originalStartRoute,originalPartRoute,originalPartFrameMax,originalWriteMetadataMax,proof,matches,type Peer} from '@zoeskoul/storage-client/protocol'
 import {CatalogReadUnavailable,type authority} from './authority'
@@ -8,15 +13,16 @@ import type {thumbnailAuthority} from './thumbnailAuthority'
 import {mailRoutes,mailGrantHeader,validMailGrant} from '@zoeskoul/storage-client/mail'
 import {MAIL_PAYLOAD_LIMITS,MAIL_INVENTORY_RESPONSE_MAX} from '@zoeskoul/storage-core/mailIdentity'
 
-export function gateway(db:Pool,keys:Record<Peer,string>,service:Omit<ReturnType<typeof authority>,'inspect'|'complete'|'catalogRead'>&Partial<Pick<ReturnType<typeof authority>,'inspect'|'complete'|'catalogRead'>>,mail?:ReturnType<typeof mailAuthority>,writes?:ReturnType<typeof originalWrites>,thumbnail?:ReturnType<typeof thumbnailAuthority>){
+export function gateway(db:Pool,keys:Record<Peer,string>,service:Omit<ReturnType<typeof authority>,'inspect'|'complete'|'catalogRead'>&Partial<Pick<ReturnType<typeof authority>,'inspect'|'complete'|'catalogRead'>>,mail?:ReturnType<typeof mailAuthority>,writes?:ReturnType<typeof originalWrites>,thumbnail?:ReturnType<typeof thumbnailAuthority>,publication?:ReturnType<typeof publicationAuthority>){
   // Retain the existing eight data handlers, reserving two for short AI reads
   // when long multipart verification is saturated. One separate readiness
   // probe fits alongside the eight data handlers and maintenance in the pool.
   const dataLimit=8,verificationLimit=6,mailMax=Math.max(...Object.values(MAIL_PAYLOAD_LIMITS))
-  let active=0,verifications=0,checkingReady=false,draining=false
+  let active=0,verifications=0,publicationActive=0,checkingReady=false,draining=false
   let drainPromise:Promise<void>|undefined
   let handlersDrained:(()=>void)|undefined
-  const server=createServer({requestTimeout:10_000,headersTimeout:5000,maxHeaderSize:4096},async(req,res)=>{
+  const publicationRequestMs=ZOEBUILD_TIMING.storage.r2MaximumRequestMs+10_000
+  const server=createServer({requestTimeout:publication?publicationRequestMs:10_000,headersTimeout:5000,maxHeaderSize:4096},async(req,res)=>{
     res.setHeader('cache-control','no-store')
     const end=(status:number)=>{res.statusCode=status;res.end()}
     if(req.method==='GET'&&req.url==='/health')return end(204)
@@ -30,17 +36,27 @@ export function gateway(db:Pool,keys:Record<Peer,string>,service:Omit<ReturnType
     const part=req.url===originalPartRoute&&!!writes
     const thumbRead=req.url===thumbnailReadRoute&&!!thumbnail
     const thumbWrite=req.url===thumbnailWriteRoute&&!!thumbnail
-    const peer=req.url===routes.build||thumbRead||thumbWrite||catalogRead||inspection||delivery||completion||start||part?'build':req.url===routes.ai?'ai':null
+    const pubRead=req.url===publicationReadRoute&&!!publication
+    const pubWrite=req.url===publicationWriteRoute&&!!publication
+    const pub=pubRead||pubWrite
+    const peer=pub||req.url===routes.build||thumbRead||thumbWrite||catalogRead||inspection||delivery||completion||start||part?'build':req.url===routes.ai?'ai':null
     const operation=mail&&(req.url===mailRoutes.read?'read':req.url===mailRoutes.put?'put':req.url===mailRoutes.inventory?'inventory':req.url===mailRoutes.audit?'audit':null)
     const background=peer==='build'||!!operation
-    if(!ready&&(req.method!=='POST'||(!peer&&!operation)||req.headers['content-type']!==(operation||part||thumbWrite?'application/octet-stream':'application/json')))return end(404)
-    if(ready?checkingReady:active>=dataLimit||(background&&verifications>=verificationLimit))return end(503)
+    if(!ready&&(req.method!=='POST'||(!peer&&!operation)||req.headers['content-type']!==(operation||part||thumbWrite||pubWrite?'application/octet-stream':'application/json')))return end(404)
+    if(ready?checkingReady:active>=dataLimit||(background&&verifications>=verificationLimit)||(pub&&publicationActive>=2))return end(503)
     if(ready)checkingReady=true
     else{
       active++
       if(background)verifications++
+      if(pub)publicationActive++
     }
     const abort=new AbortController()
+    // When the optional streaming lane is enabled, ordinary metadata/body
+    // requests retain the existing 10-second receiving deadline. A large
+    // authenticated publication has a separately bounded receiving window.
+    const receiveDeadline=setTimeout(()=>{if(!req.complete){abort.abort();req.destroy()}},pubWrite?publicationRequestMs:10_000)
+    receiveDeadline.unref()
+    req.once('end',()=>clearTimeout(receiveDeadline))
     // Keep the slot until work AND response transmission finish. Disconnecting
     // must not free capacity while an uncancellable object read is still active.
     let workDone=false,released=false
@@ -51,6 +67,7 @@ export function gateway(db:Pool,keys:Record<Peer,string>,service:Omit<ReturnType
       else{
         active--
         if(background)verifications--
+        if(pub)publicationActive--
       }
       if(!active&&!checkingReady)handlersDrained?.()
     }
@@ -68,7 +85,7 @@ export function gateway(db:Pool,keys:Record<Peer,string>,service:Omit<ReturnType
           AND NOT has_table_privilege('"BuildMediaAsset"','UPDATE,DELETE,INSERT')
           AND NOT has_table_privilege('"MailPrivateObject"','SELECT')
           AND NOT has_table_privilege('"PlatformResourceAccount"','UPDATE')`)
-        return end(access.rowCount===1&&(!mail||await mail.ready())&&(!writes||await writes.ready())&&(!thumbnail||await thumbnail.ready())?204:503)
+        return end(access.rowCount===1&&(!mail||await mail.ready())&&(!writes||await writes.ready())&&(!thumbnail||await thumbnail.ready())&&(!publication||await publication.ready())?204:503)
       }
       if(operation&&mail){
         const token=req.headers[mailGrantHeader]
@@ -118,6 +135,25 @@ export function gateway(db:Pool,keys:Record<Peer,string>,service:Omit<ReturnType
       if(!peer)return end(404)
       const time=String(req.headers['x-storage-time']),nonce=String(req.headers['x-storage-nonce'])
       if(!/^\d{13}$/.test(time)||!/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(nonce))return end(403)
+      // Large publication uploads authenticate their signed metadata before
+      // reading any body. Never route them through the buffered frame path.
+      if(pubWrite&&publication){
+        const body=req.headers[publicationMetadataHeader],size=Number(req.headers['content-length'])
+        if(typeof body!=='string'||body.length>2048||!validPublicationLength(size))return end(413)
+        if(Math.abs(Date.now()-Number(time))>30_000||!matches(req.headers['x-storage-proof'],proof(peer,keys[peer],body,time,nonce,publicationWriteRoute)))return end(403)
+        const input=JSON.parse(body) as PublicationWrite
+        checkedPublication(input,true)
+        if(size!==input.byteLength)return end(413)
+        const claim=await db.query(`INSERT INTO "ZoeStorageNonce" VALUES ($1,clock_timestamp()+interval '2 minutes')
+          ON CONFLICT DO NOTHING`,[nonce])
+        if(!claim.rowCount)return end(403)
+        abort.signal.throwIfAborted()
+        const result=await publication.write(input,req.iterator({destroyOnReturn:false}),abort.signal)
+        abort.signal.throwIfAborted()
+        res.setHeader('x-storage-digest',result.sha256)
+        res.setHeader('x-storage-result',result.result)
+        return end(204)
+      }
       const size=Number(req.headers['content-length'])
       if(!Number.isSafeInteger(size)||size<2||size>(part?originalPartFrameMax:thumbWrite?thumbnailFrameMax:4096))return end(413)
       const chunks:Buffer[]=[]
@@ -138,11 +174,22 @@ export function gateway(db:Pool,keys:Record<Peer,string>,service:Omit<ReturnType
         metadata=frame.subarray(4,4+n);partBytes=frame.subarray(4+n)
       }
       const body=new TextDecoder('utf-8',{fatal:true}).decode(metadata)
-      if(Math.abs(Date.now()-Number(time))>30_000||!matches(req.headers['x-storage-proof'],proof(peer,keys[peer],body,time,nonce,thumbRead?thumbnailReadRoute:thumbWrite?thumbnailWriteRoute:catalogRead?catalogReadRoute:inspection?inspectionRoute:delivery?deliveryRoute:completion?completionRoute:start?originalStartRoute:part?originalPartRoute:routes[peer])))return end(403)
+      if(Math.abs(Date.now()-Number(time))>30_000||!matches(req.headers['x-storage-proof'],proof(peer,keys[peer],body,time,nonce,pubRead?publicationReadRoute:thumbRead?thumbnailReadRoute:thumbWrite?thumbnailWriteRoute:catalogRead?catalogReadRoute:inspection?inspectionRoute:delivery?deliveryRoute:completion?completionRoute:start?originalStartRoute:part?originalPartRoute:routes[peer])))return end(403)
       const claim=await db.query(`INSERT INTO "ZoeStorageNonce" VALUES ($1,clock_timestamp()+interval '2 minutes')
         ON CONFLICT DO NOTHING`,[nonce])
       if(!claim.rowCount)return end(403)
       abort.signal.throwIfAborted()
+      if(pubRead&&publication){
+        const result=await publication.read(JSON.parse(body),abort.signal)
+        res.setHeader('content-type','application/octet-stream')
+        res.setHeader('x-storage-digest',result.sha256)
+        for await(const chunk of result.bytes){
+          abort.signal.throwIfAborted()
+          if(!res.write(chunk))await once(res,'drain',{signal:abort.signal})
+        }
+        abort.signal.throwIfAborted()
+        return res.end()
+      }
       if(thumbRead&&thumbnail){
         const result=await thumbnail.read(JSON.parse(body),abort.signal)
         abort.signal.throwIfAborted()
@@ -214,7 +261,7 @@ export function gateway(db:Pool,keys:Record<Peer,string>,service:Omit<ReturnType
         if(!res.headersSent)end(ready||(catalogRead&&error instanceof CatalogReadUnavailable)?503:403)
         else res.destroy()
       }
-    }finally{workDone=true;release()}
+    }finally{clearTimeout(receiveDeadline);workDone=true;release()}
   })
   server.maxConnections=64
   server.on('close',()=>{draining=true})

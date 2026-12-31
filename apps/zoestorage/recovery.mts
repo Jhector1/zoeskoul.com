@@ -6,11 +6,14 @@ import {once} from 'node:events'
 import {resolve} from 'node:path'
 import {Pool} from 'pg'
 import {imageGrant,headers,secret,routes} from '@zoeskoul/storage-client/protocol'
-import {readThumbnail,writeThumbnail,readImage,readCatalogObject,verifyOriginal,remoteOriginalInspection,remoteOriginalDelivery,completeOriginal,startOriginal,uploadOriginalPart} from '@zoeskoul/storage-client/client'
+import {remotePublicationStore,readThumbnail,writeThumbnail,readImage,readCatalogObject,verifyOriginal,remoteOriginalInspection,remoteOriginalDelivery,completeOriginal,startOriginal,uploadOriginalPart} from '@zoeskoul/storage-client/client'
 import {gateway} from './src/http'
 import {authority} from './src/authority'
 import {originalWrites} from './src/originalWrites'
 import {thumbnailAuthority} from './src/thumbnailAuthority'
+import {publicationAuthority} from './src/publicationAuthority'
+import {publicationKey} from '@zoeskoul/storage-core/keys'
+import {publicationOperationKey} from '@zoeskoul/storage-core/publicationIdentity'
 import {thumbnailKey,thumbnailJournalId} from '@zoeskoul/storage-core/projectThumbnailIdentity'
 
 const root=process.env.STORAGE_FIXTURE_ROOT
@@ -20,6 +23,10 @@ const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4n
 const sha=(b:string|Buffer)=>createHash('sha256').update(b).digest('hex')
 const scope={ownerId:'owner',buildProjectId:'site'}
 const jpeg=Buffer.from([255,216,255,192,0,11,8,2,208,5,0,1,1,17,0,255,218,0,8,1,1,0,0,63,0,1,255,217])
+const publicationBytes=Buffer.from('{"fixture":"hosted bundle"}')
+const publicationScope={...scope,sourceVersion:2,operationId:'fixture-publication'}
+const publicationArtifact='e'.repeat(64),publicationDigest=sha(publicationBytes)
+const publicationObject=publicationKey(scope.ownerId,scope.buildProjectId,2,publicationArtifact,publicationDigest)
 const v={...scope,assetId:'asset_'+'b'.repeat(32),writeId:'c'.repeat(32),sha256:sha('fixture'),byteLength:7}
 
 if(process.send){
@@ -54,11 +61,23 @@ if(process.send){
   })
   await assert.rejects(db.query('SELECT * FROM "BuildRun"'))
   let thumbnail:Uint8Array|null=null
+  let publication:Uint8Array|undefined=process.argv[2]==='publication-retained'?publicationBytes:undefined
+  const publicationPort=publicationAuthority(db,{
+    async *readChunks(key){assert.equal(key,publicationObject);assert(publication);yield publication},
+    async putStreamIfAbsent(input){
+      assert.equal(input.key,publicationObject)
+      if(publication)return 'already-exists'
+      const chunks:Uint8Array[]=[];for await(const chunk of input.chunks)chunks.push(chunk)
+      publication=Buffer.concat(chunks);assert.deepEqual(publication,publicationBytes)
+      if(process.argv[2]==='publication-lost')throw Error('lost publication response')
+      return 'created'
+    }
+  })
   const api=gateway(db,keys,service,undefined,writes,thumbnailAuthority(db,{
     async read(){return thumbnail},
     async putIfAbsent(input){if(thumbnail)return 'already-exists';thumbnail=Buffer.from(input.bytes);return 'created'},
     async replace(input){thumbnail=Buffer.from(input.bytes);if(process.argv[2]==='thumbnail-lost')throw Error('lost response')}
-  }))
+  }),publicationPort)
   api.server.listen(0,'127.0.0.1',()=>process.send!(api.server.address()))
   process.on('SIGTERM',async()=>{await api.drain();await db.end();process.disconnect()})
 }else{
@@ -294,6 +313,52 @@ if(process.send){
       await db.query('UPDATE "CodeProject" SET "archivedAt"=NULL WHERE id=$1',['code'])
       await db.query('UPDATE "BuildProject" SET "stackId"=NULL WHERE id=$1',['site'])
       await db.query('DELETE FROM "BuildRun" WHERE id=$1',[journalId])
+    }
+    // Real restricted role and exact running publication command, followed by
+    // the immutable retained release. No production storage or customer data.
+    const commandId='hosted-command:'+sha('site'),provider='zoebuild-hosted-publication-command-v1'
+    const metaPublication=JSON.stringify({kind:provider,ownerId:'owner',projectId:'site',sourceVersion:2,operationId:publicationScope.operationId,snapshotSha256:'a'.repeat(64),expectedGeneration:'0'})
+    const operationKey=publicationOperationKey(publicationObject)
+    const upload={key:publicationObject,byteLength:publicationBytes.length,sha256:publicationDigest,chunks:[publicationBytes]}
+    await db.query('UPDATE "BuildProject" SET "stackId"=$1 WHERE id=$2',['tanstack-start-v1','site'])
+    await db.query(`INSERT INTO "BuildRun" (id,"buildProjectId",operation,status,"sourceVersion",provider,summary,meta,"updatedAt")
+      VALUES ($1,'site','deploy','running',2,$2,'Hosted publication phase: ARTIFACT_STORAGE',$3::jsonb,now())`,[commandId,provider,metaPublication])
+    try{
+      await boot('publication-lost')
+      const port=remotePublicationStore(publicationScope)
+      await assert.rejects(port.putChunksIfAbsent(upload)) // no reservation
+      await db.query(`INSERT INTO "PlatformResourceReservation" ("userId",resource,"operationKey","maximumUnits") VALUES ('owner','build_managed_binary_bytes',$1,$2)`,[operationKey,publicationBytes.length])
+      await assert.rejects(remotePublicationStore({...publicationScope,operationId:'foreign'}).putChunksIfAbsent(upload))
+      await assert.rejects(port.putChunksIfAbsent(upload)) // committed bytes; acknowledgement lost
+      await stop('SIGKILL');await boot('publication-retained')
+      assert.equal(await port.putChunksIfAbsent(upload),'already-exists')
+      assert.deepEqual(await port.read(publicationObject),publicationBytes)
+      await db.query(`UPDATE "BuildRun" SET summary='Hosted publication phase: HOSTED_RUNTIME' WHERE id=$1`,[commandId])
+      await assert.rejects(port.putChunksIfAbsent(upload))
+      assert.deepEqual(await port.read(publicationObject),publicationBytes)
+      await db.query(`UPDATE "BuildRun" SET status='failed',"completedAt"=now() WHERE id=$1`,[commandId])
+      await assert.rejects(port.read(publicationObject))
+      await db.query(`INSERT INTO "BuildArtifact" (id,"buildProjectId","sourceVersion",kind,"outputPath",provider,"artifactHash","fileCount","totalBytes")
+        VALUES ('fixture-bundle','site',2,'node-server-bundle-v1',$1,'zoebuild-hosted-runtime-v1',$2,1,10)`,[publicationObject,publicationArtifact])
+      await db.query(`INSERT INTO "BuildDeployment" (id,"buildProjectId","buildArtifactId","sourceVersion",kind,provider,"providerRef",status,"artifactHash","updatedAt")
+        VALUES ('fixture-deployment','site','fixture-bundle',2,'tanstack-runtime-v1','zoebuild-hosted-runtime-v1',$1,'ready',$2,now())`,[publicationDigest,publicationArtifact])
+      await db.query(`INSERT INTO "BuildHostedPublicationOperation" (id,"buildProjectId","requestedByOwnerId","expectedGeneration",action,"targetDeploymentId","targetSourceVersion","targetArtifactHash","targetObjectSha256")
+        VALUES ($1,'site','owner',0,'publish','fixture-deployment',2,$2,$3)`,[publicationScope.operationId,publicationArtifact,publicationDigest])
+      await db.query('DELETE FROM "PlatformResourceReservation" WHERE "userId"=$1 AND "operationKey"=$2',['owner',operationKey])
+      assert.deepEqual(await port.read(publicationObject),publicationBytes)
+      await assert.rejects(port.putChunksIfAbsent(upload))
+      await db.query('UPDATE "CodeProject" SET "archivedAt"=now() WHERE id=$1',['code'])
+      await assert.rejects(port.read(publicationObject))
+      console.log('STORAGE_BUILD_PUBLICATION_ACCEPTANCE=PASS')
+    }finally{
+      await stop()
+      await db.query('UPDATE "CodeProject" SET "archivedAt"=NULL WHERE id=$1',['code'])
+      await db.query('DELETE FROM "BuildHostedPublicationOperation" WHERE id=$1',[publicationScope.operationId])
+      await db.query('DELETE FROM "BuildDeployment" WHERE id=$1',['fixture-deployment'])
+      await db.query('DELETE FROM "BuildArtifact" WHERE id=$1',['fixture-bundle'])
+      await db.query('DELETE FROM "BuildRun" WHERE id=$1',[commandId])
+      await db.query('DELETE FROM "PlatformResourceReservation" WHERE "userId"=$1 AND "operationKey"=$2',['owner',operationKey])
+      await db.query('UPDATE "BuildProject" SET "stackId"=NULL WHERE id=$1',['site'])
     }
     assert.deepEqual((await db.query('SELECT state,"maximumUnits","settledUnits" FROM "PlatformResourceReservation"')).rows,
       [{state:'reserved',maximumUnits:'7',settledUnits:'0'}])
