@@ -24,7 +24,7 @@ async function benchmark(){
  const baseline=require(resolve(process.argv[2],"apps/zoebuild/src/lib/build/hostedPublicationCommand.ts")) as typeof candidate;
  const samples={baseline:[] as number[],candidate:[] as number[]};
  const cpu=process.cpuUsage();
- for(let i=-5;i<100;i++){
+ for(let i=-5;i<500;i++){
   const order=["baseline","candidate"] as const;
   for(const label of i%2?[...order].reverse():order){
    const service=label==="baseline"?baseline:candidate;
@@ -38,7 +38,8 @@ async function benchmark(){
  }
  const summary=(times:number[])=>{
   times.sort((a,b)=>a-b);
-  return {n:times.length,median:times[49],p95:times[94],p99:times[98]};
+  const q=(p:number)=>times[Math.ceil(times.length*p)-1];
+  return {n:times.length,median:q(.5),p95:q(.95),p99:q(.99)};
  };
  console.log(JSON.stringify({baseline:summary(samples.baseline),candidate:summary(samples.candidate),
   cpuUs:process.cpuUsage(cpu),maxRSSKiB:process.resourceUsage().maxRSS}));

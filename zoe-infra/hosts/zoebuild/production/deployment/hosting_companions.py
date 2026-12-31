@@ -46,6 +46,12 @@ def successor(state, request):
     cfg = current['config']
     changes = request['changes']
     revision = request['revision']
+    source=request['ci'].get('source',{})
+    controller=source.get('controller',{})
+    need(re.fullmatch('[a-f0-9]{40}',source.get('tooling_revision',''))
+         and isinstance(source.get('changed_paths'),list) and controller.get('pins')
+         and all(HEX.fullmatch(controller.get(field,'')) for field in ('manifest_sha256','bundle_sha256')),
+         'COMPANION_SOURCE_RECEIPT')
     need(not cfg.get('qualification') and current['mode']=='remote' and changes and set(changes)<=set(ORDER)
          and re.fullmatch('[0-9a-f]{40}',revision) and request['ci']['revision']==revision
          and set(request['ci']['evidence'])==set(changes), 'COMPANION_SCOPE')
@@ -57,7 +63,8 @@ def successor(state, request):
         proof = request['ci']['evidence'][name]
         need(re.fullmatch(re.escape(repo)+'@sha256:[a-f0-9]{64}',change['ref'])
              and proof['image']==change['ref']!=prior['ref'] and proof['run_id']==change['run_id']
-             and HEX.fullmatch(proof['run_log_sha256']) and proof['job']=='images','COMPANION_CI')
+             and re.fullmatch('[1-9][0-9]*',change['run_id']) and proof.get('workflow')
+             and proof.get('acceptance_steps') and HEX.fullmatch(proof['run_log_sha256']) and proof['job']=='images','COMPANION_CI')
         target['config']['companions'][name].update(ref=change['ref'],revision=revision)
         tracks[name]=dict(current=change['ref'],revision=revision,rollback=prior['ref'],rollbackRevision=prior['revision'])
     return target,tracks
@@ -187,6 +194,8 @@ def execute(c,hk,ctx,engine,request,approved,receipt):
         c.atomic(journal,event)
     need(active is not None,'COMPANION_RESERVATION_MISSING')
     def live():
+        need(storage.load_state(c,path)==state,'COMPANION_HEAD_DRIFT')
+        need(schema(engine,state['current']['config'])==p['schema'],'COMPANION_SCHEMA_DRIFT')
         images,rows=hk.snapshot(engine.docker)
         hk.admission_inventory(active,images,pulled=True)
         hk.controller_candidate_ids(images,{t[3] for t in p['targets']},p['revision'],complete=True)
@@ -208,6 +217,10 @@ def execute(c,hk,ctx,engine,request,approved,receipt):
     need(all(v=='candidate' for v in live().values()) and schema(engine,target['config'])==p['schema'],
          'COMPANION_FINAL_DRIFT')
     instances=engine.baseline(target,None)
+    # Close the interval between the last snapshot and Storage acceptance.
+    images,rows=hk.snapshot(engine.docker)
+    need(set(instances)==set(p['instances']) and all(rows[n]['Id']==i for n,i in instances.items())
+         and all(v=='candidate' for v in observe(p,rows,images,hk).values()),'COMPANION_FINAL_INVENTORY')
     need(storage.load_state(c,path)==state,'COMPANION_HEAD_DRIFT')
     # Old Storage rollback proposals may not silently downgrade companions.
     # Preserve their original seal and require a separate compatibility review.
