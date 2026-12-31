@@ -347,3 +347,61 @@ and `deploy.py` dependencies only. New deployment packages use the updated
 source; existing executable archives are unchanged. It does not authorize a
 production activation, change enforcement configuration, or enroll external
 Commerce, customer runtimes, or third-party services.
+
+## HK3C2A — durable free-slot routine staging and ZoeAI inventory
+
+HK3C2A closes the crash window between a rootful routine candidate pull and
+its native stage/preparation journal. `checks.stage` now revalidates even a
+resident candidate. The existing deployment lock protects a checksummed,
+root-owned per-component receipt under `release-stage-reservations/`, written
+before pull. It binds the exact immutable reference, target roster and all
+observed shared-family consumer identities. The existing canonical retention
+engine uses the receipt in both strict and legacy executable planners. An
+interrupted pull can be retried for the same exact candidate against the same
+baseline; competing stage or direct replacement of that family is refused.
+The native stage and activation journals are not replaced or weakened.
+
+A receipt stops pinning images only when the target is observed current AND
+the existing canonical planner proves the exact immediate predecessor for
+every changed track. The timer or the next coordinated stage/direct admission
+archives that receipt; archived receipts are history, not residency pins.
+No-op stages do not create new receipts. The timer still refuses unknown
+consumers and unverified pairs, and never deletes containers or customer data.
+
+Read the exact stage receipts (under the existing lock):
+
+```
+sudo /usr/bin/python3 -I -B /usr/local/lib/zoe-housekeeper/housekeeper.py stage-status
+```
+
+If a stage is explicitly abandoned before replacement, use the displayed
+component and checksum, after reviewing the native controller's state:
+
+```
+sudo /usr/bin/python3 -I -B /usr/local/lib/zoe-housekeeper/housekeeper.py stage-abandon --stage-component shared_web --stage-checksum <64-hex-checksum>
+```
+
+This only archives the staging receipt after exact original family consumer
+identity verification. It does not remove an image, clear native stage or
+recovery journals, restore a rollback, or authorize another deployment. A
+partially replaced or changed baseline requires owning-controller recovery.
+If the native controller's accepted pair is not available (including Infra
+where independent Web acceptance is absent), the stage stays protected until
+reconciled. Do not force-delete its receipt.
+
+ZoeAI's five Compose services are recognized as one known image repository
+(on either host for inventory; deployment placement is not authorized).
+They remain explicitly audit-only until the ZoeAI deployment writer and
+first-release/pair evidence are qualified. No automatic enrollment or cleanup
+is authorized just by introducing a Compose file or discovering a container.
+
+**Remaining HK3C2 work:** free-slot staging does not yet displace an existing
+rollback; that still fails with `HOUSEKEEPER_STAGE_DURABLE_ADAPTER_REQUIRED`.
+Native routine/coordinated activation and rollback must gain a compatible
+multi-phase displacement/recovery adapter. Accounts/Payments corrective
+writers, Mail first and subsequent releases, ZoeAI first and subsequent
+releases, the older mutable-tag Web deployment script, independent runner
+scripts, and external Commerce deployment writers still need integration or
+explicit retirement. HK3D rootless customer/runtime and log maintenance are
+separate. Only newly packaged controllers include these changes; do not run
+older deployment/cleanup packages alongside active staging receipts.

@@ -284,6 +284,66 @@ def reference_ids(value, images):
     visit(value);return found
 
 
+STAGE_DIRECTORY = 'release-stage-reservations'
+STAGE_KEYS = frozenset({'app','signer','runner','shared_web'})
+
+
+def stage_reservations(base,role,host):
+    """Shared durable stage receipt reader for every retention planner.
+
+    The staging controller separately validates the component/service roster.
+    This storage contract is deliberately independent of controller imports.
+    """
+    folder=base/STAGE_DIRECTORY
+    if not folder.exists() and not folder.is_symlink():return {}
+    safe_dir(folder)
+    result={}
+    for path in sorted(folder.glob('*.json')):
+        key=path.stem;doc=safe_json(path)
+        require(key in STAGE_KEYS and isinstance(doc,dict)
+                and set(doc)=={'schema','role','host','component','reference','baseline','targets','checksum'}
+                and doc['schema']==1 and doc['role']==role and doc['host']==host and doc['component']==key
+                and doc['checksum']==digest({k:v for k,v in doc.items() if k!='checksum'}),
+                'RETENTION_STAGE_RECEIPT_INVALID')
+        ref=doc['reference'];names=doc['targets'];baseline=doc['baseline']
+        require(isinstance(ref,str) and re.fullmatch(r'ghcr[.]io/jhector1/[a-z0-9-]+@sha256:[a-f0-9]{64}',ref)
+                and isinstance(names,list) and bool(names) and all(isinstance(n,str) and re.fullmatch(r'[A-Za-z0-9_.-]+',n) for n in names)
+                and names==sorted(set(names)) and isinstance(baseline,dict) and set(names)<=set(baseline)
+                and all(isinstance(n,str) and re.fullmatch(r'[A-Za-z0-9_.-]+',n) and isinstance(b,dict)
+                        and set(b)=={'container_id','image_id'} and isinstance(b['container_id'],str) and HEX.fullmatch(b['container_id'])
+                        and isinstance(b['image_id'],str) and ID.fullmatch(b['image_id']) for n,b in baseline.items()),
+                'RETENTION_STAGE_RECEIPT_SCOPE')
+        result[key]=doc
+    return result
+
+
+def stage_targets_current(doc,images,rows):
+    matches=[im['Id'] for im in images if doc['reference'] in (im.get('RepoDigests') or [])]
+    return len(matches)==1 and all(n in rows and rows[n]['Image']==matches[0]
+        and rows[n]['State']['Running'] for n in doc['targets'])
+
+
+def stage_pair_handoff(doc,images,rows,pairs):
+    """Image observation alone cannot discharge a staged rollback obligation.
+
+    The canonical planner must independently prove the exact predecessor for
+    every changed track. A no-op track retains its already reviewed pair.
+    """
+    if not stage_targets_current(doc,images,rows):return False
+    for name in doc['targets']:
+        cur=rows[name]['Image'];old=doc['baseline'][name]['image_id'];pair=pairs.get(name,[])
+        if old==cur:
+            if not pair or pair[0]!=cur:return False
+        elif pair!=[cur,old]:return False
+    return True
+
+
+def stage_reservation_pins(base,role,host,images,rows,*,receipts=None,pairs=None):
+    receipts=stage_reservations(base,role,host) if receipts is None else receipts
+    return {key:reference_ids([doc['reference'],{n:doc['baseline'][n] for n in doc['targets']}],images)
+            for key,doc in receipts.items() if not stage_pair_handoff(doc,images,rows,pairs or {})}
+
+
 def completed_legacy_image_ids(folder,records,role,host,live):
     """Only a fully terminal initial cutover with exact immutable evidence.
 
@@ -668,6 +728,13 @@ def executable_plan(base, role, host, repo, names, extra, web_accepted=(), docke
     # protected in plan(). Pending staging and explicit release pins remain.
     retired=owned_candidates(routines,names,images,repo)-current-rollback-refs-shared_pins
     protected=pending_pins(base,role,host,images,live,routines,extra,provenance=sources,accepted_runs=proof,retired_owned=retired) | shared_pins
+    stage_docs=stage_reservations(base,role,host)
+    if stage_docs:
+        stage_rows={r['Name'].lstrip('/'):r for r in container_rows(docker)}
+        pairs={n:[r['Image'],next(iter(rollback))] for n,r in live.items()}
+        for key,ids in stage_reservation_pins(base,role,host,images,stage_rows,receipts=stage_docs,pairs=pairs).items():
+            protected.update(ids)
+            for i in ids:sources.setdefault(i,set()).add('release-stage/'+key)
     result=plan(repo,images,refs,current,rollback,protected,accepted=True)
     for row in result['images']:
         i=row['image_id']
@@ -1051,7 +1118,9 @@ def platform_family_plan(base,role,host,repo,names,overrides,web_accepted,docker
     current={p[0] for p in pairs.values()};rollback={p[1] for p in pairs.values() if len(p)==2}
     # Historical journals deliberately do not become local pins. Current
     # deployment lock, actual references, and exact per-consumer pairs govern.
-    result=plan(repo,images,refs,current,rollback,protected=set(operation_pins)&set(family),accepted=True,track_pairs=pairs)
+    stage_pins=stage_reservation_pins(base,role,host,images,{r['Name'].lstrip('/'):r for r in all_container_rows},pairs=pairs)
+    stage_ids=set().union(*stage_pins.values()) if stage_pins else set()
+    result=plan(repo,images,refs,current,rollback,protected=(set(operation_pins)|stage_ids)&set(family),accepted=True,track_pairs=pairs)
     for row in result['images']:
         im=family[row['image_id']];registry_refs=sorted(r for r in (im.get('RepoDigests') or []) if repo_of(r)==repo and ID.fullmatch(r.split('@')[-1]))
         row['registry_refs']=registry_refs

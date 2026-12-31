@@ -140,6 +140,7 @@ class HousekeeperTests(unittest.TestCase):
             self.assertIsNone(e.pending_release_admission(self.base));proof.assert_not_called();remove.assert_not_called()
 
     def routine_fixture(self,rollback=False):
+        uid=patch.object(e,'EVIDENCE_UID',__import__('os').getuid());uid.start();self.addCleanup(uid.stop)
         repo=hk.PREFIX+'zoeskoul-web';name='zoeskoul-web'
         self.images=[im(IDS[0],repo),im(IDS[2],repo)]
         self.rows={name:row(name,IDS[0],repo=repo),'zoeskoul-social-challenge-scheduler':row('zoeskoul-social-challenge-scheduler',IDS[2],'2'*64,repo=repo)}
@@ -177,6 +178,116 @@ class HousekeeperTests(unittest.TestCase):
         with self.mocks(),patch.object(hk,'disk_status',return_value={'admission_block_recommended':False}),patch.object(e,'registry_digest_proof',side_effect=drift):
             with self.assertRaisesRegex(RuntimeError,'HOUSEKEEPER_ADMISSION_PLAN_DRIFT'):
                 hk.stage_pull_guard(self.base,'web','fixture',self.config,'shared_web',ref)
+
+    def test_stage_reservation_protects_candidate_after_crash_before_native_proof(self):
+        repo,ref=self.routine_fixture()
+        with self.mocks(),patch.object(hk,'disk_status',return_value={'admission_block_recommended':False}),patch.object(e,'registry_digest_proof'):
+            plan=hk.stage_pull_guard(self.base,'web','fixture',self.config,'shared_web',ref)
+            receipt=plan['stage_reservation']['receipt']
+            self.assertEqual(hk.stage_reservations(self.base,'web','fixture')['shared_web'],receipt)
+            self.assertEqual(e.stage_reservation_pins(self.base,'web','fixture',self.images,self.rows)['shared_web'],{IDS[0]})
+            # Another process may observe a completed pull before the native
+            # controller has written update-staging or any prepared receipt.
+            self.images.append(im(IDS[3],repo))
+            report=hk.collect(self.base,'web','fixture',self.config)
+            item=next(x for x in report['families'][repo]['images'] if x['image_id']==IDS[3])
+            self.assertEqual(item['action'],'keep');self.assertIn('retained-or-in-flight',item['reasons'])
+            legacy=e.platform_family_plan(self.base,'web','fixture',repo,(),self.config['pairs'],[],enrolled=self.rows,
+                                         inventory_snapshot=(self.images,self.rows),routines_snapshot=[])
+            self.assertEqual(next(x for x in legacy['images'] if x['image_id']==IDS[3])['action'],'keep')
+            retry=hk.stage_pull_guard(self.base,'web','fixture',self.config,'shared_web',ref)
+            self.assertEqual(retry['stage_reservation']['receipt'],receipt)
+            hk.stage_pull_verify(retry)
+            with self.assertRaisesRegex(RuntimeError,'HOUSEKEEPER_STAGE_RECOVERY_REQUIRED'):
+                hk.stage_pull_guard(self.base,'web','fixture',self.config,'shared_web',repo+'@'+IDS[4])
+
+    def test_legacy_executable_retention_preserves_unhanded_stage(self):
+        repo=hk.PREFIX+'zoeskoul-zoebuild';names=sorted(hk.routine_stage_targets('app'))
+        self.images=[im(i,repo) for i in IDS[:3]]
+        self.rows={n:row(n,IDS[0],str(i)*64,repo=repo) for i,n in enumerate(names,1)}
+        uid=patch.object(e,'EVIDENCE_UID',__import__('os').getuid());uid.start();self.addCleanup(uid.stop)
+        doc={'schema':1,'role':'web','host':'fixture','component':'app','reference':repo+'@'+IDS[2],
+             'baseline':hk.stage_consumers(self.images,self.rows,repo),'targets':names}
+        doc['checksum']=e.digest(doc);folder=self.base/hk.STAGE_DIRECTORY;folder.mkdir(mode=0o700)
+        hk.atomic_config(folder/'app.json',doc)
+        with self.mocks(),patch.object(e,'service_rows',return_value=self.rows),patch.object(e,'accepted_pair',return_value=({IDS[0]},{IDS[1]},['accepted-fixture'])),patch.object(e,'owned_candidates',return_value=set()),patch.object(e,'pending_pins',return_value=set()):
+            result=e.executable_plan(self.base,'web','fixture',repo,names,{})
+            candidate=next(x for x in result['images'] if x['image_id']==IDS[2])
+            self.assertEqual(candidate['action'],'keep');self.assertIn('release-stage/app',candidate['pin_sources'])
+
+    def test_stage_reservation_fences_direct_writer_before_pull(self):
+        repo,ref=self.routine_fixture();name='zoeskoul-web'
+        with self.mocks(),patch.object(hk,'disk_status',return_value={'admission_block_recommended':False}),patch.object(e,'registry_digest_proof'),patch.object(e,'apply_platform_review') as remove:
+            hk.stage_pull_guard(self.base,'web','fixture',self.config,'shared_web',ref)
+            baseline={name:{'container_id':self.rows[name]['Id'],'image':repo+'@'+IDS[0],'revision':'a'*40,'image_id':IDS[0],'compose_sha256':'c'*64}}
+            with self.assertRaisesRegex(RuntimeError,'HOUSEKEEPER_STAGE_RECOVERY_REQUIRED'):
+                hk.admission_prepare(self.base,'web','fixture',self.config,'a'*40,[[name,'web','web',repo+'@'+IDS[4],repo]],baseline)
+            self.assertIsNone(e.pending_release_admission(self.base));remove.assert_not_called()
+
+    def test_stage_abandonment_is_exact_and_never_removes_an_image(self):
+        repo,ref=self.routine_fixture()
+        with self.mocks(),patch.object(hk,'disk_status',return_value={'admission_block_recommended':False}),patch.object(e,'registry_digest_proof'),patch.object(e,'apply_platform_review') as remove:
+            receipt=hk.stage_pull_guard(self.base,'web','fixture',self.config,'shared_web',ref)['stage_reservation']['receipt']
+            self.images.append(im(IDS[3],repo))
+            with self.assertRaisesRegex(RuntimeError,'HOUSEKEEPER_STAGE_RECEIPT_DRIFT'):
+                hk.abandon_stage(self.base,'web','fixture','shared_web','f'*64)
+            self.rows['zoeskoul-social-challenge-scheduler']['Id']='e'*64
+            with self.assertRaisesRegex(RuntimeError,'HOUSEKEEPER_STAGE_BASELINE_DRIFT'):
+                hk.abandon_stage(self.base,'web','fixture','shared_web',receipt['checksum'])
+            self.rows['zoeskoul-social-challenge-scheduler']['Id']='2'*64
+            hk.abandon_stage(self.base,'web','fixture','shared_web',receipt['checksum'])
+            self.assertEqual(hk.stage_reservations(self.base,'web','fixture'),{})
+            archived=list((self.base/hk.STAGE_DIRECTORY/'history').glob('*.json'))
+            self.assertEqual(len(archived),1);self.assertEqual(e.safe_json(archived[0])['reservation'],receipt)
+            self.assertIn(IDS[3],{i['Id'] for i in self.images});remove.assert_not_called()
+
+    def test_stage_receipt_corruption_and_consumer_drift_fail_closed(self):
+        repo,ref=self.routine_fixture()
+        with self.mocks(),patch.object(hk,'disk_status',return_value={'admission_block_recommended':False}),patch.object(e,'registry_digest_proof'):
+            plan=hk.stage_pull_guard(self.base,'web','fixture',self.config,'shared_web',ref)
+            self.images.append(im(IDS[3],repo))
+            self.rows['zoeskoul-social-challenge-scheduler']['Id']='e'*64
+            with self.assertRaisesRegex(RuntimeError,'HOUSEKEEPER_STAGE_BASELINE_DRIFT'):hk.stage_pull_verify(plan)
+            self.rows['zoeskoul-social-challenge-scheduler']['Id']='2'*64
+            doc=plan['stage_reservation']['receipt'];doc['reference']=repo+'@'+IDS[4]
+            hk.atomic_config(self.base/hk.STAGE_DIRECTORY/'shared_web.json',doc)
+            self.assertTrue(hk.collect(self.base,'web','fixture',self.config)['execution_blocked'])
+            with self.assertRaisesRegex(RuntimeError,'RETENTION_STAGE_RECEIPT_INVALID'):hk.stage_pull_guard(self.base,'web','fixture',self.config,'shared_web',ref)
+
+    def test_stage_fulfilled_not_historical_pin_and_noop_does_not_reserve(self):
+        repo,ref=self.routine_fixture()
+        with self.mocks(),patch.object(hk,'disk_status',return_value={'admission_block_recommended':False}),patch.object(e,'registry_digest_proof'):
+            current=repo+'@'+IDS[0]
+            plan=hk.stage_pull_guard(self.base,'web','fixture',self.config,'shared_web',current)
+            self.assertNotIn('stage_reservation',plan);hk.stage_pull_verify(plan)
+            hk.stage_pull_guard(self.base,'web','fixture',self.config,'shared_web',ref)
+            self.images.append(im(IDS[3],repo));self.rows['zoeskoul-web']=row('zoeskoul-web',IDS[3],'4'*64,repo=repo)
+            self.assertIn('shared_web',e.stage_reservation_pins(self.base,'web','fixture',self.images,self.rows))
+            # Image observation alone cannot discharge the prior current pin.
+            with self.assertRaisesRegex(RuntimeError,'HOUSEKEEPER_STAGE_RECOVERY_REQUIRED'):
+                hk.stage_pull_guard(self.base,'web','fixture',self.config,'shared_web',ref)
+            # The native accepted/adopted pair is still required for retirement.
+            review=hk.collect(self.base,'web','fixture',self.config)['families'][repo]
+            self.assertTrue(review['missing_pairs']);self.assertEqual(review['eligible_count'],0)
+            self.config['pairs']['zoeskoul-web']={'current':ref,'rollback':repo+'@'+IDS[0]}
+            plan=hk.stage_pull_guard(self.base,'web','fixture',self.config,'shared_web',ref)
+            self.assertNotIn('stage_reservation',plan);self.assertEqual(hk.stage_reservations(self.base,'web','fixture'),{})
+
+    def test_zoeai_shared_workers_recognized_but_never_automatically_enrolled(self):
+        repo=hk.ZOEAI
+        self.images=[im(IDS[0],repo),im(IDS[1],repo)]
+        self.rows={f'zoeai-{svc}-1':row(f'zoeai-{svc}-1',IDS[0],str(i)*64,repo=repo)
+                   for i,svc in enumerate(('zoeai','interactive','generation','media','research'),1)}
+        self.config.update(mode='enforce',enabled=[REPO],pairs={})
+        with self.mocks():
+            report=hk.collect(self.base,'web','fixture',self.config);review=report['families'][repo]
+            self.assertEqual(len(review['consumers']),5);self.assertEqual(review['eligible_count'],0)
+            self.assertEqual(review['missing_pairs'],[{'reason':'ZOEAI_RELEASE_WRITER_NOT_QUALIFIED'}])
+            self.assertNotIn(repo,report['unmanaged']['repositories'])
+            self.assertNotIn(repo,hk.verified_auto_enrollment('web',self.config,report))
+            self.assertEqual(hk.enrollment_proposal(self.base,'web','fixture',self.config)['current_only_pairs'],{})
+        self.assertTrue(hk.belongs('infra',repo,'zoeai-generation-2'));self.assertFalse(hk.belongs('web',repo,'zoeai-other-1'))
+        self.assertNotIn(repo,hk.AUTO_COORDINATED['infra']);self.assertNotIn(repo,hk.AUTO_COORDINATED['web'])
 
     def mail_fixture(self):
         uid=patch.object(e,'EVIDENCE_UID',__import__('os').getuid());uid.start();self.addCleanup(uid.stop)

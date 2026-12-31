@@ -55,14 +55,21 @@ class SharedAdmissionTests(unittest.TestCase):
             checks.stage(checks.D,'shared_web')
         pull.assert_not_called();h.stage_pull_verify.assert_not_called()
 
-    def test_already_local_and_rootless_stage_unchanged(self):
+    def test_already_local_rootful_revalidated_and_rootless_unchanged(self):
         h=self.gate();stack,pull=self.stage_context(h,[IMAGE])
         with stack:checks.stage(checks.D,'shared_web')
-        pull.assert_not_called();h.stage_pull_guard.assert_not_called()
+        pull.assert_not_called();h.stage_pull_guard.assert_called_once();h.stage_pull_verify.assert_called_once()
         h=self.gate();stack,pull=self.stage_context(h,[MISSING,IMAGE])
         rootless=['/usr/bin/docker','--host','unix:///run/user/1001/docker.sock']
         with stack:checks.stage(rootless,'runtime')
         pull.assert_called_once();h.stage_pull_guard.assert_not_called();h.stage_pull_verify.assert_not_called()
+
+    def test_already_local_rootful_cannot_bypass_failed_guard(self):
+        h=self.gate();h.stage_pull_guard.side_effect=RuntimeError('HOUSEKEEPER_STAGE_RECOVERY_REQUIRED')
+        stack,pull=self.stage_context(h,[IMAGE])
+        with stack,self.assertRaisesRegex(RuntimeError,'HOUSEKEEPER_STAGE_RECOVERY_REQUIRED'):
+            checks.stage(checks.D,'shared_web')
+        pull.assert_not_called();h.stage_pull_verify.assert_not_called()
 
     def test_pending_reservation_fences_shared_lock_and_releases_fd(self):
         with tempfile.TemporaryDirectory() as tmp:

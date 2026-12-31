@@ -150,30 +150,32 @@ def host_housekeeper():
     spec=importlib.util.spec_from_file_location('_zoe_host_housekeeper',path)
     need(spec is not None and spec.loader is not None,'HOUSEKEEPER_INSTALLED_SOURCE_UNAVAILABLE')
     module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
-    need(all(callable(getattr(module,n,None)) for n in ('admission_context','stage_pull_guard','stage_pull_verify')),
-         'HOUSEKEEPER_HK3C_REQUIRED')
+    need(all(callable(getattr(module,n,None)) for n in ('admission_context','stage_pull_guard','stage_pull_verify','stage_reservations')),
+         'HOUSEKEEPER_HK3C2A_REQUIRED')
     return module
 
 
 def stage(d,key):
     ref=IMAGES[key]
     print('STAGE_IMAGE='+key,flush=True)
+    gate=None
     try: row=inspect(d,'image',ref)
-    except subprocess.CalledProcessError:
+    except subprocess.CalledProcessError:row=None
+    if row is not None:need(valid_image(row,ref),'IMAGE_IDENTITY_MISMATCH:'+key)
+    if row is None:
         root=out(d+['info','--format','{{.DockerRootDir}}'])
         free=shutil.disk_usage(root).free
         print('DOCKER_FREE_BYTES='+str(free),flush=True)
         need(free>=5*1024**3,'INSUFFICIENT_DOCKER_FREE_SPACE')
-        gate=None
-        if d==D:
-            gate=host_housekeeper()
-            role,host,config=gate.admission_context()
-            plan=gate.stage_pull_guard(gate.engine.BASE,role,host,config,key,ref,d)
+    if d==D:
+        gate=host_housekeeper()
+        role,host,config=gate.admission_context()
+        plan=gate.stage_pull_guard(gate.engine.BASE,role,host,config,key,ref,d)
+    if row is None:
         subprocess.run(d+['pull','--platform','linux/amd64',ref],check=True,stdin=subprocess.DEVNULL,timeout=1200)
         row=inspect(d,'image',ref)
-        need(valid_image(row,ref),'IMAGE_IDENTITY_MISMATCH:'+key)
-        if gate is not None:gate.stage_pull_verify(plan,d)
     need(valid_image(row,ref),'IMAGE_IDENTITY_MISMATCH:'+key)
+    if gate is not None:gate.stage_pull_verify(plan,d)
     print(json.dumps({'component':key,'reference':ref,'local_image_id':row['Id'],'revision':SHA,'architecture':'linux/amd64'},sort_keys=True),flush=True)
     print(key.upper()+'_IMAGE=PASS',flush=True)
 
