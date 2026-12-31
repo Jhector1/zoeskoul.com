@@ -34,6 +34,9 @@ if(process.send){
  const db=new Pool({...connection,user:'zoestorage_runtime',password})
  const keys={build:random(),ai:random()}
  process.env.ZOESTORAGE_BUILD_SECRET=keys.build
+ const removed:string[]=[]
+ const deleting=Promise.withResolvers<void>(),finishDelete=Promise.withResolvers<void>()
+ let attempts=0
  let deletes=0,abortCount=0,available=true,uncertain=true,orphan=true
  const refuse=async()=>{throw Error('unexpected')}
  const retirement=retirementAuthority(db,{
@@ -43,7 +46,11 @@ if(process.send){
     assert.equal(k,key);deletes++;available=false
     if(uncertain){uncertain=false;throw Error('lost DELETE response')}
   },
-  removeThumbnail:refuse,removeVariant:refuse,media:{stat:refuse},
+  async removeThumbnail(k){
+    if(++attempts===1){deleting.resolve();await finishDelete.promise}
+    // A second DELETE can arrive first. Both touch only the same tombstoned key.
+    if(!removed.includes(k))removed.push(k)
+  },removeVariant:refuse,media:{stat:refuse},
   publication:{async stat(){return orphan?4n:null},async remove(){orphan=false}}
  })
  const api=gateway(db,keys,{verify:refuse,image:refuse},undefined,undefined,undefined,undefined,undefined,retirement)
@@ -97,6 +104,34 @@ if(process.send){
   await retireObject(review)
   assert.equal(orphan,false)
   await assert.rejects(dispatched(db,key2,'publication',async()=>true))
+  const thumb={ownerId:'other',buildProjectId:'unrelated',action:'thumbnail' as const,operationId:randomUUID(),sourceVersion:1}
+  await assert.rejects(retireObject(thumb))
+  const provider='zoebuild-project-deletion-v1',id='project-delete:'+hash('unrelated')
+  const meta={kind:provider,ownerId:'other',buildProjectId:'unrelated',operationId:thumb.operationId,
+    expectedTitle:'Other',sourceVersion:1,thumbnailNextVersion:1}
+  await admin.query(`INSERT INTO "BuildRun"(id,"buildProjectId",operation,status,"sourceVersion",provider,meta,"updatedAt")
+    VALUES ($1,'unrelated','cleanup','running',1,$2,$3,now())`,[id,provider,meta])
+  await assert.rejects(retireObject(thumb))
+  await admin.query(`UPDATE "CodeProject" SET "archivedAt"=now() WHERE id='other-code'`)
+  await admin.query(`UPDATE "BuildProject" SET status='archived' WHERE id='unrelated'`)
+  await assert.rejects(retireObject({...thumb,sourceVersion:2}))
+  await assert.rejects(retireObject({...thumb,operationId:randomUUID()}))
+  assert.equal(removed.length,0)
+  const firstDelete=retireObject(thumb)
+  try{
+    await Promise.race([deleting.promise,firstDelete.then(()=>assert.fail('early deletion'))])
+    await assert.rejects(dispatched(db,retirementKey(thumb),'thumbnail',async()=>true))
+    await retireObject(thumb)
+    assert.equal(attempts,2)
+  }finally{finishDelete.resolve();await firstDelete}
+  assert.deepEqual(removed,[retirementKey(thumb)])
+  await admin.query(`UPDATE "BuildRun" SET meta=$2 WHERE id=$1`,[id,{...meta,thumbnailNextVersion:2}])
+  await assert.rejects(retireObject(thumb))
+  await assert.rejects(dispatched(db,retirementKey(thumb),'thumbnail',async()=>true))
+  assert.equal(removed.length,1)
+  assert.equal((await admin.query(`SELECT "usedUnits" FROM "PlatformResourceAccount"
+    WHERE "userId"='owner' AND resource='build_managed_binary_bytes'`)).rows[0].usedUnits,'103')
+  console.log('STORAGE_PROJECT_DELETION_CONCURRENT_CURSOR_CONSERVATION_PASS')
   console.log('STORAGE_RETIREMENT_KILL_DELAYED_WRITE_LOST_DELETE_PIN_REPLAY_PASS')
  }finally{await api.drain();await db.end();await admin.end()}
 }

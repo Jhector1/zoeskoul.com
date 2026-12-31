@@ -67,7 +67,31 @@ apps/zoestorage/node_modules/.bin/tsx apps/zoestorage/recovery.mts
 createdb -T storage_upgrade storage_objects
 apps/zoestorage/node_modules/.bin/tsx apps/zoestorage/persistence.mts
 createdb -T storage_upgrade storage_retire
+# Exercise the production read-only controller query without Docker or host access.
+check_dispatches(){
+  python3 -B - "$root" "$1" <<'PYTHON'
+import subprocess,sys
+sys.path.insert(0,'zoe-infra/hosts/zoebuild/production/deployment')
+import deploy,storage_release as st
+def sql(query):
+    return subprocess.check_output(['psql','-XwAtq','-v','ON_ERROR_STOP=1','-d','storage_retire','-c',query])
+assert sql('SHOW data_directory').decode().strip()==sys.argv[1]+'/db'
+p=dict(cluster=sql('SELECT system_identifier FROM pg_control_system()').decode().strip())
+engine=st.Docker(deploy)
+engine.run=lambda args:sql(args[-1])
+for remote in (True,False):
+    try:
+        engine.settled(p,remote)
+    except RuntimeError as e:
+        assert sys.argv[2]=='blocked' and str(e)=='STORAGE_UNSETTLED_OR_WRONG_CLUSTER'
+    else:
+        assert sys.argv[2]=='clear'
+print('STORAGE_CONTROLLER_DISPATCH_'+sys.argv[2].upper()+'_PASS')
+PYTHON
+}
+check_dispatches clear
 apps/zoestorage/node_modules/.bin/tsx apps/zoestorage/lifecycle.mts
+check_dispatches blocked
 sql -d storage_retire -f scripts/zoestorage/recovery.sql > "$root/retirement-review"
 # Additional authorization boundary, still within the disposable restored cluster.
 sql -f packages/platform-server/scripts/zoemail/roles.sql

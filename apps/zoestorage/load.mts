@@ -1,6 +1,7 @@
 // Synthetic private-loopback workload. Requires a stopped/restarted rehearsal
 // fixture on 58436 and its synthetic PG credentials. No provider adapter.
 import assert from 'node:assert/strict'
+import {monitorEventLoopDelay} from 'node:perf_hooks'
 import {once} from 'node:events'
 import {createHash,randomUUID} from 'node:crypto'
 import {resolve} from 'node:path'
@@ -139,8 +140,17 @@ try{
   const n=Number(process.argv[3]??100)
   for(let i=0;i<3;i++)await batch()
   const rss=process.memoryUsage().rss,cpu=process.cpuUsage(),start=performance.now()
+  const lag=monitorEventLoopDelay({resolution:2})
+  const batches:number[][]=[]
   warm=false
-  for(let i=0;i<n;i++)await batch()
+  for(let i=0;i<n;i++){
+    lag.reset()
+    lag.enable()
+    const before=performance.now()
+    await batch()
+    lag.disable()
+    batches.push([Math.round(performance.now()-before),Math.round(lag.max/1e6),...samples.ai.slice(-2).map(Math.round)])
+  }
   const seconds=(performance.now()-start)/1000,used=process.cpuUsage(cpu)
   for(let i=0;i<10;i++)await time('cancel',()=>publication(true))
   await time('drain',()=>api.drain())
@@ -149,7 +159,7 @@ try{
     v.sort((a,b)=>a-b)
     return [v.length,...[.5,.95,.99].map(q=>+v[Math.ceil(q*v.length)-1].toFixed(3))]
   }
-  console.log(JSON.stringify({node:process.version,checkpoint,n,seconds,payloadMiBps:n*10/seconds,
+  console.log(JSON.stringify({batches,node:process.version,checkpoint,n,seconds,payloadMiBps:n*10/seconds,
     cpuSeconds:(used.user+used.system)/1e6,initialMiB:rss/1048576,peakMiB:process.resourceUsage().maxRSS/1024,
     peak,queued,busy,streams,ms:Object.fromEntries(Object.entries(samples).map(([k,v])=>[k,distribution(v)]))},null,2))
 }finally{await api.drain();await db.end()}
