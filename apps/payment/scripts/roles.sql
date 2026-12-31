@@ -17,6 +17,15 @@ REVOKE ALL ON "PaymentAuthority","PaymentAdmission","PaymentAuthorityAudit","Pay
 GRANT SELECT ON "PaymentAuthority" TO zoe_payment_product,zoe_payment_operator,zoe_payment_import,zoe_payment_runtime;
 GRANT SELECT ON "PaymentAdmission","PaymentAuthorityAudit" TO zoe_payment_operator;
 GRANT EXECUTE ON FUNCTION public.payment_transition(text,integer,text,text), public.payment_abandon(uuid,text) TO zoe_payment_operator;
+-- Fresh databases may have migrated before this role was provisioned. Keep
+-- historical cutover rehearsals (without the release fence migration) valid.
+DO $release_acl$
+BEGIN
+ IF to_regprocedure('public.payment_release_fence_begin(text,integer,integer)') IS NOT NULL THEN
+   GRANT EXECUTE ON FUNCTION public.payment_release_fence_begin(text,integer,integer),
+     public.payment_release_fence_status(text),public.payment_release_fence_finish(text) TO zoe_payment_operator;
+ END IF;
+END $release_acl$;
 GRANT EXECUTE ON FUNCTION public.payment_enter(text,uuid,text,text,text,text,text),public.payment_leave(uuid)
  TO zoe_payment_product,zoe_payment_runtime;
 GRANT SELECT,INSERT ON "PaymentArchive" TO zoe_payment_import;

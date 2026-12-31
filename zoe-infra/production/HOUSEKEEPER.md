@@ -913,3 +913,39 @@ subject to fresh health. No automatic rollback, backup, provider or topology
 change. Tests simulate CI, Docker and SSH. The initial combined platform
 release, Payments, Learning Runner, ZoeAI and external Commerce are outside
 this controller. Keep source-only until consolidated host qualification.
+
+### HK3C3F — Payments durable routine-maintenance boundary
+
+The Payment server embeds a scheduled worker, and zero `PaymentAdmission` rows
+at one instant is not a drain. The historical owner transition increments
+financial authority generations and would require coordinated caller changes;
+it is not a routine image upgrade mechanism.
+
+The new append-only migration `20261231120000_payment_release_fence` adds a
+separate database fence. It reuses the two existing advisory lock keys, checks
+both live authority generations, and prevents insertion of new admission tickets
+and changes to financial authority while the fence is active. Existing tickets
+may finish and leave normally; timeouts do not remove tickets. The exact approved
+plan token is durable, with released tokens retained to prevent replay. Role
+bootstrap and ACL audit recognize the new operator-only functions. No historical
+migration is edited. The canonical manifest increases from 206 to 207.
+
+The three operator functions (`payment_release_fence_begin`, `status`, `finish`,
+using the full `payment_release_fence_` prefix) are database primitives, not a
+standalone production deployment command. Only the existing dedicated Payment
+operator login with the correct role membership can call them. A future native
+controller must bind the token to the approved deployment plan, acquire the
+canonical host lock, verify the exact cluster/authority/roster, persist its own
+journal, verify ingress and relay continuity, stage and verify the candidate,
+drain admissions, replace the exact Payment service, and verify its identity and
+liveness before requesting fence release. It must then verify full readiness and
+financial/route acceptance before completing the image reservation. If interrupted,
+the database fence and host reservation must remain until reconciled. The existing
+Stripe relay and MasygLink are not replacement targets. A zero count is meaningful
+only with the exact active fence and verified admission coverage.
+
+Acceptance requires the disposable real PostgreSQL test
+`payment_release_fence_test.py` (historical SQL admission functions, isolated
+fixture tables), the complete canonical migration replay and schema diff, and
+subsequent mixed-version and live integration qualification. No production
+migration or Payment activation is authorized by this source checkpoint.

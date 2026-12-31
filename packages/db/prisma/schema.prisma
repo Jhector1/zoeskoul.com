@@ -3665,6 +3665,17 @@ model PaymentAdmission {
   @@index([domain,reviewAfter])
 }
 
+// Durable routine Payment deployment fence; released tokens remain historical.
+model PaymentReleaseFence {
+  token String @id
+  activeSlot Int? @unique
+  platformGeneration Int
+  merchantGeneration Int
+  actor String
+  createdAt DateTime @default(now())
+  releasedAt DateTime?
+}
+
 model PaymentAuthorityAudit {
   id BigInt @id @default(autoincrement())
   domain String

@@ -35,6 +35,18 @@ BEGIN
       OR EXISTS(SELECT FROM pg_proc WHERE pronamespace='public'::regnamespace AND proname LIKE 'payment\_%'
           AND pg_has_role(r.oid,proowner,'member'))
    THEN RAISE EXCEPTION 'Unsafe Payment privileges for %',r.rolname; END IF;
+   IF to_regclass('public."PaymentReleaseFence"') IS NOT NULL THEN
+     IF has_table_privilege(r.oid,'public."PaymentReleaseFence"','SELECT,INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER,REFERENCES')
+       OR has_any_column_privilege(r.oid,'public."PaymentReleaseFence"','SELECT,INSERT,UPDATE,REFERENCES')
+       OR (operative='zoe_payment_operator') IS DISTINCT FROM has_function_privilege(r.oid,'public.payment_release_fence_begin(text,integer,integer)','EXECUTE')
+       OR (operative='zoe_payment_operator') IS DISTINCT FROM has_function_privilege(r.oid,'public.payment_release_fence_status(text)','EXECUTE')
+       OR (operative='zoe_payment_operator') IS DISTINCT FROM has_function_privilege(r.oid,'public.payment_release_fence_finish(text)','EXECUTE')
+       OR has_function_privilege(r.oid,'public.payment_release_lock()','EXECUTE')
+       OR has_function_privilege(r.oid,'public.payment_release_authority(integer,integer)','EXECUTE')
+       OR has_function_privilege(r.oid,'public.payment_release_operator(text)','EXECUTE')
+       OR has_function_privilege(r.oid,'public.payment_release_guard()','EXECUTE')
+     THEN RAISE EXCEPTION 'Unsafe Payment release fence privileges for %',r.rolname; END IF;
+   END IF;
    IF operative='zoe_payment_runtime' THEN
      -- Session authority dependencies are read-only; storage metering needs only two columns.
      FOREACH t IN ARRAY ARRAY['ZoeBuildSupportSession','UserOnboardingProfile','UserOnboardingDepartment'] LOOP
