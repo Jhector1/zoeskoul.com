@@ -11,7 +11,7 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 REPO = 'jhector1/zoeskoul.com'
 IMAGE = 'ghcr.io/jhector1/zoeskoul-zoestorage@sha256:'
-STEPS = ('Verify isolated ZoeStorage candidate', 'Attach verified ZoeStorage evidence')
+STEPS = ('Verify clean main source', 'Verify isolated ZoeStorage candidate', 'Attach verified ZoeStorage evidence')
 
 
 def need(ok):

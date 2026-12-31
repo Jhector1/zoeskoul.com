@@ -23,7 +23,7 @@ class Candidate(TestCase):
         for key,value in [('head_branch','feature'),('id',4),('run_attempt',3)]:
             with patch.dict(self.run,{key:value}),self.assertRaises(RuntimeError):
                 self.bind()
-        self.job['steps'][2]['conclusion']='skipped'
+        self.job['steps'][3]['conclusion']='skipped'
         with self.assertRaises(RuntimeError):self.bind()
 
     def test_image_binding(self):

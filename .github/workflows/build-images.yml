@@ -80,8 +80,10 @@ jobs:
               --tag "$NODE_BASE_MIRROR" \
               "$NODE_BASE_UPSTREAM"
           fi
-          digest=$(docker buildx imagetools inspect "$NODE_BASE_MIRROR" --format '{{json .Manifest}}' | jq -er '.digest')
+          digest=$(docker buildx imagetools inspect "$NODE_BASE_MIRROR" | awk '/^Digest:/ {print $2}')
           [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          pinned="ghcr.io/jhector1/zoeskoul-node-base@$digest"
+          test "$(docker buildx imagetools inspect "$pinned" | awk '/^Digest:/ {print $2}')" = "$digest"
           echo "digest=${digest#sha256:}" >> "$GITHUB_OUTPUT"
 
   build:
@@ -95,6 +97,14 @@ jobs:
     steps:
       - name: Check out repo
         uses: actions/checkout@v4
+
+      - name: Verify clean main source
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF" = refs/heads/main
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -z "$(git status --porcelain)"
 
       - name: Compute lowercase owner
         id: owner
