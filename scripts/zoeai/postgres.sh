@@ -13,16 +13,24 @@ trap 'pg_ctl -D "$root/data" -m fast -w stop' EXIT
 git show eedcc4b496d3f31a423621554d9be123f716d485:packages/db/prisma/schema.prisma > "$root/baseline.prisma"
 (cd packages/db && DATABASE_URL=postgresql://unused:unused@127.0.0.1:1/unused pnpm exec prisma migrate diff --from-empty --to-schema "$root/baseline.prisma" --script) > "$root/schema.sql"
 createdb zoeai_schema
+psql -Xq -d zoeai_schema -v ON_ERROR_STOP=1 -f "$root/schema.sql"
+history_snapshot() {
+  psql -XqAt -d zoeai_schema -v ON_ERROR_STOP=1 -f scripts/zoeai/history.sql
+}
+history_snapshot > "$root/before"
 psql -Xq -d zoeai_schema -v ON_ERROR_STOP=1 -v runtime_role=zoeai_runtime \
-  -f "$root/schema.sql" -f packages/db/prisma/migrations/20261231100000_zoeai_attempts/migration.sql \
+  -f packages/db/prisma/migrations/20261231100000_zoeai_attempts/migration.sql \
   -c 'CREATE ROLE zoeai_runtime NOLOGIN' -f scripts/zoeai/grants.sql \
   -c 'SET ROLE zoeai_runtime' -f scripts/zoeai/preflight.sql
+history_snapshot > "$root/after"
+cmp "$root/before" "$root/after"
 psql -X -v ON_ERROR_STOP=1 <<'SQL'
 CREATE TYPE "UserRole" AS ENUM ('admin','user');
 CREATE TABLE "User"(id text PRIMARY KEY,roles "UserRole"[]);
 CREATE TABLE "ZoeBuildSupportSession"("sessionHash" text,"ticketHash" text,"revokedAt" timestamp,"expiresAt" timestamp,"actorId" text,"targetId" text,"targetEpoch" uuid,"actorEpoch" uuid);
 CREATE TABLE "ZoeBuildGenerationAccountAuthority"("userId" text PRIMARY KEY,epoch uuid);
 CREATE TABLE "ZoeBuildGenerationSessionAuthority"("userId" text,epoch uuid,"sessionHash" text,"revokedAt" timestamp);
+CREATE TABLE "BuildMediaAsset"(id text PRIMARY KEY,"ownerId" text,"buildProjectId" text,"mimeType" text,"byteLength" bigint,sha256 text,state text,visibility text,kind text,"trashedAt" timestamp);
 CREATE TABLE "BuildMediaGenerationJob"(id text PRIMARY KEY,"ownerId" text,"buildProjectId" text,"modelId" text,"providerId" text,"requestSha256" text,state text,"providerJobId" text,"pollLeaseId" text,"pollLeaseUntil" timestamp,"videoImportStage" text,"createdAt" timestamp DEFAULT now(),"creditReservationId" text,funding text);
 CREATE TABLE "CodeProject"(id text PRIMARY KEY,"currentVersion" int,"ownerId" text,"archivedAt" timestamp);
 CREATE TABLE "BuildProject"(id text PRIMARY KEY,"codeProjectId" text,status text);

@@ -12,7 +12,7 @@ if(!connectionString||!key||!/^[a-f0-9]{64}$/.test(key)||key===secret||
    (role!=='gateway'&&role!=='worker'))throw Error('ZOEAI_CONFIGURATION_REQUIRED')
 const pool=new Pool({connectionString,application_name:'zoeai-'+role,max:limit('POOL',12,64),connectionTimeoutMillis:3000,statement_timeout:8000})
 pool.on('error',()=>console.error('ZOEAI_DATABASE_UNAVAILABLE'))
-if(role==='gateway'&&limit('POOL',12,64)<2)throw Error('ZOEAI_GATEWAY_POOL_REQUIRED')
+if(limit('POOL',12,64)<2)throw Error('ZOEAI_POOL_REQUIRED')
 const store=new Store(pool,Buffer.from(key,'hex'))
 const stop=new AbortController()
 const resolve=resolver(pool)
@@ -22,11 +22,11 @@ if(role==='worker'&&(!assigned.length||assigned.length!==enabled.length))throw E
 const ready=async()=>{
   await pool.query('SELECT id FROM "ZoeAiAttempt" LIMIT 0')
   await pool.query('SELECT "clientRequestId" FROM "ZoeAiBoundRequest" LIMIT 0')
-  await pool.query('SELECT 1 FROM "ZoeAiAuthorizedProject","ZoeAiActiveGrant","ZoeAiFundedMedia" LIMIT 0')
+  await pool.query('SELECT 1 FROM "ZoeAiAuthorizedProject","ZoeAiActiveGrant","ZoeAiFundedMedia","ZoeAiPrivateImage" LIMIT 0')
   return !stop.signal.aborted
 }
 await ready()
-const unlisten=role==='gateway'?await store.listen():undefined
+const unlisten=await store.listen(role==='gateway'?'zoeai_frame':'zoeai_queue')
 const server=role==='gateway'?gateway({store,authorize:scope=>authorizeProject(pool,scope),resolve,models,secret:secret??'',ready,maxBytes:2*ZOE_EDIT_REQUEST_MAX_BYTES+4096})
   :createServer(async(req,res)=>{
     if(req.method!=='GET'||!['/health/live','/health/ready'].includes(req.url!)){
@@ -44,7 +44,7 @@ async function drain(){
   clearInterval(cleanup)
   if(server)await new Promise<void>(done=>server.close(()=>done()))
   await Promise.all(workers)
-  await unlisten?.()
+  await unlisten()
   await pool.end()
 }
 process.once('SIGTERM',()=>void drain())

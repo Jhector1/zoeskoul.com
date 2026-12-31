@@ -1,7 +1,7 @@
 import {createCipheriv,createDecipheriv,randomBytes} from 'node:crypto'
 import {EventEmitter} from 'node:events'
 import type {Pool,PoolClient} from 'pg'
-import {capabilities,digest,type Scope,type Dispatch,type Frame,type Lane} from '@zoeskoul/ai-client/protocol'
+import {capabilities,lanes,digest,type Scope,type Dispatch,type Frame,type Lane} from '@zoeskoul/ai-client/protocol'
 
 export class Refused extends Error {
   constructor(readonly status=403){super('ZOEAI_REFUSED')}
@@ -28,14 +28,35 @@ export class Store {
   // remain authoritative across reconnects, lost notifications and restarts.
   private readonly wake=new EventEmitter().setMaxListeners(0)
   private listening=false
-  async listen(){
+  private readonly changes=new Map<Lane,number>()
+  revision(lane:Lane){return this.changes.get(lane)??0}
+  async waitForWork(lane:Lane,revision:number){
+    if(revision!==this.revision(lane))return
+    await new Promise<void>(resolve=>{
+      const done=()=>{
+        clearTimeout(timer)
+        this.wake.off(lane,done)
+        resolve()
+      }
+      const timer=setTimeout(done,this.listening?500:120)
+      this.wake.once(lane,done)
+    })
+  }
+  async listen(channel:'zoeai_frame'|'zoeai_queue'='zoeai_frame'){
     const conn=await this.pool.connect()
-    conn.on('notification',message=>{if(message.payload?.startsWith('zb-'))this.wake.emit(message.payload)})
+    conn.on('notification',({payload})=>{
+      if(payload?.startsWith('zb-'))this.wake.emit(payload)
+      else if(payload&&lanes.includes(payload as Lane)){
+        const lane=payload as Lane
+        this.changes.set(lane,this.revision(lane)+1)
+        this.wake.emit(lane)
+      }
+    })
     conn.on('error',()=>{this.listening=false;console.error('ZOEAI_NOTIFY_UNAVAILABLE')})
-    await conn.query('LISTEN zoeai_frame')
+    await conn.query(channel==='zoeai_frame'?'LISTEN zoeai_frame':'LISTEN zoeai_queue')
     this.listening=true
     return async()=>{
-      if(this.listening)await conn.query('UNLISTEN zoeai_frame').catch(()=>{})
+      if(this.listening)await conn.query('UNLISTEN *').catch(()=>{})
       this.listening=false
       conn.release(true)
     }
@@ -95,6 +116,7 @@ export class Store {
       await db.query(`INSERT INTO "ZoeAiAttempt"(id,scope,fingerprint,tenant,product,lane,provider,payload,state,deadline)
         VALUES($1,$2,$3,$4,$5,$6,$7,$8,'pending',now()+$9 * interval '1 second')`,
         [dispatch.id,hash,fingerprint,digest([scope.workspaceId,scope.userId]),product,lane,dispatch.provider,data,p.timeout])
+      await db.query("SELECT pg_notify('zoeai_queue',$1)",[lane])
     })
   }
   async claim(lane:Lane){

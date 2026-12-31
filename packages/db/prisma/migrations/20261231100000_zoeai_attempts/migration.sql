@@ -51,3 +51,10 @@ CREATE VIEW "ZoeAiFundedMedia" AS
     JOIN "AiCreditReservation" r ON r.id=j."creditReservationId" AND r."userId"=j."ownerId"
     JOIN "ZoeAiAuthorizedProject" p ON p.id=j."buildProjectId" AND p."ownerId"=j."ownerId"
     WHERE r.status='reserved' AND j.funding='credit-metered' AND j.state IN ('pending','dispatching');
+
+-- Verify a reference without disclosing bucket paths or object-store credentials.
+CREATE VIEW "ZoeAiPrivateImage" AS
+  SELECT a.id,a."ownerId",a."buildProjectId",a."mimeType",a."byteLength",a.sha256
+  FROM "BuildMediaAsset" a
+  JOIN "ZoeAiAuthorizedProject" p ON p.id=a."buildProjectId" AND p."ownerId"=a."ownerId"
+  WHERE a.state='ready' AND a.visibility='private' AND a.kind='image' AND a."trashedAt" IS NULL;

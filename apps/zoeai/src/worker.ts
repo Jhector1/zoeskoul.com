@@ -34,18 +34,21 @@ export async function step(store:Store,lane:Lane,resolve:Resolve){
     if('generateMedia' in transport){
       await check()
       stop.signal.throwIfAborted()
-      terminal=await transport.generateMedia(stop.signal,frame=>store.append(id,frame))
+      terminal=await transport.generateMedia(stop.signal,async frame=>{
+        first??=Date.now()-start
+        await store.append(id,frame)
+      })
     }else{
-    if(dispatch.media)throw Error('ZOEAI_TRANSPORT')
-    const {request}=dispatch
-    const input:AiJsonRequest={
-      ...request,signal:stop.signal,
-      ...(dispatch.summary?{onReasoningSummaryDelta:(delta:string)=>emit({kind:'summary',delta})}:{}),
-      ...(dispatch.commentary?{onCommentaryMessage:(message:{outputIndex:number,text:string})=>emit({kind:'commentary',message})}:{})
-    }
-    await check()
-    stop.signal.throwIfAborted()
-    terminal={kind:'result',output:await transport.generateJsonText(input)}
+      if(dispatch.media)throw Error('ZOEAI_TRANSPORT')
+      const {request}=dispatch
+      const input:AiJsonRequest={
+        ...request,signal:stop.signal,
+        ...(dispatch.summary?{onReasoningSummaryDelta:(delta:string)=>emit({kind:'summary',delta})}:{}),
+        ...(dispatch.commentary?{onCommentaryMessage:(message:{outputIndex:number,text:string})=>emit({kind:'commentary',message})}:{})
+      }
+      await check()
+      stop.signal.throwIfAborted()
+      terminal={kind:'result',output:await transport.generateJsonText(input)}
     }
   }catch(e){
     if(e instanceof AiJsonIncompleteResponseError)terminal={kind:'incomplete',receipt:e.receipt,reason:e.incompleteReason}
@@ -55,15 +58,17 @@ export async function step(store:Store,lane:Lane,resolve:Resolve){
   }finally{clearInterval(poll);clearTimeout(timeout)}
   await store.append(id,terminal)
   console.info(JSON.stringify({event:'zoeai.attempt',id,lane,provider,model,capability:scope.capability,waitMs:wait,
-    firstEventMs:first,durationMs:Date.now()-start,outcome:terminal.kind}))
+    firstEventMs:first??Date.now()-start,durationMs:Date.now()-start,
+    outcome:terminal.kind==='media'?terminal.result.state:terminal.kind}))
   return true
 }
 export async function work(store:Store,lane:Lane,resolve:Resolve,signal:AbortSignal){
   const active=new Set<Promise<void>>()
   while(!signal.aborted){
-    // Spread idle polling across slots without pinning a database connection.
+    // A committed enqueue wakes idle slots. Polling covers notification loss.
     if(active.size>=policy(lane).parallel){await Promise.race(active);continue}
-    const task=step(store,lane,resolve).then(async claimed=>{if(!claimed)await delay(120)})
+    const revision=store.revision(lane)
+    const task=step(store,lane,resolve).then(async claimed=>{if(!claimed)await store.waitForWork(lane,revision)})
       .catch(async()=>{console.error('ZOEAI_WORKER_UNAVAILABLE');await delay(1000)})
       .finally(()=>active.delete(task))
     active.add(task)

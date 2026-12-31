@@ -1,3 +1,4 @@
+import {createHash} from 'node:crypto'
 import {setTimeout as delay} from 'node:timers/promises'
 import type {Pool} from 'pg'
 import type {Scope,MediaDispatch} from '@zoeskoul/ai-client/protocol'
@@ -39,6 +40,7 @@ export async function mediaExecution(db:Pool,scope:Scope,d:MediaDispatch):Promis
   const job=await binding()
   const video=provider==='gemini'?createZoeGeminiVideoProvider({model,apiKey:resolveZoeGeminiVideoKey()??''}):undefined
   const image=provider==='openai'?createZoeOpenAiImageProvider({model,apiKey:process.env.OPENAI_API_KEY??''}):undefined
+  let reference: {mimeType:'image/png'|'image/jpeg'|'image/webp',bytes:Buffer}|undefined
   if(media.action==='poll'){
     if(!video||d.id!=="zb-"+job.pollLeaseId||job.providerJobId!==media.providerJobId)throw new Refused()
   }else{
@@ -47,6 +49,16 @@ export async function mediaExecution(db:Pool,scope:Scope,d:MediaDispatch):Promis
     const fingerprint=image?mediaGenerationFingerprint(parseMediaGenerationInput(data),model)
       :videoGenerationFingerprint(parseVideoGenerationInput(data),model)
     if(fingerprint!==job.requestSha256||!!media.reference!==!!media.input.referenceAssetId)throw new Refused()
+    if(media.reference){
+      const {mimeType,data}=media.reference
+      if(typeof data!=='string'||!['image/png','image/jpeg','image/webp'].includes(mimeType))throw new Refused()
+      const bytes=Buffer.from(data,'base64')
+      const owned=await db.query(`SELECT 1 FROM "ZoeAiPrivateImage"
+        WHERE id=$1 AND "ownerId"=$2 AND "buildProjectId"=$3 AND "mimeType"=$4 AND "byteLength"=$5 AND sha256=$6`,
+        [media.input.referenceAssetId,scope.userId,scope.projectId,mimeType,bytes.length,createHash('sha256').update(bytes).digest('hex')])
+      if(!owned.rowCount)throw new Refused()
+      reference={mimeType,bytes}
+    }
   }
   return {model,async generateMedia(signal,send){
     async function invoke(){
@@ -64,7 +76,6 @@ export async function mediaExecution(db:Pool,scope:Scope,d:MediaDispatch):Promis
           throw new Refused()
         })
       }
-      const reference=media.reference?{mimeType:media.reference.mimeType,bytes:Buffer.from(media.reference.data,'base64')}:undefined
       return media.input.kind==='image'?image!.start({...media.input,reference},signal)
         :video!.start({...media.input,reference},signal)
     }

@@ -2,20 +2,20 @@ import {it,expect,describe,afterAll,beforeAll,vi} from 'vitest'
 import {Pool} from 'pg'
 import {spawn} from 'node:child_process'
 import {createServer} from 'node:net'
-import {randomBytes,randomUUID} from 'node:crypto'
+import {createHash,randomBytes,randomUUID} from 'node:crypto'
 import {once} from 'node:events'
 import {readFileSync} from 'node:fs'
 import {videoGenerationFingerprint} from '@zoeskoul/ai-core/zoeVideoGenerationInput'
 import {imageClient,videoClient} from '@zoeskoul/ai-core/mediaClient'
 import {mediaGenerationFingerprint} from '@zoeskoul/ai-core/zoeMediaGeneration'
 import {ZOE_OPENAI_IMAGE_MODEL,ZOE_GEMINI_VIDEO_MODEL} from '@zoeskoul/ai-core/mediaModels'
-import {client} from '@zoeskoul/ai-client/client'
+import {client,remoteTransport} from '@zoeskoul/ai-client/client'
 import {digest,headers,type Scope,type TextDispatch} from '@zoeskoul/ai-client/protocol'
 import {AiJsonIncompleteResponseError} from '@zoeskoul/ai-json'
 import {gateway} from './http'
 import {Store} from './store'
-import {step,type Resolve} from './worker'
-import {checkBinding,resolver} from './registry'
+import {step,work,type Resolve} from './worker'
+import {authorizeProject,models,checkBinding,resolver} from './registry'
 
 const host=process.env.ZOEAI_TEST_SOCKET
 const scope:Scope={userId:'owner',workspaceId:'owner',projectId:'first',capability:'website.edit'}
@@ -97,6 +97,49 @@ describe.skipIf(!host)('private PostgreSQL attempt protocol',()=>{
       await expect(resolve(auth,d,false)).rejects.toThrow()
     }finally{vi.unstubAllEnvs()}
   })
+  it('runs the signed conversation path through real policy, adapter and receipt parsing without external access',async()=>{
+    const epoch=randomUUID()
+    const auth={userId:'speaker',workspaceId:'speaker',projectId:'chat',revision:3,capability:'chat.respond' as const,
+      sessionHash:'a'.repeat(64),expiresAt:Date.now()+60000}
+    await db.query(`INSERT INTO "CodeProject" VALUES ('chat-code',3,'speaker',NULL);
+      INSERT INTO "BuildProject" VALUES ('chat','chat-code','draft')`)
+    await db.query(`INSERT INTO "ZoeBuildGenerationAccountAuthority" VALUES ('speaker',$1)`,[epoch])
+    await db.query(`INSERT INTO "ZoeBuildGenerationSessionAuthority" VALUES ('speaker',$1,$2,NULL)`,[epoch,auth.sessionHash])
+    const resolve=resolver(db)
+    const real=gateway({store,secret,models,resolve,authorize:s=>authorizeProject(db,s),ready:async()=>true,maxBytes:16384})
+    real.listen(0,'127.0.0.1')
+    await once(real,'listening')
+    const a=real.address()
+    if(!a||typeof a==='string')throw Error()
+    const endpoint='http://127.0.0.1:'+a.port
+    const transport=fetch
+    const model='gpt-6-luna'
+    const id='zb-'+randomUUID()
+    const provider=vi.fn(async()=>Response.json({id:'resp_fixture',model,status:'completed',
+      output:[{type:'message',role:'assistant',content:[{type:'output_text',text:'{"ok":true}'}]}],
+      usage:{input_tokens:30,output_tokens:12,total_tokens:42}}))
+    vi.stubGlobal('fetch',(url:string,init:RequestInit)=>{
+      if(url.startsWith(endpoint+'/'))return transport(url,init)
+      if(url==='https://api.openai.com/v1/responses'&&init.method==='POST')return provider()
+      throw Error('Egress forbidden')
+    })
+    vi.stubEnv('OPENAI_API_KEY','fixture-only')
+    vi.stubEnv('ZOEBUILD_CONVERSATION_ROUTE','')
+    vi.stubEnv('ZOEAI_INTERNAL_URL',endpoint)
+    vi.stubEnv('ZOEAI_BUILD_SECRET',secret)
+    try{
+      const chat=remoteTransport('openai',model,auth)
+      const result=chat.generateJsonText({...request,schemaName:'ZoeProfessionalAnswerV1',clientRequestId:id})
+      await vi.waitFor(async()=>expect((await store.status(id,auth)).state).toBe('pending'))
+      await step(store,'interactive',resolve)
+      expect(await result).toMatchObject({text:'{"ok":true}',metadata:{providerResponseId:'resp_fixture',model}})
+      expect(provider).toHaveBeenCalledOnce()
+      await db.query(`UPDATE "ZoeBuildGenerationSessionAuthority" SET "revokedAt"=now() WHERE "userId"='speaker'`)
+      await expect(client(auth).events(id).next()).rejects.toThrow('403')
+      await expect(chat.generateJsonText({...request,schemaName:'ZoeProfessionalAnswerV1'})).rejects.toThrow('403')
+      expect(provider).toHaveBeenCalledOnce()
+    }finally{real.close();vi.unstubAllGlobals();vi.unstubAllEnvs()}
+  },15000)
   it('binds media to the funded job, transports multiple encrypted chunks and preserves usage once',async()=>{
     const jobId=randomUUID(),model=ZOE_OPENAI_IMAGE_MODEL
     const owner={...scope,projectId:'images',capability:'media.image.generate' as const}
@@ -129,6 +172,18 @@ describe.skipIf(!host)('private PostgreSQL attempt protocol',()=>{
         [jobId,model,mediaGenerationFingerprint({...input,requestId:jobId},model)])
       await expect(resolve({...owner,userId:'intruder'},d,false)).rejects.toThrow()
       await expect(resolve(owner,{...d,media:{...d.media,input:{...input,quality:'high'}}},false)).rejects.toThrow()
+      const refInput={...input,referenceAssetId:'asset_'+jobId.replaceAll('-','')}
+      const ref={...d,media:{...d.media,input:refInput,reference:{mimeType:'image/png' as const,data:png.toString('base64')}}}
+      await db.query('UPDATE "BuildMediaGenerationJob" SET "requestSha256"=$1 WHERE id=$2',
+        [mediaGenerationFingerprint({...refInput,requestId:jobId},model),jobId])
+      await expect(resolve(owner,ref,false)).rejects.toThrow()
+      await db.query(`INSERT INTO "BuildMediaAsset" VALUES ($1,'owner','images','image/png',$2,$3,'ready','private','image',NULL)`,
+        [refInput.referenceAssetId,png.length,createHash('sha256').update(png).digest('hex')])
+      expect((await resolve(owner,ref,false)).model).toBe(model)
+      await db.query(`UPDATE "BuildMediaAsset" SET "trashedAt"=now() WHERE id=$1`,[refInput.referenceAssetId])
+      await expect(resolve(owner,ref,false)).rejects.toThrow()
+      await db.query('UPDATE "BuildMediaGenerationJob" SET "requestSha256"=$1 WHERE id=$2',
+        [mediaGenerationFingerprint({...input,requestId:jobId},model),jobId])
       const product=imageClient({jobId,buildProjectId:'images',ownerId:'owner'})
       const delivery=product.start(input)
       await vi.waitFor(async()=>expect((await store.status(d.id,owner)).state).toBe('pending'))
@@ -290,6 +345,48 @@ describe.skipIf(!host)('private PostgreSQL attempt protocol',()=>{
       await store.append(c.id,{kind:'result',output})
       await api().cancel(b.id)
     }finally{vi.unstubAllEnvs()}
+  })
+  it('wakes a separate idle worker on enqueue and drains its completed result',async()=>{
+    const receiver=new Store(db,key)
+    const unlisten=await receiver.listen('zoeai_queue')
+    const stop=new AbortController()
+    const active=work(receiver,'live-edit',resolve,stop.signal)
+    try{
+      const before=receiver.revision('live-edit')
+      expect(await api().run(job(),request)).toEqual(output)
+      expect(receiver.revision('live-edit')).toBeGreaterThan(before)
+    }finally{
+      stop.abort()
+      await active
+      await unlisten()
+    }
+  },10000)
+  it('keeps interactive Mail available while the Build application lane is full',async()=>{
+    const build={...scope,capability:'application.generate' as const}
+    const mail={...scope,capability:'email.design' as const}
+    const a=job(),b=job()
+    vi.stubEnv('ZOEAI_APPLICATION_GENERATION_CAPACITY','1')
+    try{
+      await store.submit(build,a)
+      expect((await store.claim('application-generation'))?.dispatch.id).toBe(a.id)
+      await expect(store.submit(build,job())).rejects.toMatchObject({status:429})
+      await store.submit(mail,b)
+      await step(store,'interactive',resolve)
+      expect((await api(mail).status(b.id)).state).toBe('completed')
+      expect((await api(build).status(a.id)).state).toBe('running')
+      await store.append(a.id,{kind:'result',output})
+    }finally{vi.unstubAllEnvs()}
+  })
+  it('expires replay bodies while keeping the single-dispatch identity',async()=>{
+    const d=job()
+    await store.submit(scope,d)
+    await step(store,'live-edit',resolve)
+    await db.query(`UPDATE "ZoeAiAttempt" SET finished=now()-interval '25 hours' WHERE id=$1`,[d.id])
+    await store.maintain()
+    expect(await store.frames(d.id,scope,0)).toHaveLength(0)
+    await store.submit(scope,d)
+    expect(await store.claim('live-edit')).toBeUndefined()
+    expect((await store.status(d.id,scope)).state).toBe('completed')
   })
   it('measures pooled HTTP, submission and first durable stream event with a fake adapter',async()=>{
     const http:number[]=[],submit:number[]=[],relay:number[]=[],admit:number[]=[]
