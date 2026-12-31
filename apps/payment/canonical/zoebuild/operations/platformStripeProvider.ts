@@ -1,3 +1,4 @@
+import {platformPostgres} from "@zoeskoul/app-config/postgres-policy";
 import {expectedDatabaseLogin} from "@zoeskoul/app-config/accounts";
 import "server-only";
 import {assertBuilderStripeEnvironment,assertBuilderStagingBillingDatabase,isBuilderStagingBilling,isBuilderStagingBillingConfigured} from "@zoeskoul/platform-server/billing/platformBuilderFreePolicy";
@@ -459,7 +460,7 @@ async function readLiveBuilderCatalog() {
   if(!bootstrap)throw Error("BUILDER_V1_DRAFT_CHECKOUT_DISABLED");
   const systemId=process.env.ZOEBUILD_APP_DB_PLATFORM_SYSTEM_ID;
   const login=expectedDatabaseLogin(process.env);
-  const rows=await prisma.$queryRaw<Array<{ok:boolean}>>`SELECT current_database()='zoeskoul' AND current_schema()='public' AND inet_server_port()=5432 AND current_user::text=${login} AND session_user=current_user AND current_setting('server_version_num')::integer>=170000 AND current_setting('server_version_num')::integer<180000 AND NOT pg_is_in_recovery() AND (SELECT system_identifier::text=${systemId} FROM pg_control_system()) AS ok`;
+  const rows=await prisma.$queryRaw<Array<{ok:boolean}>>`SELECT current_database()='zoeskoul' AND current_schema()='public' AND inet_server_port()=5432 AND current_user::text=${login} AND session_user=current_user AND current_setting('server_version_num')::int/10000=${platformPostgres.major}::int AND NOT pg_is_in_recovery() AND (SELECT system_identifier::text=${systemId} FROM pg_control_system()) AS ok`;
   if(rows.length!==1||rows[0]?.ok!==true)throw Error("BUILDER_V1_DRAFT_CHECKOUT_DISABLED");
   const revisionId=await resolveBuilderLiveCatalogRevision(prisma,bootstrap);
   if(!revisionId)throw Error("BUILDER_V1_DRAFT_CHECKOUT_DISABLED");

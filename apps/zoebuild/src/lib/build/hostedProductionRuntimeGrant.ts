@@ -1,3 +1,4 @@
+import {platformPostgres} from "@zoeskoul/app-config/postgres-policy";
 import "server-only";
 import {deriveAppDatabaseNames,type PrismaClient} from "@zoeskoul/db";
 import {resolveHostedGrantPlatformIdentity} from "../../../scripts/zoebuild-worker-platform-identity.cjs";
@@ -55,7 +56,7 @@ export async function projectHostedProductionRuntimeGrant(client:PrismaClient,re
  WHERE p.id=${scope.projectId} AND c."ownerId"=${scope.ownerId} AND o.id=${requested.operationId} AND p.status<>'archived' AND p."stackId"='tanstack-start-v1' AND c."archivedAt" IS NULL
  AND EXISTS(SELECT 1 FROM "CodeProjectRevision" v WHERE v."projectId"=c.id AND v.version=d."sourceVersion")
  AND d.environment='production' AND d.kind='tanstack-runtime-v1' AND d.provider='zoebuild-hosted-runtime-v1' AND d.status='ready' AND d.hostname=h.hostname
- AND current_database()=${identity.database} AND current_schema()='public' AND inet_server_port()=${identity.port} AND current_user=${identity.role} AND session_user=${identity.role} AND current_setting('server_version_num')::int BETWEEN 170000 AND 179999 AND NOT pg_is_in_recovery() AND (SELECT system_identifier::text=${platform} FROM pg_control_system())
+ AND current_database()=${identity.database} AND current_schema()='public' AND inet_server_port()=${identity.port} AND current_user=${identity.role} AND session_user=${identity.role} AND current_setting('server_version_num')::int/10000=${platformPostgres.major}::int AND NOT pg_is_in_recovery() AND (SELECT system_identifier::text=${platform} FROM pg_control_system())
  AND EXISTS(SELECT 1 FROM "_prisma_migrations" WHERE migration_name='20261211223000_zoebuild_production_database_journal' AND finished_at IS NOT NULL AND rolled_back_at IS NULL)
  AND r.config->>'environment'='production' AND r.config->>'ownerId'=c."ownerId" AND r.config->>'clusterSystemId'=${cluster} AND r.config->>'schemaVersion'='1' AND r."providerRef"=r.config->>'allocationId'
  AND r."secretRef" LIKE 'zoebuild-secret:v1:%' AND r.config->>'migrationSecretRef' LIKE 'zoebuild-secret:v1:%' AND r."secretRef"<>r.config->>'migrationSecretRef'

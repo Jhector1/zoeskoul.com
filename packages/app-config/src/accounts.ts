@@ -1,3 +1,4 @@
+import {platformPostgres} from "./postgresPolicy";
 import { mailApplication } from "./mailApplication";
 import { parseConfiguredBrowserOrigins } from "./configuredBrowserOrigins";
 import { getLocalAppOrigin, getProductionAppOrigin, normalizeSupportedLocale, websiteRoutingLocale, normalizeConfiguredAppOrigin, type ZoeSkoulDeploymentEnvironment } from "./index";
@@ -53,7 +54,7 @@ export function accountsStagingConfigured(env:Env=process.env):boolean {
   try {
     const db=new URL(env.DATABASE_URL??"");
     const redis=new URL(env.ZOESKOUL_BUILD_HANDOFF_REDIS_URL??"");
-    return (db.protocol==="postgresql:"||db.protocol==="postgres:") && db.hostname==="zoeskoul-postgres17" &&
+    return (db.protocol==="postgresql:"||db.protocol==="postgres:") && db.hostname===platformPostgres.host &&
       db.port==="5432" && db.pathname==="/zoeskoul" && db.username===accountsStagingDatabaseLogin(env) && !!db.password &&
       (db.searchParams.get("schema")??"public")==="public" &&
       [...db.searchParams.keys()].every(k=>["schema","sslmode","connection_limit","pool_timeout","connect_timeout","pgbouncer","application_name","statement_cache_size"].includes(k)) &&
@@ -95,7 +96,7 @@ export function mailProductionRuntimeConfigured(env:Env=process.env) {
      !/^zoe_mail_tenant_[a-f0-9]{32}$/.test(env.ZOEMAIL_RUNTIME_LOGIN??"")) return false;
   try {
     const db=new URL(env.DATABASE_URL??""), redis=new URL(env.ZOESKOUL_BUILD_HANDOFF_REDIS_URL??"");
-    return db.protocol==="postgresql:" && db.host==="zoeskoul-postgres17:5432" && db.pathname==="/zoeskoul" &&
+    return db.protocol==="postgresql:" && db.host===platformPostgres.hostPort && db.pathname==="/zoeskoul" &&
       db.username===env.ZOEMAIL_RUNTIME_LOGIN && !!db.password && !db.search && !db.hash &&
       redis.protocol==="redis:" && redis.host==="zoebuild-handoff-redis:6379" && redis.pathname==="/0" &&
       !!redis.password && !redis.hash && !redis.search;

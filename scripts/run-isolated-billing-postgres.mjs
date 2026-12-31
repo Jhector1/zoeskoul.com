@@ -10,6 +10,7 @@ import { freeReadback, disposablePorts, freshBillingEnv, freshHostedDomainTest, 
 // Keep the existing local development mode and add a separately guarded fresh
 // cluster mode. Neither mode ever runs write-bearing tests on the base DB.
 const root = fileURLToPath(new URL('../', import.meta.url));
+const postgresPolicy = createRequire(import.meta.url)('../packages/app-config/postgres-policy.json');
 const args = process.argv.slice(2);
 if (args.length === 1 && args[0] === '--check-ports') {
   for (const port of disposablePorts) console.log(`ISOLATED_BILLING_PORT=${port} ${await loopbackPortFree(port) ? 'AVAILABLE' : 'OCCUPIED'}`);
@@ -203,7 +204,8 @@ try {
   ensureNotInterrupted();
   control = new Client({ connectionString: base.href, connectionTimeoutMillis: 10000 });
   await control.connect();
-  const { rows: [identity] } = await control.query(`SELECT current_database() AS db, host(inet_server_addr()) AS addr, inet_server_port() AS port, pg_is_in_recovery() AS replica`);
+  const { rows: [identity] } = await control.query(`SELECT current_database() AS db, host(inet_server_addr()) AS addr, inet_server_port() AS port, pg_is_in_recovery() AS replica, current_setting('server_version_num')::int/10000 AS major`);
+  if (identity.major !== postgresPolicy.targetMajor) throw Error('ISOLATED_BILLING_SERVER_MAJOR_MISMATCH');
   if (identity.db !== (fresh ? 'postgres' : 'learnoir_db') || !['127.0.0.1', '::1'].includes(identity.addr) || identity.port !== Number(base.port) || identity.replica) {
     throw new Error('ISOLATED_BILLING_REFUSED_SERVER');
   }

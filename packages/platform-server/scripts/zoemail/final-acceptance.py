@@ -18,7 +18,7 @@ out = root/('tmp/production' if production else 'tmp/v20e22')
 out.mkdir(parents=True,exist_ok=True)
 run = Path(tempfile.mkdtemp(dir=out,prefix='run-'))
 keys = ('PATH','HOME','TMPDIR','ZOEMAIL_CHROMIUM','LISTMONK_BIN','ZOEMAIL_CLAMD_BIN',
-        'ZOEMAIL_CLAMD_DATABASE','ZOEMAIL_CLAMD_CERTS','ZOEMAIL_PG17_BIN','ZOEMAIL_COMPOSE')
+        'ZOEMAIL_CLAMD_DATABASE','ZOEMAIL_CLAMD_CERTS','ZOE_POSTGRES_BIN','ZOEMAIL_COMPOSE')
 env = {k:os.environ[k] for k in keys if k in os.environ}
 env.update(CI='1',LC_ALL='C',NEXT_TELEMETRY_DISABLED='1',CHECKPOINT_DISABLE='1',npm_config_offline='true')
 report = {'release':'BLOCKED','activation':'NOT_PERFORMED','gates':{}}
@@ -54,7 +54,7 @@ def gate(name,cmd,seconds=600):
         parsed=re.search(r'^Ran (\d+) tests? in ',text,re.M)
         if not parsed or int(parsed[1])<1: state='FAIL'
         else: counts['passed']=int(parsed[1])
-    if name=='stack' and 'PG17=BLOCKED' in text: state='BLOCKED'
+    if name=='stack' and 'POSTGRES_TARGET=BLOCKED' in text: state='BLOCKED'
     if name=='stack' and code==0 and not all(m in text for m in (
         'FRESH_BOOTSTRAP=PASS','LISTMONK_API_ISOLATION=PASS','LISTMONK_DATABASE_ISOLATION=PASS',
         'TENANT_PROVISIONING=PASS','MAIL_PAIRED_OBJECTS=PASS','MAIL_APPROVED_PIN_RESTORE=PASS','MAIL_STAGING_RESTORE=PASS',
@@ -69,7 +69,7 @@ for directory in ['.','packages','packages/db','apps/zoemail','apps/accounts','a
         raise SystemExit('Use a checkout without environment files')
 report['versions']={'python':sys.version.split()[0]}
 for tool,cmd in [('node',['node','-v']),('pnpm',['pnpm','--version']),('redis',['redis-server','--version']),
-                 ('postgres',[str(Path(env.get('ZOEMAIL_PG17_BIN',''))/'postgres'),'--version']),
+                 ('postgres',[str(Path(env.get('ZOE_POSTGRES_BIN',''))/'postgres'),'--version']),
                  ('client',['psql','--version']),('dump',['pg_dump','--version']),
                  ('listmonk',[env.get('LISTMONK_BIN',''),'--version']),
                  ('clamd',[env.get('ZOEMAIL_CLAMD_BIN',''),'--config-file='+str(root/'apps/zoemail/clamd.conf'),'--version']),
@@ -87,9 +87,9 @@ gate('bootstrap',['python3','packages/db/scripts/bootstrap-fresh-database.py','-
 gate('selector',['python3','-B','scripts/ci/test-select-production-images.py'])
 gate('staging-preflight',['python3',base+'staging-compose-preflight.py','--self-test'])
 gate('contracts',['pnpm','exec','vitest','run','packages/platform-server/src/auth','packages/app-config/src','packages/build-application/src/cloudflareR2','--maxWorkers=2'])
-if all(env.get(k) for k in ['ZOEMAIL_CHROMIUM','LISTMONK_BIN','ZOEMAIL_CLAMD_BIN','ZOEMAIL_PG17_BIN']):
+if all(env.get(k) for k in ['ZOEMAIL_CHROMIUM','LISTMONK_BIN','ZOEMAIL_CLAMD_BIN','ZOE_POSTGRES_BIN']):
     gate('stack',['bash',base+'acceptance.sh','run'],1200)
-else: report['gates']['stack']={'state':'BLOCKED','reason':'missing explicit PG17 or fixture tools'}
+else: report['gates']['stack']={'state':'BLOCKED','reason':'missing canonical PostgreSQL or fixture tools'}
 for package in ['db','app-config','build-application','zoemail-ui','zoemail']:
     gate('types-'+package,['pnpm','--filter','@zoeskoul/'+package,'typecheck'])
 if production:

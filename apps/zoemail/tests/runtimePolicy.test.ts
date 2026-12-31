@@ -106,6 +106,26 @@ describe("production Mail capability boundaries",()=>{
      expect(mailWorkspaceGateway({...server,ZOEMAIL_WORKSPACE_ROUTES:JSON.stringify([first,{...second,...change}])},"one")).toBeNull();
    expect(mailWorkspaceGateway({...server,ZOEMAIL_BUSINESS:"fixture"},"one")).toBeNull();
  });
+ it("reports first-tenant capability boundaries without inventing permissions",async()=>{
+   const {workspaceCapabilities}=await import("../src/workspaceCapabilities");
+   const env={...live,ZOEMAIL_MARKETING_ENABLED:"1",ZOEMAIL_WORKSPACE_ENABLED:"1",ZOEMAIL_PRODUCTION_STUDIO:"0"};
+   const ctx={businessId:"fixture",userId:"owner",rights:[["workspace","fixture","mail.open"],["workspace","fixture","mail.contacts"],["workspace","fixture","mail.marketing"],["workspace","other","mail.studio"]] as [string,string,string][],limits:{mailboxes:5n,storageBytes:5000n}};
+   expect(workspaceCapabilities(ctx,env)).toMatchObject({campaigns:true,subscribers:true,administration:true,studio:false,forms:false,domains:false,connect:false,campaignDraft:false,campaignDispatch:false,ai:false});
+   expect(workspaceCapabilities(ctx,{...env,ZOEMAIL_PRODUCTION_STUDIO:"1"}).studio).toBe(false);
+   expect(workspaceCapabilities({...ctx,rights:[...ctx.rights,["workspace","fixture","mail.studio"]]},{...env,ZOEMAIL_PRODUCTION_STUDIO:"1"}).studio).toBe(true);
+   expect(workspaceCapabilities(ctx,{...env,ZOEMAIL_RETENTION_ONLY:"1"}).campaigns).toBe(false);
+ });
+ it("keeps campaign reading and safety stops independent of delivery",()=>{
+   const marketing={...live,ZOEMAIL_MARKETING_ENABLED:"1"};
+   for(const action of ["campaign.list","campaign.analytics","campaign.pause","campaign.cancel"]){
+     expect(mailActionEnabled(action,marketing)).toBe(true);
+     expect(mailActionEnabled(action,{...marketing,ZOEMAIL_RETENTION_ONLY:"1"})).toBe(false);
+   }
+   const preparation={...marketing,ZOEMAIL_PRODUCTION_STUDIO:"1",ZOEMAIL_CAMPAIGNS_ENABLED:"1"};
+   for(const action of ["campaign.create","campaign.validate"])expect(mailActionEnabled(action,preparation)).toBe(true);
+   for(const action of ["campaign.approve","campaign.schedule","campaign.resume","send","design.test","design.ai"])
+     expect(mailActionEnabled(action,preparation)).toBe(false);
+ });
  it("requires independent admission and preserves receipt verification during suspension",async()=>{
    const {productionReceiptsConfigured,registeredSite}=await import("../src/runtimePolicy");
    const active={...live,ZOEMAIL_MAILBOX_ENABLED:"1",ZOEMAIL_CLAMD_SOCKET:"/run/zoemail/clamd.sock",

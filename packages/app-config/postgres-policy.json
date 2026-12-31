@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 1,
+  "targetMajor": 18,
+  "platform": {
+    "activeMajor": 17,
+    "activeHost": "zoeskoul-postgres17",
+    "targetHost": "zoeskoul-postgres",
+    "database": "zoeskoul",
+    "port": 5432
+  },
+  "customer": {
+    "activeHost": "zoebuild-app-postgres18",
+    "targetHost": "zoebuild-app-postgres"
+  },
+  "learning": {
+    "targetHost": "judge0-postgres",
+    "qualificationRequired": true
+  },
+  "requiredLocalTools": ["postgres", "initdb", "pg_ctl", "psql", "pg_dump", "pg_restore", "createdb", "pg_upgrade", "pg_controldata"]
+}

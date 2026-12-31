@@ -1,3 +1,4 @@
+import {platformPostgres} from "@zoeskoul/app-config/postgres-policy";
 import "server-only";
 import {createHash} from "node:crypto";
 import {isDeepStrictEqual} from "node:util";
@@ -70,7 +71,7 @@ function hostedPreparationScope(client:PrismaClient,input:Input,env:Readonly<Rec
  const operationWhere={id:operationId,buildProjectId:projectId,requestedByOwnerId:ownerId,expectedGeneration,action,targetDeploymentId:target.deploymentId,targetSourceVersion:target.sourceVersion,targetArtifactHash:target.artifactHash,targetObjectSha256:target.objectSha256,completedAt:null,supersededBy:null,activationToken:null};
  const checkScope=async(databaseRequired:boolean)=>{
   if(!productionHostedScope(projectId,ownerId,env))return false;
-  const [actual]=await client.$queryRaw<Array<{ok:boolean}>>`SELECT current_database()=${identity.database} AND current_schema()='public' AND inet_server_port()=${identity.port} AND current_user=${identity.role} AND session_user=${identity.role} AND current_setting('server_version_num')::int BETWEEN 170000 AND 179999 AND NOT pg_is_in_recovery() AND (SELECT system_identifier::text=${systemId} FROM pg_control_system()) AND EXISTS(SELECT 1 FROM "_prisma_migrations" WHERE migration_name='20261211223000_zoebuild_production_database_journal' AND finished_at IS NOT NULL AND rolled_back_at IS NULL) AS ok`;
+  const [actual]=await client.$queryRaw<Array<{ok:boolean}>>`SELECT current_database()=${identity.database} AND current_schema()='public' AND inet_server_port()=${identity.port} AND current_user=${identity.role} AND session_user=${identity.role} AND current_setting('server_version_num')::int/10000=${platformPostgres.major}::int AND NOT pg_is_in_recovery() AND (SELECT system_identifier::text=${systemId} FROM pg_control_system()) AND EXISTS(SELECT 1 FROM "_prisma_migrations" WHERE migration_name='20261211223000_zoebuild_production_database_journal' AND finished_at IS NOT NULL AND rolled_back_at IS NULL) AS ok`;
   if(actual?.ok!==true||await checkV1Feature(ownerId,"publish")||databaseRequired&&await checkV1Feature(ownerId,"database"))return false;
   const p=await client.buildProject.findFirst({where,select:{id:true,hostedActivation:{select:{generation:true,deploymentId:true}}}});
   return !!p&&(p.hostedActivation?.generation??0n)===expectedGeneration;

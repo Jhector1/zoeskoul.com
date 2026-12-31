@@ -1,4 +1,5 @@
 'use strict';
+const {platform: platformPostgres}=require('../../../packages/app-config/postgres-policy.json');
 // Deployment identity follows the existing Web host DB17 guard. Production
 // values come from the service environment, never development dotenv files.
 function fail(code){throw Object.assign(new Error(code),{code});}
@@ -13,7 +14,7 @@ function resolveWorkerPlatformIdentity(env,{renewalOnly=false}={}){
   need(['localhost','127.0.0.1','[::1]'].includes(url.hostname)&&url.pathname==='/learnoir_db','WORKER_LOCAL_DATABASE_IDENTITY_INVALID');
   return {environment,database:'learnoir_db'};
  }
- need(url.protocol==='postgresql:'&&url.hostname==='zoeskoul-postgres17'&&url.port==='5432'&&url.pathname==='/zoeskoul'&&url.username===(renewalOnly?HOSTED_RENEWAL_ROLE:'zoeskoul_app')&&url.password&&!url.hash,'WORKER_PRODUCTION_DATABASE_IDENTITY_INVALID');
+ need(url.protocol==='postgresql:'&&url.hostname===platformPostgres.activeHost&&url.port==='5432'&&url.pathname==='/zoeskoul'&&url.username===(renewalOnly?HOSTED_RENEWAL_ROLE:'zoeskoul_app')&&url.password&&!url.hash,'WORKER_PRODUCTION_DATABASE_IDENTITY_INVALID');
  // pg connection-string query parameters can override host/user/database.
  // Only schema and explicit transport parameters are accepted here.
  const keys=new Set();
@@ -57,7 +58,7 @@ function verifyWorkerPlatformObservation(identity,rows,productionRows){
  need(Array.isArray(rows)&&rows.length===1&&rows[0].db===identity.database&&rows[0].ro==='on'&&rows[0].journal===true&&rows[0].checkpoint===true,'WORKER_DATABASE_OBSERVATION_INVALID');
  if(identity.environment==='production'){
   const p=productionRows?.[0];
-  need(productionRows?.length===1&&p&&p.role===identity.role&&p.schema==='public'&&p.port===identity.port&&Number.isSafeInteger(p.version)&&p.version>=170000&&p.version<180000&&p.primary===true&&p.system_id===identity.systemId,'WORKER_PRODUCTION_CLUSTER_IDENTITY_MISMATCH');
+  need(productionRows?.length===1&&p&&p.role===identity.role&&p.schema==='public'&&p.port===identity.port&&Number.isSafeInteger(p.version)&&Math.floor(p.version/10000)===platformPostgres.activeMajor&&p.primary===true&&p.system_id===identity.systemId,'WORKER_PRODUCTION_CLUSTER_IDENTITY_MISMATCH');
   need(rows[0].authority===true&&rows[0].commerce_authority===true,'WORKER_PRODUCTION_MIGRATIONS_REQUIRED');
  }
  return rows[0];

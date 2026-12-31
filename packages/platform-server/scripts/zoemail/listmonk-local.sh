@@ -1,11 +1,10 @@
 #!/usr/bin/env bash
 set -eu
 umask 077
-pgbin=${ZOEMAIL_PG17_BIN:-$(dirname "$(command -v postgres)")}
-[[ "$pgbin" == /* && -x "$pgbin/initdb" && -x "$pgbin/pg_ctl" && "$("$pgbin/postgres" --version)" == "postgres (PostgreSQL) 17."* ]] || { echo 'PG17=BLOCKED'; exit 2; }
-export PATH="$pgbin:$PATH"
-bin="${LISTMONK_BIN:?path to the verified Listmonk 6.2.0 binary}"
 root=$(cd "$(dirname "$0")/../../../.." && pwd)
+source "$root/packages/db/scripts/postgres-toolchain.sh"
+zoe_postgres_local_toolchain
+bin="${LISTMONK_BIN:?path to the verified Listmonk 6.2.0 binary}"
 scratch=$(mktemp -d /tmp/zoemail-list.XXXXXXXX)
 unset PGHOSTADDR PGSERVICE PGOPTIONS PGDATABASE PGPASSWORD
 export PGHOST="$scratch" PGPORT=55441 PGUSER=fixture
@@ -22,6 +21,7 @@ openssl rand -hex 32 >pw
 initdb -U fixture -D db -E UTF8 --no-locale --auth-host=scram-sha-256 --auth-local=trust --pwfile=pw >/dev/null
 pg_ctl -D db -l pg.log -o "-k $scratch -h 127.0.0.1 -p $PGPORT" -w start
 base="$root/packages/platform-server/scripts/zoemail"
+python3 -B "$root/packages/db/scripts/postgres-policy.py" render-mail-fixture listmonk > "$scratch/listmonk-fixture.sql"
 cluster=$(psql -XAt postgres -c "SELECT system_identifier FROM pg_control_system()")
 for n in 1 2;do
  business=tenant-a
@@ -30,7 +30,7 @@ for n in 1 2;do
  if [[ $n == 1 ]]; then first="$name"; fi
  password=$(openssl rand -hex 24)
  for i in 1 2;do
-   psql -Xq postgres -v name="$name" -v cluster="$cluster" -f "$base/listmonk-db.sql"
+   psql -Xq postgres -v name="$name" -v cluster="$cluster" -f "$scratch/listmonk-fixture.sql"
  done
  psql -Xq -v ON_ERROR_STOP=1 postgres <<SQL
 ALTER ROLE $name PASSWORD '$password';

@@ -1,3 +1,4 @@
+import {platformPostgres} from "@zoeskoul/app-config/postgres-policy";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 const h=vi.hoisted(()=>({privileges:vi.fn(),query:vi.fn(),project:vi.fn(),verify:vi.fn(),admin:vi.fn(),actor:vi.fn(),resolve:vi.fn(),saved:vi.fn(),request:vi.fn(),observe:vi.fn(),fenceState:vi.fn(),reopen:vi.fn()}));
 vi.mock("server-only",()=>({}));
@@ -78,6 +79,6 @@ it("binds production runtime SQL to DB17 identity and denies mismatched live obs
  const productionEnv={...env,NODE_ENV:"production",DATABASE_URL:"postgresql://zoeskoul_app:fixture@zoeskoul-postgres17:5432/zoeskoul?schema=public",ZOEBUILD_APP_DB_PLATFORM_SYSTEM_ID:"456",UPSTASH_REDIS_REST_URL:"https://example.invalid",UPSTASH_REDIS_REST_TOKEN:"fixture"};
  h.query.mockResolvedValueOnce([{ok:false}]);
  expect(await resolveStandaloneDatabaseRuntimeAuthority(req,productionEnv)).toBeNull();
- const [sql,...args]=h.query.mock.calls[0]!;expect(sql.join("?")).toContain("current_setting('server_version_num')");expect(args).toEqual(["zoeskoul",5432,"zoeskoul_app","zoeskoul_app","456"]);
+ const [sql,...args]=h.query.mock.calls[0]!;expect(sql.join("?")).toContain("current_setting('server_version_num')");expect(args).toEqual(["zoeskoul",5432,"zoeskoul_app","zoeskoul_app",platformPostgres.major,"456"]);
  expect(h.project).not.toHaveBeenCalled();expect(h.resolve).not.toHaveBeenCalled();
 });

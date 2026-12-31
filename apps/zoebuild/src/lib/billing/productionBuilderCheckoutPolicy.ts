@@ -1,3 +1,4 @@
+import {platformPostgres} from "@zoeskoul/app-config/postgres-policy";
 import {expectedDatabaseLogin} from "@zoeskoul/app-config/accounts";
 export {assertLiveBuilderCatalog} from "@zoeskoul/platform-server/billing/platformBuilderPlans";
 type Env = Readonly<Record<string, string | undefined>>;
@@ -14,7 +15,7 @@ export function liveBuilderCheckoutConfigured(env: Env): boolean {
       /^sk_live_[A-Za-z0-9_]+$/.test(env.LEARNOIR_STRIPE_SECRET_KEY ?? "") &&
       /^[1-9][0-9]{0,19}$/.test(env.PAYMENT_DB_SYSTEM_ID ?? "") &&
       env.PAYMENT_DB_SYSTEM_ID === env.ZOEBUILD_APP_DB_PLATFORM_SYSTEM_ID &&
-      db.protocol === "postgresql:" && db.host === "zoeskoul-postgres17:5432" &&
+      db.protocol === "postgresql:" && db.host === platformPostgres.hostPort &&
       db.pathname === "/zoeskoul" && db.username === expectedDatabaseLogin(env) &&
       !!db.password && !db.search && !db.hash &&
       !["ADMIN_DATABASE_URL","WEB_DATABASE_URL","DIRECT_URL","MIGRATION_DATABASE_URL","PGOPTIONS","PGSERVICE","PGSERVICEFILE"]

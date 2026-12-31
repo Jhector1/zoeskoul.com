@@ -10,6 +10,7 @@
     "./auth-redirect": "./src/authRedirect.ts",
     "./customer-hostname": "./src/customerHostname.ts",
     "./accounts": "./src/accounts.ts",
+    "./postgres-policy": "./src/postgresPolicy.ts",
     "./mail": "./src/mail.ts",
     "./mail-application": "./src/mailApplication.ts",
     "./accounts-entry": "./src/accountsEntry.ts",

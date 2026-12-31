@@ -2,6 +2,7 @@
 from datetime import datetime,timedelta,timezone
 import json
 import os
+import runpy
 import subprocess
 import tempfile
 import unittest
@@ -33,18 +34,33 @@ class Enrollment(unittest.TestCase):
         sock=Path(os.environ['ZOEMAIL_FIRST_SOCKET'])
         self.assertRegex(str(sock),r'^/tmp/zoemail-first\.[a-zA-Z0-9]{8}$')
         self.assertEqual(os.environ['PGHOST'],str(sock))
-        self.assertEqual(self.sql("""SELECT current_user='fixture' AND current_database()='zoe_fresh_mail_test'
-          AND inet_server_addr() IS NULL AND current_setting('server_version_num')::int/10000=17"""),'t')
+        root=Path(__file__).resolve().parents[5]
+        policy=runpy.run_path(str(root/'packages/db/scripts/postgres-policy.py'))
+        target=policy['load_policy']()['targetMajor']
+        self.assertEqual(self.sql(f"""SELECT current_user='fixture' AND current_database()='zoe_fresh_mail_test'
+          AND inet_server_addr() IS NULL AND current_setting('server_version_num')::int/10000={target}"""),'t')
         self.assertEqual(Path(self.sql('SHOW data_directory')).resolve(),(sock/'db').resolve())
         cluster=self.sql('SELECT system_identifier FROM pg_control_system()')
         doc=request()
         def apply(mode,deny=False,data=None):
-            self.sql(first.sql_request(data or doc,mode,cluster,'fixture','zoe_fresh_mail_test'),deny)
+            script=first.sql_request(data or doc,mode,cluster,'fixture','zoe_fresh_mail_test')
+            self.sql(policy['render_mail_fixture']('provision',script),deny)
         snapshot=json.loads(self.sql(first.review.DB_SQL))
         checks,_,historic=first.runpy.run_path(str(mail.SQL/'staging-ledger.py'))['canonical']()
         if not any(r['state']=='rolled_back' for r in snapshot['migrations']):
             snapshot['migrations'].append(dict(name=historic,checksum=checks[historic],state='rolled_back'))
+        # The real fixture must have the full current migration manifest. The
+        # production verifier below remains pinned to the historical V1 PG17
+        # release: simulate only that old receipt, never claim PG18 live proof.
+        bootstrap=runpy.run_path(str(root/'packages/db/scripts/bootstrap-fresh-database.py'))
+        files,names=bootstrap['migrations'](root/'packages/db')
+        expected={name:bootstrap['digest'](files[name+'/migration.sql']) for name in names}
+        self.assertEqual({r['name']:r['checksum'] for r in snapshot['migrations'] if r['state']=='applied'},expected)
         snapshot.update(system_id=first.platform.SYSTEM,database='zoeskoul',read_only='on')
+        with self.assertRaises(RuntimeError):
+            first.verify_ledger(snapshot)
+        snapshot['migrations']=[r for r in snapshot['migrations'] if r['name'] in checks]
+        snapshot['version']=policy['load_policy']()['platform']['activeMajor']*10000+12
         first.verify_ledger(snapshot)
         snapshot['migrations'][0]['checksum']='0'*64
         with self.assertRaisesRegex(RuntimeError,'MAIL_LEDGER'):

@@ -1,4 +1,5 @@
 import "server-only";
+import {targetPostgresMajor} from "@zoeskoul/app-config/postgres-policy";
 import {configuredStandaloneDatabaseTransport} from "./standaloneDatabaseTransport";
 import {spawn} from "node:child_process";
 import {createCipheriv,createDecipheriv,createHash,randomBytes} from "node:crypto";
@@ -22,7 +23,7 @@ export function omitPrecreatedPublicSchema(line:string){return /^\d+;\s+\d+\s+\d
 export type CopyTransport=Readonly<{binDir:string;host:string;port:number;caPem:string}>;
 export function configuredCopyTransport(env:Readonly<Record<string,string|undefined>>):CopyTransport{
  const binDir=env.ZOEBUILD_APP_DB_COPY_BIN_DIR??"",transport=configuredStandaloneDatabaseTransport(env);
- need(transport&&isAbsolute(binDir)&&(env.NODE_ENV!=="production"||binDir==="/usr/lib/postgresql/18/bin"));
+ need(transport&&isAbsolute(binDir)&&(env.NODE_ENV!=="production"||binDir===`/usr/lib/postgresql/${targetPostgresMajor}/bin`));
  return {binDir,...transport};
 }
 function validCredential(c:DevelopmentDatabaseCredential){return c.purpose==="migration"&&/^zb_[a-f0-9]{40}$/.test(c.database)&&c.username===c.database+"_m"&&/^[a-f0-9]{64}$/.test(c.password);}

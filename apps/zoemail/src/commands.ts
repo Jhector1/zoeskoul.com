@@ -24,6 +24,7 @@ import { id, str, header, type Input } from "./input";
 import { contactUsage } from "@zoeskoul/platform-server/mail/operations";
 import { deliveryUsage, mailboxUsage, correspondenceUsage } from "./store";
 import { website, storageUsed } from "./applications";
+import {workspaceCapabilities} from "./workspaceCapabilities";
 const drafts = "$local/drafts";
 export function snapshot(actor: Actor, input: Input) {
   return db().$transaction(async (tx) => {
@@ -98,15 +99,19 @@ export function snapshot(actor: Actor, input: Input) {
       take: 12,
       select: { id: true, status: true, createdAt: true, boxId: true, actor: true, archive: { select: { actionId: true } } },
     });
-    const canConnect = ctx.rights.some(
-      ([k, r, p]) => k === "workspace" && r === tenantId && p === "mail.connect",
-    );
+    const capabilities=workspaceCapabilities(ctx);
+    const catalog=await tx.$queryRaw<{id:string;title:string}[]>`
+      SELECT id,title FROM public.mail_project_catalog(${tenantId},${ctx.userId},${actor.identity.authority.epoch}::uuid)
+    `;
     return {
+      projects:catalog.slice(0,500),
+      moreProjects:catalog.length>500,
+      capabilities,
       boxes: boxes.map((b) => ({
         ...b,
         permissions: ctx.rights.filter(([k, r]) => k === "mailbox" && r === b.id).map((x) => x[2]),
       })),
-      canConnect,
+      canConnect:capabilities.connect,
       ...(process.env.NODE_ENV==="production" && process.env.ZOEMAIL_PRODUCTION_ENABLED==="1" ? {mailRoute:publicSelector()} : {}),
       actions: actions.map(({actor: owner, archive, ...row}) => ({...row, archived: owner === ctx.userId && !!archive})),
       more: rows.length > 40,

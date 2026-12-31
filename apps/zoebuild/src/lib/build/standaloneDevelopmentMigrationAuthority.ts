@@ -1,3 +1,4 @@
+import {platformPostgres} from "@zoeskoul/app-config/postgres-policy";
 import {resolveAuthorityPlatformIdentity} from "../../../scripts/zoebuild-worker-platform-identity.cjs";
 import "server-only";
 import {configuredStandaloneDatabaseTransport} from "./standaloneDatabaseTransport";
@@ -38,7 +39,7 @@ async function readBinding(client:PrismaClient,s:ExecutionIdentity,admin:Standal
  need(enabled(s,env));const key=developmentMigrationAuthorityKey(env)!;
  const {port,caPem}=privateTransport(env);
  const platformIdentity=resolveAuthorityPlatformIdentity(env);need(platformIdentity);
- const [identity]=await client.$queryRaw<Array<{ok:boolean}>>`SELECT current_database()=${platformIdentity.database} AND current_schema()='public' AND inet_server_port()=${platformIdentity.port} AND (${platformIdentity.role}::text IS NULL OR (current_user::text=${platformIdentity.role}::text AND current_setting('server_version_num')::integer>=170000 AND current_setting('server_version_num')::integer<180000)) AND NOT pg_is_in_recovery() AND (SELECT system_identifier::text=${admin.fence.platformSystemId} FROM pg_control_system()) AND EXISTS(SELECT 1 FROM "_prisma_migrations" WHERE migration_name='20261204200000_zoebuild_independent_database_journal' AND finished_at IS NOT NULL AND rolled_back_at IS NULL) AS ok`;
+ const [identity]=await client.$queryRaw<Array<{ok:boolean}>>`SELECT current_database()=${platformIdentity.database} AND current_schema()='public' AND inet_server_port()=${platformIdentity.port} AND (${platformIdentity.role}::text IS NULL OR (current_user::text=${platformIdentity.role}::text AND current_setting('server_version_num')::int/10000=${platformPostgres.major}::int)) AND NOT pg_is_in_recovery() AND (SELECT system_identifier::text=${admin.fence.platformSystemId} FROM pg_control_system()) AND EXISTS(SELECT 1 FROM "_prisma_migrations" WHERE migration_name='20261204200000_zoebuild_independent_database_journal' AND finished_at IS NOT NULL AND rolled_back_at IS NULL) AS ok`;
  need(identity?.ok===true&&equalDevelopmentMigrationTag(s.actorKey,await requireRunnerActorKey(s.ownerId)));
  await checkZoeAgentExecution({client,userId:s.ownerId,buildProjectId:s.projectId,sourceVersion:s.sourceVersion,executionId:s.executionId,operationId:s.operationId});
  const checkpoint=await client.$queryRaw<Array<{ok:boolean}>>`SELECT EXISTS(SELECT 1 FROM "ZoeBuildAgentCheckpoint" WHERE "buildProjectId"=${s.projectId} AND "userId"=${s.ownerId} AND "operationId"=${s.operationId} AND "sourceVersion"=${s.sourceVersion} AND phase='working' AND "commitOutcome" IS NULL AND "contentSha256"=${s.checkpointSha256}) AS ok`;

@@ -1,3 +1,4 @@
+import {platformPostgres} from "@zoeskoul/app-config/postgres-policy";
 import {beforeEach,describe,expect,it,vi} from "vitest";
 import {createHash} from "node:crypto";
 import {isDeepStrictEqual} from "node:util";
@@ -102,6 +103,6 @@ it("binds production migration SQL to DB17 identity before accepting a signed ti
  expect(h.query).not.toHaveBeenCalled();
  h.query.mockResolvedValueOnce([{ok:false}]);
  expect(await call({...b,action:"preflight"},productionEnv)).toBeNull();
- const [sql,...args]=h.query.mock.calls[0]!;expect(sql.join("?")).toContain("current_setting('server_version_num')");expect(args).toEqual(["zoeskoul",5432,"zoeskoul_app","zoeskoul_app","456"]);
+ const [sql,...args]=h.query.mock.calls[0]!;expect(sql.join("?")).toContain("current_setting('server_version_num')");expect(args).toEqual(["zoeskoul",5432,"zoeskoul_app","zoeskoul_app",platformPostgres.major,"456"]);
  expect(h.project).not.toHaveBeenCalled();expect(h.active).not.toHaveBeenCalled();expect(h.resolve).not.toHaveBeenCalled();
 });

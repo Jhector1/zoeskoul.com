@@ -1,3 +1,4 @@
+import {platformPostgres} from "@zoeskoul/app-config/postgres-policy";
 import "server-only";
 import {Prisma,type PrismaClient} from "@zoeskoul/db";
 import {resolveHostedGrantPlatformIdentity} from "../../../scripts/zoebuild-worker-platform-identity.cjs";
@@ -56,7 +57,7 @@ export async function projectHostedProductionRouteGrants(client:PrismaClient,env
  WHERE p.status<>'archived' AND p."stackId"='tanstack-start-v1' AND c."archivedAt" IS NULL AND d.environment='production' AND d.kind='tanstack-runtime-v1' AND d.provider='zoebuild-hosted-runtime-v1' AND d.status='ready' AND d.hostname=h.hostname
  AND EXISTS(SELECT 1 FROM "CodeProjectRevision" v WHERE v."projectId"=c.id AND v.version=d."sourceVersion")
  AND NOT EXISTS(SELECT 1 FROM "BuildHostedPublicationOperation" pending WHERE pending."buildProjectId"=p.id AND pending."completedAt" IS NULL AND pending."supersededBy" IS NULL AND pending.action='unpublish')
- AND current_database()=${identity.database} AND current_schema()='public' AND inet_server_port()=${identity.port} AND current_user=${identity.role} AND session_user=${identity.role} AND current_setting('server_version_num')::int BETWEEN 170000 AND 179999 AND NOT pg_is_in_recovery() AND (SELECT system_identifier::text=${platform} FROM pg_control_system())
+ AND current_database()=${identity.database} AND current_schema()='public' AND inet_server_port()=${identity.port} AND current_user=${identity.role} AND session_user=${identity.role} AND current_setting('server_version_num')::int/10000=${platformPostgres.major}::int AND NOT pg_is_in_recovery() AND (SELECT system_identifier::text=${platform} FROM pg_control_system())
  AND EXISTS(SELECT 1 FROM "_prisma_migrations" WHERE migration_name='20261211223000_zoebuild_production_database_journal' AND finished_at IS NOT NULL AND rolled_back_at IS NULL)
  AND EXISTS(SELECT 1 FROM "_prisma_migrations" WHERE migration_name='20261215010000_zoebuild_custom_domain_lifecycle' AND finished_at IS NOT NULL AND rolled_back_at IS NULL)
  ${domainsEnabled?Prisma.sql`AND EXISTS(SELECT 1 FROM "_prisma_migrations" WHERE migration_name='20261215150000_zoebuild_custom_domain_pairs' AND finished_at IS NOT NULL AND rolled_back_at IS NULL)`:Prisma.empty}

@@ -7,8 +7,9 @@ cd "$(git rev-parse --show-toplevel)"
 OLD='packages/db/prisma/migrations/20261211223000_zoebuild_production_database_journal/migration.sql'
 NEW='packages/db/prisma/migrations/20261213130000_zoebuild_initial_verification_journal/migration.sql'
 printf '%s  %s\n' '4fab783361fdef3e4121217965559973aebf9fb6c328f35e96fe7bb104068dab' "$OLD" '23362d1c00471bd9a5e3f871e8ab08a30429451642374f1b5c48dd47024fb7c4' "$NEW" | shasum -a 256 -c -
-PGBIN="${PGBIN:-/usr/local/opt/postgresql@18/bin}"
-for x in initdb pg_ctl psql; do test -x "$PGBIN/$x"; done
+source packages/db/scripts/postgres-toolchain.sh
+zoe_postgres_local_toolchain
+PGBIN="$ZOE_POSTGRES_BIN"
 WORK="$(mktemp -d /tmp/zb-journal.XXXXXX)"
 mkdir -m 700 "$WORK/socket"
 cleanenv() { env -i PATH="$PGBIN:/usr/bin:/bin" HOME="$HOME" LC_ALL=C "$@"; }
@@ -30,6 +31,7 @@ unix_socket_permissions = 0700
 EOF
 cleanenv "$PGBIN/pg_ctl" -D "$WORK/data" -l "$WORK/postgres.log" -w start
 p() { cleanenv "$PGBIN/psql" -X -w -v ON_ERROR_STOP=1 -h "$WORK/socket" -p 55439 -U zb_journal_acceptance -d postgres "$@"; }
+test "$(p -Atc "SELECT current_setting('server_version_num')::int/10000")" = "$ZOE_POSTGRES_MAJOR"
 [[ "$(p -Atc "SELECT current_setting('data_directory')")" == "$WORK/data" ]]
 [[ "$(p -Atc "SELECT inet_server_addr() IS NULL AND current_user='zb_journal_acceptance' AND current_setting('listen_addresses')='' ")" == t ]]
 echo 'DISPOSABLE_POSTGRES_IDENTITY=PASS'

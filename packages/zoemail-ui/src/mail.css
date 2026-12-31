@@ -611,3 +611,12 @@
 .zoemail-ui .sign form:first-of-type button {background:rgb(var(--ui-surface));color:rgb(var(--ui-text));border:1px solid var(--line);}
 .zoemail-ui .shell {position:relative;overflow:hidden;}
 @container (max-width:760px) {.zoemail-ui .drawer aside {position:absolute;inset:0 auto 0 0;width:min(90%,260px);}}
+
+/* Workspace V2: clearer project context, controls and empty states. */
+.zoemail-ui .workspace-heading {display:flex;justify-content:space-between;align-items:flex-end;gap:20px;flex-wrap:wrap;padding:12px 0 20px;border-bottom:1px solid var(--line);margin-bottom:16px;}
+.zoemail-ui .project-picker {min-width:min(100%,240px);max-width:100%;display:grid;gap:6px;font-weight:600;}
+.zoemail-ui .project-picker select {width:100%;border:1px solid var(--line);border-radius:8px;padding:9px;background:rgb(var(--ui-surface));}
+.zoemail-ui .workspace-empty {display:grid;gap:10px;padding:36px 24px;max-width:620px;margin:28px auto;border:1px solid var(--line);border-radius:14px;text-align:center;background:rgb(var(--ui-surface-2));}
+.zoemail-ui .studio-title {display:grid;gap:5px;margin-bottom:12px;}
+.zoemail-ui .studio-source {border:1px solid var(--line);border-radius:8px;padding:12px;}
+.zoemail-ui .studio-source summary {cursor:pointer;font-weight:600;}

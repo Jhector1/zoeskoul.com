@@ -1,4 +1,5 @@
 import {execFileSync} from "node:child_process";
+import {fileURLToPath} from "node:url";
 import {existsSync,mkdirSync,mkdtempSync,realpathSync,rmSync,appendFileSync} from "node:fs";
 import {createRequire} from "node:module";
 import {join} from "node:path";
@@ -11,7 +12,7 @@ import {observeFencedVerificationMigrationHistory} from "./standaloneVerificatio
 const enabled=process.env.ZOEBUILD_MIGRATION_RECOVERY_ACCEPTANCE==="DISPOSABLE_LOCAL_ONLY";
 it.runIf(enabled)("fences actual independent PostgreSQL roles and retains absent, complete and interrupted migration histories",async()=>{
  if(process.getuid?.()===0)throw Error("DISPOSABLE_POSTGRES_NONROOT_REQUIRED");
- const bin=process.env.PGBIN??"/usr/local/opt/postgresql@18/bin";
+ const bin=execFileSync("python3",["-B",fileURLToPath(new URL("../../../../../packages/db/scripts/postgres-policy.py",import.meta.url)),"discover"],{encoding:"utf8",timeout:15000}).trim();
  for(const name of ["initdb","pg_ctl"])if(!existsSync(join(bin,name)))throw Error("DISPOSABLE_POSTGRES_BINARY_MISSING");
  const req=createRequire(import.meta.url),pg=createRequire(req.resolve("@zoeskoul/db"))("pg") as {Client:new(options:Record<string,unknown>)=>{connect:()=>Promise<void>;query:(sql:string,values?:unknown[])=>Promise<{rows:Record<string,unknown>[]}>;end:()=>Promise<void>}};
  const root=realpathSync(mkdtempSync("/tmp/zb-mig-rec.")),data=join(root,"data"),socket=join(root,"sock"),port=55440,user="zb_migration_recovery_acceptance";

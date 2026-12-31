@@ -6,6 +6,7 @@ ENV PNPM_HOME=/pnpm \
     PATH=/pnpm:$PATH \
     NEXT_TELEMETRY_DISABLED=1
 WORKDIR /app
+COPY packages/app-config/postgres-policy.json /tmp/zoe-postgres-policy.json
 RUN corepack enable \
     && apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates openssl openssh-client ffmpeg curl gpg python3 poppler-utils fonts-dejavu-core \
@@ -16,9 +17,11 @@ RUN corepack enable \
     && test "$(gpg --batch --show-keys --with-colons /usr/share/keyrings/zoebuild-pgdg.asc | awk -F: '$1=="fpr" {print $10; exit}')" = B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8 \
     && printf '%s\n' 'Types: deb' 'URIs: https://apt.postgresql.org/pub/repos/apt' 'Suites: bookworm-pgdg' 'Components: main' 'Signed-By: /usr/share/keyrings/zoebuild-pgdg.asc B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8' > /etc/apt/sources.list.d/zoebuild-pgdg.sources \
     && apt-get update \
-    && apt-get install -y --no-install-recommends postgresql-client-18 \
-    && /usr/lib/postgresql/18/bin/pg_dump --version \
-    && /usr/lib/postgresql/18/bin/pg_restore --version \
+    && PG_MAJOR="$(python3 -c 'import json; p=json.load(open("/tmp/zoe-postgres-policy.json")); assert type(p["targetMajor"]) is int and 10 <= p["targetMajor"] <= 99; print(p["targetMajor"])')" \
+    && apt-get install -y --no-install-recommends "postgresql-client-$PG_MAJOR" \
+    && "/usr/lib/postgresql/$PG_MAJOR/bin/pg_dump" --version \
+    && "/usr/lib/postgresql/$PG_MAJOR/bin/pg_restore" --version \
+    && rm -f /tmp/zoe-postgres-policy.json \
     && rm -rf /var/lib/apt/lists/*
 COPY . .
 RUN export NEXT_PUBLIC_ZOEBUILD_DEVELOPMENT_HMR_PUBLIC_ORIGIN="https://runner.zoeskoul.com" \

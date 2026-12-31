@@ -1,3 +1,4 @@
+import {platformPostgres} from "@zoeskoul/app-config/postgres-policy";
 import {mailProductionRuntimeConfigured,accountsStagingDatabaseLogin,accountsStagingConfigured,accountsStagingRequested,mailStagingRuntimeConfigured} from "@zoeskoul/app-config/accounts";
 
 /** Do not trust an environment label as database evidence. Before any exchange
@@ -17,8 +18,7 @@ export async function assertAccountsStagingDatabase():Promise<void> {
   if(process.env.ZOEMAIL_RUNTIME_LOGIN){
     if(!production && !mailStagingRuntimeConfigured())throw Error("ACCOUNTS_STAGING_DATABASE_INVALID");
     const [mail]=await prisma.$queryRaw<Array<{ok:boolean}>>`
-      SELECT session_user=current_user AND current_setting('server_version_num')::int>=170000
-        AND current_setting('server_version_num')::int<180000
+      SELECT session_user=current_user AND current_setting('server_version_num')::int/10000=${platformPostgres.major}::int
         AND EXISTS (SELECT FROM pg_roles WHERE rolname=current_user AND rolcanlogin AND rolinherit
           AND NOT (rolsuper OR rolcreatedb OR rolcreaterole OR rolbypassrls OR rolreplication))
         AND row_security_active('public."MailTenant"'::regclass)

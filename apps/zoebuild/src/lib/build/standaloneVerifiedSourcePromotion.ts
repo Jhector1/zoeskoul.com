@@ -1,3 +1,4 @@
+import {platformPostgres} from "@zoeskoul/app-config/postgres-policy";
 import {resolveAuthorityPlatformIdentity} from "../../../scripts/zoebuild-worker-platform-identity.cjs";
 import {STANDALONE_RENDER_SMOKE_MODE,STANDALONE_SKIPPED_READBACK_SHA256} from "@zoeskoul/build-executor-contracts";
 import "server-only";
@@ -87,7 +88,7 @@ export async function lockStandalonePromotionEvidence(tx:Prisma.TransactionClien
  AND m."sourceVersion"=${p.baseVersion} AND m.operation='migrate' AND m.provider='zoebuild-verification-migration-v1' AND m.status='succeeded' AND m."errorCode" IS NULL AND m."completedAt" IS NOT NULL
  AND v."sourceVersion"=${p.baseVersion} AND v.operation='test' AND v.provider='zoebuild-verification-runtime-v1' AND v.status='succeeded' AND v."errorCode" IS NULL AND v."completedAt" IS NOT NULL
  AND r.type='database' AND r.provider='zoebuild-independent-postgres-v1' AND r.status='ready'
- AND current_database()=${platformIdentity.database} AND current_schema()='public' AND inet_server_port()=${platformIdentity.port} AND (${platformIdentity.role}::text IS NULL OR (current_user::text=${platformIdentity.role}::text AND current_setting('server_version_num')::integer>=170000 AND current_setting('server_version_num')::integer<180000)) AND NOT pg_is_in_recovery() AND (SELECT system_identifier::text=${platform} FROM pg_control_system())
+ AND current_database()=${platformIdentity.database} AND current_schema()='public' AND inet_server_port()=${platformIdentity.port} AND (${platformIdentity.role}::text IS NULL OR (current_user::text=${platformIdentity.role}::text AND current_setting('server_version_num')::int/10000=${platformPostgres.major}::int)) AND NOT pg_is_in_recovery() AND (SELECT system_identifier::text=${platform} FROM pg_control_system())
  FOR SHARE OF m,v,r`;
  need(rows.length===1);const row=rows[0]!,m=object(row.migration),v=object(row.runtime),r=object(row.resource),now=Number(row.nowMs);
  const common=(meta:Record<string,unknown>|null,kind:string)=>meta&&meta.kind===kind&&meta.ownerId===p.ownerId&&meta.resourceId===p.resourceId&&meta.snapshotSha256===p.snapshotSha256&&typeof meta.bindingFingerprint==="string"&&SHA.test(meta.bindingFingerprint);

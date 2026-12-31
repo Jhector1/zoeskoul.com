@@ -2,19 +2,25 @@
 # New local cluster only. No application credentials or external services.
 set -euo pipefail
 umask 077
+root=$(cd "$(dirname "$0")/../../../.." && pwd)
+source "$root/packages/db/scripts/postgres-toolchain.sh"
+zoe_postgres_local_toolchain
 if [[ "${1:-}" == exchange ]]; then
   exec env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" CI=1 NEXT_TELEMETRY_DISABLED=1 LC_ALL=C \
-    ZOEMAIL_CHROMIUM="${ZOEMAIL_CHROMIUM:?Local Chromium executable required}" ZOEMAIL_PG17_BIN="${ZOEMAIL_PG17_BIN:-}" bash "$0" --isolated-exchange
+    ZOEMAIL_CHROMIUM="${ZOEMAIL_CHROMIUM:?Local Chromium executable required}" ZOE_POSTGRES_BIN="$ZOE_POSTGRES_BIN" bash "$0" --isolated-exchange
 fi
-pgbin=${ZOEMAIL_PG17_BIN:-$(dirname "$(command -v postgres)")}
-[[ "$pgbin" == /* && -x "$pgbin/initdb" && -x "$pgbin/pg_ctl" && "$("$pgbin/postgres" --version)" == "postgres (PostgreSQL) 17."* ]] || { echo 'PG17=BLOCKED'; exit 2; }
-export PATH="$pgbin:$PATH"
-cd "$(dirname "$0")/../../../.."
-if [[ "${1:-}" == --isolated-exchange ]]; then
+cd "$root"
+if [[ "${1:-}" == --isolated-exchange && "$ZOE_POSTGRES_MAJOR" != "$ZOE_POSTGRES_ACTIVE_PLATFORM_MAJOR" ]]; then
+  echo 'PRODUCTION_SHAPED_EXCHANGE=BLOCKED (active platform release still targets a different major)' >&2
+  exit 2
+fi
+if [[ "${1:-}" == --isolated-exchange || "${ZOEMAIL_BROWSER:-}" == 1 ]]; then
   for file in .env* apps/zoemail/.env* packages/db/.env*; do
     case "$file" in *.example|*.sample) continue;; esac
     [[ ! -f "$file" ]] || { echo 'Clean checkout required'; exit 1; }
   done
+fi
+if [[ "${1:-}" == --isolated-exchange ]]; then
   node -e 'if(process.versions.node.split(".")[0]!=="22")process.exit(1)'
   (cd apps/zoemail && DATABASE_URL=postgresql://unused@127.0.0.1:1/zoemail_invalid \
     node node_modules/next/dist/bin/next build --webpack)
@@ -34,13 +40,14 @@ openssl rand -hex 32 > "$scratch/password"
 initdb -D "$scratch/db" --no-locale -E UTF8 -U fixture --auth-local=trust --auth-host=scram-sha-256 --pwfile="$scratch/password" >/dev/null
 export PGPORT=55439 PGHOST="$scratch" PGUSER=fixture PGDATABASE=zoe_fresh_mail_test
 pg_ctl -D "$scratch/db" -l "$scratch/log" -o "-k $scratch -h 127.0.0.1 -p $PGPORT" -w start
-test "$(psql -XAt postgres -c "SELECT current_setting('server_version_num')::int/10000")" = 17
+test "$(psql -XAt postgres -c "SELECT current_setting('server_version_num')::int/10000")" = "$ZOE_POSTGRES_MAJOR"
 test "$(psql -XAt postgres -c 'SHOW data_directory')" = "$(cd "$scratch/db" && pwd -P)" || test "$(psql -XAt postgres -c 'SHOW data_directory')" = "$scratch/db"
 system_id=$(psql -XAt postgres -c 'SELECT system_identifier FROM pg_control_system()')
 ZOE_FRESH_POSTGRES_ADMIN_URL="postgresql://fixture:$(cat "$scratch/password")@127.0.0.1:$PGPORT/postgres" \
   python3 packages/db/scripts/bootstrap-fresh-database.py --new-database "$PGDATABASE" --expected-system-id "$system_id"
 sql() { psql -Xq -v ON_ERROR_STOP=1 "$@"; }
 base=packages/platform-server/scripts/zoemail
+python3 -B packages/db/scripts/postgres-policy.py render-mail-fixture provision > "$scratch/provision-fixture.sql"
 sql -f apps/payment/scripts/preflight.sql > "$scratch/before"
 sql -f "$base/roles.sql"
 sql -f "$base/roles.sql"
@@ -151,6 +158,14 @@ DO $$ BEGIN
     OR NOT public.mail_enroll_project('tenant-a','owner-a','11111111-1111-4111-8111-111111111111','build-enroll')
     THEN RAISE EXCEPTION 'Owner project enrollment failure'; END IF;
 END $$;
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT FROM public.mail_project_catalog('tenant-a','owner-a','11111111-1111-4111-8111-111111111111') WHERE id='build-enroll' AND title='Enrollment')
+    OR EXISTS (SELECT FROM public.mail_project_catalog('tenant-b','owner-b','22222222-2222-4222-8222-222222222222'))
+    OR EXISTS (SELECT FROM public.mail_project_catalog('tenant-a','owner-a','22222222-2222-4222-8222-222222222222'))
+    OR EXISTS (SELECT FROM public.mail_project_catalog('tenant-a','owner-b','22222222-2222-4222-8222-222222222222'))
+    OR has_table_privilege('"MailProject"','SELECT') OR has_table_privilege('"CodeProject"','SELECT')
+    THEN RAISE EXCEPTION 'Project catalog scope failure'; END IF;
+END $$;
 RESET SESSION AUTHORIZATION;
 DO $$ BEGIN
   IF NOT EXISTS (SELECT FROM "MailProject" WHERE "tenantId"='tenant-a' AND "projectId"='build-enroll')
@@ -196,7 +211,7 @@ INSERT INTO "BuildProject"(id,"codeProjectId","updatedAt") VALUES ('build-c','co
 SQL
 provision_fixture() {
  local sources='["tenant-c-mail_v1_storage_bytes","tenant-c-mail_v1_mailboxes"]'
- sql -v mode="${2:-provision}" -v approved_sources="${3:-$sources}" -v cluster="$system_id" -v database="$PGDATABASE" -v operator=fixture -v business=tenant-c -v owner=owner-a -v project="$1" -f "$base/provision.sql"
+ sql -v mode="${2:-provision}" -v approved_sources="${3:-$sources}" -v cluster="$system_id" -v database="$PGDATABASE" -v operator=fixture -v business=tenant-c -v owner=owner-a -v project="$1" -f "$scratch/provision-fixture.sql"
 }
 if provision_fixture build-c prepare 2>/dev/null; then exit 1; fi
 sql <<'SQL'
@@ -354,3 +369,5 @@ END $$;
 SQL
   echo MAIL_BROWSER_REDIS_RESTART=PASS
 fi
+
+echo "ZOEMAIL_DISPOSABLE_POSTGRES_ACCEPTANCE=PASS (major=$ZOE_POSTGRES_MAJOR)"

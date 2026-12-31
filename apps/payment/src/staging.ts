@@ -1,3 +1,4 @@
+import {platformPostgres} from "@zoeskoul/app-config/postgres-policy";
 import { accountsStagingConfigured, accountsStagingOrigins } from "@zoeskoul/app-config/accounts";
 type Env = Readonly<Record<string, string | undefined>>;
 
@@ -24,7 +25,7 @@ export function checkPayment(env: Env, expectedCluster: string) {
     env.PAYMENT_DELEGATION ||
     env.PAYMENT_STORE_DELEGATION ||
     db.protocol !== "postgresql:" ||
-    db.host !== "zoeskoul-postgres17:5432" ||
+    db.host !== platformPostgres.hostPort ||
     db.pathname !== "/zoeskoul" ||
     db.username !== "zoeskoul_payment" ||
     !db.password ||

@@ -77,6 +77,7 @@ async function main() {
   const portal=appRequire('@zoeskoul/platform-server/billing/platformPortalLifecycle');
   const capability=appRequire('@zoeskoul/platform-server/billing/platformCapabilityPolicy');
   const {resolveWorkerPlatformIdentity}=load('scripts/zoebuild-worker-platform-identity.cjs');
+  const {platform: platformPostgres}=appRequire('../../packages/app-config/postgres-policy.json');
   need(policy.selectedLiveBuilderRevision(env)===staged?.revision?.id && typeof staged?.revision?.id==='string','CATALOG_SELECTION_INVALID');
   const Stripe=appRequire('stripe');
   const stripe=new Stripe(env.LEARNOIR_STRIPE_SECRET_KEY,{maxNetworkRetries:1,timeout:15000});
@@ -84,7 +85,7 @@ async function main() {
   const verifyPlatform=async()=>{
     const identity=resolveWorkerPlatformIdentity(env);
     need(identity.environment==='production','CATALOG_PLATFORM_IDENTITY_INVALID');
-    const rows=await client.$queryRaw`SELECT current_database()=${identity.database} AND current_schema()='public' AND inet_server_port()=${identity.port} AND current_user=${identity.role} AND session_user=${identity.role} AND current_setting('server_version_num')::integer BETWEEN 170000 AND 179999 AND NOT pg_is_in_recovery() AND (SELECT system_identifier::text=${identity.systemId} FROM pg_control_system()) AND EXISTS(SELECT 1 FROM "_prisma_migrations" WHERE migration_name='20261211223000_zoebuild_production_database_journal' AND finished_at IS NOT NULL AND rolled_back_at IS NULL) AS ok`;
+    const rows=await client.$queryRaw`SELECT current_database()=${identity.database} AND current_schema()='public' AND inet_server_port()=${identity.port} AND current_user=${identity.role} AND session_user=${identity.role} AND current_setting('server_version_num')::int/10000=${platformPostgres.activeMajor}::int AND NOT pg_is_in_recovery() AND (SELECT system_identifier::text=${identity.systemId} FROM pg_control_system()) AND EXISTS(SELECT 1 FROM "_prisma_migrations" WHERE migration_name='20261211223000_zoebuild_production_database_journal' AND finished_at IS NOT NULL AND rolled_back_at IS NULL) AS ok`;
     need(rows.length===1&&rows[0].ok===true,'CATALOG_PLATFORM_IDENTITY_INVALID');
   };
   try{

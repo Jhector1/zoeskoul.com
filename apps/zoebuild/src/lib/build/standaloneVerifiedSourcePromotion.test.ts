@@ -1,3 +1,4 @@
+import {platformPostgres} from "@zoeskoul/app-config/postgres-policy";
 import {standaloneRenderSmokeEvidence} from "@zoeskoul/build-executor-contracts";
 import {afterEach,beforeEach,expect,it,vi} from "vitest";
 import {createHash} from "node:crypto";
@@ -80,6 +81,6 @@ it("promotes a genuine smoke receipt only with exact journal and migration proof
 it("includes production database identity in the locked promotion evidence query",async()=>{
  vi.stubEnv("NODE_ENV","production");vi.stubEnv("DATABASE_URL","postgresql://zoeskoul_app:fixture@zoeskoul-postgres17:5432/zoeskoul?schema=public");vi.stubEnv("UPSTASH_REDIS_REST_URL","https://example.invalid");vi.stubEnv("UPSTASH_REDIS_REST_TOKEN","fixture");
  const f=fixture();await lockStandalonePromotionEvidence(f.tx,f.commit);
- const query=f.query.mock.calls.find(([sql])=>sql.join("?").includes("FOR SHARE OF m,v,r"));expect(query).toBeDefined();expect(query![0].join("?")).toContain("current_setting('server_version_num')");expect(query!.slice(-5)).toEqual(["zoeskoul",5432,"zoeskoul_app","zoeskoul_app","456"]);
+ const query=f.query.mock.calls.find(([sql])=>sql.join("?").includes("FOR SHARE OF m,v,r"));expect(query).toBeDefined();expect(query![0].join("?")).toContain("current_setting('server_version_num')");expect(query!.slice(-6)).toEqual(["zoeskoul",5432,"zoeskoul_app","zoeskoul_app",platformPostgres.major,"456"]);
  await consumeStandalonePromotionEvidence(f.tx,f.commit);
 });

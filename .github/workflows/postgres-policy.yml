@@ -1,0 +1,32 @@
+name: Canonical PostgreSQL policy
+on:
+  pull_request:
+    paths:
+      - 'packages/app-config/**'
+      - 'packages/db/**'
+      - 'packages/platform-server/scripts/zoemail/**'
+      - 'scripts/isolated-billing-cluster*'
+      - 'apps/zoebuild/scripts/zoebuild-worker-platform-identity*'
+      - '.github/workflows/postgres-policy.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  policy-contract:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: python3 -B packages/db/scripts/postgres-policy-test.py
+      - run: python3 -B packages/db/scripts/bootstrap-fresh-database.py --self-test
+      - run: python3 -B packages/platform-server/scripts/zoemail/staging-ledger.py --self-test
+      - run: node --test scripts/isolated-billing-cluster.test.mjs apps/zoebuild/scripts/zoebuild-worker-platform-identity.test.cjs
+      - run: |
+          bash -n packages/db/scripts/postgres-toolchain.sh
+          for script in acceptance test-postgres test-first-tenant listmonk-local; do
+            bash -n "packages/platform-server/scripts/zoemail/$script.sh"
+          done

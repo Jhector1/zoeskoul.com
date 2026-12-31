@@ -4,6 +4,8 @@ import { randomBytes } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { accessSync, constants, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
+import { createRequire } from 'node:module';
+const postgresPolicy = createRequire(import.meta.url)('../packages/app-config/postgres-policy.json');
 import { tmpdir } from 'node:os';
 import { isAbsolute, resolve } from 'node:path';
 
@@ -123,13 +125,16 @@ export function prepareDisposableCluster(options, environment = process.env, exe
   if (environment.NODE_ENV === 'production') throw Error('ISOLATED_BILLING_PRODUCTION_ENV_REFUSED');
   if (typeof process.getuid === 'function' && process.getuid() === 0) throw Error('ISOLATED_BILLING_ROOT_REFUSED');
   const childEnv = freshBillingEnv(environment);
-  const command = name => options.pgBin ? resolve(options.pgBin, name) : name;
+  const pgBin = options.pgBin ?? environment.ZOE_POSTGRES_BIN;
+  if (pgBin !== undefined && !isAbsolute(pgBin)) throw Error('ISOLATED_BILLING_PG_BIN_INVALID');
+  const command = name => pgBin ? resolve(pgBin, name) : name;
+  if (pgBin) childEnv.PATH = `${pgBin}:${childEnv.PATH ?? ''}`;
   let major;
-  for (const binary of ['postgres', 'initdb', 'pg_ctl']) {
-    if (options.pgBin) accessSync(command(binary), constants.X_OK);
+  for (const binary of postgresPolicy.requiredLocalTools) {
+    if (pgBin) accessSync(command(binary), constants.X_OK);
     const version = execute(command(binary), ['--version'], { env: childEnv, encoding: 'utf8' });
-    const match = /\(PostgreSQL\) (17|18)\./.exec(version.stdout ?? '');
-    if (version.error || version.status !== 0 || !match)
+    const match = /\(PostgreSQL\) ([0-9]+)\./.exec(version.stdout ?? '');
+    if (version.error || version.status !== 0 || !match || Number(match[1]) !== postgresPolicy.targetMajor)
       throw Error(`ISOLATED_BILLING_PG_BINARY_REQUIRED_${binary}`);
     if (major !== undefined && major !== match[1]) throw Error('ISOLATED_BILLING_PG_MAJOR_MISMATCH');
     major = match[1];
