@@ -78,6 +78,28 @@ describe('workflow continuation lifecycle',()=>{
     const next=turn(await workflow(scope,input()))
     expect(await workflow(scope,{key:next,value:'fresh'})).toEqual({kind:'done',value:'fresh'})
   })
+  it.each(['revoked','aborted'] as const)('does not deliver a signed terminal response after product authority is %s',async mode=>{
+    const workflow=workflows(async()=>{})
+    const config={origin:'http://127.0.0.1:8080',secret:'a'.repeat(64)}
+    const controller=new AbortController()
+    const failure=Error('PRODUCT_ACCESS_REVOKED')
+    let terminal=false,requests=0
+    vi.stubGlobal('fetch',async(_url:string,init:RequestInit)=>{
+      requests++
+      const reply=await workflow(scope,JSON.parse(String(init.body)))
+      terminal=reply.kind==='done'
+      const raw=JSON.stringify(reply),nonce=new Headers(init.headers).get('x-ai-nonce')!
+      return new Response(raw,{headers:{'x-ai-response':responseProof(config.secret,nonce,raw)}})
+    })
+    const generate=vi.fn(async()=>({private:'result'}))
+    const result=runWorkflow({scope,signal:controller.signal,check:async()=>{
+      if(terminal){if(mode==='revoked')throw failure;controller.abort()}
+    }},'classification',{generate},config)
+    if(mode==='revoked')await expect(result).rejects.toBe(failure)
+    else await expect(result).rejects.toMatchObject({name:'AbortError'})
+    expect(generate).toHaveBeenCalledOnce()
+    expect(requests).toBe(2)
+  })
   it('abandons during a locally aborted callback without replaying the callback',async()=>{
     const workflow=workflows(async()=>{})
     const config={origin:'http://127.0.0.1:8080',secret:'b'.repeat(64)}

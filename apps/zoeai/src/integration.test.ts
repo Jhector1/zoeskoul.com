@@ -500,8 +500,6 @@ describe.skipIf(!host)('private PostgreSQL attempt protocol',()=>{
       {workspaceId:'elsewhere'},{revision:6},{expiresAt:1},{capability:'chat.respond' as const}])
       await expect(authorizeProject(db,{...shared,...change})).rejects.toThrow()
     await expect(authorizeProject(db,{...mail,userId:'writer'})).rejects.toThrow()
-    await db.query(`UPDATE "MailTenant" SET enabled=false WHERE id='co'`)
-    await expect(authorizeProject(db,mail)).rejects.toThrow()
     const service=gateway({store,secret,models,resolve,authorize:s=>authorizeProject(db,s),ready:async()=>true,maxBytes:16384})
     service.listen(0,'127.0.0.1')
     await once(service,'listening')
@@ -510,6 +508,42 @@ describe.skipIf(!host)('private PostgreSQL attempt protocol',()=>{
     const caller=client(shared,{origin:'http://127.0.0.1:'+addr.port,secret})
     const task=job()
     try{
+      // Exercise authenticated workflow turns as well as child dispatches.
+      // These are gateway journeys, not a grant of product-side edit rights.
+      const config={origin:'http://127.0.0.1:'+addr.port,secret}
+      const read={...shared,userId:'admin',capability:'chat.respond' as const}
+      const readGenerate=vi.fn(async()=>({intent:'answer'}))
+      const authority={scope:shared,check:async()=>{}}
+      const data=projectFixture()
+      data.project.sourceVersion=shared.revision
+      expect(await runWorkflow({scope:read,check:async()=>{}},'classification',{generate:readGenerate},config))
+        .toEqual({kind:'done',value:{intent:'answer'}})
+      expect(readGenerate).toHaveBeenCalledOnce()
+      const generation=vi.fn(async(_r:unknown,step:number)=>projectStep(step))
+      expect((await runWorkflow(authority,'project',{...data,generate:generation},config)).kind).toBe('done')
+      expect(generation).toHaveBeenCalledTimes(2)
+      const denied=vi.fn(async()=>projectStep(0))
+      await expect(runWorkflow({scope:{...shared,userId:'admin'},check:async()=>{}},'project',{...data,generate:denied},config))
+        .rejects.toMatchObject({message:'ZOEAI_WORKFLOW_UNAVAILABLE',checkpointReplyLost:false})
+      expect(denied).not.toHaveBeenCalled()
+      const mailInput={title:'Shop',input:{projectId:'shared',requestId:'req',prompt:'new',media:[]},
+        generate:vi.fn(async()=>({text:'{"subject":"Hi"}'}))}
+      expect(await runWorkflow({scope:mail,check:async()=>{}},'mail',mailInput,config)).toEqual({kind:'done',value:{subject:'Hi'}})
+      await db.query(`UPDATE "MailTenant" SET enabled=false WHERE id='co'`)
+      await expect(authorizeProject(db,mail)).rejects.toThrow()
+      await expect(runWorkflow({scope:mail,check:async()=>{}},'mail',mailInput,config)).rejects.toThrow('UNAVAILABLE')
+      expect(mailInput.generate).toHaveBeenCalledOnce()
+      const revokeDuringTurn=vi.fn(async()=>{
+        await db.query(`DELETE FROM "PlatformBusinessPermission" WHERE "businessId"='co' AND "userId"='writer' AND permission='project.edit'`)
+        return projectStep(0)
+      })
+      try{
+        await expect(runWorkflow(authority,'project',{...data,generate:revokeDuringTurn},config))
+          .rejects.toMatchObject({message:'ZOEAI_WORKFLOW_UNAVAILABLE',checkpointReplyLost:false})
+        expect(revokeDuringTurn).toHaveBeenCalledOnce()
+      }finally{
+        await db.query(`INSERT INTO "PlatformBusinessPermission" VALUES ('co','writer','project','shared','project.edit')`)
+      }
       await store.submit(shared,task)
       expect((await caller.status(task.id)).state).toBe('pending')
       const invoked=vi.fn()

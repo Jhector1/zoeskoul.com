@@ -87,8 +87,18 @@ export async function runWorkflow(authority:Authority,flow:Workflow,input:object
       try{reply=JSON.parse(raw) as Reply}catch{throw unavailable()}
       pendingKey=reply.kind==='call'?reply.key:undefined
       signal?.throwIfAborted()
-      if(reply.kind==='domain'&&errors.has(reply.key))throw errors.get(reply.key)
-      if(reply.kind==='configuration'||reply.kind==='planning'||reply.kind==='done'||reply.kind==='agent'||reply.kind==='credit'||reply.kind==='exhausted')return reply
+      // The gateway verifies its own grant before delivering a terminal turn,
+      // but only the product can revalidate all of its domain/session authority.
+      // A signed result may arrive after that authority has been revoked.
+      if(reply.kind==='domain'||reply.kind==='configuration'||reply.kind==='planning'||reply.kind==='done'||reply.kind==='agent'||reply.kind==='credit'||reply.kind==='exhausted'){
+        await authority.check()
+        signal?.throwIfAborted()
+        if(reply.kind==='domain'){
+          if(errors.has(reply.key))throw errors.get(reply.key)
+          throw new WorkflowUnavailable()
+        }
+        return reply
+      }
       if(reply.kind!=='call')throw new WorkflowUnavailable()
       const callback=callbacks.get(reply.operation)
       if(!callback)throw new WorkflowUnavailable()
