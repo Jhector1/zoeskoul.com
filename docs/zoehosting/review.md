@@ -1,0 +1,36 @@
+> Historical context from the earlier extraction. See the [current implementation report](implementation.md), [security review](security.md) and [release and recovery runbook](release-recovery.md) for this candidate.
+
+# Second review and threat model
+
+## Trust boundaries
+
+| Input or failure | Enforced control | Residual risk and required check |
+|---|---|---|
+| Browser or forged project ID | Build session, origin and owner gate, internal signed envelope, mandatory database owner relation and stack selection | A compromised Build signer can assert a real owner's identity. This protocol trusts the service for session validation. Restrict network membership, protect that key, and assess delegated end-user proof before expansion. |
+| Replay, operation substitution or timeout | Fixed audience and route, exact request digest, UUID, clock window, database uniqueness, durable command and generation CAS | Nonce uniqueness is transport protection. Never assume a new request after an unknown response is a new business operation. Backward clock jumps, replay cleanup and connection exhaustion require staging. |
+| Foreign, corrupted or oversized object | Distinct source and publication identities, bound object key, retained evidence before and after streaming, canonical byte limits, final-chunk digest and length checks | Credentials cover service operations across projects. Service compromise still has a broad impact. Test provider-side denial, mid-stream revocation, cancellation, pin expiry and real multipart pressure. No R2 credentials for Hosting. |
+| Host injection, redirects or DNS misuse | Shared customer hostname policy, pinned control origin, pair and target validation, fixed Cloudflare endpoint, redirects disabled, identifier and hostname matching, protected token file | Verify real DNS propagation, delayed ownership, failed TLS, Caddy routing and reassignment. Failed remove operations need explicit reconciliation. Continuous provider outages need alerting and a retry budget. |
+| Customer code or database crossing tenants | Runner execution, fixed host verbs and pinned SSH known hosts, separate PostgreSQL system IDs and coordinator journals | Exercise a real isolated worker with customer roles, grants, migration recovery and Runner availability. Never provide the API with runtime admin credentials. |
+| Overprivileged service or secret leakage | Non-root image, no published ports, read-only root and mounts, separate DB roles and peer secrets, startup checks and closed request errors | Compose networks have multiple members. Private HTTP relies on controlled network isolation and has no transport encryption. Verify host firewall, egress, service identity, logging including Prisma errors, and secret rotation. |
+| Unsafe rollback or unknown Docker outcome | Sealed Storage state, scope checks, reviewed plan digest, Housekeeper reservation, attempted-before-dispatch journal and live inspection | Operator-provided CI and drain receipts must be protected. There is no independent workload drain verifier. No generalized fleet replacement, live rollback, or completed Storage writer qualification. |
+
+## Database and policy review
+
+The only schema addition is public."ZoeHostingNonce", indexed by expiry. The migration revokes public access. scripts/zoehosting/grants.sql provisions two NOLOGIN roles, each limited to ten connections and a statement timeout. It is a one-time role bootstrap, not a repeatable schema migration. Provision credentials outside Git. The API needs owner, entitlement, source, history and mutation-gate reads, command and domain writes, replay cleanup and a limited project update. The worker needs activation, runtime and existing resource reservation and settlement rights. Neither role receives platform DDL, user modification, subscription changes or credit writes. Verify default PUBLIC privileges and role inheritance on the real cluster separately.
+
+The worker grants have not been proven sufficient for every runtime operation. BuildRun insert and update and several SELECT grants span more than the minimum rows. They rely on application checks. Narrow these through reviewed database interfaces before granting production logins. The loopback probe verifies the restricted API and synthetic signed workspace. It does not qualify the private bind or production cluster check. Keep the platform version policy in packages/app-config/postgres-policy.json unchanged.
+
+## Findings and corrections
+
+* The original private source read could reach Build's legacy object adapter. The dedicated process now supplies a retained-revision reader restricted by owner and project. Legacy object-store construction is injected only by the embedded adapter.
+* Repeated simultaneous requests exposed a real serialization failure at the raw BuildProject mutation gate. Prisma wrapped SQLSTATE 40001 as P2010. The existing bounded admission retry now recognizes that specific abort and rejects general raw errors and unknown outcomes. The 100-pair reruns completed with a single queued row per pair.
+* The first protected fixture lacked read grants used by the actual project reader. Replaying all migrations and starting the restricted API exposed the missing grants. The corrected disposable bootstrap passed.
+* Clean source rehearsal exposed missing compiled practice declarations and curriculum-runtime. The image builds the dependency closure. The Compose rendering also exposed an unquoted tmpfs value which split the options into separate entries. The normalized candidate has a single tmpfs mount.
+* Storage used to reject all Hosting secrets and all additional consumers. Its explicit optional cohort now checks two role-specific bindings, a reviewed image and private Build mode. Ordinary pre-Hosting successors still refuse roster and secret changes. A coordinated enrollment controller is still required.
+* Companion finalization now rechecks the state head, schema, retained container IDs and target inventory after handoff. Tests cover drift during pull and final acceptance as well as lost responses. The signer and renewal share existing infrastructure, so any incompatible retained peer blocks the change.
+* The generation worker suppresses its embedded supervisor only in private mode. There is no distributed configuration switch. A staged drain must establish one supervisor before enabling the new worker. Some Build code still imports Hosting directly, and Hosting imports Build adapters. The source inventory is a review aid, not proof of total consumer migration.
+* The only new durable API state is a nonce journal. Existing workload journals, published artifacts, deployment tokens, redirects, customer database identities and the Housekeeper engine remain in place. No production configuration, database, image, DNS record, certificate or customer data was changed.
+
+## Release decision
+
+Hold activation. The general Storage writer refusal and legacy production writer restrictions remain. The source branch does not implement a qualified multi-host activation spanning Storage, AI, Build, Hosting, Runner, gateway and database. No evidence from a local mock supplies external qualification. Keep reclamation disabled and preserve current and rollback digests.

@@ -1,1 +1,1 @@
-export {validateCustomerHostname,type CustomerHostnameValidation} from "@zoeskoul/app-config/customer-hostname";
+export * from "@zoeskoul/hosting-core/customerHostnamePolicy";

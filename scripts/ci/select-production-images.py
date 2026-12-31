@@ -7,13 +7,14 @@ import subprocess
 import sys
 
 IMAGES = {
+    'zoehosting': ('zoeskoul-zoehosting', 'apps/zoehosting/Dockerfile'),
     'zoestorage': ('zoeskoul-zoestorage', 'apps/zoestorage/Dockerfile'),
     'web': ('zoeskoul-web', 'apps/web/Dockerfile'),
     'accounts': ('zoeskoul-accounts', 'apps/accounts/Dockerfile'),
     'runner': ('zoeskoul-runner', 'apps/runner/Dockerfile'),
     'runtime': ('zoeskoul-runtime', 'apps/runner/runtime/Dockerfile'),
 }
-APP_IMAGES = {'zoestorage', 'web', 'accounts', 'runner'}
+APP_IMAGES = {'zoehosting', 'zoestorage', 'web', 'accounts', 'runner'}
 RUNTIME_INPUTS = {
     'apps/runner/runtime/Dockerfile', 'apps/runner/runtime/react-vite-v1/package.json',
     'apps/runner/runtime/react-vite-v1/pnpm-lock.yaml', 'apps/runner/pty-runner.py',
@@ -44,6 +45,10 @@ def closure(packages, image):
     roots = set()
     # Web directly imports extracted canonical Payment operations outside its
     # declared package dependencies. Include their declared dependencies too.
+    # During cutover the embedded adapter and the private service share
+    # source preparation and the same command implementation.
+    if image in ('zoebuild','zoehosting') and 'apps/zoehosting' in packages:
+        todo.extend(['apps/zoehosting','apps/zoebuild','apps/payment'])
     if image == 'web':
         todo.append('apps/payment')
     while todo:
@@ -105,7 +110,7 @@ def main():
         if requested:
             chosen = set(IMAGES) if requested == 'all' else set(x.strip() for x in requested.split(','))
             if not chosen or not chosen <= IMAGES.keys():
-                ap.error('images must be all or comma-separated web,accounts,runner,runtime,zoestorage')
+                ap.error('images must be all or comma-separated web,accounts,runner,runtime,zoestorage,zoehosting')
         else:
             chosen = set(IMAGES) if a.legacy_web == 'true' else set(IMAGES) - {'web'}
     elif a.event == 'push':

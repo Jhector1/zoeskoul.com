@@ -9,10 +9,10 @@ vi.mock("@zoeskoul/build-preparation",async importOriginal=>({...await importOri
 vi.mock("@zoeskoul/platform-server/projects/standaloneDatabaseCoordinator",()=>({configuredStandaloneDatabaseAdmin:h.admin,verifyStandaloneDatabaseAdmission:h.preflight,ensureProductionDatabase:h.provision,readOwnedProductionDatabaseBinding:h.binding,createStandaloneDatabaseJournal:h.journal,createStandaloneDatabaseCredentialResolver:()=>({withProductionRuntimeCredential:h.credential})}));
 vi.mock("../billing/v1FeatureAccess",()=>({checkV1Feature:h.feature}));
 vi.mock("./readBuildProjects",()=>({createPrismaBuildProjectReader:()=>({getOwnedBuildProject:h.saved})}));
-vi.mock("./hostedPublicationExecutor",()=>({beginHostedPublication:h.begin}));
+vi.mock("../../../../zoehosting/src/publication/hostedPublicationExecutor",()=>({beginHostedPublication:h.begin}));
 vi.mock("./standaloneProductionInitialMigration",()=>({applyProductionInitialMigration:h.apply,applyProductionOnlineMigration:h.online}));
-vi.mock("./privatePublishControl",()=>({hostedPublishSelection:()=>null,invokeHostedFencedCommand:h.provider,invokeHostedPrivateRuntime:h.runtime,invokeHostedRuntimeAdmission:h.admit}));
-vi.mock("./hostedFencedPublication",()=>({executeOwnedFencedPublication:h.provider,recoverOwnedFencedPublication:h.provider}));
+vi.mock("../../../../zoehosting/src/runtime/privatePublishControl",()=>({hostedPublishSelection:()=>null,invokeHostedFencedCommand:h.provider,invokeHostedPrivateRuntime:h.runtime,invokeHostedRuntimeAdmission:h.admit}));
+vi.mock("../../../../zoehosting/src/publication/hostedFencedPublication",()=>({executeOwnedFencedPublication:h.provider,recoverOwnedFencedPublication:h.provider}));
 import * as migrationJournal from "./standaloneVerificationMigrationJournal";
 import {admitPreparedHostedProductionRuntime as admit,prepareOwnedHostedProductionDatabase as prepare,dispatchPreparedHostedPrivateRuntime as dispatch,dispatchPreparedHostedDatabaseRuntime as dispatchDatabase,type HostedDatabaseRuntimeDispatch} from "./hostedProductionDatabasePreparation";
 import {publishFencedRelease,fencedBundleKey} from "./hostedFencedRelease";
@@ -267,3 +267,14 @@ test("different database allocation never produces a preparation receipt",async(
 test("uncertain online DDL does not retry or mark database preparation ready",async()=>onlinePreparationFixture('CREATE TABLE "Supplier" ("id" TEXT NOT NULL);',async f=>{
  h.online.mockRejectedValue(Error("migration outcome unknown"));await assert.rejects(prepare(f.db,f.scoped,f.reference,env),/migration outcome unknown/);await assert.rejects(prepare(f.db,f.scoped,f.reference,env),/duplicate claim/);assert.equal(h.online.mock.calls.length,1);assert.ok(!events.includes("complete"));assert.ok(!events.includes("verify-open"));
 }));
+
+
+test("private publication forwards its own durable ticket and exact attempt to the canonical binding reader",async()=>{
+ const {withHostingAdmission,privateWorkerAdmissionTicket}=await import("../../../../zoehosting/src/authority/admission");
+ await withHostingAdmission(client,"private-worker",async()=>{
+  const ticket=privateWorkerAdmissionTicket();assert.ok(ticket);
+  await prepare(client,intent,ref,env);
+  expectBinding(ticket);
+ });
+ function expectBinding(ticket:string){assert.deepEqual(h.binding.mock.calls[0]?.[4],{ticket,operationId:intent.operationId,snapshotSha256:ref.snapshotSha256,expectedGeneration:"0"});}
+});

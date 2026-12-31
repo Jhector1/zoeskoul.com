@@ -92,3 +92,24 @@ export type {
     SubjectEnrollment,
     CourseCertificate,
 } from "@prisma/client";
+
+// A separate restricted pool for the existing private authority process.
+// Never inherit a host, options, or a login from a request.
+export function createHostingJournalClient() {
+    const url = new URL(requireCanonicalDatabaseUrl());
+    const password = process.env.ZOEHOSTING_JOURNAL_PASSWORD;
+    if (url.protocol !== "postgresql:" || url.username !== "zoeskoul_app" ||
+        url.hash || !password || password.length < 24) throw Error("HOSTING_JOURNAL_CONFIG");
+    for (const [key,value] of url.searchParams) {
+        if (url.searchParams.getAll(key).length !== 1 ||
+            !(key === "schema" && value === "public" ||
+              key === "sslmode" && ["disable","require","verify-ca","verify-full"].includes(value))) {
+            throw Error("HOSTING_JOURNAL_CONFIG");
+        }
+    }
+    url.username = "zoehosting_worker";
+    url.password = encodeURIComponent(password);
+    return new PrismaClient({adapter: new PrismaPg({
+        connectionString: url.href, max: 3, connectionTimeoutMillis: 5000,
+    }), log: []});
+}

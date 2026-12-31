@@ -419,3 +419,51 @@ class StorageRelease(TestCase):
         with patch.object(hk.engine,'EVIDENCE_UID',os.getuid()):
             proof=hk.storage_pairs(self.path.parent,'web','test',repo,images,rows)
             self.assertEqual(proof[name],dict(current=mail.STORAGE_IMAGE+'7'*64,rollback=mail.STORAGE_IMAGE+'e'*64))
+
+
+class HostingCohort(TestCase):
+    def setUp(self):
+        self.doc=d=fixture()
+        d['hosting']=json.loads(Path(__file__).with_name('hosting-compose.fixture.json').read_text())
+        app=d['remote']['zoebuild']
+        app['networks']['control']=dict(external=True,name='zoehosting-private')
+        web=app['services']['zoebuild']
+        web['networks']['control']=None
+        web['environment']['ZOEHOSTING_INTERNAL_URL']='http://zoehosting:8079'
+        for name in st.BUILD[:2]:app['services'][name]['environment']['ZOEHOSTING_MODE']='private'
+        d['keys'].update(source='/private/source',hosting='/private/hosting')
+        ref=d['hosting']['services']['zoehosting']['image']
+        d['hostingCandidate']=dict(d['candidate'],ref=ref)
+        d['compatibility']['images']['zoehosting']=dict(ref=ref,revision=d['hostingCandidate']['revision'])
+        d['compatibility']['protocols']['zoehosting']=1
+
+    def test_role_split_and_no_synthetic_rollback(self):
+        release=st.proposal(self.doc,{})['target']
+        group=next(g for g in st.groups(release) if g['spec']['name']=='zoehosting')
+        api,worker=[group['spec']['services'][n] for n in st.HOSTING]
+        self.assertEqual(api['env_file'],['/etc/zoehosting/api.env','/private/source'])
+        self.assertEqual(worker['env_file'],['/etc/zoehosting/worker.env','/private/hosting','/private/source'])
+        for n in st.HOSTING:self.assertIsNone(st.tracks(release,{})['zoehosting-'+n+'-1']['rollback'])
+
+    def test_no_silent_enrollment_on_legacy_head(self):
+        current=st.proposal(fixture(),{})['target']
+        self.doc['fromRelease']='a'*64
+        with self.assertRaisesRegex(RuntimeError,'STORAGE_SCOPE_CHANGE'):
+            st.proposal(self.doc,dict(current=current,phase='remote',seal=self.doc['fromRelease']))
+
+    def test_rejects_wrong_mode_privileges_and_reused_keys(self):
+        for change in (lambda d:d['keys'].update(hosting=d['keys']['source']),
+                       lambda d:d['hosting']['services']['zoehosting'].update(ports=['8079:8079']),
+                       lambda d:d['hosting']['services']['zoehosting-worker'].update(env_file=['/private/build']),
+                       lambda d:d['hosting']['services']['zoehosting-worker']['networks'].update(control=None),
+                       lambda d:d['remote']['zoebuild']['services'][st.BUILD[1]]['environment'].pop('ZOEHOSTING_MODE'),
+                       lambda d:d['hostingCandidate'].update(protocol=2)):
+            d=copy.deepcopy(self.doc)
+            change(d)
+            with self.assertRaises(RuntimeError):st.render(d)
+
+    def test_no_legacy_reversal_while_hosting_enrolled(self):
+        current=st.proposal(self.doc,{})['target']
+        self.doc.update(intent='legacy',legacyReviewSha256='c'*64,fromRelease='a'*64)
+        with self.assertRaisesRegex(RuntimeError,'STORAGE_HOSTING_DRAIN_REQUIRED'):
+            st.proposal(self.doc,dict(current=current,phase='remote',seal=self.doc['fromRelease']))

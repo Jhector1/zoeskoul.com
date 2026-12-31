@@ -25,9 +25,18 @@ export function objectAuthority(db:Pool,ports:Ports){
     signal.throwIfAborted()
     return size
   }
-  async function stream(v:CatalogRead,signal:AbortSignal){
-    const {sha256}=catalogReadIdentity(v),size=await length(v,signal)
-    const finish=async()=>need(await length(v,signal)===size)
+  async function stream(v:CatalogRead,signal:AbortSignal,retainedOnly=false){
+    const {sha256}=catalogReadIdentity(v)
+    const admitted=async()=>{
+      if(!retainedOnly)return length(v,signal)
+      signal.throwIfAborted()
+      const result=await db.query('SELECT DISTINCT "byteLength" FROM "ZoeStorageRetained" WHERE '+scope+' AND sha256=$4',[v.ownerId,v.buildProjectId,v.key,sha256])
+      const size=Number(result.rows[0]?.byteLength)
+      need(result.rowCount===1&&Number.isSafeInteger(size)&&size>0&&size<=ZOEBUILD_PROJECT_LIMITS.maxBinaryFileBytes)
+      return size
+    }
+    const size=await admitted()
+    const finish=async()=>need(await admitted()===size)
     return {size,sha256,bytes:verifiedPublicationChunks(ports.chunks.readChunks(v.key,signal),sha256,size,signal,finish)}
   }
   return {

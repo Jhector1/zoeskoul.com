@@ -227,9 +227,14 @@ MANIFEST = {
     '20270101090000_zoestorage_publication/migration.sql': 'daa27aed599937c9ed66b7b87c1f3d74660e2a1a9888df57a414da5f54a8fa13',
     '20270101100000_zoestorage_buffered/migration.sql': '39c2890ca4d0e7c8bec4dd1aeaf933238c5034a029683f47b7decdfc44ccdfe4',
     '20270101110000_zoestorage_retirement/migration.sql': '0a386b7fd894d4949dbdf4b3e8d5fa7c084e1d13c62222c421763fbf7c0083bf',
+    '20270102000000_zoehosting_nonce/migration.sql': '8058e5ccd58018d629e4f50fb4eae11f58c2a7c4652535a89045dd4270f80961',
+    '20270102010000_zoehosting_authority/migration.sql': 'e08160b730bae646f7b83a461e581731d50a4ff77922f6b6de11e8c344fcc59f',
+    '20270102020000_zoehosting_command_scope/migration.sql': 'a295f121df384362e3052b6d2dd23b2fa3ecf65d265542d7018e079b7d3c44bd',
+    '20270102030000_zoehosting_database_binding_lock/migration.sql': 'fd9d32b196746a9d50a916b1af9d6093c029eed22c5d6292cd2d881e62a51d38',
+    '20270102040000_zoehosting_delegation/migration.sql': '1983a7ca54b928f45a42ae92ef530dff59e52c2ff43cb5412296e6e736b49c44',
     'migration_lock.toml': '99836963713b4f5b269ad49af0ed3d7b0b2e336115c2f92dc9ac683d139d0900',
 }
-EXPECTED_MIGRATION_COUNT=219
+EXPECTED_MIGRATION_COUNT=224
 FAILED='20260724045456_production_hardeing'
 NEXT='20260724050000_tutoring_production_hardening'
 FIX='20260724050100_fix_tutoring_document_index_order'

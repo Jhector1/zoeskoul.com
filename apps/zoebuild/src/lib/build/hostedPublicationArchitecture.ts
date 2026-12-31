@@ -1,1 +1,1 @@
-export {projectRequiresDatabase as hostedPublicationRequiresDatabase} from "@zoeskoul/build-preparation";
+export * from "../../../../zoehosting/src/publication/hostedPublicationArchitecture";

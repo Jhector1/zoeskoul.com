@@ -24,11 +24,11 @@ export function validInspection(v:InspectionRequest){
     v.start>=0&&v.end>=v.start&&v.end<v.byteLength&&v.end-v.start+1<=PRIVATE_ORIGINAL_RANGE_BYTES
 }
 export const routes={build:'/v1/original/verify',ai:'/v1/image/read'} as const
-export type Peer=keyof typeof routes
+export type Peer=keyof typeof routes|'hosting'|'source'
 export function secret(peer:Peer,env=process.env){
   const key=env['ZOESTORAGE_'+peer.toUpperCase()+'_SECRET']
   if(!key||!/^[a-f0-9]{64}$/.test(key)||[env.AUTH_SECRET,env.ZOEAI_BUILD_SECRET,env.ZOEAI_DATA_KEY,
-    env[peer==='build'?'ZOESTORAGE_AI_SECRET':'ZOESTORAGE_BUILD_SECRET']].includes(key))throw Error('STORAGE_CONFIGURATION')
+    env.ZOEHOSTING_BUILD_SECRET,...['ai','build','hosting','source'].filter(p=>p!==peer).map(p=>env['ZOESTORAGE_'+p.toUpperCase()+'_SECRET'])].includes(key))throw Error('STORAGE_CONFIGURATION')
   return key
 }
 function sign(key:string,path:string,scope:string,body:string,time:string,nonce:string){
@@ -50,12 +50,12 @@ export function checkGrant(g:Grant,key:string){
     Number.isSafeInteger(i.byteLength)&&i.byteLength>0&&i.byteLength<=BUILD_MEDIA_LIMITS.imageBytes&&
     ['image/png','image/jpeg','image/webp'].includes(i.mimeType)&&matches(g.proof,grantProof(i,expires,key))
 }
-export function proof(peer:Peer,key:string,body:string,time:string,nonce:string,path:string=routes[peer]){
+export function proof(peer:Peer,key:string,body:string,time:string,nonce:string,path:string=peer==='hosting'?publicationReadRoute:peer==='source'?objectRoutes.stream:routes[peer]){
   return sign(key,path,peer,body,time,nonce)
 }
-export function headers(peer:Peer,key:string,body:string,path:string=routes[peer]){
+export function headers(peer:Peer,key:string,body:string,path:string=peer==='hosting'?publicationReadRoute:peer==='source'?objectRoutes.stream:routes[peer]){
   const time=String(Date.now()),nonce=randomUUID()
-  return {'content-type':'application/json','x-storage-time':time,'x-storage-nonce':nonce,'x-storage-proof':proof(peer,key,body,time,nonce,path)}
+  return {...(peer==='hosting'||peer==='source'?{'x-storage-peer':peer}:{} as Record<string,string>),'content-type':'application/json','x-storage-time':time,'x-storage-nonce':nonce,'x-storage-proof':proof(peer,key,body,time,nonce,path)}
 }
 
 export const originalStartRoute='/v1/original/start' as const

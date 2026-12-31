@@ -17,17 +17,17 @@ vi.mock("../billing/v1FeatureAccess",()=>({checkV1Feature:h.feature}));
 vi.mock("./readBuildProjects",()=>({createPrismaBuildProjectReader:()=>({getOwnedBuildProject:h.saved})}));
 vi.mock("./zoeMediaPreviewReference",()=>({hasUnpublishedZoeMediaReferences:h.media}));
 vi.mock("./buildExecutorValidation",()=>({executeTrustedProductionBuildAtRunner:h.compile}));
-vi.mock("./hostedPublicationDatabaseBuild",()=>({executeHostedPublicationDatabaseBuild:h.databaseCompile}));
+vi.mock("../../../../zoehosting/src/runtime/hostedPublicationDatabaseBuild",()=>({executeHostedPublicationDatabaseBuild:h.databaseCompile}));
 vi.mock("./standaloneSyntheticBrowserDebug",()=>({confirmRunnerQuiescent:h.quiescent}));
-vi.mock("./hostedPublicationDatabaseRecovery",()=>({reconcileExpiredHostedPublicationDatabase:h.databaseRecovery}));
+vi.mock("../../../../zoehosting/src/recovery/hostedPublicationDatabaseRecovery",()=>({reconcileExpiredHostedPublicationDatabase:h.databaseRecovery}));
 vi.mock("./cloudflareR2MediaServer",()=>({createZoeBuildPrivateR2PublishBundleStore:h.localStore}));
 vi.mock("@zoeskoul/storage-client/client",()=>({remotePublicationStore:h.remoteStore}));
 vi.mock("./tanstackPublishArtifact",()=>({stageTanstackPublishArtifact:h.stage}));
-vi.mock("./hostedHostname",()=>({reserveHostedHostname:h.hostname}));
-vi.mock("./hostedFencedRelease",()=>({publishFencedRelease:h.publish,recoverFailedFencedRelease:h.recover}));
-vi.mock("./hostedRetainedDependencyStream",()=>({retainedHostedDependencySource:h.retainedDependency}));
-vi.mock("./hostedManagementCommand",()=>({advanceHostedManagement:async()=>false,hostedManagementBusy:async()=>false}));
-vi.mock("./hostedPublicationSupersession",()=>({readSupersessionPredecessor:h.predecessor}));
+vi.mock("../../../../zoehosting/src/domains/hostedHostname",()=>({reserveHostedHostname:h.hostname}));
+vi.mock("../../../../zoehosting/src/publication/hostedFencedRelease",()=>({publishFencedRelease:h.publish,recoverFailedFencedRelease:h.recover}));
+vi.mock("../../../../zoehosting/src/publication/hostedRetainedDependencyStream",()=>({retainedHostedDependencySource:h.retainedDependency}));
+vi.mock("../../../../zoehosting/src/publication/hostedManagementCommand",()=>({advanceHostedManagement:async()=>false,hostedManagementBusy:async()=>false}));
+vi.mock("../../../../zoehosting/src/publication/hostedPublicationSupersession",()=>({readSupersessionPredecessor:h.predecessor}));
 import {enqueueHostedPublication,advanceHostedPublication,readHostedPublicationCommand,startHostedPublicationSupervisor,readActiveHostedPublicationBuild} from "./hostedPublicationCommand";
 const s={ownerId:"owner-fixture",projectId:"project-fixture"};
 const env={ZOEBUILD_PUBLICATION_STORAGE_MODE:"local",NODE_ENV:"production",ZOEBUILD_GENERATION_WORKER_PROCESS:"1",ZOEBUILD_RUNTIME_DEPENDENCY_EXPORT:"1",ZOEBUILD_PUBLISH_ENABLED:"false",ZOEBUILD_HOSTED_FENCED_PRODUCTION:"1",ZOEBUILD_HOSTED_PRODUCTION_HTTPS_READY:"1",ZOEBUILD_HOSTED_PRODUCTION_PUBLIC_ORIGIN:"https://example.site",ZOEBUILD_HOSTED_PRODUCTION_CONTROL_ORIGIN:"https://build.example.com"};
@@ -43,7 +43,7 @@ let archived:Record<string,any>[];
 let row:Record<string,any>|null,committed:Record<string,unknown>|null,prior:Record<string,unknown>|null,owned:boolean,version:number,generation:bigint,mutationBusy:boolean,unresolved:boolean;
 const matches=(where:Record<string,any>)=>!!row&&Object.entries(where).every(([k,v])=>k==="meta"?isDeepStrictEqual(row!.meta,v.equals):v&&typeof v==="object"&&"lt" in v?row![k] instanceof Date&&row![k]<v.lt:v&&typeof v==="object"&&"not" in v?row![k]!==v.not:v&&typeof v==="object"&&"in" in v?v.in.includes(row![k]):row![k]===v);
 const client={
- $queryRaw:async(parts:TemplateStringsArray,...args:unknown[])=>parts.join("?").includes('FROM "BuildResource"')?(unresolved?[{id:"copy-resource"}]:[]):parts.join("?").startsWith('UPDATE "BuildProject"')?[{id:args[0]}]:[{busy:mutationBusy}],
+ $queryRaw:async(parts:TemplateStringsArray,...args:unknown[])=>parts.join("?").includes("public.hosting_authority_")?[{ok:true}]:parts.join("?").includes('FROM "BuildResource"')?(unresolved?[{id:"copy-resource"}]:[]):parts.join("?").startsWith('UPDATE "BuildProject"')?[{id:args[0]}]:[{busy:mutationBusy}],
  $transaction:async(fn:(tx:unknown)=>Promise<unknown>)=>fn(client),
  buildProject:{findFirst:async({where}:any)=>owned&&where.codeProject.ownerId===s.ownerId&&(where.codeProject.currentVersion===undefined||where.codeProject.currentVersion===version)&&where.id===s.projectId?{id:s.projectId,hostedActivation:generation===0n?null:{generation}}:null},
  buildHostedPublicationOperation:{findFirst:async({where}:any)=>where.id?(committed?.id===where.id?committed:null):prior},

@@ -20,7 +20,7 @@ function databaseUrl(){
 const url=databaseUrl()
 if(url.protocol!=='postgresql:'||url.username!=='zoestorage_runtime'||!url.password||url.search||url.hash||
    !/^\/[a-zA-Z0-9_]+$/.test(url.pathname))throw Error('STORAGE_DATABASE_CONFIGURATION')
-const keys={build:secret('build'),ai:secret('ai')}
+const keys={build:secret('build'),ai:secret('ai'),source:process.env.ZOESTORAGE_SOURCE_SECRET===undefined?undefined:secret('source'),hosting:process.env.ZOESTORAGE_HOSTING_SECRET===undefined?undefined:secret('hosting')}
 const config=readPrivateR2Configuration('builder-media')
 const db=new Pool({connectionString:url.href,max:10,connectionTimeoutMillis:3000,statement_timeout:5000})
 db.on('error',()=>console.error('STORAGE_DB_DISCONNECTED'))

@@ -239,13 +239,14 @@ async function main(){
       phase='private-authority';
       const {createAuthorityGateway}=appRequire(resolve(app,'scripts/zoebuild-private-authority-gateway.cjs'));
       ensure((process.env.ZOEBUILD_PREVIEW_AUTHORITY_SHARED_SECRET||'').length>=32);
-      const gateway=createAuthorityGateway({handleAuthority:authority.handlePrivateRunnerAuthority,authorityHost:process.env.ZOEBUILD_INTERNAL_AUTHORITY_HOST,privateOnly:production,tlsOptions});
+      const hosting=production&&process.env.ZOEHOSTING_DELEGATE_SECRET?await load('../zoehosting/src/authority/privateCommand.ts').privateCommands(db):undefined;
+      const gateway=createAuthorityGateway({handleHosting:hosting?.handle,handleAuthority:authority.handlePrivateRunnerAuthority,authorityHost:process.env.ZOEBUILD_INTERNAL_AUTHORITY_HOST,privateOnly:production,tlsOptions});
       try{await new Promise((ok,no)=>{gateway.once('error',no);gateway.listen(33004,production?'0.0.0.0':'127.0.0.1',ok);});}catch(error){await db.$disconnect();throw error;}
       console.log('ZOEBUILD_PRIVATE_AUTHORITY=READY PORT=33004');
       let stopping=false;const shutdown=async()=>{
         if(stopping)return;stopping=true;
         if(!production){gateway.close(async()=>{await db.$disconnect();process.exit(0);});gateway.closeIdleConnections();return;}
-        try{await serviceConfig.stopAuthorityService(gateway,()=>db.$disconnect());process.exit(0);}
+        try{await serviceConfig.stopAuthorityService(gateway,async()=>{await hosting?.close();await db.$disconnect();});process.exit(0);}
         catch{process.exitCode=1;}
       };
       process.on('SIGTERM',shutdown);process.on('SIGINT',shutdown);return;
@@ -278,7 +279,8 @@ async function main(){
           ensure(process.env.ZOEBUILD_HOSTED_RENEWAL_COORDINATED===undefined||process.env.ZOEBUILD_HOSTED_RENEWAL_COORDINATED==='0');
           hostedGrants=startHostedRuntimeGrantSupervisor(db);
         }
-        hostedPublications=load('src/lib/build/hostedPublicationCommand.ts').startHostedPublicationSupervisor(db);
+        ensure([undefined,'embedded','private'].includes(process.env.ZOEHOSTING_MODE));
+        if(process.env.ZOEHOSTING_MODE!=='private')hostedPublications=load('src/lib/build/hostedPublicationCommand.ts').startHostedPublicationSupervisor(db);
       }
     }catch(error){stopHeartbeat?.();await projectDeletions?.stop();await flyOrigins?.stop();await pagesOrigins?.stop();await hostedPublications?.stop();await hostedGrants?.stop();await worker?.stop();await db.$disconnect();throw error;}
     let closing=false;

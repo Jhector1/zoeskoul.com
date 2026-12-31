@@ -35,6 +35,7 @@ ZOEAI_NAMES = (r'zoeai-(?:zoeai|interactive|generation|media|research)-[1-9][0-9
 # Names not matching this roster are never automatically adopted.
 FAMILIES = {
     'web': {
+        'zoeskoul-zoehosting': (r'zoehosting-zoehosting(?:-worker)?-1',),
         'zoeskoul-zoestorage': (r'zoestorage-zoestorage-1',),
         'zoeskoul-zoebuild': (r'zoebuild-web-zoebuild(?:-generation-worker|-private-authority|-hosted-renewal)?-1',),
         'zoeskoul-web': (r'zoeskoul-web', r'zoeskoul-social-challenge-scheduler'),
@@ -280,7 +281,13 @@ def storage_pairs(base,role,host,repo,images,rows):
     if not state or state['pending'] is not None:
         return {}
     proofs={}
-    for name,track in state['tracks'].items():
+    tracks=dict(state['tracks'])
+    for name,track in state.get('companionTracks',{}).items():
+        peer=state['current']['config']['companions'].get(name)
+        need(peer and name not in tracks and peer['ref']==track['current']
+             and peer['revision']==track['revision'],'HOUSEKEEPER_COMPANION_TRACK')
+        tracks[name]=track
+    for name,track in tracks.items():
         if engine.repo_of(track['current'])!=repo:
             continue
         row=rows.get(name)
@@ -712,6 +719,18 @@ stage_discard_intent = engine.stage_discard_intent
 def require_storage_unowned(base,role,host):
     state=storage_state(base,role,host)
     need(state is None or state['phase']=='local','HOUSEKEEPER_STORAGE_CONTROLLED')
+
+def require_admission_owner(base,role,host,owner,targets):
+    if not isinstance(owner,dict) or owner.get('kind')!='hosting-companions':
+        return require_storage_unowned(base,role,host)
+    state=storage_state(base,role,host)
+    need(role=='web' and state and state['phase']=='remote' and state['seal']==owner['storage_seal']
+         and not state['current']['config'].get('qualification'),'HOUSEKEEPER_COMPANION_HEAD')
+    peers=state['current']['config']['companions']
+    for name,_,_,ref,repo in targets:
+        need(name in peers and peers[name]['ref'].split('@')[0]==repo
+             and peers[name]['ref']!=ref,'HOUSEKEEPER_COMPANION_BINDING')
+
 
 def require_no_native_recovery(base,role,host):
     need(engine.native_recovery_intent(base,role,host) is None,'HOUSEKEEPER_NATIVE_RECOVERY_INTENT_ACTIVE')
@@ -1754,6 +1773,14 @@ def admission_intent(role,host,config,revision,targets,baseline, *, owner=None):
              and len(targets)==1 and targets[0][:3]==['zoeskoul-learning-runner-1','zoeskoul-learning','runner']
              and targets[0][4]==PREFIX+'zoeskoul-runner','HOUSEKEEPER_LEARNING_ADMISSION_OWNER')
         intent['owner']=owner
+    elif isinstance(owner,dict) and owner.get('kind')=='hosting-companions':
+        roster={'zoebuild-ingress-signer':PREFIX+'zoeskoul-zoebuild-ingress-signer',
+                'zoebuild-hosted-renewal':PREFIX+'zoeskoul-zoebuild'}
+        need(role=='web' and set(owner)=={'kind','storage_seal','plan_sha256'}
+             and all(engine.HEX.fullmatch(owner[k]) for k in ('storage_seal','plan_sha256'))
+             and all(project=='zoebuild-web' and name==project+'-'+svc+'-1' and roster.get(svc)==repo
+                     for name,project,svc,ref,repo in targets),'HOUSEKEEPER_COMPANION_SCOPE')
+        intent['owner']=owner
     elif isinstance(owner,dict) and owner.get('kind')=='payment-release':
         need(role=='web' and set(owner)=={'kind','plan_sha256','system_id','platform_generation','merchant_generation'}
              and engine.HEX.fullmatch(owner['plan_sha256']) and re.fullmatch('[1-9][0-9]{8,19}',owner['system_id'])
@@ -1827,7 +1854,7 @@ def admission_prepare(base,role,host,config,revision,targets,baseline,docker=eng
     retry is possible only while all baseline containers remain unchanged.
     """
     require_no_native_recovery(base,role,host)
-    require_storage_unowned(base,role,host)
+    require_admission_owner(base,role,host,owner,targets)
     intent=admission_intent(role,host,config,revision,targets,baseline,owner=owner)
     staged=stage_reservations(base,role,host)
     relevant={k:d for k,d in staged.items() if engine.repo_of(d['reference']) in {t[4] for t in targets}}
@@ -1933,7 +1960,7 @@ def admission_prepare_and_pull(base,role,host,config,revision,targets,baseline,d
     """
     intent=admission_intent(role,host,config,revision,targets,baseline,owner=owner)
     require_no_native_recovery(base,role,host)
-    require_storage_unowned(base,role,host)
+    require_admission_owner(base,role,host,owner,targets)
     refs={t[3] for t in intent['targets']}
 
     def inspect_baseline(images,rows):

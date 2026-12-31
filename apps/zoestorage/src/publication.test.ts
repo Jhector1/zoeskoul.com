@@ -10,7 +10,7 @@ import {publicationOperationKey,PUBLISH_UPLOAD_CHUNK_BYTES} from '@zoeskoul/stor
 import {createCloudflareR2PublishBundleStore} from '@zoeskoul/storage-core/cloudflareR2ObjectStore'
 import {publicationAuthority} from './publicationAuthority'
 import {gateway} from './http'
-const keys={build:'a'.repeat(64),ai:'b'.repeat(64)}
+const keys={hosting:'c'.repeat(64),build:'a'.repeat(64),ai:'b'.repeat(64)}
 const sha=(b:Uint8Array|string)=>createHash('sha256').update(b).digest('hex')
 const scope={ownerId:'owner',buildProjectId:'site',sourceVersion:2,operationId:'fixture-operation'}
 const bytes=Buffer.alloc(PUBLISH_UPLOAD_CHUNK_BYTES*3+17,37)
@@ -46,7 +46,11 @@ it('streams exact reserved immutable publication bytes through the actual R2 ada
   const api=gateway(db,keys,{async verify(){throw Error('unused')},async image(){return Buffer.from('image')}},undefined,undefined,undefined,publicationAuthority(db,store))
   api.server.listen(0,'127.0.0.1');await once(api.server,'listening');env(api)
   try{
-    const port=remotePublicationStore(scope)
+    vi.stubEnv('ZOESTORAGE_HOSTING_SECRET',keys.hosting)
+    const port=remotePublicationStore(scope,'hosting')
+    const path='/v1/original/verify'
+    const denied=await fetch(process.env.ZOESTORAGE_INTERNAL_URL+path,{method:'POST',headers:headers('hosting',keys.hosting,'{}',path),body:'{}'})
+    expect(denied.status).toBe(403)
     await expect(remotePublicationStore({...scope,operationId:'other'}).putChunksIfAbsent(upload)).rejects.toThrow()
     await expect(remotePublicationStore({...scope,ownerId:'other'}).putChunksIfAbsent(upload)).rejects.toThrow()
     length=bytes.length+1;await expect(port.putChunksIfAbsent(upload)).rejects.toThrow();length=bytes.length

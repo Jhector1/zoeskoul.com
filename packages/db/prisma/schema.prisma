@@ -4271,3 +4271,34 @@ model ZoeStorageOrphanReview {
   eligibleAt DateTime @db.Timestamptz(6)
   revokedAt DateTime? @db.Timestamptz(6)
 }
+
+model ZoeHostingNonce {
+  nonce String @id @db.Uuid
+  expires DateTime @db.Timestamptz(6)
+  @@index([expires])
+}
+
+model ZoeHostingAuthority {
+  id         Int    @id
+  mode       String
+  generation Int
+}
+
+model ZoeHostingAdmission {
+  ticket     String   @id @db.Uuid
+  generation Int
+  actor      String
+  lane       String
+  admittedAt DateTime @default(now()) @db.Timestamptz(6)
+  commandId       String?
+  commandDigest   String?
+  delegationState String?
+}
+
+model ZoeHostingTransition {
+  digest     String   @id
+  action     String
+  generation Int
+  evidence   Json
+  recordedAt DateTime @default(now()) @db.Timestamptz(6)
+}

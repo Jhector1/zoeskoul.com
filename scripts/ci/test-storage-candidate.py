@@ -26,6 +26,14 @@ class Candidate(TestCase):
         self.job['steps'][3]['conclusion']='skipped'
         with self.assertRaises(RuntimeError):self.bind()
 
+    def test_hosting_is_a_distinct_job(self):
+        proof=dict(self.proof,ref=self.proof['ref'].replace('zoestorage','zoehosting'))
+        with self.assertRaises(RuntimeError):c['bind']({},self.proof,self.run,[self.job],'a'*40,3,True)
+        self.job.update(name='Build zoehosting image')
+        for step in self.job['steps']:step['name']=step['name'].replace('ZoeStorage','ZoeHosting')
+        self.assertEqual(c['bind']({},proof,self.run,[self.job],'a'*40,3,True)['hostingCandidate'],proof)
+        with self.assertRaises(RuntimeError):c['bind']({},self.proof,self.run,[self.job],'a'*40,3,True)
+
     def test_image_binding(self):
         cfg=dict(User='node',Cmd=['node','--import','tsx','src/main.ts'],Labels={
             'org.opencontainers.image.revision':'a'*40,'org.zoeskoul.node-base':'2'*64,

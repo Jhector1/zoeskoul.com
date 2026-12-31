@@ -68,7 +68,7 @@ async function assertEmptyCopyDatabase(admin:StandaloneDatabaseAdminConfiguratio
 /** Called only by the owned prepared-draft bridge, before Runner dispatch.
  * Original development DB is read-only; the candidate is the sole write target.
  * Snapshot equivalence is not a continuous live-development writer fence. */
-export async function prepareExistingDataVerificationCopy(input:Readonly<{client:PrismaClient;scope:VerificationDatabaseScope;resourceId:string;admin:StandaloneDatabaseAdminConfiguration;plan:ExistingDataCopyPlan;authorize:()=>Promise<boolean>;env:Env}>){
+export async function prepareExistingDataVerificationCopy(input:Readonly<{client:PrismaClient;credentialClient?:PrismaClient;scope:VerificationDatabaseScope;resourceId:string;admin:StandaloneDatabaseAdminConfiguration;plan:ExistingDataCopyPlan;authorize:()=>Promise<boolean>;env:Env}>){
  const {client,scope,resourceId,admin,env}=input,plan=parseExistingDataCopyPlan(input.plan);
  need(plan&&existingDataVerificationConfigured(env)&&await input.authorize());
  await preflightRecoveryArchive(configuredRecoveryArchive(env,"0".repeat(64)));
@@ -96,7 +96,7 @@ export async function prepareExistingDataVerificationCopy(input:Readonly<{client
  const pending={...identity,evidence:baseline,recoveryBinding:recovery.binding};
  const staged=await client.buildRun.updateMany({where:{...rowWhere(scope,"running"),meta:{equals:json(identity)}},data:{meta:json(pending),summary:"Existing-data recovery archive pending"}});
  need(staged.count===1&&await authorize());
- const resolver=createStandaloneDatabaseCredentialResolver(client);
+ const resolver=createStandaloneDatabaseCredentialResolver(input.credentialClient??client);
  const recoveryArchive:RecoveryArchiveReceipt=await resolver.withMigrationCredential({scope:dev,fence:admin.fence,resourceId:source.id,authorize:async(s,p)=>p==="migration"&&isDeepStrictEqual(s,dev)&&await authorize()},a=>
   resolver.withMigrationCredential({scope,fence:admin.fence,resourceId:target.id,authorize:async(s,p)=>p==="migration"&&isDeepStrictEqual(s,scope)&&await authorize()},async b=>{
    need(a.allocationId===source.allocationId&&b.allocationId===target.allocationId&&a.database===source.database&&b.database===target.database);
