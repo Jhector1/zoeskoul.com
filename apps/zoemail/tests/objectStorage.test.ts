@@ -1,5 +1,5 @@
 import {afterEach,beforeEach,expect,it,vi} from 'vitest';
-import {storage} from '../src/objectStorage';
+import {storage,inventoryStorage} from '../src/objectStorage';
 const {query,local}=vi.hoisted(()=>({query:vi.fn(),local:vi.fn()}));
 vi.mock('../src/store',()=>({db:()=>({$queryRaw:query})}));
 vi.mock('@zoeskoul/storage-core/mail',()=>({mailObjects:local}));
@@ -55,4 +55,21 @@ it('fails closed on invalid remote configuration; local mode remains explicit co
   vi.stubEnv('ZOEMAIL_STORAGE_MODE','local');
   storage('tenant-a','message');
   expect(local).toHaveBeenCalledOnce();
+});
+
+it('uses listing and byte-audit grants without a local credential or returning payload bytes',async()=>{
+  query.mockResolvedValue([{token}]);
+  const ref=await storage('tenant-a','message').port.referenceFor(bytes);
+  const port=inventoryStorage('tenant-a');
+  const listing=JSON.stringify([{key:ref.objectKey,bytes:ref.byteLength}]);
+  const fetcher=vi.fn().mockResolvedValueOnce(new Response(listing,{headers:{'content-type':'application/json','content-length':String(Buffer.byteLength(listing))}}))
+    .mockResolvedValueOnce(new Response(null,{status:204,headers:{'x-storage-digest':ref.sha256}}));
+  vi.stubGlobal('fetch',fetcher);
+  expect(await port.inventory()).toEqual(JSON.parse(listing));
+  await port.verify('message',ref);
+  expect(query.mock.calls.map(c=>c.slice(1))).toEqual([['tenant-a',namespace],['tenant-a',ref.objectKey,namespace,'message',ref.sha256,ref.byteLength,'audit']]);
+  expect(fetcher.mock.calls.map(c=>c[0])).toEqual(['http://127.0.0.1:8078/v1/mail/inventory','http://127.0.0.1:8078/v1/mail/audit']);
+  fetcher.mockRejectedValue(Error('offline'));
+  await expect(port.inventory()).rejects.toThrow();
+  expect(local).not.toHaveBeenCalled();
 });

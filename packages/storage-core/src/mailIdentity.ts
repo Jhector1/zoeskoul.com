@@ -61,3 +61,20 @@ export type MailObjectPersistencePort = {
     putVerified(ref: MailPrivateObjectReference, bytes: Uint8Array): Promise<"created" | "already-exists">;
   };
 };
+
+// One complete tenant listing; truncation is never negative evidence.
+export const MAIL_INVENTORY_MAX_ITEMS = 128;
+export const MAIL_INVENTORY_RESPONSE_MAX = MAIL_INVENTORY_MAX_ITEMS * 256 + 2;
+export type MailInventoryItem = Readonly<{key:string;bytes:number}>;
+export async function validateMailInventory(tenantId:string,value:unknown):Promise<MailInventoryItem[]> {
+  const prefix=(await createMailObjectIdentity({tenantId,kind:"message",maxBytes:MAIL_PAYLOAD_LIMITS.message}).prefix()).slice(0,-"message/".length);
+  if(!Array.isArray(value)||value.length>MAIL_INVENTORY_MAX_ITEMS)refuse("MAIL_INVENTORY_INCOMPLETE");
+  const seen=new Set<string>();
+  return value.map(row=>{
+    if(!row||typeof row!=="object"||Object.keys(row).sort().join(",")!=="bytes,key"||typeof row.key!=="string"||
+      !MAIL_PRIVATE_KEY.test(row.key)||!row.key.startsWith(prefix)||seen.has(row.key)||
+      !Number.isSafeInteger(row.bytes)||row.bytes<1)refuse("MAIL_INVENTORY_INVALID");
+    seen.add(row.key);
+    return {key:row.key,bytes:row.bytes};
+  });
+}

@@ -126,7 +126,7 @@ def compose(m,t,binary,rollback=False):
 # Plan-only candidate: keep the existing activation/rollback controller on
 # its reviewed local mode until the storage network and rollback are accepted.
 STORAGE_LANES = {'zoemail','zoemail-archive','zoemail-sync','zoemail-projection',
-                 'zoemail-transactional','zoemail-marketing'}
+                 'zoemail-transactional','zoemail-marketing','zoemail-inventory'}
 STORAGE_CREDENTIAL = '/home/node/.zoeskoul/secrets/zoemail-r2.json'
 
 def storage_namespace(value):
@@ -154,9 +154,6 @@ def remote_storage_plan(spec,t,namespace):
         credentials=[v for v in mounts if v.get('target')==STORAGE_CREDENTIAL]
         require(len(credentials)==int(name in {'zoemail','zoemail-archive','zoemail-inventory','zoemail-sync'}),
                 'MAIL_STORAGE_MOUNT_DRIFT')
-        if name=='zoemail-inventory':
-            env['ZOEMAIL_STORAGE_MODE']='local'
-            continue
         s['volumes']=[v for v in mounts if v.get('target')!=STORAGE_CREDENTIAL]
         env.update(ZOEMAIL_STORAGE_MODE='remote',ZOEMAIL_STORAGE_NAMESPACE=namespace,
                    ZOESTORAGE_INTERNAL_URL='http://zoestorage:8078')

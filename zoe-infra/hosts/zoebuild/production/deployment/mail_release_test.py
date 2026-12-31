@@ -82,14 +82,10 @@ class ProductionPlan(unittest.TestCase):
                         continue
                     self.assertEqual(service['environment']['ZOEMAIL_RUNTIME_LOGIN'],'zoe_mail_tenant_'+key)
                     mounts=[v for v in service.get('volumes',[]) if v['target']==mail.STORAGE_CREDENTIAL]
-                    self.assertEqual(len(mounts),int(n=='zoemail-inventory'))
-                    if n=='zoemail-inventory':
-                        self.assertEqual(service['environment']['ZOEMAIL_STORAGE_MODE'],'local')
-                        self.assertNotIn('ZOESTORAGE_INTERNAL_URL',service['environment'])
-                    else:
-                        self.assertEqual(service['environment']['ZOEMAIL_STORAGE_MODE'],'remote')
-                        self.assertEqual(service['environment']['ZOEMAIL_STORAGE_NAMESPACE'],namespace)
-                        self.assertEqual(service['environment']['ZOESTORAGE_INTERNAL_URL'],'http://zoestorage:8078')
+                    self.assertEqual(len(mounts),0)
+                    self.assertEqual(service['environment']['ZOEMAIL_STORAGE_MODE'],'remote')
+                    self.assertEqual(service['environment']['ZOEMAIL_STORAGE_NAMESPACE'],namespace)
+                    self.assertEqual(service['environment']['ZOESTORAGE_INTERNAL_URL'],'http://zoestorage:8078')
             # Compose config resolves env_file even without a running daemon.
             # Use disposable, non-secret fixtures rather than nonexistent host paths.
             storage_env=Path(tmp)/'storage.env'

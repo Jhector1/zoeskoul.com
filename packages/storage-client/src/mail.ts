@@ -1,10 +1,11 @@
 // A database-issued bearer conveys one exact journal operation. No shared
 // Mail signing secret, R2 credentials or tenant assertion travels on the wire.
 import {createHash} from 'node:crypto'
-import {createMailObjectIdentity,MAIL_PAYLOAD_LIMITS,type MailPayloadKind,type MailPrivateObjectReference} from '@zoeskoul/storage-core/mailIdentity'
+import {createMailObjectIdentity,MAIL_PAYLOAD_LIMITS,MAIL_INVENTORY_RESPONSE_MAX,validateMailInventory,type MailPayloadKind,type MailPrivateObjectReference} from '@zoeskoul/storage-core/mailIdentity'
 
-export const mailRoutes={read:'/v1/mail/read',put:'/v1/mail/put'} as const
+export const mailRoutes={read:'/v1/mail/read',put:'/v1/mail/put',inventory:'/v1/mail/inventory',audit:'/v1/mail/audit'} as const
 export type MailOperation=keyof typeof mailRoutes
+export type MailPersistenceOperation='read'|'put'
 export const mailGrantHeader='x-storage-mail-grant'
 export function validMailGrant(value:unknown):value is string{
   return typeof value==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(value)
@@ -65,11 +66,11 @@ export async function readMailObject(token:string,kind:MailPayloadKind,input:Mai
 // The product issues the grant using its own tenant database login. Only a
 // journal-authorized ticket and bounded bytes cross the private HTTP boundary.
 export function remoteMailObjects(tenantId:string,kind:MailPayloadKind,namespace:string,
-  issue:(operation:MailOperation,ref:MailPrivateObjectReference)=>Promise<string|null|undefined>){
+  issue:(operation:MailPersistenceOperation,ref:MailPrivateObjectReference)=>Promise<string|null|undefined>){
   mailOrigin()
   if(!/^[a-f0-9]{32}\/zoemail-r2(?:-[a-z0-9]+)*$/.test(namespace)||!Object.hasOwn(MAIL_PAYLOAD_LIMITS,kind))fail()
   const identity=createMailObjectIdentity({tenantId,kind,maxBytes:MAIL_PAYLOAD_LIMITS[kind]})
-  async function ticket(operation:MailOperation,ref:MailPrivateObjectReference){
+  async function ticket(operation:MailPersistenceOperation,ref:MailPrivateObjectReference){
     const token=await issue(operation,ref)
     if(!validMailGrant(token))fail()
     return token
@@ -87,4 +88,34 @@ export function remoteMailObjects(tenantId:string,kind:MailPayloadKind,namespace
       return readMailObject(await ticket('read',ref),kind,ref)
     }
   }}
+}
+
+// Inventory only reveals bounded key/length metadata. Audit verifies pending
+// objects without returning payload bytes or conferring normal read access.
+export function remoteMailInventory(tenantId:string,namespace:string,
+  issueList:()=>Promise<string|null|undefined>,
+  issueAudit:(kind:MailPayloadKind,ref:MailPrivateObjectReference)=>Promise<string|null|undefined>){
+  mailOrigin()
+  if(!/^[a-f0-9]{32}\/zoemail-r2(?:-[a-z0-9]+)*$/.test(namespace))fail()
+  return {namespace,
+    async inventory(){
+      const token=await issueList();if(!validMailGrant(token))fail()
+      const response=await request('inventory',token,Buffer.alloc(0))
+      const size=Number(response.headers.get('content-length'))
+      if(response.status!==200||response.headers.get('content-type')!=='application/json'||!response.body||
+        !Number.isSafeInteger(size)||size<2||size>MAIL_INVENTORY_RESPONSE_MAX){await response.body?.cancel();fail()}
+      const out=Buffer.alloc(size),reader=response.body.getReader();let offset=0
+      try{for(;;){const {done,value}=await reader.read();if(done)break;if(offset+value.length>size)fail();out.set(value,offset);offset+=value.length}}
+      finally{await reader.cancel()}
+      if(offset!==size)fail()
+      return validateMailInventory(tenantId,JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(out)))
+    },
+    async verify(kind:MailPayloadKind,input:MailPrivateObjectReference){
+      if(!Object.hasOwn(MAIL_PAYLOAD_LIMITS,kind))fail()
+      const ref=await createMailObjectIdentity({tenantId,kind,maxBytes:MAIL_PAYLOAD_LIMITS[kind]}).validatedReference(input)
+      const token=await issueAudit(kind,ref);if(!validMailGrant(token))fail()
+      const response=await request('audit',token,Buffer.alloc(0))
+      if(response.status!==204||response.headers.get('x-storage-digest')!==ref.sha256){await response.body?.cancel();fail()}
+    }
+  }
 }

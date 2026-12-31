@@ -7,7 +7,7 @@ import type {AddressInfo} from 'node:net'
 import {resolve} from 'node:path'
 import {Pool} from 'pg'
 import {createMailObjectIdentity,MAIL_PAYLOAD_LIMITS} from '@zoeskoul/storage-core/mailIdentity'
-import {putMailObject,readMailObject,remoteMailObjects,type MailOperation} from '@zoeskoul/storage-client/mail'
+import {putMailObject,readMailObject,remoteMailObjects,remoteMailInventory,type MailOperation} from '@zoeskoul/storage-client/mail'
 import {gateway} from './src/http'
 import {mailAuthority} from './src/mailAuthority'
 
@@ -45,10 +45,16 @@ try{
   assert.equal(await issue('read'),null)
   assert.equal(await issue('put',other),null)
   await assert.rejects(storage.query('SELECT * FROM public."MailPrivateObject"'))
+  const inventoryTicket=async(db=tenant)=> (await db.query<{token:string|null}>(
+    'SELECT public.mail_storage_inventory_issue($1,$2)::text AS token',[scope.tenantId,namespace])).rows[0]?.token
+  assert.equal(await inventoryTicket(other),null)
+  const extra=await createMailObjectIdentity(scope).referenceFor(Buffer.from('unjournaled'))
+  const listing=[{key:ref.objectKey,bytes:ref.byteLength},{key:extra.objectKey,bytes:extra.byteLength}]
   let retained:Buffer|undefined, revoke=false,corrupt=false, writes=0,reads=0
   const mail=mailAuthority(storage,namespace,actual=>{
     assert.deepEqual(actual,scope)
     return {
+      async inventory(){return listing},
       async putVerified(r,payload){
         assert.deepEqual(r,ref);assert.deepEqual(Buffer.from(payload),bytes)
         writes++
@@ -81,6 +87,15 @@ try{
   await assert.rejects(putMailObject(first,scope.kind,ref,bytes))
   assert.equal(await remote.port.putVerified(ref,bytes),'already-exists')
   assert.equal(writes,2)
+  const inventory=remoteMailInventory(scope.tenantId,namespace,()=>inventoryTicket(),async(kind,r)=>{
+    return (await tenant.query<{token:string|null}>(
+      'SELECT public.mail_storage_issue($1,$2,$3,$4,$5,$6,$7)::text AS token',
+      [scope.tenantId,r.objectKey,namespace,kind,r.sha256,r.byteLength,'audit'])).rows[0]?.token
+  })
+  assert.deepEqual(await inventory.inventory(),listing)
+  await inventory.verify('message',ref)
+  await assert.rejects(inventory.verify('message',extra))
+  assert.equal(await issue('read'),null)
   const changed=await tenant.query('UPDATE public."MailPrivateObject" SET "verifiedAt"=now() WHERE "tenantId"=$1 AND "objectKey"=$2',[scope.tenantId,ref.objectKey])
   assert.equal(changed.rowCount,1)
   const read=await ticket('read')
@@ -94,7 +109,9 @@ try{
   const revoked=await ticket('read')
   await assert.rejects(readMailObject(revoked,scope.kind,ref))
   assert.equal(await issue('read'),null)
-  assert.equal(reads,4)
+  assert.equal(reads,5)
+  await assert.rejects(inventory.inventory())
+  console.log('STORAGE_MAIL_INVENTORY_ACCEPTANCE=PASS')
   assert.deepEqual(retained,bytes)
   console.log('STORAGE_MAIL_HTTP_DATABASE_ACCEPTANCE=PASS')
   console.log('STORAGE_MAIL_REMOTE_PORT_ACCEPTANCE=PASS')

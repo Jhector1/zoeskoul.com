@@ -5,7 +5,7 @@ import type {authority} from './authority'
 import type {mailAuthority} from './mailAuthority'
 import type {originalWrites} from './originalWrites'
 import {mailRoutes,mailGrantHeader,validMailGrant} from '@zoeskoul/storage-client/mail'
-import {MAIL_PAYLOAD_LIMITS} from '@zoeskoul/storage-core/mailIdentity'
+import {MAIL_PAYLOAD_LIMITS,MAIL_INVENTORY_RESPONSE_MAX} from '@zoeskoul/storage-core/mailIdentity'
 
 export function gateway(db:Pool,keys:Record<Peer,string>,service:Omit<ReturnType<typeof authority>,'inspect'|'complete'>&Partial<Pick<ReturnType<typeof authority>,'inspect'|'complete'>>,mail?:ReturnType<typeof mailAuthority>,writes?:ReturnType<typeof originalWrites>){
   // Retain the existing eight data handlers, reserving two for short AI reads
@@ -27,7 +27,7 @@ export function gateway(db:Pool,keys:Record<Peer,string>,service:Omit<ReturnType
     const start=req.url===originalStartRoute&&!!writes
     const part=req.url===originalPartRoute&&!!writes
     const peer=req.url===routes.build||inspection||delivery||completion||start||part?'build':req.url===routes.ai?'ai':null
-    const operation=mail&&(req.url===mailRoutes.read?'read':req.url===mailRoutes.put?'put':null)
+    const operation=mail&&(req.url===mailRoutes.read?'read':req.url===mailRoutes.put?'put':req.url===mailRoutes.inventory?'inventory':req.url===mailRoutes.audit?'audit':null)
     const background=peer==='build'||!!operation
     if(!ready&&(req.method!=='POST'||(!peer&&!operation)||req.headers['content-type']!==(operation||part?'application/octet-stream':'application/json')))return end(404)
     if(ready?checkingReady:active>=dataLimit||(background&&verifications>=verificationLimit))return end(503)
@@ -69,7 +69,22 @@ export function gateway(db:Pool,keys:Record<Peer,string>,service:Omit<ReturnType
         const token=req.headers[mailGrantHeader]
         if(!validMailGrant(token))return end(403)
         const size=Number(req.headers['content-length'])
-        if(!Number.isSafeInteger(size)||(operation==='read'?size!==0:size<1||size>mailMax))return end(413)
+        if(!Number.isSafeInteger(size)||(operation!=='put'?size!==0:size<1||size>mailMax))return end(413)
+        if(operation==='inventory'){
+          const items=await mail.inventory(token,abort.signal)
+          abort.signal.throwIfAborted()
+          const bytes=Buffer.from(JSON.stringify(items))
+          if(bytes.length>MAIL_INVENTORY_RESPONSE_MAX)throw Error('STORAGE_MAIL_INVENTORY_SIZE')
+          res.setHeader('content-type','application/json')
+          res.setHeader('content-length',bytes.length)
+          return res.end(bytes)
+        }
+        if(operation==='audit'){
+          const result=await mail.audit(token,abort.signal)
+          abort.signal.throwIfAborted()
+          res.setHeader('x-storage-digest',result.sha256)
+          return end(204)
+        }
         if(operation==='read'){
           const result=await mail.read(token,abort.signal)
           abort.signal.throwIfAborted()

@@ -159,3 +159,19 @@ local until destructive-operation fencing and deployed rollback are qualified.
 The existing owner-authorized multipart download, archive and bounded text-prefix consumers use the signed original delivery route when delegated mode is configured. The separate ready-only delivery view preserves exact-ID reads of retained Trash originals without widening the inspection or write routes. Pending, purging, foreign, archived and unaccounted originals are denied. Product-side part digest verification and bounded streaming remain authoritative; a remote error never retries direct R2. Cancellation propagates from the response stream to remote range reads.
 
 Destructive cancellation/reclamation stays on the existing reviewed port. A disconnected or crashed gateway is not proof that a previously dispatched provider mutation finished. Deployment must not remove remaining Build R2 credentials or claim complete centralization until those operations, other persistent namespaces, and runtime cutover pass their own acceptance.
+
+### Mail inventory delegation (V1F5A)
+
+Supersedes the earlier inventory credential exception. The existing attested
+inventory worker may use the same explicit remote mode. A separate tenant-login
+issued single-use grant authorizes one complete bounded listing in the configured
+namespace. Exact journal audit grants allow digest/length verification of pending
+objects but never return their bytes. Normal reads still require verifiedAt. All
+lanes share the existing tenant DB login: grants enforce tenant isolation, not
+an independent database identity per worker lane. The application retains the
+inventory lane attestation. Unknown objects are metadata-only until a product
+journal is created; observation never settles or deletes a reservation. The
+existing 128-object fail-closed inventory limit is unchanged and canonical.
+The plan-only overlay now removes the inventory credential mount too; rollback
+credential files remain protected on the host. No activation or deletion path
+is introduced by this change.

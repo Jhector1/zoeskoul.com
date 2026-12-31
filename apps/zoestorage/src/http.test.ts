@@ -141,7 +141,9 @@ it('shares the background limit across Mail and multipart requests',async()=>{
   },{
     async ready(){return true},
     async read(){await wait();return {bytes:Buffer.from('mail'),sha256:digest}},
-    async put(){throw Error('unused fixture')}
+    async put(){throw Error('unused fixture')},
+    async inventory(){throw Error('unused fixture')},
+    async audit(){throw Error('unused fixture')}
   })
   const mail=()=>fetch(f.base+mailRoutes.read,{method:'POST',body:'',
     headers:{'content-type':'application/octet-stream',[mailGrantHeader]:randomUUID()},signal:AbortSignal.timeout(5000)})

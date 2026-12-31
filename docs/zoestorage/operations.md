@@ -221,3 +221,16 @@ point-in-time check, not a lock, actual provider readback, private network
 connectivity probe, or authorization to activate. A future activation must
 recheck the evidence under the canonical deployment lock, validate worker
 private configuration and rollback receipts, and verify real container I/O.
+
+### Mail inventory (V1F5A)
+
+The remote plan now includes the attested inventory lane in the dedicated
+storage network and removes its credential mount. This supersedes the V1F3D
+inventory exception above. The first-cutover readiness check still validates
+the existing per-tenant host credential files as rollback/namespace evidence;
+no file is deleted or mounted by the plan. Remote inventory fails closed on
+incomplete or foreign listings, namespace drift, authorization expiry and
+failed integrity verification. No object deletion or automatic local fallback.
+Before any activation, qualify the new grant migration, real tenant-login
+rehearsal and actual container networking. Legacy local activation remains
+unchanged.

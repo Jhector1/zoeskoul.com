@@ -10,7 +10,7 @@
  */
 import { BuildMediaR2Error, refuse } from "./r2Errors";
 import { hex, sha256 } from "./objectDigest";
-import { MAIL_PRIVATE_KEY, createMailObjectIdentity, type MailPrivateObjectKind, type MailPrivateObjectReference } from "./mailIdentity";
+import { MAIL_PRIVATE_KEY, MAIL_INVENTORY_MAX_ITEMS, createMailObjectIdentity, type MailPrivateObjectKind, type MailPrivateObjectReference } from "./mailIdentity";
 export { BuildMediaR2Error } from "./r2Errors";
 export type { MailPrivateObjectKind, MailPrivateObjectReference } from "./mailIdentity";
 import type { BuildMediaPrivateObjectStore } from "./projectMediaStorage";
@@ -264,7 +264,7 @@ function createPrivateStore(rawConfig: BuildMediaR2Configuration, options: R2Opt
     const key = input.mailInventory ? input.key : safeKey(input.key, keyPattern);
     if(input.mailInventory && (keyPattern!==MAIL_PRIVATE_KEY || input.method!=="GET" ||
         !/^mail-private\/v1\/[a-f0-9]{64}\/$/.test(key) || input.multipart?.query.prefix!==key ||
-        input.multipart.query["list-type"]!=="2" || input.multipart.query["max-keys"]!=="128"))
+        input.multipart.query["list-type"]!=="2" || input.multipart.query["max-keys"]!==String(MAIL_INVENTORY_MAX_ITEMS)))
       refuse("MAIL_R2_SCOPE_INVALID");
     // ListMultipartUploads is bucket-scoped, but the only allowed listing is
     // a signed exact original-key prefix. No generic bucket listing surface.
@@ -698,7 +698,7 @@ function createPrivateStore(rawConfig: BuildMediaR2Configuration, options: R2Opt
   }
   async function listMail(prefix:string) {
     const response = await signedRequest({ method:"GET", key:prefix, mailInventory:true,
-      multipart:{query:{"list-type":"2",prefix,"max-keys":"128"}} });
+      multipart:{query:{"list-type":"2",prefix,"max-keys":String(MAIL_INVENTORY_MAX_ITEMS)}} });
     try {
       if (response.status!==200) refuse("MAIL_INVENTORY_UNAVAILABLE");
       const body=await xml(response,131072);
@@ -711,7 +711,7 @@ function createPrivateStore(rawConfig: BuildMediaR2Configuration, options: R2Opt
       if (!/<ListBucketResult(?:\s[^>]*)?>/.test(body) || !/<\/ListBucketResult>\s*$/.test(body) ||
           /<!|<Error|<CommonPrefixes|NextContinuationToken/.test(body) || one(body,"IsTruncated")!=="false" ||
           one(body,"Prefix")!==prefix || one(body,"Name")!==config.bucket || one(body,"KeyCount")!==String(rows.length) ||
-          rows.length>128 || rows.length!==(body.match(/<Key>/g)??[]).length)
+          rows.length>MAIL_INVENTORY_MAX_ITEMS || rows.length!==(body.match(/<Key>/g)??[]).length)
         refuse("MAIL_INVENTORY_INCOMPLETE");
       const seen=new Set<string>();
       return rows.map(([,raw])=>{

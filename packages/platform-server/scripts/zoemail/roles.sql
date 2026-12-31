@@ -66,4 +66,11 @@ BEGIN
    REVOKE ALL ON FUNCTION public.mail_storage_issue(text,text,text,text,text,integer,text) FROM zoe_mail_outbox;
  END IF;
 END $storage_grants$;
+DO $inventory_grants$
+BEGIN
+ IF to_regprocedure('public.mail_storage_inventory_issue(text,text)') IS NOT NULL THEN
+   GRANT EXECUTE ON FUNCTION public.mail_storage_inventory_issue(text,text) TO zoe_mail_runtime;
+   REVOKE ALL ON FUNCTION public.mail_storage_inventory_issue(text,text) FROM zoe_mail_outbox;
+ END IF;
+END $inventory_grants$;
 COMMIT;
