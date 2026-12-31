@@ -68,3 +68,4 @@ apps/zoestorage/node_modules/.bin/tsx apps/zoestorage/recovery.mts
 sql -f packages/platform-server/scripts/zoemail/roles.sql
 sql -f scripts/zoestorage/mail-grants-test.sql
 echo STORAGE_MAIL_GRANT_ACCEPTANCE=PASS
+apps/zoestorage/node_modules/.bin/tsx apps/zoestorage/mailRecovery.mts

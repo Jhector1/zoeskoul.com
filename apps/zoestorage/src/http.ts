@@ -2,12 +2,15 @@ import {createServer} from 'node:http'
 import type {Pool} from 'pg'
 import {routes,proof,matches,type Peer} from '@zoeskoul/storage-client/protocol'
 import type {authority} from './authority'
+import type {mailAuthority} from './mailAuthority'
+import {mailRoutes,mailGrantHeader,validMailGrant} from '@zoeskoul/storage-client/mail'
+import {MAIL_PAYLOAD_LIMITS} from '@zoeskoul/storage-core/mailIdentity'
 
-export function gateway(db:Pool,keys:Record<Peer,string>,service:ReturnType<typeof authority>){
+export function gateway(db:Pool,keys:Record<Peer,string>,service:ReturnType<typeof authority>,mail?:ReturnType<typeof mailAuthority>){
   // Retain the existing eight data handlers, reserving two for short AI reads
   // when long multipart verification is saturated. One separate readiness
   // probe fits alongside the eight data handlers and maintenance in the pool.
-  const dataLimit=8,verificationLimit=6
+  const dataLimit=8,verificationLimit=6,mailMax=Math.max(...Object.values(MAIL_PAYLOAD_LIMITS))
   let active=0,verifications=0,checkingReady=false,draining=false
   let drainPromise:Promise<void>|undefined
   let handlersDrained:(()=>void)|undefined
@@ -18,12 +21,14 @@ export function gateway(db:Pool,keys:Record<Peer,string>,service:ReturnType<type
     if(draining)return end(503)
     const ready=req.method==='GET'&&req.url==='/ready'
     const peer=req.url===routes.build?'build':req.url===routes.ai?'ai':null
-    if(!ready&&(!peer||req.method!=='POST'||req.headers['content-type']!=='application/json'))return end(404)
-    if(ready?checkingReady:active>=dataLimit||(peer==='build'&&verifications>=verificationLimit))return end(503)
+    const operation=mail&&(req.url===mailRoutes.read?'read':req.url===mailRoutes.put?'put':null)
+    const background=peer==='build'||!!operation
+    if(!ready&&(req.method!=='POST'||(!peer&&!operation)||req.headers['content-type']!==(operation?'application/octet-stream':'application/json')))return end(404)
+    if(ready?checkingReady:active>=dataLimit||(background&&verifications>=verificationLimit))return end(503)
     if(ready)checkingReady=true
     else{
       active++
-      if(peer==='build')verifications++
+      if(background)verifications++
     }
     const abort=new AbortController()
     // Keep the slot until work AND response transmission finish. Disconnecting
@@ -35,7 +40,7 @@ export function gateway(db:Pool,keys:Record<Peer,string>,service:ReturnType<type
       if(ready)checkingReady=false
       else{
         active--
-        if(peer==='build')verifications--
+        if(background)verifications--
       }
       if(!active&&!checkingReady)handlersDrained?.()
     }
@@ -50,7 +55,37 @@ export function gateway(db:Pool,keys:Record<Peer,string>,service:ReturnType<type
           AND NOT has_table_privilege('"BuildMediaAsset"','UPDATE,DELETE,INSERT')
           AND NOT has_table_privilege('"MailPrivateObject"','SELECT')
           AND NOT has_table_privilege('"PlatformResourceAccount"','UPDATE')`)
-        return end(access.rowCount===1?204:503)
+        return end(access.rowCount===1&&(!mail||await mail.ready())?204:503)
+      }
+      if(operation&&mail){
+        const token=req.headers[mailGrantHeader]
+        if(!validMailGrant(token))return end(403)
+        const size=Number(req.headers['content-length'])
+        if(!Number.isSafeInteger(size)||(operation==='read'?size!==0:size<1||size>mailMax))return end(413)
+        if(operation==='read'){
+          const result=await mail.read(token,abort.signal)
+          abort.signal.throwIfAborted()
+          res.setHeader('x-storage-digest',result.sha256)
+          res.setHeader('content-type','application/octet-stream')
+          res.setHeader('content-length',result.bytes.length)
+          return res.end(result.bytes)
+        }
+        const result=await mail.put(token,async ref=>{
+          if(size!==ref.byteLength)throw Error('STORAGE_MAIL_SIZE')
+          const bytes=Buffer.alloc(size)
+          let offset=0
+          for await(const chunk of req){
+            if(offset+chunk.length>size)throw Error('STORAGE_MAIL_SIZE')
+            bytes.set(chunk,offset);offset+=chunk.length
+          }
+          if(offset!==size)throw Error('STORAGE_MAIL_SIZE')
+          abort.signal.throwIfAborted()
+          return bytes
+        },abort.signal)
+        abort.signal.throwIfAborted()
+        res.setHeader('x-storage-digest',result.sha256)
+        res.setHeader('x-storage-result',result.result)
+        return end(204)
       }
       if(!peer)return end(404)
       const time=String(req.headers['x-storage-time']),nonce=String(req.headers['x-storage-nonce'])

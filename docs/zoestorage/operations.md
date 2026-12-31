@@ -149,3 +149,25 @@ Publication, thumbnails and SQL history stay on their existing manifests.
   if removing an image would break a running container or unresolved recovery.
   Preserve digest records, backups and customer artifacts independently.
   Never run general image or volume pruning as part of this procedure.
+
+### Mail object transport (disabled by default)
+
+The private gateway can serve `POST /v1/mail/read` and `POST /v1/mail/put`
+using the exact single-use database-issued grant in `x-storage-mail-grant`.
+No caller-supplied tenant, object key or namespace is accepted. The service
+claims the grant, validates the canonical object identity and namespace, and
+checks the live journal and tenant both before and after bounded object I/O.
+Mail reads and writes share the six background admission slots with original
+verification, leaving the two reserved AI slots unchanged. No new inventory,
+DELETE, broad table grants or shared Mail signing secret are introduced.
+
+The routes are disabled unless `ZOESTORAGE_MAIL_ENABLED=1` is explicitly
+configured with the separate Mail credential file mounted read-only at
+`/home/node/.zoeskoul/secrets/zoemail-r2.json` and migration/role grants applied.
+Use only the isolated private network; never expose these bearer endpoints
+publicly or log the grant header. Do not enable this mode for production yet:
+the tenant worker issuance/client integration, namespace configuration and
+end-to-end restricted-role Mail acceptance remain separate cutover gates.
+Existing Mail inventory and local object paths are unchanged in this slice.
+On refusal, timeout or lost completion, the existing journal/source bytes
+remain the recovery authority; a retry needs a fresh tenant-issued grant.

@@ -1,4 +1,6 @@
 import {once} from 'node:events'
+import {randomUUID} from 'node:crypto'
+import {mailRoutes,mailGrantHeader} from '@zoeskoul/storage-client/mail'
 import type {AddressInfo} from 'node:net'
 import type {Pool} from 'pg'
 import {it,expect} from 'vitest'
@@ -13,13 +15,13 @@ function deferred(){
   const promise=new Promise<void>(r=>{resolve=r})
   return {promise,resolve}
 }
-async function fixture(service:Service){
+async function fixture(service:Service,mail?:Parameters<typeof gateway>[3]){
   let claims=0
   const db={async query(sql:string){
     if(sql.includes('INSERT INTO'))claims++
     return {rowCount:1}
   }} as unknown as Pool
-  const api=gateway(db,keys,service)
+  const api=gateway(db,keys,service,mail)
   api.server.listen(0,'127.0.0.1')
   await once(api.server,'listening')
   const base='http://127.0.0.1:'+(api.server.address() as AddressInfo).port
@@ -125,4 +127,36 @@ it('allows AI image reads to borrow all idle data slots',async()=>{
     await Promise.allSettled(jobs)
     await f.api.drain()
   }
+})
+
+// Mail traffic must share the existing background budget rather than consume
+// the slots reserved for latency-sensitive image reads.
+it('shares the background limit across Mail and multipart requests',async()=>{
+  const held=deferred(),six=deferred()
+  let count=0
+  async function wait(){if(++count===6)six.resolve();await held.promise}
+  const f=await fixture({
+    async verify(){await wait();return {byteLength:1,sha256:digest}},
+    async image(){return Buffer.from('image')}
+  },{
+    async ready(){return true},
+    async read(){await wait();return {bytes:Buffer.from('mail'),sha256:digest}},
+    async put(){throw Error('unused fixture')}
+  })
+  const mail=()=>fetch(f.base+mailRoutes.read,{method:'POST',body:'',
+    headers:{'content-type':'application/octet-stream',[mailGrantHeader]:randomUUID()},signal:AbortSignal.timeout(5000)})
+  const builds=Array.from({length:3},()=>f.post('build'))
+  const reads=Array.from({length:3},()=>mail())
+  const jobs=[...builds,...reads]
+  for(const job of jobs)void job.catch(()=>{})
+  try{
+    await six.promise
+    expect((await f.post('build')).status).toBe(503)
+    expect((await mail()).status).toBe(503)
+    expect((await fetch(f.base+'/ready')).status).toBe(204)
+    expect(await (await f.post('ai')).text()).toBe('image')
+    held.resolve()
+    for(const job of builds)expect((await job).status).toBe(204)
+    for(const job of reads)expect(await (await job).text()).toBe('mail')
+  }finally{held.resolve();await Promise.allSettled(jobs);await f.api.drain()}
 })

@@ -8,7 +8,8 @@
   },
   "dependencies": {
     "@zoeskoul/app-config": "workspace:*",
-    "@zoeskoul/build-contracts": "workspace:*"
+    "@zoeskoul/build-contracts": "workspace:*",
+    "@zoeskoul/storage-core": "workspace:*"
   },
   "devDependencies": {
     "@types/node": "25.6.0",
