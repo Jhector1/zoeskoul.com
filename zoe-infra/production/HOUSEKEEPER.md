@@ -881,3 +881,35 @@ and host I/O, including the actual staging CLI dispatch. Live host acceptance,
 first-release enrollment, routine Accounts/Payment authority-preserving upgrades,
 Learning Runner drain/activation and product-native post-activation handoff remain
 open. ZoeAI and external Commerce remain outside this scope.
+
+### HK3C3E: independent upgrades of an existing central Accounts service
+
+The existing fast-rollout controller now has an Accounts-only mode for a
+healthy, already-central service. It verifies the exact completed main CI
+run, smoke digest and registry provenance with the existing candidate verifier.
+Source changes must be limited to `apps/accounts/` and the exact operator-only
+allowlist; shared authentication, dependencies, configuration and database
+changes require coordinated qualification. The committed migration inventory
+and Prisma source must remain unchanged. The reviewed plan binds the build
+receipt, Compose project, service, current container/image, source changes and
+rendered service hash. Deploy requires the exact plan hash and rechecks CI.
+
+Under the canonical deployment lock, the controller verifies central mode,
+health, the four production network attachments, no published ports, the
+current Compose hash and unchanged authority environment. It uses the direct
+admission adapter for the same durable two-image reservation and pull. Do not
+pre-stage this candidate; an existing stage requires reconciliation first.
+The existing isolated no-network schema helper checks both immutable images
+before replacement. Compose recreates only Accounts with no dependency restart
+or additional pull. Docker health and an explicit central health probe must
+pass before the direct journal releases the reservation; the finalizer also
+repeats that probe.
+
+This is not a first activation, authority cutover, migration or zero-downtime
+path. Requests may be interrupted, and the probe is not full OAuth, callback
+or session acceptance. Partial replacement remains fenced for recovery; a
+complete direct journal can use the existing exact finalization procedure
+subject to fresh health. No automatic rollback, backup, provider or topology
+change. Tests simulate CI, Docker and SSH. The initial combined platform
+release, Payments, Learning Runner, ZoeAI and external Commerce are outside
+this controller. Keep source-only until consolidated host qualification.

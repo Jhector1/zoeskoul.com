@@ -1680,5 +1680,53 @@ class HousekeeperTests(unittest.TestCase):
                 hk.stage_pull_guard(self.base,role,host,self.config,key,ref,expected_projection={})
             self.assertEqual(hk.stage_reservations(self.base,role,host),{});remove.assert_not_called()
 
+    def accounts_health_row(self, repo, image=IDS[0], cid='1'*64):
+        value=row('zoeskoul-accounts',image,cid,repo=repo)
+        value['Config'].update(Labels={'com.docker.compose.project':'accounts','com.docker.compose.service':'accounts'},
+                               Env=[k+'='+v for k,v in hk.ACCOUNTS_DIRECT_ENV.items()])
+        value['HostConfig']={'Privileged':False,'PortBindings':{},'RestartPolicy':{'Name':'unless-stopped'}}
+        value['NetworkSettings']={'Networks':dict.fromkeys(hk.ACCOUNTS_DIRECT_NETWORKS,{}),'Ports':{}}
+        return value
+
+    def test_accounts_direct_health_requires_live_central_authority(self):
+        repo=hk.PREFIX+'zoeskoul-accounts';r=self.accounts_health_row(repo)
+        with patch.object(hk.subprocess,'run') as probe:
+            hk.accounts_direct_health(r)
+            cmd=probe.call_args.args[0]
+            self.assertEqual(cmd[:len(e.D)+2],e.D+['exec',r['Id']])
+            self.assertIn('central-authority-configured',cmd[-1])
+            for field,value in [('health','unhealthy'),('network','public'),('privileged',True),('authority','false'),('ports',{'3005/tcp':[]} )]:
+                with self.subTest(field=field):
+                    changed=json.loads(json.dumps(r))
+                    if field=='health':changed['State']['Health']['Status']=value
+                    elif field=='network':changed['NetworkSettings']['Networks'][value]={}
+                    elif field=='privileged':changed['HostConfig']['Privileged']=value
+                    elif field=='ports':changed['HostConfig']['PortBindings']=value
+                    else:changed['Config']['Env'].append('ZOESKOUL_ACCOUNTS_CENTRAL_PROD='+value)
+                    with self.assertRaisesRegex(RuntimeError,'HOUSEKEEPER_ACCOUNTS_'):hk.accounts_direct_health(changed)
+            probe.assert_called_once()
+
+    def test_accounts_admission_finish_fails_closed_until_health_passes(self):
+        repo=hk.PREFIX+'zoeskoul-accounts';name='zoeskoul-accounts'
+        targets,baseline,ref=self.controller_fixture('web',repo,[(name,'accounts','accounts')],rollback=False)
+        self.rows[name]=self.accounts_health_row(repo)
+        with patch.object(e,'EVIDENCE_UID',__import__('os').getuid()),self.mocks(),patch.object(e,'registry_digest_proof'),patch.object(hk,'disk_status',return_value={'admission_block_recommended':False}):
+            doc=hk.admission_prepare(self.base,'web','fixture',self.config,'a'*40,targets,baseline)
+            self.images.append(self.controller_image(repo));hk.admission_verify_pulled(self.base,doc)
+            folder=self.base/'direct-rollouts'/'fast-aaaaaaaaa-test';folder.mkdir(parents=True,mode=0o700)
+            overlay=folder/(name+'.json');hk.atomic_config(overlay,{'services':{'accounts':{'image':ref,'pull_policy':'never'}}})
+            self.rows[name]=self.accounts_health_row(repo,IDS[3],'4'*64)
+            self.rows[name]['Config']['Labels']['com.docker.compose.project.config_files']=str(overlay)
+            journal=folder/'journal.json';state={'revision':'a'*40,'baseline':baseline,'targets':targets,'events':[
+                {'event':'prepared','service':None},{'event':'replace-intent','service':name},{'event':'image-replaced','service':name},{'event':'images-replaced','service':None}]}
+            hk.atomic_config(journal,state)
+            with patch.object(hk.subprocess,'run',side_effect=__import__('subprocess').CalledProcessError(1,['probe'])):
+                with self.assertRaises(__import__('subprocess').CalledProcessError):hk.admission_finish(self.base,doc,journal)
+            self.assertEqual(e.pending_release_admission(self.base),doc)
+            with patch.object(hk.subprocess,'run') as probe:hk.admission_finish(self.base,doc,journal);probe.assert_called_once()
+            self.assertIsNone(e.pending_release_admission(self.base))
+            report=hk.collect(self.base,'web','fixture',self.config)
+            self.assertEqual(report['families'][repo]['track_pairs'][name],[IDS[3],IDS[0]])
+
 
 if __name__=='__main__':unittest.main(verbosity=2)

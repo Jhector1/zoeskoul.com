@@ -3,7 +3,8 @@
 Uses the containing repository by default (or pass --repo). Default --plan does not replace containers.
 Explicit --platform-images includes built Runner, Shared Web and signer images.
 Optional accepted renderer pin transition on the ZoeBuild Runner only.
-No migrations, workload checks, backups, hosting transitions or automatic rollback.
+No migrations, backups, hosting transitions or automatic rollback.
+Separate Accounts-only mode verifies existing central authority and CI provenance.
 After replacement, run canonical rootful image retention (deferred if health or proof is missing).
 """
 import argparse
@@ -51,7 +52,11 @@ renderer=json.loads(renderer_raw)
 def need(ok,msg):
     if not ok:raise RuntimeError(msg)
 need(mode in ('inspect','deploy') and os.geteuid()==0 and socket.gethostname()==host,'HOST_IDENTITY')
-need(re.fullmatch(r'[0-9a-f]{40}',rev) and platform in ('0','1') and targets,'CANDIDATE_SCOPE')
+need(re.fullmatch(r'[0-9a-f]{40}',rev) and platform in ('0','1','accounts') and targets,'CANDIDATE_SCOPE')
+accounts=platform=='accounts'
+need((not accounts and all(t[0]!='zoeskoul-accounts' for t in targets)) or
+     (accounts and len(targets)==1 and targets[0][0]=='zoeskoul-accounts' and targets[0][2]=='accounts'
+      and targets[0][4]=='ghcr.io/jhector1/zoeskoul-accounts' and not renderer),'ACCOUNTS_DIRECT_SCOPE')
 os.umask(0o077)
 base=Path('/var/lib/zoebuild-deploy')
 need(base.is_dir() and not base.is_symlink() and base.stat().st_uid==0 and not base.stat().st_mode&0o077,'DEPLOYMENT_DIRECTORY')
@@ -98,6 +103,16 @@ def verify_renderer(row,before):
             need(ref in (im.get('RepoDigests') or []) and labels.get('org.opencontainers.image.revision')==rev and labels.get('com.zoeskoul.thumbnail-renderer.version')=='18' and cfg.get('User')=='1000:1000' and cfg.get('Entrypoint')==['python','-I','-u','/opt/zoe-thumbnail/render.py'] and not cfg.get('Volumes') and not cfg.get('ExposedPorts'),'RENDERER_IMAGE_CONTRACT')
     print('DIRECT_RENDERER_ACCEPTANCE=PASS PREVIOUS='+old+' CANDIDATE='+new,flush=True)
     return {'previous':old,'candidate':new,'receipt_sha256':hashlib.sha256(raw).hexdigest()}
+if accounts:
+    sys.path.insert(0,'/usr/local/lib/zoe-housekeeper')
+    import housekeeper as admission
+    role,admission_host,admission_config=admission.admission_context()
+    need(role=='web' and admission_host==host,'HOUSEKEEPER_ACCOUNTS_DIRECT_SCOPE')
+    # Inspect the actual live central authority even when only planning.
+    # A separately staged reservation is not silently converted to a direct one.
+    admission.require_no_native_recovery(base,role,host)
+    need(not any(admission.engine.repo_of(x['reference'])==targets[0][4]
+                 for x in admission.stage_reservations(base,role,host).values()),'ACCOUNTS_STAGED_RECOVERY_REQUIRED')
 rows={};baseline={};renderer_evidence=None
 for name,project,s,ref,repo in targets:
     need(name not in rows and re.fullmatch(re.escape(repo)+r'@sha256:[0-9a-f]{64}',ref),'TARGET_SCOPE')
@@ -116,6 +131,19 @@ for name,project,s,ref,repo in targets:
     live_rev=(im['Config'].get('Labels') or {}).get('org.opencontainers.image.revision','')
     before=config(cmd,s,wd)
     need(inspect('image',before['image'])['Id']==r['Image'],'COMPOSE_BASELINE_IMAGE:'+name)
+    if accounts:
+        admission.accounts_direct_health(r,D)
+        # Compose itself owns the live config hash. Refuse if files, env or
+        # interpolation no longer reproduce the already-running service.
+        live_hash=l.get('com.docker.compose.config-hash','')
+        rendered_hash=out(cmd+['--profile','*','config','--hash',s],cwd=wd).split()
+        need(re.fullmatch(r'[0-9a-f]{64}',live_hash) and rendered_hash==[s,live_hash],
+             'ACCOUNTS_COMPOSE_BASELINE_HASH')
+        need(all(before.get('environment',{}).get(k)==v for k,v in admission.ACCOUNTS_DIRECT_ENV.items()),
+             'ACCOUNTS_RENDERED_AUTHORITY_DRIFT')
+        need(before.get('container_name')==name and not before.get('ports')
+             and not before.get('build') and not before.get('privileged') and not before.get('network_mode'),
+             'ACCOUNTS_COMPOSE_SCOPE')
     if renderer:
         need(name==RUNNER_NAME and live_rev!=rev,'RENDERER_REQUIRES_FORWARD_RUNNER_REPLACEMENT')
         renderer_evidence=verify_renderer(r,before)
@@ -132,6 +160,16 @@ import housekeeper as admission
 role,admission_host,admission_config=admission.admission_context()
 need(admission_host==host,'HOUSEKEEPER_ADMISSION_HOST_DRIFT')
 reservation,ids=admission.admission_prepare_and_pull(base,role,host,admission_config,rev,targets,baseline,D)
+if accounts:
+    # Existing canonical schema fingerprint implementation, executed without
+    # networking or mounted secrets on the two exact local immutable images.
+    sys.path.insert(0,'/usr/local/lib/zoe-housekeeper/deployment')
+    from application_update import schema_hash
+    from types import SimpleNamespace
+    name=targets[0][0];ref=targets[0][3]
+    old_hash=schema_hash(SimpleNamespace(D=D),baseline[name]['image'])
+    new_hash=schema_hash(SimpleNamespace(D=D),ref)
+    need(re.fullmatch(r'[0-9a-f]{64}',old_hash) and old_hash==new_hash,'ACCOUNTS_IMAGE_SCHEMA_CHANGED')
 for ref in sorted(ids):print('DIRECT_IMAGE_READY='+ref,flush=True)
 folder=base/'direct-rollouts';folder.mkdir(mode=0o700,exist_ok=True)
 need(folder.is_dir() and not folder.is_symlink() and folder.stat().st_uid==0 and not folder.stat().st_mode&0o077,'ROLLOUT_DIRECTORY')
@@ -168,10 +206,16 @@ for name,(s,ref,wd,cmd,before) in rows.items():
     need(config(cmd,s,wd)==before,'COMPOSE_BASELINE_CHANGED:'+name)
     if name in plans:
         record('replace-intent',name);print('DIRECT_REPLACE='+name,flush=True)
-        run(plans[name]+['up','-d','--no-deps','--no-build','--pull','never','--force-recreate',s],cwd=wd)
+        flags=['up','-d','--no-deps','--no-build','--pull','never','--force-recreate']
+        if accounts:flags+=['--wait','--wait-timeout','240']
+        run(plans[name]+flags+[s],cwd=wd)
     else:print('DIRECT_ALREADY_CURRENT='+name,flush=True)
     x=inspect('container',name)
     need(x['Image']==ids[ref],'DIRECT_IMAGE_MISMATCH:'+name)
+    if accounts:
+        admission.accounts_direct_health(x,D)
+        need(config(plans.get(name,cmd),s,wd)==(dict(before,image=ref,pull_policy='never') if name in plans else before),
+             'ACCOUNTS_COMPOSE_REPLACEMENT_DRIFT')
     if renderer:
         check_pin(x,RENDERER_KEY,renderer['image_id']);check_pin(x,'RUNNER_EXECUTION_POOL','zoebuild');check_pin(x,'ZOEBUILD_PROJECT_THUMBNAILS_ENABLED','true')
         print('DIRECT_RENDERER_PIN=PASS IMAGE_ID='+renderer['image_id'],flush=True)
@@ -183,7 +227,7 @@ for name,(_,ref,_,_,_) in rows.items():
     state_row=x['State'];print('DIRECT_SERVICE_STATUS='+name+' RUNNING='+str(state_row['Running'])+' HEALTH='+state_row.get('Health',{}).get('Status','none')+' IMAGE='+x['Image'],flush=True)
 record('images-replaced')
 admission.admission_finish(base,reservation,work/'journal.json',D)
-print('DIRECT_HOST_IMAGE_REPLACEMENT=PASS HEALTH_ACCEPTANCE=NOT_RUN',flush=True)
+print('DIRECT_HOST_IMAGE_REPLACEMENT=PASS HEALTH_ACCEPTANCE='+('ACCOUNTS_CENTRAL_PROBE_PASS' if accounts else 'NOT_RUN'),flush=True)
 '''
 
 
@@ -305,6 +349,51 @@ def renderer_request(root, rev, image_id):
             'seccomp_sha256':hashlib.sha256(json.loads(match.group(1)).encode()).hexdigest()}
 
 
+def accounts_plan(root,rev,receipt,baseline,app):
+    """Conservative independent Accounts source scope; no cross-product changes."""
+    name='zoeskoul-accounts';b=baseline[name];ref=receipt['image'];old=b['revision']
+    need(SHA.fullmatch(old) and old!=rev and b['image']!=ref,'ACCOUNTS_FORWARD_RELEASE_REQUIRED')
+    ancestor(root,old,rev)
+    paths=[v for v in git(root,'diff','--name-only','--no-renames','-z',old,rev).split('\0') if v]
+    # Shared DB, auth, payment and infrastructure changes need coordinated
+    # release qualification, not a direct Accounts-only restart.
+    changes=application_paths(paths)
+    need(bool(changes) and all(v.startswith('apps/accounts/') for v in changes),
+         'ACCOUNTS_INDEPENDENT_SOURCE_SCOPE')
+    before=app.git_migration_inventory(root,old);after=app.git_migration_inventory(root,rev)
+    need(bool(before) and before==after and not git(root,'diff','--name-only',old,rev,'--','packages/db/prisma'),
+         'ACCOUNTS_MIGRATION_INVENTORY_CHANGED')
+    return {'schema':1,'kind':'accounts-existing-central-image-only','revision':rev,'build':receipt,
+            'baseline':baseline,'source_paths':changes,'migration_inventory_sha256':hashlib.sha256(json.dumps(before,sort_keys=True,separators=(',',':')).encode()).hexdigest()}
+
+
+def accounts_rollout(root,rev,args,deploy,app,release):
+    need(not args.platform_images and not args.renderer_image_id and not git(root,'status','--porcelain'),
+         'ACCOUNTS_INDEPENDENT_SCOPE')
+    need(release.RUN.fullmatch(args.accounts_run_id),'ACCOUNTS_BUILD_IDENTITY')
+    c=release.Commands(root);receipt=release.confirm_accounts_candidate(c,rev,args.accounts_run_id)
+    m=deploy.manifest(root/DEPLOYMENT/'release-v1.json');name='zoeskoul-accounts'
+    # The operator supplies the existing project identity; the host checks it
+    # against the actual running Accounts container, never adopts a guess.
+    targets=[[name,args.accounts_project,'accounts',receipt['image'],release.ACCOUNTS_IMAGE]]
+    def command(mode,baseline):
+        return 'sudo /usr/bin/python3 -I -B -c '+shlex.quote(REMOTE)+' '+ ' '.join(map(shlex.quote,
+          [m['HOSTS']['web'][1],mode,rev,json.dumps(targets,separators=(',',':')),
+           json.dumps(baseline,separators=(',',':')),'accounts','{}']))
+    baseline=parse_baseline(deploy.ssh(m,'web',command('inspect',{}),timeout=120,capture=True),targets)
+    plan=dict(accounts_plan(root,rev,receipt,baseline,app),targets=targets)
+    approval=hashlib.sha256(json.dumps(plan,sort_keys=True,separators=(',',':')).encode()).hexdigest()
+    print('ACCOUNTS_DIRECT_PLAN_SHA='+approval,flush=True)
+    print('ACCOUNTS_DIRECT_PLAN='+json.dumps(plan,sort_keys=True,separators=(',',':')),flush=True)
+    if not args.deploy:
+        print('ACCOUNTS_DIRECT_PLAN=PASS PRODUCTION_MUTATION=NO',flush=True);return
+    need(args.approve_accounts_plan==approval,'ACCOUNTS_EXACT_PLAN_APPROVAL_REQUIRED')
+    need(release.confirm_accounts_candidate(c,rev,args.accounts_run_id)==receipt and not git(root,'status','--porcelain'),
+         'ACCOUNTS_BUILD_EVIDENCE_DRIFT')
+    deploy.ssh(m,'web',command('deploy',baseline),timeout=3600)
+    print('ACCOUNTS_DIRECT_ROLLOUT=PASS CENTRAL_HEALTH=PASS DATABASE_MIGRATION=NOT_RUN',flush=True)
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     mode = p.add_mutually_exclusive_group()
@@ -314,7 +403,16 @@ def main():
     p.add_argument('--renderer-image-id', help='Accepted rootless renderer local image ID; requires a new Runner image in the platform receipt')
     p.add_argument('--repo', type=Path, default=default_repo(), help='Repository directory (default: containing repository or current directory)')
     p.add_argument('--revision', default='HEAD', help='Built main commit (default: HEAD)')
+    p.add_argument('--accounts-run-id',help='Existing-central Accounts only: exact successful main CI run')
+    p.add_argument('--accounts-project',help='Existing Accounts Compose project from live inspection')
+    p.add_argument('--approve-accounts-plan',help='Exact Accounts plan SHA from read-only review')
     args = p.parse_args()
+    need((args.accounts_project is not None)==(args.accounts_run_id is not None)
+         and (args.accounts_project is None or re.fullmatch('[a-z0-9][a-z0-9_-]*',args.accounts_project)),
+         'ACCOUNTS_DIRECT_PROJECT_REQUIRED')
+    need((args.approve_accounts_plan is not None)==(args.accounts_run_id is not None and args.deploy)
+         and (args.approve_accounts_plan is None or re.fullmatch('[a-f0-9]{64}',args.approve_accounts_plan)),
+         'ACCOUNTS_EXACT_PLAN_APPROVAL_REQUIRED')
     root = Path(git(args.repo.resolve(),'rev-parse','--show-toplevel'))
     d = root/DEPLOYMENT
     need(d.is_dir(), 'ZOEBUILD_DEPLOYMENT_DIRECTORY_MISSING')
@@ -326,6 +424,8 @@ def main():
     rev = git(root,'rev-parse','--verify','--end-of-options',args.revision+'^{commit}')
     need(SHA.fullmatch(rev) is not None,'REVISION_INVALID')
     ancestor(root,rev,'HEAD')
+    if args.accounts_run_id is not None:
+        return accounts_rollout(root,rev,args,deploy,app,release)
     common = Path(git(root,'rev-parse','--git-common-dir'))
     if not common.is_absolute():common = root/common
     state = common/'zoebuild-release-build'

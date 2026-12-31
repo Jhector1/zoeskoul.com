@@ -51,6 +51,28 @@ separately after replacement. No new build is necessary solely for this tool.
 Run `python3 -B zoe-infra/hosts/zoebuild/production/fast-rollout/fast_app_rollout_test.py`
 for local tests.
 
+## Existing-central Accounts-only upgrade (HK3C3E)
+
+After consolidated housekeeper installation and qualification, review the
+independent Accounts image upgrade without production mutation:
+
+```sh
+f=zoe-infra/hosts/zoebuild/production/fast-rollout/fast_app_rollout.py
+python3 -B "$f" --plan --revision "$REVIEWED_SHA" \
+  --accounts-run-id "$ACCOUNTS_CI_RUN_ID" --accounts-project "$EXISTING_PROJECT"
+```
+
+Use the actual existing Compose project from the live Accounts service label.
+Only after reviewing the exact CI receipt and `ACCOUNTS_DIRECT_PLAN_SHA`,
+repeat with `--deploy` and `--approve-accounts-plan "$REVIEWED_PLAN_SHA"`.
+Do not pre-stage: the direct admission transaction reserves and pulls the
+candidate. Only independent Accounts source changes and unchanged schema are
+accepted. Both actual image schema fingerprints must match. The central
+health probe must pass before and after single-service replacement and at
+finalization. Requests may be interrupted; no full OAuth/session acceptance,
+automatic rollback, migration or first authority activation is provided.
+Partial replacement remains fenced. Do not run on production until qualified.
+
 ## Fast occupied hosting-controller upgrade (V15.4 reviewed successor)
 
 The retained legacy controller rejects valid large-media artifacts. The canonical

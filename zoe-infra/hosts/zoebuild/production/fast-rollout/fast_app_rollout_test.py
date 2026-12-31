@@ -199,5 +199,101 @@ class FastImageOnlyTest(unittest.TestCase):
         self.assertTrue(all(c.args[0][:2]==['git','show'] and c.args[0][2].startswith(self.rev+':') for c in call.call_args_list))
 
 
+class AccountsDirectRolloutTest(unittest.TestCase):
+    rev='a'*40
+    name='zoeskoul-accounts'
+    repo=release.ACCOUNTS_IMAGE
+    old=repo+'@sha256:'+'1'*64
+    new=repo+'@sha256:'+'2'*64
+    oldid='sha256:'+'3'*64
+    newid='sha256:'+'4'*64
+
+    def test_source_scope_and_migrations(self):
+        base={self.name:{'revision':'b'*40,'image':self.old}}
+        receipt={'image':self.new};app=Mock();app.git_migration_inventory.return_value={'initial':'c'*64}
+        with patch.object(rollout,'ancestor'),patch.object(rollout,'git',side_effect=['apps/accounts/src/page.tsx\0','']):
+            plan=rollout.accounts_plan(Path('/repo'),self.rev,receipt,base,app)
+            self.assertEqual(plan['source_paths'],['apps/accounts/src/page.tsx'])
+        with patch.object(rollout,'ancestor'),patch.object(rollout,'git',return_value='packages/auth-client/src/index.ts\0'):
+            with self.assertRaisesRegex(RuntimeError,'ACCOUNTS_INDEPENDENT_SOURCE_SCOPE'):rollout.accounts_plan(Path('/repo'),self.rev,receipt,base,app)
+        app.git_migration_inventory.side_effect=[{'a':'b'},{'a':'c'}]
+        with patch.object(rollout,'ancestor'),patch.object(rollout,'git',return_value='apps/accounts/src/page.tsx\0'):
+            with self.assertRaisesRegex(RuntimeError,'ACCOUNTS_MIGRATION_INVENTORY_CHANGED'):rollout.accounts_plan(Path('/repo'),self.rev,receipt,base,app)
+
+    def test_exact_operator_plan_approval(self):
+        from types import SimpleNamespace
+        args=SimpleNamespace(platform_images=False,renderer_image_id=None,accounts_run_id='123',accounts_project='accounts',deploy=False,approve_accounts_plan=None)
+        candidate={'image':self.new,'revision':self.rev,'run_id':'123'}
+        baseline={self.name:{'container_id':'5'*64,'image':self.old,'revision':'b'*40,'image_id':self.oldid,'compose_sha256':'c'*64}}
+        dep=Mock();dep.manifest.return_value={'HOSTS':{'web':['fixture','web']}}
+        dep.ssh.return_value=('DIRECT_BASELINE_JSON='+json.dumps(baseline)+'\n').encode()
+        app=Mock();app.git_migration_inventory.return_value={'initial':'c'*64}
+        def git(root,*args):return 'apps/accounts/src/page.tsx\0' if '--no-renames' in args else ''
+        with patch.object(rollout,'git',side_effect=git),patch.object(rollout,'ancestor'),patch.object(release,'confirm_accounts_candidate',return_value=candidate),contextlib.redirect_stdout(io.StringIO()) as stdout:
+            rollout.accounts_rollout(Path('/repo'),self.rev,args,dep,app,release)
+            sha=next(line.split('=',1)[1] for line in stdout.getvalue().splitlines() if line.startswith('ACCOUNTS_DIRECT_PLAN_SHA='))
+            dep.ssh.assert_called_once();args.deploy=True;args.approve_accounts_plan='0'*64
+            with self.assertRaisesRegex(RuntimeError,'ACCOUNTS_EXACT_PLAN_APPROVAL_REQUIRED'):rollout.accounts_rollout(Path('/repo'),self.rev,args,dep,app,release)
+            self.assertEqual(dep.ssh.call_count,2)
+            args.approve_accounts_plan=sha;rollout.accounts_rollout(Path('/repo'),self.rev,args,dep,app,release)
+            self.assertEqual(dep.ssh.call_count,4);self.assertEqual(dep.ssh.call_args.kwargs['timeout'],3600)
+
+    def remote_fixture(self, *, drift=False, schema_drift=False, unhealthy=False, staged=False):
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d).resolve();(root/'base').mkdir(mode=0o700);(root/'compose.json').write_text('{}')
+            row={'Name':'/'+self.name,'Id':'5'*64,'Image':self.oldid,'Config':{'Image':self.old,'Labels':{'com.docker.compose.project':'accounts','com.docker.compose.service':'accounts','com.docker.compose.project.working_dir':str(root),'com.docker.compose.project.config_files':str(root/'compose.json'),'com.docker.compose.config-hash':'c'*64}},'State':{'Running':True,'Health':{'Status':'healthy'}}}
+            targets=[[self.name,'accounts','accounts',self.new,self.repo]];commands=[]
+            admission=Mock();admission.admission_context.return_value=('web',socket.gethostname(),{});admission.admission_prepare_and_pull.return_value=({'fixture':True},{self.new:self.newid})
+            admission.ACCOUNTS_DIRECT_ENV={'ZOESKOUL_ACCOUNTS_CENTRAL_PROD':'true'}
+            admission.stage_reservations.return_value={'accounts':{'reference':self.new}} if staged else {}
+            admission.engine.repo_of.side_effect=lambda ref:ref.split('@')[0]
+            def health(value,docker):
+                if value['State']['Health']['Status']!='healthy':raise RuntimeError('ACCOUNTS_UNHEALTHY_FIXTURE')
+            admission.accounts_direct_health.side_effect=health
+            schema=Mock(side_effect=['d'*64,('e' if schema_drift else 'd')*64]);app=SimpleNamespace(schema_hash=schema)
+            def output(cmd,**kwargs):
+                commands.append(cmd)
+                if cmd[3:5]==['container','inspect']:return json.dumps([row])
+                if cmd[3:5]==['image','inspect']:
+                    ref=cmd[5];old=ref in (self.old,self.oldid);return json.dumps([{'Id':self.oldid if old else self.newid,'RepoDigests':[self.old if old else self.new],'Config':{'Labels':{'org.opencontainers.image.revision':'b'*40 if old else self.rev}}}])
+                if '--hash' in cmd:return 'accounts '+('d' if drift else 'c')*64+'\n'
+                if 'config' in cmd:
+                    v={'image':self.old,'container_name':self.name,'environment':dict(admission.ACCOUNTS_DIRECT_ENV)}
+                    if cmd.count('-f')==2:v.update(image=self.new,pull_policy='never')
+                    return json.dumps({'services':{'accounts':v}})
+                raise AssertionError(cmd)
+            def run(cmd,**kwargs):
+                commands.append(cmd)
+                self.assertEqual(cmd[-11:],['up','-d','--no-deps','--no-build','--pull','never','--force-recreate','--wait','--wait-timeout','240','accounts'])
+                row.update(Image=self.newid,Id='6'*64,State={'Running':True,'Health':{'Status':'unhealthy' if unhealthy else 'healthy'}})
+            source=rollout.REMOTE.replace("Path('/var/lib/zoebuild-deploy')",'Path('+repr(str(root/'base'))+')').replace('st_uid==0','st_uid=='+str(os.getuid()))
+            def remote(mode,baseline):
+                ns={};stdout=io.StringIO()
+                with patch.dict(sys.modules,{'housekeeper':admission,'application_update':app}),patch.object(sys,'path',list(sys.path)),patch.object(sys,'argv',['remote',socket.gethostname(),mode,self.rev,json.dumps(targets),json.dumps(baseline),'accounts','{}']),patch.object(os,'geteuid',return_value=0),patch.object(os,'umask'),patch.dict(os.environ),patch.object(subprocess,'check_output',side_effect=output),patch.object(subprocess,'run',side_effect=run),contextlib.redirect_stdout(stdout):
+                    try:exec(compile(source,'remote','exec'),ns)
+                    except SystemExit as e:self.assertEqual(e.code,0)
+                    finally:
+                        if 'lock' in ns:ns['lock'].close()
+                return stdout.getvalue()
+            if drift or staged:
+                with self.assertRaisesRegex(RuntimeError,'ACCOUNTS_(COMPOSE_BASELINE_HASH|STAGED_RECOVERY_REQUIRED)'):remote('inspect',{})
+                admission.admission_prepare_and_pull.assert_not_called();return
+            baseline=rollout.parse_baseline(remote('inspect',{}).encode(),targets)
+            if schema_drift or unhealthy:
+                with self.assertRaisesRegex(RuntimeError,'ACCOUNTS_(IMAGE_SCHEMA_CHANGED|UNHEALTHY_FIXTURE)'):remote('deploy',baseline)
+                admission.admission_finish.assert_not_called()
+                self.assertEqual(sum('up' in c for c in commands),0 if schema_drift else 1);return
+            result=remote('deploy',baseline)
+            self.assertIn('ACCOUNTS_CENTRAL_PROBE_PASS',result);admission.admission_finish.assert_called_once()
+            self.assertEqual(sum('up' in c for c in commands),1);self.assertEqual(schema.call_count,2)
+
+    def test_actual_remote_accounts_replacement(self):self.remote_fixture()
+    def test_actual_remote_refuses_compose_drift(self):self.remote_fixture(drift=True)
+    def test_actual_remote_refuses_schema_drift(self):self.remote_fixture(schema_drift=True)
+    def test_actual_remote_refuses_failed_health_handoff(self):self.remote_fixture(unhealthy=True)
+    def test_actual_remote_refuses_existing_stage(self):self.remote_fixture(staged=True)
+
+
 if __name__ == '__main__':
     unittest.main()

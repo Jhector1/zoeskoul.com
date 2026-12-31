@@ -1869,8 +1869,38 @@ def admission_prepare_and_pull(base,role,host,config,revision,targets,baseline,d
     return doc,controller_candidate_ids(images,refs,revision,complete=True)
 
 
+ACCOUNTS_DIRECT_NETWORKS = frozenset({'zoeskoul-accounts-ingress-private','zoeskoul-accounts-egress',
+                                     'zoeskoul_db_private','zoeskoul-build-handoff-private'})
+ACCOUNTS_DIRECT_ENV = {'NODE_ENV':'production','ZOESKOUL_ACCOUNTS_ENTRY_ENABLED':'true',
+                       'ZOESKOUL_ACCOUNTS_CENTRAL_PROD':'true','ZOESKOUL_ACCOUNTS_CENTRAL_DEV':'false',
+                       'ZOESKOUL_ACCOUNTS_CENTRAL_STAGING':'false','ZOESKOUL_ACCOUNTS_LEGACY_SESSION_POLICY':'reauthenticate',
+                       'ZOESKOUL_ACCOUNTS_WEBSITE_ORIGIN':'https://zoeskoul.com',
+                       'ZOESKOUL_ACCOUNTS_ORIGIN':'https://accounts.zoeskoul.com',
+                       'AUTH_URL':'https://accounts.zoeskoul.com','NEXTAUTH_URL':'https://accounts.zoeskoul.com'}
+
+
+def accounts_direct_health(row,docker=engine.D):
+    """Existing central authority only. Never enable authority or change routes."""
+    state=row['State'];cfg=row['Config'];labels=cfg.get('Labels') or {};hostcfg=row['HostConfig']
+    need(row['Name']=='/zoeskoul-accounts' and labels.get('com.docker.compose.service')=='accounts'
+         and state['Running'] and state.get('Health',{}).get('Status')=='healthy'
+         and not state.get('Restarting') and not state.get('OOMKilled')
+         and not hostcfg.get('Privileged') and not hostcfg.get('PortBindings')
+         and hostcfg.get('RestartPolicy',{}).get('Name')=='unless-stopped'
+         and set(row['NetworkSettings']['Networks'])==ACCOUNTS_DIRECT_NETWORKS
+         and not any((row['NetworkSettings'].get('Ports') or {}).values()),'HOUSEKEEPER_ACCOUNTS_CENTRAL_HEALTH')
+    env=cfg.get('Env') or []
+    need(all([x for x in env if x.startswith(k+'=')]==[k+'='+v] for k,v in ACCOUNTS_DIRECT_ENV.items()),
+         'HOUSEKEEPER_ACCOUNTS_AUTHORITY_DRIFT')
+    # Probe the actual running process rather than trusting a generic Docker
+    # healthcheck or a candidate that was tested with OAuth disabled.
+    js="fetch('http://127.0.0.1:3005/api/health',{signal:AbortSignal.timeout(5000)}).then(async r=>{const j=await r.json();if(!r.ok||j.ok!==true||j.service!=='accounts'||j.oauthAuthority!==true||j.mode!=='central-authority-configured')process.exit(1)}).catch(()=>process.exit(1))"
+    subprocess.run(docker+['exec',row['Id'],'node','-e',js],stdin=subprocess.DEVNULL,
+                   stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=15,check=True)
+
+
 def admission_finish(base,doc,journal,docker=engine.D):
-    """Accept image replacement evidence only; health acceptance stays separate."""
+    """Accept image replacement evidence; Accounts also requires central health."""
     intent=doc['intent'];folder=journal.parent
     need('owner' not in intent,'HOUSEKEEPER_ADMISSION_WRONG_CONTROLLER')
     need(folder.parent==base/'direct-rollouts' and re.fullmatch(r'fast-[a-f0-9]{9}-[a-zA-Z0-9_]+',folder.name)
@@ -1896,6 +1926,12 @@ def admission_finish(base,doc,journal,docker=engine.D):
         expected.append({'event':'image-replaced','service':name})
     expected.append({'event':'images-replaced','service':None})
     need(j['events']==expected,'HOUSEKEEPER_ADMISSION_JOURNAL_INCOMPLETE')
+    # Accounts must not release its reservation on image identity alone,
+    # including when an operator retries final archival after a lost reply.
+    if any(t[0]=='zoeskoul-accounts' for t in intent['targets']):
+        need(len(intent['targets'])==1 and intent['role']=='web'
+             and intent['targets'][0][2]=='accounts','HOUSEKEEPER_ACCOUNTS_DIRECT_SCOPE')
+        accounts_direct_health(rows['zoeskoul-accounts'],docker)
     # Unchanged shared consumers must still retain their exact container identities.
     for repo,f in doc['families'].items():
         actual={n for n,r in rows.items() if r['Image'] in {im['Id'] for im in images if repo in image_repos(im)}}
