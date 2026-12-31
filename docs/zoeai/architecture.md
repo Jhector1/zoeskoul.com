@@ -27,6 +27,8 @@ All paths except health require a server peer. Browser clients must use authenti
 | GET /v1/executions/:id/events?after=N | NDJSON frames strictly after N. Start at zero. Same authenticated context required. |
 | POST /v1/executions/:id/cancel | Stop queued work or signal running work. No automatic refund or paid replay. |
 
+The workflow client can abandon a known callback key on cancellation or local authorization failure. Abandonment is signed, single-use and bound to the exact scope; it frees the in-process workflow slot without returning project content. It does not cancel, replay, refund or settle any child dispatch. If the key has already been consumed, or the next response is lost, the original deadline and product reconciliation still apply. This is bounded turn cleanup, not durable cross-process parent recovery.
+
 The child lifecycle is pending, running, then completed, failed or interrupted. Cancellation moves pending directly to cancelled and running to cancelling until acknowledgement. After an ambiguous crash the deadline sweeper marks running work interrupted. It never steals and replays the call. Inspect the product checkpoint, journal and canonical provider evidence before authorizing a new operation. Explicit fallback remains disabled at this boundary. The existing reviewed planner can create a separately admitted attempt. No unapproved Claude, Gemini text, alternate endpoint or cross-provider failover is enabled.
 
 ## Trust boundaries and retirement

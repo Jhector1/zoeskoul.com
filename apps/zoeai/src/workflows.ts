@@ -5,7 +5,7 @@ import {agentEditPrompt,pageEditPrompt,ZOE_CAPABILITY_CONVERSATION_POLICY} from 
 import {ZOE_NATURAL_CONVERSATION_POLICY} from '@zoeskoul/ai-core/zoeConversationV2'
 import {randomUUID} from 'node:crypto'
 import {digest,type Scope} from '@zoeskoul/ai-client/protocol'
-import {operations,type Answer,type Reply,type Operation,type Workflow} from '@zoeskoul/ai-client/workflow'
+import {operations,type Answer,type Reply,type Operation,type Workflow,type Abandon} from '@zoeskoul/ai-client/workflow'
 import {draftMail} from '@zoeskoul/ai-core/mail'
 import {limit,Refused} from './store'
 
@@ -21,17 +21,26 @@ export async function loadAgent(){
 export function workflows(authorize:(s:Scope)=>Promise<void>){
   const pending=new Map<string,Pending>()
   const active={project:0,mail:0,classification:0,page:0,plan:0,debug:0}
-  return async(scope:Scope,request:Start|Answer):Promise<Reply>=>{
+  return async(scope:Scope,request:Start|Answer|Abandon):Promise<Reply>=>{
+    if(!request||typeof request!=='object'||Array.isArray(request))throw new Refused(400)
     const owner=digest(scope)
     if('key' in request){
+      if(typeof request.key!=='string')throw new Refused(400)
       const resume=pending.get(request.key)
       if(!resume||resume.owner!==owner)throw new Refused(404)
+      if('abandon' in request){
+        if(request.abandon!==true||Object.keys(request).length!==2)throw new Refused(400)
+        // A signed, exact-scope cleanup is allowed even after authority expires.
+        // It returns no customer data and never cancels or refunds paid children.
+        resume.reject()
+        return {kind:'abandoned'}
+      }
       pending.delete(request.key)
       try{await authorize(scope)}catch(e){resume.reject();throw e}
       return resume.advance(request)
     }
     const {flow,data,operations:offered,recover}=request
-    if(!data||!Array.isArray(offered)||!offered.includes('generate')||
+    if(!data||typeof data!=='object'||Array.isArray(data)||!Array.isArray(offered)||!offered.includes('generate')||
        offered.some(op=>!operations.includes(op))||new Set(offered).size!==offered.length)throw new Refused(400)
     if(flow==='plan'){
       if(scope.capability!=='website.generate'||offered.length!==1||!data.metering)throw new Refused()
@@ -52,16 +61,23 @@ export function workflows(authorize:(s:Scope)=>Promise<void>){
     await authorize(scope)
     if(active[flow]>=limit(flow.toUpperCase()+'_FLOWS',flow==='mail'?12:8,64))throw new Refused(429)
     active[flow]++
+    let stopped=false
     let deliver!:(reply:Reply)=>void
     const turn=()=>new Promise<Reply>(done=>{deliver=done})
     const initial=turn()
     const call=async(operation:Operation,...args:unknown[])=>{
+      if(stopped||!offered.includes(operation))throw new Refused()
       await authorize(scope)
+      if(stopped)throw new Refused()
       const key=randomUUID()
       const answer=await new Promise<Answer>((resolve,reject)=>{
-        const timer=setTimeout(()=>{pending.delete(key);reject(new Refused(408))},310000).unref()
-        pending.set(key,{owner,reject:()=>{clearTimeout(timer);reject(new Refused())},
-          advance:answer=>{clearTimeout(timer);const next=turn();resolve(answer);return next}})
+        const stop=(status:number)=>{stopped=true;pending.delete(key);clearTimeout(timer);reject(new Refused(status))}
+        const timer=setTimeout(()=>stop(408),310000).unref()
+        pending.set(key,{owner,reject:()=>stop(403),
+          advance:answer=>{
+            if(stopped)throw new Refused(408)
+            clearTimeout(timer);const next=turn();resolve(answer);return next
+          }})
         deliver({kind:'call',operation,args,key})
       })
       if(answer.fault)throw Object.assign(new Error('DOMAIN_REFUSED'),answer.fault,{key})
@@ -101,8 +117,8 @@ export function workflows(authorize:(s:Scope)=>Promise<void>){
       if(recover)data.recoverModelStep=(e:{recovery?:string})=>e.recovery??null
       return (await loadAgent())(data)
     }
-    void run().then(async result=>{await authorize(scope);deliver(result)})
-      .catch(e=>deliver(e?.key?{kind:'domain',key:e.key}:{kind:'failed'}))
+    void run().then(async result=>{if(!stopped){await authorize(scope);deliver(result)}})
+      .catch(e=>{if(!stopped)deliver(e?.key?{kind:'domain',key:e.key}:{kind:'failed'})})
       .finally(()=>{active[flow]--})
     return initial
   }

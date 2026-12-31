@@ -11,8 +11,9 @@ export type Workflow='project'|'mail'|'classification'|'page'|'plan'|'debug'
 export type Reply={kind:'call',key:string,operation:Operation,args:unknown[]}
   |{kind:'done',value:unknown}|{kind:'domain',key:string}|{kind:'agent',code:string,progress?:unknown,pause?:unknown}
   |{kind:'configuration'}|{kind:'planning',code:'BUILD_AI_SPEC_INVALID'|'BUILD_AI_PROMPT_INVALID'|'BUILD_AI_STACK_INCOMPATIBLE',message:string,issues:readonly string[]}
-  |{kind:'credit'}|{kind:'failed'}|{kind:'exhausted'}
+  |{kind:'credit'}|{kind:'failed'}|{kind:'exhausted'}|{kind:'abandoned'}
 export type Answer={key:string,value?:unknown,fault?:{name:string,code:string,status?:number,recovery?:string|null}}
+export type Abandon={key:string,abandon:true}
 export type Authority={scope:Scope,signal?:AbortSignal,check:()=>Promise<void>}
 export function responseProof(secret:string,nonce:string,body:string){
   return createHmac('sha256',secret).update('zoeai-workflow-v1/'+nonce+'/').update(body).digest('hex')
@@ -21,7 +22,7 @@ export class WorkflowUnavailable extends Error{
   constructor(){super('ZOEAI_WORKFLOW_UNAVAILABLE')}
 }
 export async function runWorkflow(authority:Authority,flow:Workflow,input:object,
-    config=peer()):Promise<Exclude<Reply,{kind:'domain'|'call'|'failed'}>>{
+    config=peer()):Promise<Exclude<Reply,{kind:'domain'|'call'|'failed'|'abandoned'}>>{
   const {scope,signal}=authority
   const callbacks=new Map<Operation,(...args:unknown[])=>unknown>()
   const errors=new Map<string,unknown>()
@@ -35,35 +36,63 @@ export async function runWorkflow(authority:Authority,flow:Workflow,input:object
   const recover='recoverModelStep' in input && typeof input.recoverModelStep==='function'?input.recoverModelStep:null
   let request:object={flow,data,operations:[...callbacks.keys()],recover:!!recover,id:randomUUID()}
   const path='/v1/workflows'
-  for(;;){
-    await authority.check()
-    signal?.throwIfAborted()
-    const body=JSON.stringify(request)
+  const send=async(body:string,requestSignal:AbortSignal)=>{
     const h=headers(config.secret,path,scope,body)
-    const timeout=AbortSignal.timeout(60000)
-    const reply=await (async()=>{
-      const res=await fetch(config.origin+path,{method:'POST',headers:h,body,redirect:'error',cache:'no-store',
-        signal:signal?AbortSignal.any([signal,timeout]):timeout})
-      const raw=await res.text(),mac=res.headers.get('x-ai-response')??''
-      if(!res.ok||!/^[a-f0-9]{64}$/.test(mac)||
-         !timingSafeEqual(Buffer.from(mac),Buffer.from(responseProof(config.secret,h['x-ai-nonce'],raw))))throw new WorkflowUnavailable()
-      return JSON.parse(raw) as Reply
-    })().catch(()=>{signal?.throwIfAborted();throw new WorkflowUnavailable()})
-    if(reply.kind==='domain'&&errors.has(reply.key))throw errors.get(reply.key)
-    if(reply.kind==='configuration'||reply.kind==='planning'||reply.kind==='done'||reply.kind==='agent'||reply.kind==='credit'||reply.kind==='exhausted')return reply
-    if(reply.kind!=='call')throw new WorkflowUnavailable()
-    const callback=callbacks.get(reply.operation)
-    if(!callback)throw new WorkflowUnavailable()
-    await authority.check()
-    signal?.throwIfAborted()
+    const res=await fetch(config.origin+path,{method:'POST',headers:h,body,redirect:'error',cache:'no-store',signal:requestSignal})
+    return {res,nonce:h['x-ai-nonce']}
+  }
+  let pendingKey:string|undefined
+  // Best-effort abandonment, not a retry or a financial cancellation. An
+  // independent short deadline lets us release a known turn after local abort.
+  // If the previous answer reached the gateway, only its next key can be freed.
+  const abandon=async()=>{
+    const key=pendingKey
+    pendingKey=undefined
+    if(!key)return
+    const body=JSON.stringify({key,abandon:true} satisfies Abandon)
     try{
-      request={key:reply.key,value:await callback(...reply.args)}
-    }catch(error){
-      errors.set(reply.key,error)
-      const code=error instanceof Error&&'code' in error?String(error.code):''
-      const status=error && typeof error==='object' && 'status' in error ? error.status : undefined
-      request={key:reply.key,fault:{status:typeof status==='number'&&Number.isInteger(status)?status:undefined,name:error instanceof Error?error.name:'Error',code,
-        recovery:reply.operation==='generate'?recover?.(error):null}}
+      const {res}=await send(body,AbortSignal.timeout(2000))
+      await res.body?.cancel()
+    }catch{/* The gateway's existing turn deadline remains authoritative. */}
+  }
+  let abortCleanup:Promise<void>|undefined
+  const onAbort=()=>{abortCleanup=abandon()}
+  signal?.addEventListener('abort',onAbort,{once:true})
+  try{
+    for(;;){
+      await authority.check()
+      signal?.throwIfAborted()
+      const body=JSON.stringify(request)
+      const timeout=AbortSignal.timeout(60000)
+      const reply=await (async()=>{
+        const {res,nonce}=await send(body,signal?AbortSignal.any([signal,timeout]):timeout)
+        const raw=await res.text(),mac=res.headers.get('x-ai-response')??''
+        if(!res.ok||!/^[a-f0-9]{64}$/.test(mac)||
+           !timingSafeEqual(Buffer.from(mac),Buffer.from(responseProof(config.secret,nonce,raw))))throw new WorkflowUnavailable()
+        return JSON.parse(raw) as Reply
+      })().catch(()=>{signal?.throwIfAborted();throw new WorkflowUnavailable()})
+      pendingKey=reply.kind==='call'?reply.key:undefined
+      signal?.throwIfAborted()
+      if(reply.kind==='domain'&&errors.has(reply.key))throw errors.get(reply.key)
+      if(reply.kind==='configuration'||reply.kind==='planning'||reply.kind==='done'||reply.kind==='agent'||reply.kind==='credit'||reply.kind==='exhausted')return reply
+      if(reply.kind!=='call')throw new WorkflowUnavailable()
+      const callback=callbacks.get(reply.operation)
+      if(!callback)throw new WorkflowUnavailable()
+      await authority.check()
+      signal?.throwIfAborted()
+      try{
+        request={key:reply.key,value:await callback(...reply.args)}
+      }catch(error){
+        errors.set(reply.key,error)
+        const code=error instanceof Error&&'code' in error?String(error.code):''
+        const status=error && typeof error==='object' && 'status' in error ? error.status : undefined
+        request={key:reply.key,fault:{status:typeof status==='number'&&Number.isInteger(status)?status:undefined,name:error instanceof Error?error.name:'Error',code,
+          recovery:reply.operation==='generate'?recover?.(error):null}}
+      }
     }
+  }finally{
+    signal?.removeEventListener('abort',onAbort)
+    await abandon()
+    await abortCleanup
   }
 }
