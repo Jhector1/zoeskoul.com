@@ -282,7 +282,7 @@ describe.skipIf(!host)('private PostgreSQL attempt protocol',()=>{
       expect(results.map(result=>result[0])).toEqual([0,0])
     }
   },40000)
-  it.each(['working','proposal-ready','model-outcome'] as const)('replaces the gateway process at the %s boundary without replaying a callback',async boundary=>{
+  it.each(['working','proposal-ready','model-outcome','graceful-drain'] as const)('handles gateway process shutdown at the %s boundary without replaying a callback',async boundary=>{
     const id=randomUUID(),actor='restart-'+id,projectId='project-'+id,codeId='code-'+id,epoch=randomUUID(),sessionHash=randomBytes(32).toString('hex')
     await db.query('INSERT INTO "CodeProject" VALUES ($1,2,$2,NULL)',[codeId,actor])
     await db.query(`INSERT INTO "BuildProject" VALUES ($1,$2,'draft')`,[projectId,codeId])
@@ -313,11 +313,31 @@ describe.skipIf(!host)('private PostgreSQL attempt protocol',()=>{
     const generate=vi.fn(async(_request:unknown,step:number)=>{
       steps.push(step)
       if(boundary==='model-outcome'&&!restarted)await replace()
+      if(boundary==='graceful-drain'&&step===0){
+        child.kill('SIGTERM')
+        // The original callback is still outstanding. The listener must remain
+        // available to admitted continuations and report unready to routing.
+        await vi.waitFor(async()=>expect((await fetch(config.origin+'/health/ready',{signal:AbortSignal.timeout(1000)})).status).toBe(503),{timeout:5000})
+        const other=vi.fn(async()=>projectStep(0))
+        await expect(runWorkflow(authority,'project',{...projectFixture(),generate:other},config)).rejects.toMatchObject({message:'ZOEAI_WORKFLOW_UNAVAILABLE'})
+        expect(other).not.toHaveBeenCalled()
+      }
       return projectStep(step)
     })
     const data={...projectFixture(),checkpoint,generate}
     try{
       await waitReady(config.origin)
+      if(boundary==='graceful-drain'){
+        const exited=once(child,'exit')
+        const result=await runWorkflow(authority,'project',data,config)
+        expect(result).toMatchObject({kind:'done'})
+        if(result.kind!=='done')throw Error('Expected drained proposal')
+        expect(JSON.parse((result.value as {text:string}).text)).toMatchObject({summary:'Ready',edits:[{path:'landing.html'}]})
+        expect(saved?.phase).toBe('proposal-ready')
+        expect(steps).toEqual([0,1])
+        expect(await exited).toEqual([0,null])
+        return
+      }
       await expect(runWorkflow(authority,'project',data,config)).rejects.toMatchObject({message:'ZOEAI_WORKFLOW_UNAVAILABLE',checkpointReplyLost:boundary!=='model-outcome'})
       expect(restarted).toBe(true)
       expect(saved?.phase).toBe(boundary==='proposal-ready'?'proposal-ready':'working')

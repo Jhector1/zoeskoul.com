@@ -49,6 +49,38 @@ describe('workflow continuation lifecycle',()=>{
     const next=turn(await workflow(scope,input()))
     expect(await workflow(scope,{key:next,value:'fresh'})).toEqual({kind:'done',value:'fresh'})
   })
+  it('drains existing turns, rejects new starts and preserves single-use scope checks',async()=>{
+    const workflow=workflows(async()=>{})
+    const key=turn(await workflow(scope,input()))
+    let drained=false
+    const drain=workflow.drain()
+    expect(workflow.drain()).toBe(drain)
+    void drain.then(()=>{drained=true})
+    await tick()
+    expect(drained).toBe(false)
+    await expect(workflow(scope,input())).rejects.toMatchObject({status:503})
+    await expect(workflow({...scope,projectId:'other'},{key,value:'private'})).rejects.toMatchObject({status:404})
+    expect(await workflow(scope,{key,value:'finished'})).toEqual({kind:'done',value:'finished'})
+    await drain
+    expect(drained).toBe(true)
+    await expect(workflow(scope,{key,value:'replay'})).rejects.toMatchObject({status:404})
+  })
+  it('does not admit a start whose authority check crosses the drain boundary',async()=>{
+    let release!:()=>void
+    const workflow=workflows(()=>new Promise<void>(done=>{release=done}))
+    const starting=workflow(scope,input())
+    const rejected=expect(starting).rejects.toMatchObject({status:503})
+    await workflow.drain()
+    release()
+    await rejected
+  })
+  it('finishes draining when the last pending turn is abandoned',async()=>{
+    const workflow=workflows(async()=>{})
+    const key=turn(await workflow(scope,input()))
+    const drain=workflow.drain()
+    expect(await workflow(scope,{key,abandon:true})).toEqual({kind:'abandoned'})
+    await drain
+  })
   it('returns a typed refusal for malformed workflow input',async()=>{
     const workflow=workflows(async()=>{})
     for(const invalid of [null,[],{...input(),data:[]},{key:1}]){

@@ -139,5 +139,5 @@ export function gateway({authorize,store,secret,resolve,models,ready,maxBytes}:D
       else reply(res,code,{error:'ZOEAI_'+code})
     }finally{active--;readingBytes-=held}
   })
-  return server
+  return Object.assign(server,{drainWorkflows:workflow.drain})
 }

@@ -29,8 +29,8 @@ const ready=async()=>{
 await ready()
 if(role==='gateway')await loadAgent()
 const unlisten=await store.listen(role==='gateway'?'zoeai_frame':'zoeai_queue')
-const server=role==='gateway'?gateway({store,authorize:scope=>authorizeProject(pool,scope),resolve,models,secret:secret??'',ready,maxBytes:2*ZOE_EDIT_REQUEST_MAX_BYTES+4096})
-  :createServer(async(req,res)=>{
+const gatewayServer=role==='gateway'?gateway({store,authorize:scope=>authorizeProject(pool,scope),resolve,models,secret:secret??'',ready,maxBytes:2*ZOE_EDIT_REQUEST_MAX_BYTES+4096}):undefined
+const server=gatewayServer??createServer(async(req,res)=>{
     if(req.method!=='GET'||!['/health/live','/health/ready'].includes(req.url!)){
       res.writeHead(404).end()
       return
@@ -44,7 +44,17 @@ async function drain(){
   if(stop.signal.aborted)return
   stop.abort()
   clearInterval(cleanup)
-  if(server)await new Promise<void>(done=>server.close(()=>done()))
+  if(gatewayServer){
+    // Readiness is false already. Keep the private listener available to
+    // admitted parents between turns, including their authorized child calls.
+    // Bound the drain inside the existing 330s container shutdown grace.
+    let timer:ReturnType<typeof setTimeout>|undefined
+    const hardClose=setTimeout(()=>server.closeAllConnections(),315000).unref()
+    try{
+      await Promise.race([gatewayServer.drainWorkflows(),new Promise<void>(done=>{timer=setTimeout(done,300000).unref()})])
+      await new Promise<void>(done=>server.close(()=>done()))
+    }finally{clearTimeout(timer);clearTimeout(hardClose)}
+  }else await new Promise<void>(done=>server.close(()=>done()))
   await Promise.all(workers)
   await unlisten()
   await pool.end()

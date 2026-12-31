@@ -21,7 +21,20 @@ export async function loadAgent(){
 export function workflows(authorize:(s:Scope)=>Promise<void>){
   const pending=new Map<string,Pending>()
   const active={project:0,mail:0,classification:0,page:0,plan:0,debug:0}
-  return async(scope:Scope,request:Start|Answer|Abandon):Promise<Reply>=>{
+  let draining=false
+  let drained:Promise<void>|undefined
+  let finishDrain:(()=>void)|undefined
+  const completeDrain=()=>{
+    if(draining&&Object.values(active).every(count=>count===0))finishDrain?.()
+  }
+  const drain=()=>{
+    if(drained)return drained
+    draining=true
+    drained=new Promise<void>(done=>{finishDrain=done})
+    completeDrain()
+    return drained
+  }
+  const handle=async(scope:Scope,request:Start|Answer|Abandon):Promise<Reply>=>{
     if(!request||typeof request!=='object'||Array.isArray(request))throw new Refused(400)
     const owner=digest(scope)
     if('key' in request){
@@ -39,6 +52,7 @@ export function workflows(authorize:(s:Scope)=>Promise<void>){
       try{await authorize(scope)}catch(e){resume.reject();throw e}
       return resume.advance(request)
     }
+    if(draining)throw new Refused(503)
     const {flow,data,operations:offered,recover}=request
     if(!data||typeof data!=='object'||Array.isArray(data)||!Array.isArray(offered)||!offered.includes('generate')||
        offered.some(op=>!operations.includes(op))||new Set(offered).size!==offered.length)throw new Refused(400)
@@ -59,6 +73,8 @@ export function workflows(authorize:(s:Scope)=>Promise<void>){
     }else if(flow!=='project'||!['application.generate','website.edit'].includes(scope.capability)||
       !Number.isSafeInteger(scope.revision)||scope.revision!==data.project?.sourceVersion)throw new Refused()
     await authorize(scope)
+    // Admission may have started before shutdown while authorization was pending.
+    if(draining)throw new Refused(503)
     if(active[flow]>=limit(flow.toUpperCase()+'_FLOWS',flow==='mail'?12:8,64))throw new Refused(429)
     active[flow]++
     let stopped=false
@@ -119,7 +135,8 @@ export function workflows(authorize:(s:Scope)=>Promise<void>){
     }
     void run().then(async result=>{if(!stopped){await authorize(scope);deliver(result)}})
       .catch(e=>{if(!stopped)deliver(e?.key?{kind:'domain',key:e.key}:{kind:'failed'})})
-      .finally(()=>{active[flow]--})
+      .finally(()=>{active[flow]--;completeDrain()})
     return initial
   }
+  return Object.assign(handle,{drain})
 }
