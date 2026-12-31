@@ -1,4 +1,6 @@
-# ZoeAI V1A • integration and migration ledger
+# ZoeAI V1A • integration and migration ledger through 715dac2df
+
+This is the historical audit. See [the current matrix](migration.md) and [acceptance](acceptance.md) for the subsequent Mail import and service changes.
 
 The isolated source is main and local origin/main at eedcc4b496d3f31a423621554d9be123f716d485. No remote synchronization or production inspection was performed. Last Build and planner change de9187fd669b4fb57799d07dd8108b762153c806, Accounts app f111b7a948ea4b5cf5bba8f7e92068357e7c49bf, Payment app d186981c5bd5ed50861a3778d03bcf0be43a27f4. Mail feature 7a47aed3a, staging a68babe63, integration 7683b414f, ffcd3d2cf and browser fix f111b7a94 are ancestors. Git cherry marks the sole divergent fix a6525f1ebed75db560f5997bd1fa188e5c9eebd8 patch-equivalent. No branch merge required. No Store or Commerce app/worktree present in this snapshot. Commerce integration is in Build. Other worktrees were left untouched.
 
