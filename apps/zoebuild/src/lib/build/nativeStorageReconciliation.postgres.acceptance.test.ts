@@ -15,14 +15,14 @@ it.runIf(process.env.NATIVE_STORAGE_RECONCILIATION_ACCEPTANCE==="LOCAL_READ_ONLY
     expect(identity?.ok).toBe(true);
     expect(await db.user.count({where:{id:owner}})).toBe(1);
     const before=await readNativeStorageReconciliationSnapshot(db,owner);
-    const reader=before.records.length?createZoeBuildMediaInventoryReader():null;
+    const reader=before.records.length?createZoeBuildMediaInventoryReader(owner):null;
     const report=await inspectNativeStorageReconciliation({ownerId:owner,snapshot:before,stat:key=>{if(!reader)throw Error("UNEXPECTED_REMOTE_RECORD");return reader.stat(key);}});
     // Lazy initialization: no unrelated secret required when there are no
     // candidates. Configuration errors become redacted reconciliation issues.
     let publish:ReturnType<typeof createZoeBuildPublishInventoryReader>|undefined;
     let thumbnails:ReturnType<typeof createZoeBuildThumbnailInventoryReader>|undefined;
     const supplemental=await inspectNativeSupplementalStorage({ownerId:owner,snapshot:before,mediaReport:report,
-      publishStat:key=>(publish??=createZoeBuildPublishInventoryReader()).stat(key),
+      publishStat:key=>(publish??=createZoeBuildPublishInventoryReader(owner)).stat(key),
       thumbnailStat:key=>(thumbnails??=createZoeBuildThumbnailInventoryReader()).stat(key)});
     const after=await readNativeStorageReconciliationSnapshot(db,owner);
     expect(fingerprint(after)).toBe(fingerprint(before));

@@ -25,7 +25,7 @@ async function refreshSupplementalStorage(client:PrismaClient,ownerId:string,opt
   try{
     const {createZoeBuildPublishInventoryReader}=await import("./cloudflareR2MediaServer");
     let reader:ReturnType<typeof createZoeBuildPublishInventoryReader>|undefined;
-    await reconcilePublishedStorage(client,ownerId,key=>(reader??=createZoeBuildPublishInventoryReader()).stat(key,true),{
+    await reconcilePublishedStorage(client,ownerId,key=>(reader??=createZoeBuildPublishInventoryReader(ownerId)).stat(key,true),{
       dryRun:options.dryRun,issue:issue=>options.report?.("publication-"+issue),measured:()=>options.report?.("publication-measured")});
   }catch(error){options.report?.("publication-unconfirmed");storageDiagnostic("publication",storageReadIssue(error));}
 }
@@ -139,7 +139,7 @@ export async function advanceStorageMeasurements(client:PrismaClient,cursor:stri
      let reader:ReturnType<typeof createZoeBuildMediaInventoryReader>|undefined;
      const recoverable:typeof snapshot.records=[];
      const audit=await inspectNativeStorageReconciliation({ownerId:owner,snapshot,
-       stat:(key,verifyDigest)=>(reader??=createZoeBuildMediaInventoryReader()).stat(key,verifyDigest),
+       stat:(key,verifyDigest)=>(reader??=createZoeBuildMediaInventoryReader(owner)).stat(key,verifyDigest),
        verifiedIntent:async row=>{recoverable.push(row);}});
      // Finish inspecting the complete snapshot before opening a writer.
      for(const row of recoverable)try{

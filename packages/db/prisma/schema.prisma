@@ -4231,3 +4231,11 @@ model ZoeStorageThumbnailDispatch {
   operationId String @id @db.Uuid
   dispatched DateTime @default(now()) @db.Timestamptz(6)
 }
+
+model ZoeStorageBufferedDispatch {
+  identity String @id
+  objectKey String @unique
+  byteLength BigInt
+  dispatched DateTime @default(now()) @db.Timestamptz(6)
+  confirmed DateTime? @db.Timestamptz(6)
+}

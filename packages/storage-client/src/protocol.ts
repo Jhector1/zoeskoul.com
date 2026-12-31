@@ -1,7 +1,7 @@
 import {publicationIdentity,validPublicationLength} from '@zoeskoul/storage-core/publicationIdentity'
 import {randomUUID,timingSafeEqual} from 'node:crypto'
 import {serviceProof,wireDigest} from '@zoeskoul/app-config/service-proof'
-import {BUILD_MEDIA_LIMITS,BUILD_MEDIA_OPTIMIZATION_MAX_BYTES,buildMediaObjectKey,variantKey,buildMediaOptimizationProfile,PRIVATE_ORIGINAL_RANGE_BYTES,PRIVATE_ORIGINAL_PART_BYTES,PRIVATE_ORIGINAL_MAX_PARTS,ZOEBUILD_RENDERER_LIMITS} from '@zoeskoul/build-contracts'
+import {ZOEBUILD_PROJECT_LIMITS,BUILD_MEDIA_LIMITS,BUILD_MEDIA_OPTIMIZATION_MAX_BYTES,buildMediaObjectKey,variantKey,buildMediaOptimizationProfile,PRIVATE_ORIGINAL_RANGE_BYTES,PRIVATE_ORIGINAL_PART_BYTES,PRIVATE_ORIGINAL_MAX_PARTS,ZOEBUILD_RENDERER_LIMITS} from '@zoeskoul/build-contracts'
 
 export type Scope={ownerId:string,buildProjectId:string,assetId:string}
 export type Image=Scope & {jobId:string,sha256:string,byteLength:number,mimeType:'image/png'|'image/webp'|'image/jpeg'}
@@ -137,5 +137,29 @@ export function checkedPublication(v:PublicationRead|PublicationWrite,write:bool
   const id=publicationIdentity(v.key)
   if(id.ownerId!==v.ownerId||id.buildProjectId!==v.buildProjectId||id.sourceVersion!==v.sourceVersion||
      (write&&!validPublicationLength((v as PublicationWrite).byteLength)))throw Error('STORAGE_PUBLICATION_IDENTITY')
+  return id
+}
+
+// Signed operations are distinct to prevent cross-route replay. The key is
+// parsed back into its canonical identity before looking up any journal.
+export const objectRoutes={
+  put:'/v1/buffered/put',read:'/v1/buffered/read',stream:'/v1/revision/stream',stat:'/v1/retained/stat'
+} as const
+export const objectMetadataHeader='x-storage-object'
+export type BufferedWrite=CatalogRead & {byteLength:number;mimeType:string}
+export type Measurement={ownerId:string;key:string;verifyDigest:boolean}
+export function objectScope(key:string,expected?:CatalogRead['kind']):CatalogRead{
+  const [,ownerId,buildProjectId]=key.split('/')
+  const kind=expected??(key.startsWith('project-media-variants/')?'variant':'original')
+  const scope={ownerId,buildProjectId,kind,key}
+  catalogReadIdentity(scope)
+  return scope
+}
+export function bufferedIdentity(input:BufferedWrite){
+  const {byteLength,mimeType,...scope}=input
+  const id=catalogReadIdentity(scope)
+  if(!Number.isSafeInteger(byteLength)||byteLength<1||byteLength>(scope.kind==='variant'?BUILD_MEDIA_OPTIMIZATION_MAX_BYTES:ZOEBUILD_PROJECT_LIMITS.maxBinaryFileBytes)||
+    typeof mimeType!=='string'||!/^[a-z0-9.+-]+\/[a-z0-9.+-]+$/.test(mimeType)||
+    scope.kind==='variant'&&mimeType!==buildMediaOptimizationProfile(id.profileId).mimeType)throw Error('STORAGE_BUFFERED_INVALID')
   return id
 }

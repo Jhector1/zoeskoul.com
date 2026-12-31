@@ -16,3 +16,5 @@ GRANT SELECT ON "ZoeStorageThumbnailScope","ZoeStorageThumbnailWrite" TO zoestor
 GRANT INSERT ON "ZoeStorageThumbnailDispatch" TO zoestorage_runtime;
 
 GRANT SELECT ON "ZoeStoragePublicationStage","ZoeStoragePublicationReservation","ZoeStoragePublicationRetained" TO zoestorage_runtime;
+GRANT SELECT ON "ZoeStorageBuffered","ZoeStorageDerivative","ZoeStorageRetained","ZoeStorageMediaMeasurement","ZoeStorageReleaseMeasurement" TO zoestorage_runtime;
+GRANT SELECT,INSERT(identity,"objectKey","byteLength"),UPDATE(confirmed) ON "ZoeStorageBufferedDispatch" TO zoestorage_runtime;

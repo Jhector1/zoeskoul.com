@@ -1,3 +1,5 @@
+import type {objectAuthority} from './objectAuthority'
+import {objectRoutes,objectMetadataHeader,bufferedIdentity} from '@zoeskoul/storage-client/protocol'
 import {createServer} from 'node:http'
 import {once} from 'node:events'
 import {publicationReadRoute,publicationWriteRoute,publicationMetadataHeader,checkedPublication,type PublicationWrite} from '@zoeskoul/storage-client/protocol'
@@ -13,7 +15,7 @@ import type {thumbnailAuthority} from './thumbnailAuthority'
 import {mailRoutes,mailGrantHeader,validMailGrant} from '@zoeskoul/storage-client/mail'
 import {MAIL_PAYLOAD_LIMITS,MAIL_INVENTORY_RESPONSE_MAX} from '@zoeskoul/storage-core/mailIdentity'
 
-export function gateway(db:Pool,keys:Record<Peer,string>,service:Omit<ReturnType<typeof authority>,'inspect'|'complete'|'catalogRead'>&Partial<Pick<ReturnType<typeof authority>,'inspect'|'complete'|'catalogRead'>>,mail?:ReturnType<typeof mailAuthority>,writes?:ReturnType<typeof originalWrites>,thumbnail?:ReturnType<typeof thumbnailAuthority>,publication?:ReturnType<typeof publicationAuthority>){
+export function gateway(db:Pool,keys:Record<Peer,string>,service:Omit<ReturnType<typeof authority>,'inspect'|'complete'|'catalogRead'>&Partial<Pick<ReturnType<typeof authority>,'inspect'|'complete'|'catalogRead'>>,mail?:ReturnType<typeof mailAuthority>,writes?:ReturnType<typeof originalWrites>,thumbnail?:ReturnType<typeof thumbnailAuthority>,publication?:ReturnType<typeof publicationAuthority>,objects?:ReturnType<typeof objectAuthority>){
   // Retain the existing eight data handlers, reserving two for short AI reads
   // when long multipart verification is saturated. One separate readiness
   // probe fits alongside the eight data handlers and maintenance in the pool.
@@ -39,10 +41,12 @@ export function gateway(db:Pool,keys:Record<Peer,string>,service:Omit<ReturnType
     const pubRead=req.url===publicationReadRoute&&!!publication
     const pubWrite=req.url===publicationWriteRoute&&!!publication
     const pub=pubRead||pubWrite
-    const peer=pub||req.url===routes.build||thumbRead||thumbWrite||catalogRead||inspection||delivery||completion||start||part?'build':req.url===routes.ai?'ai':null
+    const objectPath=objects&&Object.values(objectRoutes).find(path=>req.url===path)
+    const buffered=objectPath===objectRoutes.put
+    const peer=objectPath||pub||req.url===routes.build||thumbRead||thumbWrite||catalogRead||inspection||delivery||completion||start||part?'build':req.url===routes.ai?'ai':null
     const operation=mail&&(req.url===mailRoutes.read?'read':req.url===mailRoutes.put?'put':req.url===mailRoutes.inventory?'inventory':req.url===mailRoutes.audit?'audit':null)
     const background=peer==='build'||!!operation
-    if(!ready&&(req.method!=='POST'||(!peer&&!operation)||req.headers['content-type']!==(operation||part||thumbWrite||pubWrite?'application/octet-stream':'application/json')))return end(404)
+    if(!ready&&(req.method!=='POST'||(!peer&&!operation)||req.headers['content-type']!==(operation||part||thumbWrite||pubWrite||buffered?'application/octet-stream':'application/json')))return end(404)
     if(ready?checkingReady:active>=dataLimit||(background&&verifications>=verificationLimit)||(pub&&publicationActive>=2))return end(503)
     if(ready)checkingReady=true
     else{
@@ -85,7 +89,7 @@ export function gateway(db:Pool,keys:Record<Peer,string>,service:Omit<ReturnType
           AND NOT has_table_privilege('"BuildMediaAsset"','UPDATE,DELETE,INSERT')
           AND NOT has_table_privilege('"MailPrivateObject"','SELECT')
           AND NOT has_table_privilege('"PlatformResourceAccount"','UPDATE')`)
-        return end(access.rowCount===1&&(!mail||await mail.ready())&&(!writes||await writes.ready())&&(!thumbnail||await thumbnail.ready())&&(!publication||await publication.ready())?204:503)
+        return end(access.rowCount===1&&(!mail||await mail.ready())&&(!writes||await writes.ready())&&(!thumbnail||await thumbnail.ready())&&(!publication||await publication.ready())&&(!objects||await objects.ready())?204:503)
       }
       if(operation&&mail){
         const token=req.headers[mailGrantHeader]
@@ -137,6 +141,26 @@ export function gateway(db:Pool,keys:Record<Peer,string>,service:Omit<ReturnType
       if(!/^\d{13}$/.test(time)||!/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(nonce))return end(403)
       // Large publication uploads authenticate their signed metadata before
       // reading any body. Never route them through the buffered frame path.
+      if(buffered&&objects){
+        const body=req.headers[objectMetadataHeader]
+        if(typeof body!=='string'||body.length>2048||Math.abs(Date.now()-Number(time))>30_000||
+          !matches(req.headers['x-storage-proof'],proof(peer,keys[peer],body,time,nonce,objectRoutes.put)))return end(403)
+        const input=JSON.parse(body)
+        bufferedIdentity(input)
+        if(Number(req.headers['content-length'])!==input.byteLength)return end(413)
+        const claim=await db.query(`INSERT INTO "ZoeStorageNonce" VALUES ($1,clock_timestamp()+interval '2 minutes') ON CONFLICT DO NOTHING`,[nonce])
+        if(!claim.rowCount)return end(403)
+        const result=await objects.put(input,async()=>{
+          const bytes=Buffer.alloc(input.byteLength)
+          let offset=0
+          for await(const chunk of req){bytes.set(chunk,offset);offset+=chunk.length}
+          if(offset!==bytes.length)throw Error('STORAGE_LENGTH')
+          return bytes
+        },abort.signal)
+        res.setHeader('x-storage-digest',result.sha256)
+        res.setHeader('x-storage-result',result.result)
+        return end(204)
+      }
       if(pubWrite&&publication){
         const body=req.headers[publicationMetadataHeader],size=Number(req.headers['content-length'])
         if(typeof body!=='string'||body.length>2048||!validPublicationLength(size))return end(413)
@@ -174,13 +198,19 @@ export function gateway(db:Pool,keys:Record<Peer,string>,service:Omit<ReturnType
         metadata=frame.subarray(4,4+n);partBytes=frame.subarray(4+n)
       }
       const body=new TextDecoder('utf-8',{fatal:true}).decode(metadata)
-      if(Math.abs(Date.now()-Number(time))>30_000||!matches(req.headers['x-storage-proof'],proof(peer,keys[peer],body,time,nonce,pubRead?publicationReadRoute:thumbRead?thumbnailReadRoute:thumbWrite?thumbnailWriteRoute:catalogRead?catalogReadRoute:inspection?inspectionRoute:delivery?deliveryRoute:completion?completionRoute:start?originalStartRoute:part?originalPartRoute:routes[peer])))return end(403)
+      if(Math.abs(Date.now()-Number(time))>30_000||!matches(req.headers['x-storage-proof'],proof(peer,keys[peer],body,time,nonce,objectPath??(pubRead?publicationReadRoute:thumbRead?thumbnailReadRoute:thumbWrite?thumbnailWriteRoute:catalogRead?catalogReadRoute:inspection?inspectionRoute:delivery?deliveryRoute:completion?completionRoute:start?originalStartRoute:part?originalPartRoute:routes[peer]))))return end(403)
       const claim=await db.query(`INSERT INTO "ZoeStorageNonce" VALUES ($1,clock_timestamp()+interval '2 minutes')
         ON CONFLICT DO NOTHING`,[nonce])
       if(!claim.rowCount)return end(403)
       abort.signal.throwIfAborted()
-      if(pubRead&&publication){
-        const result=await publication.read(JSON.parse(body),abort.signal)
+      if(objectPath===objectRoutes.stat&&objects){
+        const n=await objects.stat(JSON.parse(body),abort.signal)
+        res.setHeader('x-storage-length',n===null?'absent':String(n))
+        return end(204)
+      }
+      if(pubRead&&publication||objectPath===objectRoutes.stream&&objects){
+        const result=pubRead?await publication!.read(JSON.parse(body),abort.signal):await objects!.stream(JSON.parse(body),abort.signal)
+        if('size' in result)res.setHeader('x-storage-length',String(result.size))
         res.setHeader('content-type','application/octet-stream')
         res.setHeader('x-storage-digest',result.sha256)
         for await(const chunk of result.bytes){
@@ -206,8 +236,8 @@ export function gateway(db:Pool,keys:Record<Peer,string>,service:Omit<ReturnType
         res.setHeader('x-storage-result',result.result)
         return end(204)
       }
-      if(catalogRead&&service.catalogRead){
-        const result=await service.catalogRead(JSON.parse(body),abort.signal)
+      if(catalogRead&&service.catalogRead||objectPath===objectRoutes.read&&objects){
+        const result=await (catalogRead?service.catalogRead!:objects!.read)(JSON.parse(body),abort.signal)
         abort.signal.throwIfAborted()
         res.setHeader('x-storage-digest',result.sha256)
         res.setHeader('content-type','application/octet-stream')

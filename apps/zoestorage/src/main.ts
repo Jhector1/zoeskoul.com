@@ -1,3 +1,5 @@
+import {objectAuthority} from './objectAuthority'
+import {createCloudflareR2MediaInventoryReader,createCloudflareR2ManagedBinaryChunkReader,createCloudflareR2PublishInventoryReader} from '@zoeskoul/storage-core/cloudflareR2ObjectStore'
 import {Pool} from 'pg'
 import {secret} from '@zoeskoul/storage-client/protocol'
 import {readPrivateR2Configuration} from '@zoeskoul/storage-core/cloudflareR2ServerConfig'
@@ -21,7 +23,8 @@ const config=readPrivateR2Configuration('builder-media')
 const db=new Pool({connectionString:url.href,max:10,connectionTimeoutMillis:3000,statement_timeout:5000})
 db.on('error',()=>console.error('STORAGE_DB_DISCONNECTED'))
 const originals=createCloudflareR2OriginalMultipartStore(config)
-const service=authority(db,{images:createCloudflareR2PrivateObjectStore(config),variants:createCloudflareR2VariantStore(config),originals},keys.build)
+const images=createCloudflareR2PrivateObjectStore(config),variants=createCloudflareR2VariantStore(config)
+const service=authority(db,{images,variants,originals},keys.build)
 // Disabled until the separately reviewed tenant worker cutover. Never use
 // builder-media credentials for Mail, nor fall back on missing Mail config.
 const mode=process.env.ZOESTORAGE_MAIL_ENABLED
@@ -34,7 +37,9 @@ if(publicationMode!==undefined&&publicationMode!=='0'&&publicationMode!=='1')thr
 const publicationConfig=publicationMode==='1'?readPrivateR2Configuration('builder-publish'):undefined
 if(publicationConfig&&[config,mailConfig].some(c=>c&&c.accountId===publicationConfig.accountId&&c.bucket===publicationConfig.bucket))throw Error('STORAGE_PUBLICATION_CONFIGURATION')
 const publication=publicationConfig&&publicationAuthority(db,createCloudflareR2PublishBundleStore(publicationConfig))
-const api=gateway(db,keys,service,mail,originalWrites(db,originals),thumbnailAuthority(db,createCloudflareR2ThumbnailStore(config)),publication)
+const objects=objectAuthority(db,{original:images,variant:variants,chunks:createCloudflareR2ManagedBinaryChunkReader(config),
+  media:createCloudflareR2MediaInventoryReader(config),publication:publicationConfig&&createCloudflareR2PublishInventoryReader(publicationConfig)})
+const api=gateway(db,keys,service,mail,originalWrites(db,originals),thumbnailAuthority(db,createCloudflareR2ThumbnailStore(config)),publication,objects)
 let maintenance:Promise<void>|undefined
 const timer=setInterval(()=>{
   if(maintenance)return

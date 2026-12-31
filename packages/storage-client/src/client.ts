@@ -200,3 +200,54 @@ export function remotePublicationStore(scope:PublicationScope){
     }
   }
 }
+
+import {objectScope,objectRoutes,objectMetadataHeader,bufferedIdentity,type Measurement} from './protocol'
+import type {BuildMediaPrivateObjectStore} from '@zoeskoul/storage-core/projectMediaStorage'
+import {ZOEBUILD_PROJECT_LIMITS} from '@zoeskoul/build-contracts'
+
+export function remoteMediaStore(kind:CatalogRead['kind']):BuildMediaPrivateObjectStore{
+  return {
+    async putIfAbsent({key,bytes,sha256,mimeType}){
+      const input={...objectScope(key,kind),byteLength:bytes.length,mimeType}
+      if(bufferedIdentity(input).sha256!==sha256||createHash('sha256').update(bytes).digest('hex')!==sha256)fail()
+      const body=JSON.stringify(input)
+      const response=await fetch(storageOrigin()+objectRoutes.put,{method:'POST',
+        headers:{...headers('build',secret('build'),body,objectRoutes.put),'content-type':'application/octet-stream',[objectMetadataHeader]:body},
+        body:bytes as BodyInit,redirect:'error',cache:'no-store',signal:AbortSignal.timeout(ZOEBUILD_TIMING.storage.r2MaximumRequestMs+10_000)})
+      const result=response.headers.get('x-storage-result')
+      if(response.status!==204||response.headers.get('x-storage-digest')!==sha256||(result!=='created'&&result!=='already-exists')){
+        await response.body?.cancel();fail()
+      }
+      return result
+    },
+    async read(key){
+      const scope=objectScope(key,kind),{sha256}=catalogReadIdentity(scope)
+      const response=await request('build',scope,undefined,objectRoutes.read)
+      const length=Number(response.headers.get('content-length'))
+      if(response.status!==200||!Number.isSafeInteger(length)||length<1||length>ZOEBUILD_PROJECT_LIMITS.maxBinaryFileBytes||
+        response.headers.get('x-storage-digest')!==sha256){await response.body?.cancel();fail()}
+      return readExact(response,length,sha256)
+    }
+  }
+}
+
+export async function* streamRevision(key:string,signal?:AbortSignal){
+  const scope=objectScope(key),{sha256}=catalogReadIdentity(scope)
+  const response=await request('build',scope,signal,objectRoutes.stream)
+  const length=Number(response.headers.get('x-storage-length'))
+  if(response.status!==200||!response.body||!Number.isSafeInteger(length)||length<1||length>ZOEBUILD_PROJECT_LIMITS.maxBinaryFileBytes||
+    response.headers.get('x-storage-digest')!==sha256){await response.body?.cancel();fail()}
+  const reader=response.body.getReader()
+  async function* source(){for(;;){const next=await reader.read();if(next.done)return;yield next.value}}
+  try{yield* verifiedPublicationChunks(source(),sha256,length,signal)}
+  finally{await reader.cancel().catch(()=>{});reader.releaseLock()}
+}
+
+export async function measureObject(input:Measurement){
+  const response=await request('build',input,undefined,objectRoutes.stat)
+  if(response.status!==204){await response.body?.cancel();fail()}
+  const n=response.headers.get('x-storage-length')
+  if(n==='absent')return null
+  if(!n||!/^[1-9][0-9]{0,18}$/.test(n)||BigInt(n)>9223372036854775807n)fail()
+  return BigInt(n)
+}

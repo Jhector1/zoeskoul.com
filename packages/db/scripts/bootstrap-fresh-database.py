@@ -224,6 +224,7 @@ MANIFEST = {
     '20270101070000_zoestorage_catalog_reads/migration.sql': '765e3191f3f0ef948dcc169ca88afa21d21c1d61a78aeec057f6a85b7596441b',
     '20270101080000_zoestorage_thumbnail/migration.sql': '4024646cd9875270c7b82edba9764dd96d0e23942a21cefe1501806eb06c2007',
     '20270101090000_zoestorage_publication/migration.sql': 'daa27aed599937c9ed66b7b87c1f3d74660e2a1a9888df57a414da5f54a8fa13',
+    '20270101100000_zoestorage_buffered/migration.sql': '39c2890ca4d0e7c8bec4dd1aeaf933238c5034a029683f47b7decdfc44ccdfe4',
     'migration_lock.toml': '99836963713b4f5b269ad49af0ed3d7b0b2e336115c2f92dc9ac683d139d0900',
 }
 FAILED='20260724045456_production_hardeing'
@@ -252,7 +253,7 @@ def migrations(root):
         if p.is_file(): files[p.relative_to(root/'prisma/migrations').as_posix()]=p.read_bytes()
     need({k:digest(v) for k,v in files.items()}==MANIFEST,'Migration manifest mismatch; review and rehearse new history')
     names=sorted(P(k).parent.name for k in files if k.endswith('/migration.sql'))
-    need(len(names)==216 and len(set(names))==216 and names[44:47]==[FAILED,NEXT,FIX],'Unexpected historical sequence')
+    need(len(names)==217 and len(set(names))==217 and names[44:47]==[FAILED,NEXT,FIX],'Unexpected historical sequence')
     need('\n'.join(x for x in files[FAILED+'/migration.sql'].decode().splitlines() if not x.strip().startswith('--')).strip()==SQL,'Historical statement changed')
     return files,names
 
@@ -323,7 +324,7 @@ def bootstrap(root,db,url,psql,expected_system_id):
         need(query(db,index_sql)=='1','Final unique index invalid')
         prisma('migration-status','migrate','status');prisma('schema-diff','migrate','diff','--from-config-datasource','--to-schema',str(cfgdir/'schema.prisma'),'--exit-code');prisma('repeat-deploy','migrate','deploy');ledger(names)
         migrations(root)
-        print('MIGRATION_CHECKSUMS=PASS (216/216)\nCANONICAL_MIGRATION_NAMES=PASS\nFRESH_BOOTSTRAP=PASS',flush=True)
+        print('MIGRATION_CHECKSUMS=PASS (217/217)\nCANONICAL_MIGRATION_NAMES=PASS\nFRESH_BOOTSTRAP=PASS',flush=True)
 
 def selftest():
     parse('postgresql://tester:password@127.0.0.1:55433/postgres','zoe_fresh_test1234')
@@ -332,7 +333,7 @@ def selftest():
         try:parse(u,d)
         except (RuntimeError,ValueError):pass
         else:raise RuntimeError('Unsafe target accepted')
-    need(len([p for p in MANIFEST if p.endswith('/migration.sql')])==216,'Manifest missing entries')
+    need(len([p for p in MANIFEST if p.endswith('/migration.sql')])==217,'Manifest missing entries')
     migrations(P(__file__).resolve().parents[1])
     print('BOOTSTRAP_SELF_TEST=PASS (URL and name guards, migration manifest; no database access)')
 
