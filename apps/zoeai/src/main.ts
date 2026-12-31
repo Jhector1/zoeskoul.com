@@ -1,0 +1,39 @@
+import {Pool} from 'pg'
+import {lanes} from '@zoeskoul/ai-client/protocol'
+import {ZOE_EDIT_REQUEST_MAX_BYTES} from '@zoeskoul/ai-core/zoeSourceEditLimits'
+import {gateway} from './http'
+import {Store,limit} from './store'
+import {work} from './worker'
+import {models,resolver} from './registry'
+
+const {ZOEAI_DATABASE_URL:connectionString,ZOEAI_DATA_KEY:key,ZOEAI_BUILD_SECRET:secret,ZOEAI_ROLE:role}=process.env
+if(!connectionString||!key||!/^[a-f0-9]{64}$/.test(key)||key===secret||
+   (role!=='gateway'&&role!=='worker'))throw Error('ZOEAI_CONFIGURATION_REQUIRED')
+const pool=new Pool({connectionString,max:limit('POOL',12,64),connectionTimeoutMillis:3000,statement_timeout:8000})
+pool.on('error',()=>console.error('ZOEAI_DATABASE_UNAVAILABLE'))
+const store=new Store(pool,Buffer.from(key,'hex'))
+const stop=new AbortController()
+const resolve=resolver(pool)
+const enabled=(process.env.ZOEAI_LANES??'').split(',')
+const assigned=lanes.filter(l=>enabled.includes(l))
+if(role==='worker'&&(!assigned.length||assigned.length!==enabled.length))throw Error('ZOEAI_LANES_REQUIRED')
+const ready=async()=>{
+  await pool.query('SELECT id FROM "ZoeAiAttempt" LIMIT 0')
+  await pool.query('SELECT "clientRequestId" FROM "ZoeAiBoundRequest" LIMIT 0')
+  return !stop.signal.aborted
+}
+await ready()
+const server=role==='gateway'?gateway({store,resolve,models,secret:secret??'',ready,maxBytes:2*ZOE_EDIT_REQUEST_MAX_BYTES+4096}):undefined
+server?.listen(limit('PORT',8080,65535),process.env.ZOEAI_BIND??'127.0.0.1')
+const workers=role==='worker'?assigned.map(lane=>work(store,lane,resolve,stop.signal)):[]
+const cleanup=setInterval(()=>void store.maintain().catch(()=>console.error('ZOEAI_CLEANUP_FAILED')),30000)
+async function drain(){
+  if(stop.signal.aborted)return
+  stop.abort()
+  clearInterval(cleanup)
+  if(server)await new Promise<void>(done=>server.close(()=>done()))
+  await Promise.all(workers)
+  await pool.end()
+}
+process.once('SIGTERM',()=>void drain())
+process.once('SIGINT',()=>void drain())

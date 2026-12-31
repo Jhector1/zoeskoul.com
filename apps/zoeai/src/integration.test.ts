@@ -1,0 +1,152 @@
+import {it,expect,describe,afterAll,beforeAll,vi} from 'vitest'
+import {Pool} from 'pg'
+import {randomBytes,randomUUID} from 'node:crypto'
+import {once} from 'node:events'
+import {readFileSync} from 'node:fs'
+import {client} from '@zoeskoul/ai-client/client'
+import {digest,headers,type Scope,type Dispatch} from '@zoeskoul/ai-client/protocol'
+import {AiJsonIncompleteResponseError} from '@zoeskoul/ai-json'
+import {gateway} from './http'
+import {Store} from './store'
+import {step,type Resolve} from './worker'
+import {checkBinding,resolver} from './registry'
+
+const host=process.env.ZOEAI_TEST_SOCKET
+const scope:Scope={userId:'owner',workspaceId:'owner',projectId:'first',capability:'website.edit'}
+const secret=randomBytes(32).toString('hex')
+const key=randomBytes(32)
+const request={user:'private customer text',system:'private instructions',schemaName:'test'}
+const output={text:'{"ok":true}',metadata:{provider:'openai',temperature:0,model:'fixture',schemaName:'test'}}
+const job=():Dispatch=>({id:'zb-'+randomUUID(),provider:'openai',model:'fixture',request,summary:true,commentary:true})
+const metadata={providerId:'openai',model:'fixture',capabilities:{text:true as const,image:false,audio:false,video:false}}
+const resolve:Resolve=async()=>({...metadata,async generateJsonText(input){
+  await input.onReasoningSummaryDelta?.('progress')
+  await input.onCommentaryMessage?.({outputIndex:0,text:'working'})
+  return output
+}})
+it('keeps product transport and the mail bridge free of provider calls',()=>{
+  for(const file of ['zoebuild/src/lib/build/createZoeBuildAiPlanner.ts','zoebuild/src/app/api/zoemail/route.ts','zoemail/src/studio.ts']){
+    const source=readFileSync(new URL('../../'+file,import.meta.url),'utf8')
+    expect(source).not.toMatch(/create(OpenAi|DeepSeekAi|ClaudeAi|GeminiAi)JsonTransport|api\.openai|api\.deepseek|OPENAI_API_KEY|from ["']openai["']/)
+  }
+})
+describe.skipIf(!host)('private PostgreSQL attempt protocol',()=>{
+  if(host&&!/^\/private\/tmp\/zoeai-pg\.[a-zA-Z0-9]+$/.test(host))throw Error('unsafe fixture')
+  const db=new Pool({host,user:'zoeai_test',database:'postgres',port:5432})
+  const store=new Store(db,key)
+  const server=gateway({store,secret,resolve,ready:async()=>true,models:()=>[],maxBytes:16384})
+  let origin:string
+  beforeAll(async()=>{
+    server.listen(0,'127.0.0.1')
+    await once(server,'listening')
+    const address=server.address()
+    if(!address||typeof address==='string')throw Error()
+    origin='http://127.0.0.1:'+address.port
+  })
+  afterAll(async()=>{server.close();await db.end()})
+  const api=(s=scope)=>client(s,{origin,secret})
+  it('rejects forged requests, nonce replays, scope overrides and excessive payloads',async()=>{
+    const path='/v1/models'
+    const h=headers(secret,path,scope,'')
+    expect((await fetch(origin+path,{headers:h})).status).toBe(200)
+    expect((await fetch(origin+path,{headers:h})).status).toBe(403)
+    expect((await fetch(origin+path,{headers:headers('x',path,scope,'')})).status).toBe(403)
+    await expect(api({...scope,workspaceId:'other'}).models()).rejects.toThrow('403')
+    expect((await fetch(origin+'/v1/executions',{method:'POST',headers:h,body:'x'.repeat(17000)})).status).toBe(413)
+  })
+  it('requires exact reserved request and active ownership, independently of the product signer',async()=>{
+    const d=job()
+    d.request={...request,clientRequestId:d.id,maxOutputTokens:200,serviceTier:'default'}
+    await expect(resolver(db)(scope,d,false)).rejects.toThrow()
+    const {clientRequestId,...body}=d.request
+    await db.query(`INSERT INTO "AiCreditReservation" VALUES ('r','owner','price','zb:edit:first:attempt','reserved')`)
+    await db.query(`INSERT INTO "AiCreditProviderRequest" VALUES ($1,$2,'openai','fixture','r',NULL,now())`,
+      [clientRequestId,digest({provider:d.provider,model:d.model,request:body})])
+    expect((await checkBinding(db,scope,d)).pricingVersionId).toBe('price')
+    await expect(checkBinding(db,{...scope,projectId:'other'},d)).rejects.toThrow()
+    await expect(checkBinding(db,scope,{...d,request:{...d.request,user:'changed'}})).rejects.toThrow()
+    await db.query(`UPDATE "AiCreditReservation" SET status='settled' WHERE id='r'`)
+    await expect(checkBinding(db,scope,d)).rejects.toThrow()
+  })
+  it('delivers ordered frames, resumes, rejects cross-tenant reads and runs exactly once',async()=>{
+    const d=job()
+    const progress:string[]=[]
+    const run=api().run(d,{...request,onReasoningSummaryDelta:s=>{progress.push(s)},onCommentaryMessage:m=>{progress.push(m.text)}})
+    await vi.waitFor(async()=>expect((await store.status(d.id,scope)).state).toBe('pending'))
+    const raw=await db.query('SELECT * FROM "ZoeAiAttempt" WHERE id=$1',[d.id])
+    expect(JSON.stringify(raw.rows)).not.toContain(request.user)
+    const restarted=new Store(db,key)
+    expect((await Promise.all([step(store,'live-edit',resolve),step(restarted,'live-edit',resolve)])).filter(Boolean)).toHaveLength(1)
+    expect(await run).toEqual(output)
+    expect(progress).toEqual(['progress','working'])
+    const resumed=[]
+    for await(const e of api().events(d.id,1))resumed.push(e.frame.kind)
+    expect(resumed).toEqual(['commentary','result'])
+    expect(await api().run(d,request)).toEqual(output)
+    expect(await store.claim('live-edit')).toBeUndefined()
+    for(const altered of [{projectId:'different'},{userId:'other',workspaceId:'other'},{capability:'email.design' as const}]){
+      await expect(api({...scope,...altered}).status(d.id)).rejects.toThrow('404')
+      await expect(api({...scope,...altered}).cancel(d.id)).rejects.toThrow('404')
+      await expect(api({...scope,...altered}).events(d.id).next()).rejects.toThrow('404')
+    }
+    await expect(store.submit(scope,{...d,model:'other'})).rejects.toThrow()
+  })
+  it('reconstructs typed terminal receipts without replaying partial content',async()=>{
+    const d=job()
+    await store.submit(scope,d)
+    await step(store,'live-edit',async()=>({...metadata,async generateJsonText(){
+      throw new AiJsonIncompleteResponseError({metadata:output.metadata},'max_output_tokens')
+    }}))
+    await expect(api().run(d,request)).rejects.toBeInstanceOf(AiJsonIncompleteResponseError)
+  })
+  it('holds an unknown outcome after termination, cancels queued work, and isolates lanes',async()=>{
+    const a=job(),b=job()
+    await store.submit(scope,a)
+    await store.submit({...scope,capability:'email.design'},b)
+    expect((await store.claim('live-edit'))?.dispatch.id).toBe(a.id)
+    await db.query(`UPDATE "ZoeAiAttempt" SET deadline=now()-interval '1 minute' WHERE id=$1`,[a.id])
+    await store.maintain()
+    await store.submit(scope,a)
+    expect(await store.claim('live-edit')).toBeUndefined()
+    expect((await api().status(a.id)).state).toBe('interrupted')
+    expect((await api({...scope,capability:'email.design'}).cancel(b.id)).state).toBe('cancelled')
+    expect(await store.claim('interactive')).toBeUndefined()
+  })
+  it('enforces provider saturation across independent lanes and prioritizes waiting tenants',async()=>{
+    const a=job(),b=job(),c=job(),other={...scope,userId:'two',workspaceId:'two'}
+    await store.submit(scope,a)
+    await store.submit(scope,b)
+    await store.submit(other,c)
+    vi.stubEnv('ZOEAI_OPENAI_PARALLEL','1')
+    try{
+      expect((await store.claim('live-edit'))?.dispatch.id).toBe(a.id)
+      expect(await store.claim('live-edit')).toBeUndefined()
+      vi.stubEnv('ZOEAI_OPENAI_PARALLEL','2')
+      expect((await store.claim('live-edit'))?.dispatch.id).toBe(c.id)
+      await store.append(a.id,{kind:'result',output})
+      await store.append(c.id,{kind:'result',output})
+      await api().cancel(b.id)
+    }finally{vi.unstubAllEnvs()}
+  })
+  it('measures pooled HTTP, submission and first durable stream event with a fake adapter',async()=>{
+    const http:number[]=[],submit:number[]=[],relay:number[]=[]
+    for(let i=0;i<60;i++){
+      const d=job()
+      const start=performance.now()
+      await api().models()
+      const sent=performance.now()
+      await store.submit(scope,d)
+      const queued=performance.now()
+      await store.claim('live-edit')
+      const receiving=api().events(d.id)
+      const pending=receiving.next()
+      const first=performance.now()
+      await store.append(d.id,{kind:'result',output})
+      expect((await pending).value?.cursor).toBe(1)
+      await receiving.return(undefined)
+      if(i>=10){http.push(sent-start);submit.push(queued-sent);relay.push(performance.now()-first)}
+    }
+    const p95=(a:number[])=>a.sort((a,b)=>a-b)[47]
+    console.log('synthetic p95 ms',{http:p95(http),submit:p95(submit),relay:p95(relay)})
+  },30000)
+})

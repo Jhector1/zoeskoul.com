@@ -1,0 +1,64 @@
+import {setTimeout as delay} from 'node:timers/promises'
+import {AiJsonIncompleteResponseError,AiJsonResponseRejectedError,AiJsonOpenAiStreamError,
+  type AiJsonRequest,type AiJsonTransport} from '@zoeskoul/ai-json'
+import {type Scope,type Dispatch,type Frame,type Lane} from '@zoeskoul/ai-client/protocol'
+import {Store,policy} from './store'
+
+export type Resolve=(scope:Scope,dispatch:Dispatch,count:boolean)=>Promise<AiJsonTransport>
+export async function step(store:Store,lane:Lane,resolve:Resolve){
+  const job=await store.claim(lane)
+  if(!job)return false
+  const {scope,dispatch,deadline,wait}=job
+  const {id,request,provider,model}=dispatch
+  const start=Date.now()
+  const stop=new AbortController()
+  const timeout=setTimeout(()=>stop.abort(),Math.max(1,deadline.getTime()-start))
+  let checking=false
+  const check=async()=>{
+    if(checking)return
+    checking=true
+    try{
+      if((await store.status(id,scope)).state!=='running'||deadline.getTime()<=Date.now())stop.abort()
+    }catch{stop.abort()}finally{checking=false}
+  }
+  const poll=setInterval(()=>void check(),250)
+  let first:number|undefined
+  let terminal:Frame
+  async function emit(frame:Frame){
+    first??=Date.now()-start
+    try{await store.append(id,frame)}catch{stop.abort()}
+  }
+  try{
+    const transport=await resolve(scope,dispatch,false)
+    const input:AiJsonRequest={
+      ...request,signal:stop.signal,
+      ...(dispatch.summary?{onReasoningSummaryDelta:(delta:string)=>emit({kind:'summary',delta})}:{}),
+      ...(dispatch.commentary?{onCommentaryMessage:(message:{outputIndex:number,text:string})=>emit({kind:'commentary',message})}:{})
+    }
+    await check()
+    stop.signal.throwIfAborted()
+    terminal={kind:'result',output:await transport.generateJsonText(input)}
+  }catch(e){
+    if(e instanceof AiJsonIncompleteResponseError)terminal={kind:'incomplete',receipt:e.receipt,reason:e.incompleteReason}
+    else if(e instanceof AiJsonResponseRejectedError)terminal={kind:'rejected',receipt:e.receipt,reason:e.rejectionReason}
+    else if(e instanceof AiJsonOpenAiStreamError)terminal={kind:'interrupted',code:e.code,evidence:e.evidence}
+    else terminal={kind:'failed',code:stop.signal.aborted?'ZOEAI_CANCELLED_OR_EXPIRED':'ZOEAI_DISPATCH_UNCONFIRMED'}
+  }finally{clearInterval(poll);clearTimeout(timeout)}
+  await store.append(id,terminal)
+  console.info(JSON.stringify({event:'zoeai.attempt',id,lane,provider,model,capability:scope.capability,waitMs:wait,
+    firstEventMs:first,durationMs:Date.now()-start,outcome:terminal.kind}))
+  return true
+}
+export async function work(store:Store,lane:Lane,resolve:Resolve,signal:AbortSignal){
+  const active=new Set<Promise<void>>()
+  while(!signal.aborted){
+    // Spread idle polling across slots without pinning a database connection.
+    if(active.size>=policy(lane).parallel){await Promise.race(active);continue}
+    const task=step(store,lane,resolve).then(async claimed=>{if(!claimed)await delay(120)})
+      .catch(async()=>{console.error('ZOEAI_WORKER_UNAVAILABLE');await delay(1000)})
+      .finally(()=>active.delete(task))
+    active.add(task)
+    await delay(10)
+  }
+  await Promise.all(active)
+}
