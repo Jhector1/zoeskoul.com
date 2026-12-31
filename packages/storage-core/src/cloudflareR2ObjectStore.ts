@@ -268,6 +268,27 @@ function createPrivateStore(rawConfig: BuildMediaR2Configuration, options: R2Opt
   }
   const host = `${config.accountId}.r2.cloudflarestorage.com`;
 
+  // SigV4's derived signing key is scoped to the credential, UTC date,
+  // region and service, not to an individual object or request. Keep only
+  // one non-extractable key per port instance, not a process-wide secret
+  // cache. Concurrent requests on the same date share the derivation.
+  let dailyKey: {date: string; key: Promise<CryptoKey>} | undefined;
+  async function deriveSigningKey(date: string): Promise<CryptoKey> {
+    let key = await hmac(encoder.encode(`AWS4${config.secretAccessKey}`), date);
+    key = await hmac(key, "auto");
+    key = await hmac(key, "s3");
+    key = await hmac(key, "aws4_request");
+    return crypto.subtle.importKey("raw", Uint8Array.from(key), {name: "HMAC", hash: "SHA-256"}, false, ["sign"]);
+  }
+  function signingKeyFor(date: string): Promise<CryptoKey> {
+    if (dailyKey?.date === date) return dailyKey.key;
+    const entry = {date, key: deriveSigningKey(date)};
+    dailyKey = entry;
+    // A failed derivation must not poison later requests or clear a newer day.
+    void entry.key.catch(() => { if (dailyKey === entry) dailyKey = undefined; });
+    return entry.key;
+  }
+
   async function signedRequest(input: Readonly<{
     method: "GET" | "HEAD" | "PUT" | "DELETE" | "POST";
     key: string;
@@ -333,11 +354,8 @@ function createPrivateStore(rawConfig: BuildMediaR2Configuration, options: R2Opt
     const scope = `${date}/auto/s3/aws4_request`;
     const toSign = ["AWS4-HMAC-SHA256", amzDate, scope,
       await sha256(encoder.encode(canonicalRequest))].join("\n");
-    let signingKey = await hmac(encoder.encode(`AWS4${config.secretAccessKey}`), date);
-    signingKey = await hmac(signingKey, "auto");
-    signingKey = await hmac(signingKey, "s3");
-    signingKey = await hmac(signingKey, "aws4_request");
-    const signature = hex(await hmac(signingKey, toSign));
+    const signingKey = await signingKeyFor(date);
+    const signature = hex(new Uint8Array(await crypto.subtle.sign("HMAC", signingKey, encoder.encode(toSign))));
     const authorization = `AWS4-HMAC-SHA256 Credential=${config.accessKeyId}/${scope}, SignedHeaders=${signedHeaders}, Signature=${signature}`;
     const requestHeaders = new Headers(headers);
     requestHeaders.set("authorization", authorization);

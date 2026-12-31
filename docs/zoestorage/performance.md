@@ -69,3 +69,17 @@ overlap after visibility was 480.16 and 476.11 ms for local, 563.79 and
 a document reload. Remote here refers to the AI worker, not a delegated
 storage operation. This tests the retained preview path. Five samples
 cannot support a tail estimate or an improvement claim. See hmr.json.
+
+## Repeated SigV4 derivation
+
+The private object adapter formerly derived and imported the same daily
+SigV4 key for every request, including consecutive range reads. A port now
+retains a single non-extractable daily signing key and shares in-progress
+key derivation across concurrent requests. UTC date rollover derives a new
+key; a new port created with changed credentials starts empty. A failed
+derivation is discarded, never used to send a request. No process-global
+credential cache, request signature cache, payload hash shortcut, authorization
+cache or retry policy is added. This reduces repeated local cryptographic
+work on reused ports. It does not establish the cause of the earlier
+first-chunk or eight-owner p99 regression. Compare both paths in a controlled
+benchmark and retain live-like network acceptance as a separate gate.

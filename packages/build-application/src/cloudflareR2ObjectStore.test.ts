@@ -1,7 +1,7 @@
 import {ZOEBUILD_PROJECT_LIMITS,WEBSITE_PASSIVE_ASSET_MIME_BY_EXTENSION} from "@zoeskoul/build-contracts";
 /// <reference types="node" />
 import { createHmac, createHash } from "node:crypto";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createCloudflareR2PrivateObjectStore, createCloudflareR2ManagedBinaryChunkReader, createCloudflareR2NativeReclamationStore, createCloudflareR2PublishBundleStore, PUBLISH_UPLOAD_CHUNK_BYTES, createCloudflareR2ThumbnailReclamationStore } from "./cloudflareR2ObjectStore";
 
 const accountId = "a".repeat(32);
@@ -11,7 +11,7 @@ const digest = createHash("sha256").update(png).digest("hex");
 const key = `project-media/user_test1/build_test1/asset_test001/${digest}`;
 const date = new Date("2026-11-20T17:00:00.000Z");
 const sha = (data: string | Uint8Array) => createHash("sha256").update(data).digest("hex");
-function independentSignature(method: string, path: string, headers: Headers) {
+function independentSignature(method: string, path: string, headers: Headers, credential = config) {
   const raw = Object.fromEntries([...headers.entries()].filter(([k])=> k !== "authorization"));
   raw.host = `${accountId}.r2.cloudflarestorage.com`;
   const fields = Object.keys(raw).sort();
@@ -20,8 +20,8 @@ function independentSignature(method: string, path: string, headers: Headers) {
   const scope = `${d}/auto/s3/aws4_request`;
   const message = ["AWS4-HMAC-SHA256", raw["x-amz-date"], scope, sha(canonical)].join("\n");
   const sign = (key: Buffer | string, value: string) => createHmac("sha256",key).update(value).digest();
-  const k = sign(sign(sign(sign(`AWS4${config.secretAccessKey}`,d),"auto"),"s3"),"aws4_request");
-  return `AWS4-HMAC-SHA256 Credential=${config.accessKeyId}/${scope}, SignedHeaders=${fields.join(";")}, Signature=${createHmac("sha256",k).update(message).digest("hex")}`;
+  const k = sign(sign(sign(sign(`AWS4${credential.secretAccessKey}`,d),"auto"),"s3"),"aws4_request");
+  return `AWS4-HMAC-SHA256 Credential=${credential.accessKeyId}/${scope}, SignedHeaders=${fields.join(";")}, Signature=${createHmac("sha256",k).update(message).digest("hex")}`;
 }
 function fake(perform: (url: URL, init: RequestInit) => Response | Promise<Response>) {
   let requests = 0;
@@ -98,6 +98,45 @@ describe("AI4B2 private Cloudflare R2 object-store adapter",()=>{
       return new Response(png.slice(),{status:200});
     });
     await expect(h.store.read(key)).resolves.toEqual(png);
+  });
+  it("shares daily signing derivation across concurrent reads and rotates at UTC midnight without sharing credentials",async()=>{
+    const imports=vi.spyOn(crypto.subtle,"importKey");
+    let current=new Date("2026-12-31T23:59:59.000Z");
+    const nextConfig={...config,secretAccessKey:"D".repeat(64),accessKeyId:"E".repeat(32)};
+    const make=(credential:typeof config)=>createCloudflareR2PrivateObjectStore(credential,{
+      now:()=>current,fetchImpl:async(url,init)=>{
+        const headers=new Headers(init?.headers);
+        expect(headers.get("authorization")).toBe(independentSignature("GET",new URL(String(url)).pathname,headers,credential));
+        return new Response(png.slice(),{status:200});
+      },
+    });
+    try {
+      const first=make(config);
+      await Promise.all(Array.from({length:8},()=>first.read(key)));
+      expect(imports).toHaveBeenCalledTimes(5);
+      current=new Date("2027-01-01T00:00:00.000Z");
+      await Promise.all([first.read(key),first.read(key)]);
+      expect(imports).toHaveBeenCalledTimes(10);
+      const rotated=make(nextConfig);
+      await rotated.read(key);
+      expect(imports).toHaveBeenCalledTimes(15);
+      await first.read(key);
+      expect(imports).toHaveBeenCalledTimes(15);
+    } finally { imports.mockRestore(); }
+  });
+  it("does not retain a rejected signing derivation or dispatch unsigned requests",async()=>{
+    const imports=vi.spyOn(crypto.subtle,"importKey").mockRejectedValueOnce(Error("synthetic signing failure"));
+    const h=fake((url,init)=>{
+      expect(new Headers(init.headers).get("authorization")).toBe(independentSignature("GET",url.pathname,new Headers(init.headers)));
+      return new Response(png.slice(),{status:200});
+    });
+    try {
+      await expect(h.store.read(key)).rejects.toThrow("synthetic signing failure");
+      expect(h.requests).toBe(0);
+      await expect(h.store.read(key)).resolves.toEqual(png);
+      expect(h.requests).toBe(1);
+      expect(imports).toHaveBeenCalledTimes(6);
+    } finally { imports.mockRestore(); }
   });
   it("returns null only on missing object, not on authorization failures",async()=>{
     await expect(fake(()=>new Response(null,{status:404})).store.read(key)).resolves.toBeNull();
