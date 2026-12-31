@@ -7,7 +7,8 @@ import { ZoeMediaProviderError, type ZoeImageGenerationRequest,
 
 // Initial bounded pilot model; this is an API compatibility allowlist, NOT a
 // reviewed price or production approval. There is deliberately no fallback.
-export const ZOE_OPENAI_IMAGE_MODEL = "gpt-image-2.5-flare-2026-09-08";
+import {ZOE_OPENAI_IMAGE_MODEL} from "./mediaModels";
+export {ZOE_OPENAI_IMAGE_MODEL};
 const MAX_IMAGE_BYTES = ZOEBUILD_MEDIA_LIMITS.restrictedImageBytes;
 const MAX_RESPONSE_BYTES = Math.ceil(MAX_IMAGE_BYTES / 3) * 4 + 65536;
 const SIZES = {"1:1": "1024x1024", "3:2": "1536x1024", "2:3": "1024x1536"} as const;

@@ -1,4 +1,3 @@
-import "server-only";
 import {closeSync,constants,fstatSync,openSync,readSync} from "node:fs";
 import {homedir} from "node:os";
 import {join} from "node:path";

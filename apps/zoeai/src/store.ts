@@ -94,14 +94,14 @@ export class Store {
     return {...job,deadline:row.deadline,wait:row.started.getTime()-row.created.getTime()}
   }
   async append(id:string,frame:Frame){
-    const final=frame.kind!=='summary'&&frame.kind!=='commentary'
+    const final=!['summary','commentary','download','bytes'].includes(frame.kind)
     await this.transaction(async db=>{
       const row=(await db.query<Row>(`UPDATE "ZoeAiAttempt" SET cursor=cursor+1,
         payload=CASE WHEN $2 THEN NULL ELSE payload END,
         finished=CASE WHEN $2 THEN now() ELSE NULL END,
-        state=CASE WHEN NOT $2 THEN state WHEN $3='result' THEN 'completed'
+        state=CASE WHEN NOT $2 THEN state WHEN $3 IN ('result','media') THEN 'completed'
           WHEN state='cancelling' THEN 'cancelled' WHEN $3 IN ('interrupted','failed') THEN 'interrupted' ELSE 'failed' END
-        WHERE id=$1 AND state IN ('running','cancelling') RETURNING scope,cursor`,[id,final,frame.kind])).rows[0]
+        WHERE id=$1 AND state IN ('running','cancelling') RETURNING scope,cursor`,[id,final,frame.kind==='media'&&frame.result.state==='failed'?'rejected':frame.kind])).rows[0]
       if(!row)throw new Refused(409)
       await db.query('INSERT INTO "ZoeAiFrame" VALUES ($1,$2,$3)',[id,row.cursor,this.seal(id+row.scope+row.cursor,frame)])
     })
@@ -118,7 +118,7 @@ export class Store {
   async frames(id:string,scope:Scope,after:number){
     const hash=digest(scope)
     const rows=await this.pool.query(`SELECT f.cursor,f.payload FROM "ZoeAiFrame" f JOIN "ZoeAiAttempt" a ON a.id=f.attempt
-      WHERE a.id=$1 AND a.scope=$2 AND f.cursor>$3 ORDER BY f.cursor LIMIT 64`,[id,hash,after])
+      WHERE a.id=$1 AND a.scope=$2 AND f.cursor>$3 ORDER BY f.cursor LIMIT 8`,[id,hash,after])
     return rows.rows.map(r=>({cursor:r.cursor,frame:this.open(id+hash+r.cursor,r.payload) as Frame}))
   }
   async maintain(){
@@ -127,7 +127,7 @@ export class Store {
        state=CASE WHEN state='pending' THEN 'failed' ELSE 'interrupted' END
        WHERE finished IS NULL AND deadline<now()-interval '10 seconds'`)
     await this.pool.query(`DELETE FROM "ZoeAiFrame" WHERE attempt IN
-      (SELECT id FROM "ZoeAiAttempt" WHERE finished<now()-interval '24 hours')`)
+      (SELECT id FROM "ZoeAiAttempt" WHERE finished<now()-interval '24 hours' OR (lane='media-generation' AND finished<now()-interval '5 minutes'))`)
     await this.pool.query(`DELETE FROM "ZoeAiNonce" WHERE expires<now()`)
   }
 }

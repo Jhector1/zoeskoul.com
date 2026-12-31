@@ -5,8 +5,11 @@ import {createServer} from 'node:net'
 import {randomBytes,randomUUID} from 'node:crypto'
 import {once} from 'node:events'
 import {readFileSync} from 'node:fs'
+import {imageClient} from '@zoeskoul/ai-core/mediaClient'
+import {mediaGenerationFingerprint} from '@zoeskoul/ai-core/zoeMediaGeneration'
+import {ZOE_OPENAI_IMAGE_MODEL} from '@zoeskoul/ai-core/mediaModels'
 import {client} from '@zoeskoul/ai-client/client'
-import {digest,headers,type Scope,type Dispatch} from '@zoeskoul/ai-client/protocol'
+import {digest,headers,type Scope,type TextDispatch} from '@zoeskoul/ai-client/protocol'
 import {AiJsonIncompleteResponseError} from '@zoeskoul/ai-json'
 import {gateway} from './http'
 import {Store} from './store'
@@ -19,7 +22,7 @@ const secret=randomBytes(32).toString('hex')
 const key=randomBytes(32)
 const request={user:'private customer text',system:'private instructions',schemaName:'test'}
 const output={text:'{"ok":true}',metadata:{provider:'openai',temperature:0,model:'fixture',schemaName:'test'}}
-const job=():Dispatch=>({id:'zb-'+randomUUID(),provider:'openai',model:'fixture',request,summary:true,commentary:true})
+const job=():TextDispatch=>({id:'zb-'+randomUUID(),provider:'openai',model:'fixture',request,summary:true,commentary:true})
 const metadata={providerId:'openai',model:'fixture',capabilities:{text:true as const,image:false,audio:false,video:false}}
 const resolve:Resolve=async()=>({...metadata,async generateJsonText(input){
   await input.onReasoningSummaryDelta?.('progress')
@@ -89,6 +92,54 @@ describe.skipIf(!host)('private PostgreSQL attempt protocol',()=>{
       await expect(resolve(auth,d,false)).rejects.toThrow()
     }finally{vi.unstubAllEnvs()}
   })
+  it('binds media to the funded job, transports multiple encrypted chunks and preserves usage once',async()=>{
+    const jobId=randomUUID(),model=ZOE_OPENAI_IMAGE_MODEL
+    const owner={...scope,projectId:'images',capability:'media.image.generate' as const}
+    const input={kind:'image',prompt:'a landscape',quality:'low',background:'opaque',aspectRatio:'1:1'} as const
+    const d={id:'zb-'+jobId,model,provider:'openai',media:{action:'start' as const,jobId,input}}
+    const resolve=resolver(db)
+    const png=Buffer.alloc(300000,41)
+    Buffer.from('89504e470d0a1a0a0000000d49484452','hex').copy(png)
+    png.writeUInt32BE(1024,16)
+    png.writeUInt32BE(1024,20)
+    const usage={input_tokens:20,output_tokens:500}
+    const transport=fetch
+    const provider=vi.fn(async()=>Response.json({data:[{b64_json:png.toString('base64')}],usage},{headers:{'x-request-id':'image-proof'}}))
+    vi.stubGlobal('fetch',(url:string,init:RequestInit)=>{
+      if(url.startsWith(origin+'/'))return transport(url,init)
+      if(url==='https://api.openai.com/v1/images/generations')return provider()
+      throw Error('Egress forbidden')
+    })
+    vi.stubEnv('ZOEAI_IMAGE_ENABLED','1')
+    vi.stubEnv('OPENAI_API_KEY','fixture-only')
+    vi.stubEnv('ZOEAI_INTERNAL_URL',origin)
+    vi.stubEnv('ZOEAI_BUILD_SECRET',secret)
+    try{
+      await db.query(`INSERT INTO "CodeProject" VALUES ('img',1,'owner',NULL);
+        INSERT INTO "BuildProject" VALUES ('images','img','draft');
+        INSERT INTO "AiCreditReservation" VALUES ('img','owner','price','zb:image','reserved')`)
+      await expect(resolve(owner,d,false)).rejects.toThrow()
+      await db.query(`INSERT INTO "BuildMediaGenerationJob"(id,"ownerId","buildProjectId","modelId","providerId","requestSha256",state,"creditReservationId",funding)
+        VALUES ($1,'owner','images',$2,'openai',$3,'dispatching','img','credit-metered')`,
+        [jobId,model,mediaGenerationFingerprint({...input,requestId:jobId},model)])
+      await expect(resolve({...owner,userId:'intruder'},d,false)).rejects.toThrow()
+      await expect(resolve(owner,{...d,media:{...d.media,input:{...input,quality:'high'}}},false)).rejects.toThrow()
+      const product=imageClient({jobId,buildProjectId:'images',ownerId:'owner'})
+      const delivery=product.start(input)
+      await vi.waitFor(async()=>expect((await store.status(d.id,owner)).state).toBe('pending'))
+      expect((await resolve(owner,d,false)).model).toBe(model)
+      await step(store,'media-generation',resolve)
+      const result=await delivery
+      expect(result).toMatchObject({state:'completed',usage,providerEvidence:{responseId:'image-proof'}})
+      expect(result.state==='completed'&&png.equals(result.media.bytes)).toBe(true)
+      expect((await store.frames(d.id,owner,0)).map(f=>f.frame.kind)).toEqual(['bytes','bytes','media'])
+      await store.submit(owner,d)
+      expect(await step(store,'media-generation',resolve)).toBe(false)
+      expect(provider).toHaveBeenCalledTimes(1)
+      await db.query(`UPDATE "AiCreditReservation" SET status='settled' WHERE id='img'`)
+      await expect(resolve(owner,d,false)).rejects.toThrow()
+    }finally{vi.unstubAllGlobals();vi.unstubAllEnvs()}
+  },15000)
   it('starts and drains independent gateway and worker processes against the migrated database',async()=>{
     async function reserve(){
     const probe=createServer().listen(0,'127.0.0.1')

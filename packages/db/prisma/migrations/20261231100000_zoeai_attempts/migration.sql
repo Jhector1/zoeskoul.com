@@ -26,9 +26,18 @@ CREATE VIEW "ZoeAiBoundRequest" AS
   SELECT p."clientRequestId",p."requestSha256",p.provider,p.model,r."pricingVersionId",r."userId",r."idempotencyKey"
   FROM "AiCreditProviderRequest" p JOIN "AiCreditReservation" r ON r.id=p."reservationId"
   WHERE r.status='reserved' AND p."providerResponseId" IS NULL
-    AND p."createdAt">CURRENT_TIMESTAMP - interval '5 minutes';
+    AND p."createdAt">(CURRENT_TIMESTAMP AT TIME ZONE 'UTC') - interval '5 minutes';
 
 CREATE VIEW "ZoeAiActiveGrant" AS
   SELECT a."userId",a.epoch,s."sessionHash" FROM "ZoeBuildGenerationAccountAuthority" a
   LEFT JOIN "ZoeBuildGenerationSessionAuthority" s
     ON s."userId"=a."userId" AND s.epoch=a.epoch AND s."revokedAt" IS NULL;
+
+-- Only already funded media jobs. No subscriber data, project content or storage credentials.
+CREATE VIEW "ZoeAiFundedMedia" AS
+  SELECT j.id,j."ownerId",j."buildProjectId",j."modelId",j."providerId",j."requestSha256",
+         j.state,j."providerJobId",j."pollLeaseId",j."pollLeaseUntil",j."videoImportStage",j."createdAt"
+    FROM "BuildMediaGenerationJob" j
+    JOIN "AiCreditReservation" r ON r.id=j."creditReservationId" AND r."userId"=j."ownerId"
+    JOIN "ZoeAiAuthorizedProject" p ON p.id=j."buildProjectId" AND p."ownerId"=j."ownerId"
+    WHERE r.status='reserved' AND j.funding='credit-metered' AND j.state IN ('pending','dispatching');

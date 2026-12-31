@@ -1,7 +1,7 @@
 import {randomUUID} from 'node:crypto'
 import {AiJsonIncompleteResponseError,AiJsonResponseRejectedError,AiJsonOpenAiStreamError,
   AiJsonInputCountError,type AiJsonRequest,type AiJsonTransport,type AiJsonTextResult} from '@zoeskoul/ai-json'
-import {headers,peer,type Dispatch,type Frame,type Scope} from './protocol'
+import {headers,peer,type Dispatch,type TextDispatch,type Frame,type Scope} from './protocol'
 
 export function client(scope:Scope,config=peer()){
   async function call(path:string,data?:unknown,signal?:AbortSignal){
@@ -36,7 +36,7 @@ export function client(scope:Scope,config=peer()){
       }
     }finally{await reader.cancel().catch(()=>{})}
   }
-  async function run(payload:Dispatch,request:AiJsonRequest,signal=AbortSignal.timeout(300000)):Promise<AiJsonTextResult>{
+  async function *execute(payload:Dispatch,signal=AbortSignal.timeout(300000)):AsyncGenerator<Frame>{
     signal=AbortSignal.any([signal,AbortSignal.timeout(300000)])
     signal.throwIfAborted()
     const path='/v1/executions/'+payload.id
@@ -49,6 +49,17 @@ export function client(scope:Scope,config=peer()){
         try{
           for await(const {cursor:next,frame} of events(payload.id,cursor,signal)){
             cursor=next
+            yield frame
+          }
+        }catch(error){
+          if(signal.aborted||!(error instanceof TypeError))throw error
+        }
+      }
+      throw Error('ZOEAI_OUTCOME_UNKNOWN')
+    }finally{signal.removeEventListener('abort',cancel)}
+  }
+  async function run(payload:TextDispatch,request:AiJsonRequest,signal?:AbortSignal):Promise<AiJsonTextResult>{
+    for await(const frame of execute(payload,signal)){
             switch(frame.kind){
               case 'summary': try{request.onReasoningSummaryDelta?.(frame.delta)}catch{} break
               case 'commentary': try{await request.onCommentaryMessage?.(frame.message)}catch{} break
@@ -59,20 +70,15 @@ export function client(scope:Scope,config=peer()){
               case 'failed': throw Error(frame.code)
               default: throw Error('ZOEAI_INVALID_FRAME')
             }
-          }
-        }catch(error){
-          if(signal.aborted||!(error instanceof TypeError))throw error
-        }
-      }
-      throw Error('ZOEAI_OUTCOME_UNKNOWN')
-    }finally{signal.removeEventListener('abort',cancel)}
+    }
+    throw Error('ZOEAI_OUTCOME_UNKNOWN')
   }
-  return {run,events,
+  return {run,events,execute,
     models:async()=> (await call('/v1/models')).json(),
     capabilities:async()=> (await call('/v1/capabilities')).json(),
     status:async(id:string)=>(await call('/v1/executions/'+encodeURIComponent(id))).json(),
     cancel:async(id:string)=>(await call('/v1/executions/'+encodeURIComponent(id)+'/cancel',{})).json(),
-    count:async(payload:Dispatch)=>{
+    count:async(payload:TextDispatch)=>{
       const result=await (await call('/v1/count',payload,AbortSignal.timeout(55000))).json()
       if(result.error)throw new AiJsonInputCountError(result.error.failure,result.error.retryable,result.error.status)
       return result.tokens as number
@@ -81,7 +87,7 @@ export function client(scope:Scope,config=peer()){
 
 export function remoteTransport(provider:string,model:string,scope:Scope,operationKey?:string,signal?:AbortSignal):AiJsonTransport{
   const api=client(scope)
-  const payload=(request:AiJsonRequest):Dispatch=>({
+  const payload=(request:AiJsonRequest):TextDispatch=>({
     provider,model,request,operationKey,id:request.clientRequestId??'zb-'+randomUUID(),
     summary:!!request.onReasoningSummaryDelta,commentary:!!request.onCommentaryMessage
   })

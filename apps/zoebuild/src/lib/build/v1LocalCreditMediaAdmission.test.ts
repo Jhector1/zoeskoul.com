@@ -15,7 +15,7 @@ import {authorizeLocalCreditMedia,authorizeLocalCreditMediaStart,creditMediaRout
 import {ReviewedMediaPricingError} from "./reviewedMediaPricing";
 vi.mock("./reviewedMediaPricing",async(importOriginal)=>({...(await importOriginal<typeof import("./reviewedMediaPricing")>()),hasReviewedMediaPrice:f.price}));
 const actor=(userId:string,entitlements:readonly string[]=[])=>({userId,access:{userId,entitlements}} as Parameters<typeof authorizeLocalCreditMediaStart>[0]);
-beforeEach(()=>{vi.resetAllMocks();vi.stubEnv("ZOEBUILD_SUPPORT_CUSTOMER_MEDIA_FUNDING","");vi.stubEnv("OPENAI_API_KEY","fixture");vi.stubEnv("GEMINI_API_KEY","fixture");f.paid.mockResolvedValue(null);f.month.mockResolvedValue({kind:"active"});f.revision.mockResolvedValue({configuration:{}});f.resolve.mockReturnValue(true);f.access.mockReturnValue({canEditWithAi:true});f.price.mockReturnValue(true);});
+beforeEach(()=>{vi.resetAllMocks();vi.stubEnv("ZOEBUILD_SUPPORT_CUSTOMER_MEDIA_FUNDING","");vi.stubEnv("ZOEAI_IMAGE_ENABLED","1");vi.stubEnv("ZOEAI_INTERNAL_URL","http://zoeai:8080");vi.stubEnv("ZOEAI_BUILD_SECRET","e".repeat(64));vi.stubEnv("ZOEAI_VIDEO_ENABLED","1");f.paid.mockResolvedValue(null);f.month.mockResolvedValue({kind:"active"});f.revision.mockResolvedValue({configuration:{}});f.resolve.mockReturnValue(true);f.access.mockReturnValue({canEditWithAi:true});f.price.mockReturnValue(true);});
 afterEach(()=>vi.unstubAllEnvs());
 describe("canonical credit media admission",()=>{
   it("admits arbitrary eligible free owners without operator identities",async()=>{
@@ -25,7 +25,7 @@ describe("canonical credit media admission",()=>{
   it("checks the provider and delegates to the real private ownership boundary",async()=>{
     const req=new Request("https://test.invalid/media",{method:"POST"});f.owner.mockRejectedValueOnce(Error("foreign project"));
     await expect(authorizeLocalCreditMedia(req,"foreign_project","image")).rejects.toThrow("foreign project");expect(f.owner).toHaveBeenCalledWith(req,"foreign_project");
-    f.owner.mockClear();vi.stubEnv("OPENAI_API_KEY","");await expect(authorizeLocalCreditMedia(req,"foreign_project","image")).rejects.toThrow("MEDIA_PROVIDER_UNAVAILABLE");expect(f.owner).not.toHaveBeenCalled();
+    f.owner.mockClear();vi.stubEnv("ZOEAI_IMAGE_ENABLED","");await expect(authorizeLocalCreditMedia(req,"foreign_project","image")).rejects.toThrow("MEDIA_PROVIDER_UNAVAILABLE");expect(f.owner).not.toHaveBeenCalled();
   });
   it("rejects mismatched authenticated identity before looking up funding",async()=>{
     await expect(authorizeLocalCreditMediaStart({...actor("owner_a"),userId:"owner_b"},"image")).rejects.toThrow("BUILD_AUTH_REQUIRED");expect(f.paid).not.toHaveBeenCalled();
@@ -67,7 +67,7 @@ describe("canonical credit media admission",()=>{
   });
   it("requires reviewed price before funding lookup",async()=>{f.price.mockReturnValue(false);await expect(authorizeLocalCreditMediaStart(actor("owner"),"image")).rejects.toThrow("MEDIA_BILLING_PRICE_NOT_REVIEWED");expect(f.paid).not.toHaveBeenCalled();});
   it("checks provider readiness on every deployment host",()=>{
-    for(const platform of ["linux","darwin"] as const){expect(localCreditMediaProviderConfigured("image",{OPENAI_API_KEY:"fixture"},platform)).toBe(true);expect(localCreditMediaProviderConfigured("video",{GEMINI_API_KEY:" "},platform)).toBe(false);}
+    for(const platform of ["linux","darwin"] as const){expect(localCreditMediaProviderConfigured("image",{ZOEAI_INTERNAL_URL:"http://zoeai:8080",ZOEAI_BUILD_SECRET:"e".repeat(64),ZOEAI_IMAGE_ENABLED:"1"},platform)).toBe(true);expect(localCreditMediaProviderConfigured("video",{GEMINI_API_KEY:" "},platform)).toBe(false);}
   });
   it("routes independent capabilities only for funded owners",async()=>{
     f.resolve.mockImplementation(({feature})=>feature==="video");expect(await creditMediaIntentAvailable(actor("owner"),"image")).toBe(false);expect(await creditMediaIntentAvailable(actor("owner"),"video")).toBe(true);
@@ -86,7 +86,7 @@ describe("canonical credit media admission",()=>{
     f.month.mockResolvedValueOnce({kind:"inactive"});expect(await creditMediaIntentReadiness(owner,"video")).toBe("free-activation-required");
     f.month.mockRejectedValueOnce({code:"V1_FREE_ELIGIBILITY_REQUIRED"});expect(await creditMediaIntentReadiness(owner,"video")).toBe("account-not-eligible");
     f.price.mockReturnValueOnce(false);expect(await creditMediaIntentReadiness(owner,"video")).toBe("pricing-not-ready");
-    f.paid.mockClear();vi.stubEnv("GEMINI_API_KEY","");expect(await creditMediaIntentReadiness(owner,"video")).toBe("provider-not-configured");expect(f.paid).not.toHaveBeenCalled();
+    f.paid.mockClear();vi.stubEnv("ZOEAI_VIDEO_ENABLED","");expect(await creditMediaIntentReadiness(owner,"video")).toBe("provider-not-configured");expect(f.paid).not.toHaveBeenCalled();
   });
   it("returns explicit safe pricing and shortage responses",()=>{expect(creditMediaRouteError(new ReviewedMediaPricingError("MEDIA_BILLING_PRICE_NOT_REVIEWED"))).toMatchObject({status:503,code:"MEDIA_BILLING_PRICE_NOT_REVIEWED"});expect(creditMediaRouteError({code:"INSUFFICIENT_CREDITS"})).toMatchObject({status:402,code:"INSUFFICIENT_CREDITS"});expect(creditMediaRouteError(Error("secret"))).toBeNull();});
 });

@@ -63,11 +63,11 @@ export function gateway({store,secret,resolve,models,ready,maxBytes}:Dependencie
       if(get&&path==='/v1/capabilities')return reply(res,200,Object.entries(capabilities).filter(([,c])=>c.product===capabilities[scope.capability].product))
       if(!get&&(path==='/v1/executions'||path==='/v1/count')){
         const d=JSON.parse(body) as Dispatch
-        if(typeof d.id!=='string'||!idPattern.test(d.id)||typeof d.summary!=='boolean'||typeof d.commentary!=='boolean')throw new Refused(400)
+        if(typeof d.id!=='string'||!idPattern.test(d.id)||(!d.media&&(typeof d.summary!=='boolean'||typeof d.commentary!=='boolean')))throw new Refused(400)
         const count=path==='/v1/count'
         const transport=await resolve(scope,d,count)
         if(count){
-          if(!transport.countInputTokens)throw new Refused()
+          if(d.media||!('countInputTokens' in transport)||!transport.countInputTokens)throw new Refused()
           if(counts>=limit('COUNT_PARALLEL',8,128))throw new Refused(429)
           counts++
           try{return reply(res,200,{tokens:await transport.countInputTokens(d.request)})}

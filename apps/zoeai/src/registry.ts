@@ -1,6 +1,7 @@
+import {mediaExecution,mediaModel,mediaAvailable} from "./media"
 import type {Pool} from 'pg'
 import {assertAiJsonInputEnvelope,boundedAiJsonOutputTokens,type AiJsonTransport} from '@zoeskoul/ai-json'
-import {capabilities,digest,type Scope,type Dispatch} from '@zoeskoul/ai-client/protocol'
+import {capabilities,digest,type Scope,type TextDispatch} from '@zoeskoul/ai-client/protocol'
 import {localProjectTextScope,deriveLocalProjectTextPolicy} from '@zoeskoul/ai-core/localPolicy'
 import {createProvider} from '@zoeskoul/ai-core/providers'
 import {PROJECT_TEXT_CANDIDATE,boundReviewedProjectTextPolicy} from '@zoeskoul/ai-core/projectTextPolicyBounds'
@@ -28,11 +29,13 @@ function selection(operation:TextOperation|'search',agent:boolean){
 }
 function routes(scope:Scope):Array<TextOperation|'search'>{
   const {route,product}=capabilities[scope.capability]
+  if(route==='media')return []
   if(route==='conversation'||route==='search')return [route]
   if(route==='plan')return ['paidPlan','freePlan']
   return product==='zoemail'?['paidEdit']:['paidEdit','freeEdit']
 }
 export function models(scope:Scope){
+  if(capabilities[scope.capability].route==='media')return mediaAvailable(scope)?[{...mediaModel(scope),capability:scope.capability,fallback:false,streaming:false,parallel:providerLimit(mediaModel(scope).provider)}]:[]
   return routes(scope).flatMap(operation=>{
     try{
       const {candidate:{provider,model},policy}=selection(operation,false)
@@ -43,7 +46,7 @@ export function models(scope:Scope){
     }catch{return []}
   })
 }
-export async function checkBinding(pool:Pool,scope:Scope,d:Dispatch){
+export async function checkBinding(pool:Pool,scope:Scope,d:TextDispatch){
   const {clientRequestId,...request}=d.request
   if(clientRequestId!==d.id)throw new Refused()
   const result=await pool.query(`SELECT "pricingVersionId","idempotencyKey" FROM "ZoeAiBoundRequest"
@@ -61,6 +64,11 @@ export async function checkBinding(pool:Pool,scope:Scope,d:Dispatch){
 export function resolver(pool:Pool):Resolve{
   return async(scope,d,count)=>{
     const {route}=capabilities[scope.capability]
+    if(d.media){
+      if(count||route!=='media')throw new Refused()
+      return mediaExecution(pool,scope,d)
+    }
+    if(route==='media')throw new Refused()
     const r=d.request
     if(!r||Object.keys(r).some(k=>!['system','user','schemaName','responseJsonSchema','maxOutputTokens',
         'serviceTier','clientRequestId','requestReasoningSummary'].includes(k)))throw new Refused(400)

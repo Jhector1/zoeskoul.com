@@ -3,7 +3,7 @@ import {chmodSync,linkSync,mkdtempSync,rmSync,symlinkSync,writeFileSync} from "n
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 vi.mock("server-only",()=>({}));
-import {resolveZoeGeminiVideoKey} from "./zoeGeminiVideoCredential";
+import {resolveZoeGeminiVideoKey} from "@zoeskoul/ai-core/zoeGeminiVideoCredential";
 const dirs:string[]=[];const key="a".repeat(39);
 function fixture(value:unknown={apiKey:key}){const d=mkdtempSync(join(tmpdir(),"zoe-video-key-"));dirs.push(d);const p=join(d,"key.json");writeFileSync(p,JSON.stringify(value),{mode:0o600});return p;}
 afterEach(()=>{for(const d of dirs.splice(0))rmSync(d,{recursive:true,force:true});});

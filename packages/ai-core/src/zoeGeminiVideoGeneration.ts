@@ -5,7 +5,8 @@ import {ZoeMediaProviderError, type ZoeMediaGenerationProvider, type ZoeMediaPro
   type ZoeVideoGenerationRequest} from "./zoeMediaGenerationProvider";
 
 // Transport allowlist only; not customer-credit or production approval.
-export const ZOE_GEMINI_VIDEO_MODEL = "gemini-omni-1.2-flash";
+import {ZOE_GEMINI_VIDEO_MODEL} from "./mediaModels";
+export {ZOE_GEMINI_VIDEO_MODEL};
 export const ZOE_VIDEO_MAX_BYTES = ZOEBUILD_MEDIA_LIMITS.generatedVideoBytes;
 const MAX_REFERENCE_BYTES = 5 * 1024 * 1024;
 // Stored interaction GET can echo the original reference as well as the output.

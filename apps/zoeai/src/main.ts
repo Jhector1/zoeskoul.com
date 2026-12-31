@@ -21,7 +21,7 @@ if(role==='worker'&&(!assigned.length||assigned.length!==enabled.length))throw E
 const ready=async()=>{
   await pool.query('SELECT id FROM "ZoeAiAttempt" LIMIT 0')
   await pool.query('SELECT "clientRequestId" FROM "ZoeAiBoundRequest" LIMIT 0')
-  await pool.query('SELECT 1 FROM "ZoeAiAuthorizedProject","ZoeAiActiveGrant" LIMIT 0')
+  await pool.query('SELECT 1 FROM "ZoeAiAuthorizedProject","ZoeAiActiveGrant","ZoeAiFundedMedia" LIMIT 0')
   return !stop.signal.aborted
 }
 await ready()

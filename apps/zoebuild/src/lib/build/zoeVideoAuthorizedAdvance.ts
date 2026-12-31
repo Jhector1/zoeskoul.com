@@ -1,5 +1,5 @@
 import "server-only";
-import {resolveZoeGeminiVideoKey} from "./zoeGeminiVideoCredential";
+import {mediaConfigured} from "@zoeskoul/ai-core/mediaClient";
 import {ingestPrivateBuildMediaVideo,readPrivateBuildMedia} from "@zoeskoul/build-application";
 import {createCreditMeteredVideoPollPort} from "./zoeMediaJobStore";
 import {advanceDurableVideoJob,VideoImportValidationError} from "./zoeVideoJobLifecycle";
@@ -47,7 +47,7 @@ export async function advanceAuthorizedCreditMeteredZoeVideo(input:AuthorizedAdv
 /** Existing generation supervisor invokes this bounded scan. No new job or
  * provider submission is possible: the existing funded poll lease is authority. */
 export async function advanceDueCreditMeteredZoeVideos(){
-  const key=resolveZoeGeminiVideoKey();if(!key)return;
+  if(!mediaConfigured("video"))return;
   const [{authorizeBuildMediaOwner},{prisma},{runZoeVideoBackgroundBatch},{createPrismaBuildMediaCatalog},{createZoeBuildPrivateR2ObjectStore},{createZoeGeminiVideoProvider,ZOE_GEMINI_VIDEO_MODEL}]=await Promise.all([
     import("@zoeskoul/build-application"),import("@zoeskoul/platform-server/prisma"),import("./zoeVideoBackgroundBatch"),import("./prismaBuildMediaCatalog"),import("./cloudflareR2MediaServer"),import("./zoeGeminiVideoGeneration")]);
   const now=new Date();
@@ -58,11 +58,11 @@ export async function advanceDueCreditMeteredZoeVideos(){
     AND b.status<>'archived' AND c."archivedAt" IS NULL AND c."ownerId"=j."ownerId" ORDER BY j."nextPollAt",j.id LIMIT 4`;
   if(!jobs.length)return;
   const bound=createPrismaBuildMediaCatalog(),store=createZoeBuildPrivateR2ObjectStore();
-  const provider=createZoeGeminiVideoProvider({apiKey:key,model:ZOE_GEMINI_VIDEO_MODEL});
   for(const ownerId of new Set(jobs.map(j=>j.ownerId))){
     const result=await runZoeVideoBackgroundBatch({ownerId,modelId:ZOE_GEMINI_VIDEO_MODEL,now,
       listDue:async()=>jobs.filter(j=>j.ownerId===ownerId),authorizeAndAdvance:async job=>{
         const scope=await authorizeBuildMediaOwner({actorUserId:ownerId,buildProjectId:job.buildProjectId,ownership:bound.ownership});
+        const provider=createZoeGeminiVideoProvider({...scope,jobId:job.id});
         await advanceAuthorizedCreditMeteredZoeVideo({binding:{...scope,providerId:"gemini",modelId:ZOE_GEMINI_VIDEO_MODEL},storage:{actorUserId:ownerId,buildProjectId:scope.buildProjectId,ownership:bound.ownership,catalog:bound.catalog,store},provider,pollId:job.id});
       }});
     if(result.failed)console.warn("[ZOE-GENERATION-SUPERVISOR] video recovery deferred",{failed:result.failed});

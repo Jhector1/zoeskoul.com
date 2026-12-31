@@ -5,7 +5,7 @@ import {enforceSameOriginPost} from "@zoeskoul/platform-server/http";
 import {createZoeBuildPrivateR2ObjectStore} from "@/lib/build/cloudflareR2MediaServer";
 import {privatePngInspector} from "@/lib/build/privatePngInspector";
 import {requirePrivateMediaReadBudget} from "@/lib/build/privateBuildMediaHttp";
-import {createZoeOpenAiImageProvider,ZOE_OPENAI_IMAGE_MODEL} from "@/lib/build/zoeOpenAiImageGeneration";
+import {createZoeOpenAiImageProvider} from "@/lib/build/zoeOpenAiImageGeneration";
 import {MediaGenerationError,parseMediaGenerationInput,runMediaImageGeneration} from "@/lib/build/zoeMediaGeneration";
 import {authorizeLocalCreditMedia,authorizeLocalCreditMediaStart} from "@/lib/build/v1LocalCreditMediaAdmission";
 import type {ZoeMediaReference} from "@/lib/build/zoeMediaGenerationProvider";
@@ -23,7 +23,7 @@ export async function generateZoeProjectImage(req:Request,projectId:string,readI
     if(agent&&agent.userId!==userId)throw new MediaGenerationError("BUILD_FORBIDDEN",403);
     const {fundingScope,adminSupportByUserId,customerSupportActor}=await authorizeLocalCreditMediaStart(authorized,"image");
     const input=parseMediaGenerationInput(await readInput());
-    const provider=createZoeOpenAiImageProvider({apiKey:process.env.OPENAI_API_KEY!,model:ZOE_OPENAI_IMAGE_MODEL});
+    const provider=createZoeOpenAiImageProvider({...scope,jobId:input.requestId,referenceAssetId:input.referenceAssetId});
     const store=createZoeBuildPrivateR2ObjectStore();
     let reference:ZoeMediaReference|undefined;
     if(input.referenceAssetId){

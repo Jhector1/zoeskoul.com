@@ -4,12 +4,13 @@ import {AiJsonIncompleteResponseError,AiJsonResponseRejectedError,AiJsonOpenAiSt
 import {type Scope,type Dispatch,type Frame,type Lane} from '@zoeskoul/ai-client/protocol'
 import {Store,policy} from './store'
 
-export type Resolve=(scope:Scope,dispatch:Dispatch,count:boolean)=>Promise<AiJsonTransport>
+export type MediaExecution={model:string,generateMedia:(signal:AbortSignal,send:(frame:Frame)=>Promise<void>)=>Promise<Frame>}
+export type Resolve=(scope:Scope,dispatch:Dispatch,count:boolean)=>Promise<AiJsonTransport|MediaExecution>
 export async function step(store:Store,lane:Lane,resolve:Resolve){
   const job=await store.claim(lane)
   if(!job)return false
   const {scope,dispatch,deadline,wait}=job
-  const {id,request,provider,model}=dispatch
+  const {id,provider,model}=dispatch
   const start=Date.now()
   const stop=new AbortController()
   const timeout=setTimeout(()=>stop.abort(),Math.max(1,deadline.getTime()-start))
@@ -30,6 +31,13 @@ export async function step(store:Store,lane:Lane,resolve:Resolve){
   }
   try{
     const transport=await resolve(scope,dispatch,false)
+    if('generateMedia' in transport){
+      await check()
+      stop.signal.throwIfAborted()
+      terminal=await transport.generateMedia(stop.signal,frame=>store.append(id,frame))
+    }else{
+    if(dispatch.media)throw Error('ZOEAI_TRANSPORT')
+    const {request}=dispatch
     const input:AiJsonRequest={
       ...request,signal:stop.signal,
       ...(dispatch.summary?{onReasoningSummaryDelta:(delta:string)=>emit({kind:'summary',delta})}:{}),
@@ -38,6 +46,7 @@ export async function step(store:Store,lane:Lane,resolve:Resolve){
     await check()
     stop.signal.throwIfAborted()
     terminal={kind:'result',output:await transport.generateJsonText(input)}
+    }
   }catch(e){
     if(e instanceof AiJsonIncompleteResponseError)terminal={kind:'incomplete',receipt:e.receipt,reason:e.incompleteReason}
     else if(e instanceof AiJsonResponseRejectedError)terminal={kind:'rejected',receipt:e.receipt,reason:e.rejectionReason}

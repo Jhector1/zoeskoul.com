@@ -1,7 +1,7 @@
 import {describe,it,expect,vi} from "vitest";
 import {reviewGeminiVideoUsage} from "./geminiVideoUsageReview";
 import {redactMediaUsageEvidence} from "./mediaUsageEvidenceRedaction";
-import {createZoeGeminiVideoProvider,ZOE_GEMINI_VIDEO_MODEL} from "./zoeGeminiVideoGeneration";
+import {createZoeGeminiVideoProvider,ZOE_GEMINI_VIDEO_MODEL} from "@zoeskoul/ai-core/zoeGeminiVideoGeneration";
 vi.mock("server-only",()=>({}));
 const enabled=process.env.ZOEBUILD_MEDIA_USAGE_REVIEW==="READ_EXISTING_LOCAL_VIDEO_ONLY";
 describe.runIf(enabled)("Local media usage evidence (no generation)",()=>{
