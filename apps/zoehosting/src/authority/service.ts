@@ -16,7 +16,13 @@ export async function execute(scope:HostingScope,command:Command,signal:AbortSig
  // After durable admission the worker, independent of this socket, owns recovery.
  switch(command.op){
   case "publish":{
-   const result=await enqueueHostedPublication(prisma,scope,undefined,command.sourceVersion);
+   let result;
+   try{result=await enqueueHostedPublication(prisma,scope,undefined,command.sourceVersion,signal)}
+   catch(error){
+    if(error instanceof Error&&error.message==="HOSTING_REVISION_CONFLICT")
+     return Response.json({ok:false,code:error.message},{status:409});
+    throw error;
+   }
    return Response.json({ok:true,state:result.status,command:result,browserAccess:false},
      {status:["queued","running"].includes(result.status)?202:200});
   }
@@ -40,7 +46,9 @@ export async function claim(id:string){
 }
 export async function ready(){
  const [row]=await prisma.$queryRaw<Array<{ok:boolean}>>`SELECT current_user='zoehosting_api'
-  AND has_table_privilege('"ZoeHostingNonce"','INSERT,SELECT,DELETE')
+  AND has_table_privilege('"ZoeHostingNonce"','INSERT')
+  AND has_table_privilege('"ZoeHostingNonce"','SELECT')
+  AND has_table_privilege('"ZoeHostingNonce"','DELETE')
   AND NOT has_table_privilege('"User"','UPDATE') AS ok`;
  return row?.ok===true;
 }

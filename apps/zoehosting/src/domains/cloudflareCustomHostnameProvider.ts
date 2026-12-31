@@ -58,7 +58,7 @@ function parseResult(value:unknown,expected?:string,createdMethod?:CustomHostnam
 }
 function token(name:string,value:string|undefined){if(!value||!TOKEN.test(value))throw Error(name);return value;}
 /** Production credentials are provisioned once by canonical ZoeInfra and
- * mounted read-only into the editor only. A malformed file never falls back
+ * mounted read-only into the active domain authority. A malformed file never falls back
  * to process environment. Injected environments remain a pure test seam. */
 export function readCustomHostnameCredentialFile(path:string):{zoneId:string;apiToken:string}{
   let fd:number|undefined;

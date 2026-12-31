@@ -19,6 +19,8 @@ test "$(sql -d postgres -c 'show data_directory')" = "$root/db"
 export ZOE_FRESH_POSTGRES_ADMIN_URL="postgresql://$PGUSER:$PGPASSWORD@$PGHOST:$PGPORT/postgres"
 python3 packages/db/scripts/bootstrap-fresh-database.py --new-database "$PGDATABASE" --expected-system-id "$(sql -d postgres -c 'select system_identifier from pg_control_system()')"
 sql -f scripts/zoehosting/grants.sql
+export DATABASE_URL="postgresql://$PGUSER:$PGPASSWORD@$PGHOST:$PGPORT/$PGDATABASE"
+(cd apps/zoehosting && node --import tsx probe.ts seed)
 export API_PASSWORD=$(openssl rand -hex 24)
 sql <<'SQL'
 \getenv password API_PASSWORD
@@ -26,7 +28,7 @@ ALTER ROLE zoehosting_api LOGIN PASSWORD :'password';
 SQL
 export DATABASE_URL="postgresql://zoehosting_api:$API_PASSWORD@$PGHOST:$PGPORT/$PGDATABASE"
 export ZOEHOSTING_BUILD_SECRET=$(openssl rand -hex 32)
-export NODE_ENV=production ZOEHOSTING_PROCESS=api ZOEBUILD_HOSTED_FENCED_PRODUCTION=1 ZOEBUILD_HOSTED_PRODUCTION_HTTPS_READY=1
-export ZOEBUILD_HOSTED_PRODUCTION_PUBLIC_ORIGIN=https://example.site ZOEBUILD_HOSTED_PRODUCTION_CONTROL_ORIGIN=https://build.example.com
 unset API_PASSWORD PGPASSWORD ZOE_FRESH_POSTGRES_ADMIN_URL
-(cd apps/zoehosting && env -i HOME="$HOME" PATH="$PATH" DATABASE_URL="$DATABASE_URL" ZOEHOSTING_BUILD_SECRET="$ZOEHOSTING_BUILD_SECRET" NODE_ENV=production ZOEHOSTING_PROCESS=api ZOEBUILD_HOSTED_FENCED_PRODUCTION=1 ZOEBUILD_HOSTED_PRODUCTION_HTTPS_READY=1 ZOEBUILD_HOSTED_PRODUCTION_PUBLIC_ORIGIN=https://example.site ZOEBUILD_HOSTED_PRODUCTION_CONTROL_ORIGIN=https://build.example.com node --import tsx probe.ts)
+(cd apps/zoehosting && node --import tsx probe.ts)
+
+bash scripts/zoehosting/benchmark.sh

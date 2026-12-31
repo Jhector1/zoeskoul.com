@@ -8,7 +8,7 @@ import {createRegisteredProductionBuildJob} from "@zoeskoul/build-preparation";
 import {configuredStandaloneDatabaseAdmin,createStandaloneDatabaseCredentialResolver,createStandaloneDatabaseJournal,ensureProductionDatabase,readOwnedProductionDatabaseBinding,verifyStandaloneDatabaseAdmission,type ProductionDatabaseScope,type DevelopmentDatabaseCredential} from "@zoeskoul/platform-server/projects/standaloneDatabaseCoordinator";
 import {resolveAuthorityPlatformIdentity} from "../../../zoebuild/scripts/zoebuild-worker-platform-identity.cjs";
 import {checkV1Feature} from "../../../zoebuild/src/lib/billing/v1FeatureAccess";
-import {createPrismaBuildProjectReader} from "../../../zoebuild/src/lib/build/readBuildProjects";
+import {projectReader} from "../authority/source";
 import {productionHostedScope} from "../authority/hostedProductionPolicy";
 import {beginHostedPublication,completeHostedPublication,type HostedPublicationRecord} from "../publication/hostedPublicationExecutor";
 import type {PendingHostedPublication,HostedPublicationTarget} from "@zoeskoul/hosting-core/hostedPublicationRecovery";
@@ -94,7 +94,7 @@ export async function prepareOwnedHostedProductionDatabase(client:PrismaClient,i
  need(ref.ownerId===ownerId&&ref.buildProjectId===projectId&&ref.sourceVersion===target.sourceVersion&&ref.artifactSha256===target.artifactHash&&ref.objectSha256===target.objectSha256&&SHA.test(ref.snapshotSha256));
  const {checkScope,pending:checkPending}=hostedPreparationScope(client,intent,env);
  need(await checkScope(false),"HOSTED_PREPARATION_SCOPE_DENIED");
- const saved=await createPrismaBuildProjectReader(client).getOwnedBuildProject(ownerId,projectId);
+ const saved=await projectReader(client,ownerId,projectId).getOwnedBuildProject(ownerId,projectId);
  need(saved?.specification&&saved.buildProjectId===projectId&&saved.sourceVersion===target.sourceVersion&&saved.status!=="archived"&&saved.stackId==="tanstack-start-v1","HOSTED_PREPARATION_SOURCE_UNAVAILABLE");
  const request=createRegisteredProductionBuildJob({workspace:saved.workspace,buildProjectId:projectId,specification:saved.specification,sourceVersion:target.sourceVersion},{detachedTransport:true});
  need(createHash("sha256").update(JSON.stringify({files:request.files,binaryFiles:request.binaryFiles??[]})).digest("hex")===ref.snapshotSha256,"HOSTED_PREPARATION_SNAPSHOT_MISMATCH");
@@ -270,7 +270,7 @@ export async function dispatchPreparedHostedDatabaseRuntime(client:PrismaClient,
  const admin=configuredStandaloneDatabaseAdmin(env);
  await verifyStandaloneDatabaseAdmission(client,admin);
  const scope:ProductionDatabaseScope={ownerId,projectId,sourceVersion:target.sourceVersion,environment:"production"};
- const saved=await createPrismaBuildProjectReader(client).getOwnedBuildProject(ownerId,projectId);
+ const saved=await projectReader(client,ownerId,projectId).getOwnedBuildProject(ownerId,projectId);
  need(saved?.specification&&saved.buildProjectId===projectId&&saved.sourceVersion===scope.sourceVersion&&saved.status!=="archived"&&saved.stackId==="tanstack-start-v1");
  const request=createRegisteredProductionBuildJob({workspace:saved.workspace,buildProjectId:projectId,specification:saved.specification,sourceVersion:scope.sourceVersion},{detachedTransport:true});
  need(createHash("sha256").update(JSON.stringify({files:request.files,binaryFiles:request.binaryFiles??[]})).digest("hex")===ref.snapshotSha256);

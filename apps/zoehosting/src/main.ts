@@ -1,5 +1,7 @@
+import {createServer} from "node:http";
 import {registerHooks} from "node:module";
 import {pathToFileURL} from "node:url";
+import {platformPostgres} from "@zoeskoul/app-config/postgres-policy";
 import {prisma} from "@zoeskoul/db";
 import {api} from "./http/api";
 import {secret} from "@zoeskoul/hosting-client/client";
@@ -17,6 +19,18 @@ async function main(){
  const url=new URL(process.env.DATABASE_URL??"");
  if(url.protocol!=="postgresql:"||url.username!=="zoehosting_"+mode||!url.password||url.search||url.hash)
   throw Error("HOSTING_DATABASE_SCOPE");
+ if(process.env.ZOEHOSTING_BIND==="private"||mode==="worker"){
+  storageSecret("source");
+  const systemId=process.env.ZOEBUILD_APP_DB_PLATFORM_SYSTEM_ID;
+  if(url.host!==platformPostgres.hostPort||url.pathname!=="/"+platformPostgres.database||
+     !systemId||!/^[1-9][0-9]{0,19}$/.test(systemId))throw Error("HOSTING_DATABASE_SCOPE");
+  const [row]=await prisma.$queryRaw<Array<{ok:boolean}>>`SELECT current_database()=${platformPostgres.database}
+   AND current_user=${url.username} AND session_user=current_user AND current_schema()='public'
+   AND inet_server_port()=${platformPostgres.port} AND NOT pg_is_in_recovery()
+   AND current_setting('server_version_num')::int/10000=${platformPostgres.major}::int
+   AND (SELECT system_identifier::text=${systemId} FROM pg_control_system()) AS ok`;
+  if(!row?.ok)throw Error("HOSTING_DATABASE_SCOPE");
+ }
  const {productionHostedConfig}=require("./authority/hostedProductionPolicy") as typeof import("./authority/hostedProductionPolicy");
  if(!productionHostedConfig(process.env))throw Error("HOSTING_CONFIGURATION");
  let close:()=>Promise<void>;
@@ -24,15 +38,36 @@ async function main(){
   if(process.env.ZOESTORAGE_HOSTING_SECRET)throw Error("HOSTING_CREDENTIAL_SCOPE");
   const service=require("./authority/service") as typeof import("./authority/service");
   const http=api(secret(),service);
+  const abort=new AbortController();
+  let timer:ReturnType<typeof setTimeout>|undefined;
+  const poll=async()=>{
+   try{
+    const provider=require("./domains/cloudflareCustomHostnameProvider") as typeof import("./domains/cloudflareCustomHostnameProvider");
+    const {reconcilePendingDomain}=require("./domains/hostedCustomDomain") as typeof import("./domains/hostedCustomDomain");
+    const config=provider.cloudflareCustomHostnameConfig(process.env);
+    await reconcilePendingDomain(prisma,provider.createCloudflareCustomHostnameProvider(config,fetch,abort.signal));
+   }catch{console.warn("HOSTING_DOMAIN_RECONCILIATION_UNAVAILABLE")}
+   finally{if(!abort.signal.aborted)timer=setTimeout(poll,30000)}
+  };
+  if(process.env.ZOEBUILD_CUSTOM_DOMAINS_ENABLED==="1")timer=setTimeout(poll,30000);
   http.server.listen(8079,process.env.ZOEHOSTING_BIND==="private"?"0.0.0.0":"127.0.0.1");
-  close=()=>new Promise(resolve=>{http.server.once("close",resolve);http.drain()});
+  close=()=>new Promise(resolve=>{http.server.once("close",resolve);abort.abort();clearTimeout(timer);http.drain()});
  }else{
   if(process.env.ZOEHOSTING_BUILD_SECRET||process.env.ZOEBUILD_PUBLICATION_STORAGE_MODE!=="remote"||
      process.env.ZOEBUILD_RUNTIME_DEPENDENCY_EXPORT!=="1")throw Error("HOSTING_WORKER_SCOPE");
   storageSecret("hosting");
   const worker=require("./publication/hostedPublicationCommand") as typeof import("./publication/hostedPublicationCommand");
   const running=worker.startHostedPublicationSupervisor(prisma);
-  close=()=>running.stop();
+  const health=createServer(async(req,res)=>{
+   if(req.method!=="GET"||!["/live","/ready"].includes(req.url??"")){res.writeHead(404).end();return}
+   try{
+    if(req.url==="/ready")await prisma.buildRun.findFirst({select:{id:true}});
+    res.writeHead(204).end();
+   }catch{res.writeHead(503).end()}
+  });
+  health.maxConnections=4;
+  health.listen(8079,"127.0.0.1");
+  close=async()=>{health.close();await running.stop()};
  }
  let closing=false;
  const stop=async()=>{

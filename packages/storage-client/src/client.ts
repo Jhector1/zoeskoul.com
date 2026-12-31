@@ -6,7 +6,7 @@ import {thumbnailReadRoute,thumbnailWriteRoute,thumbnailBytesMax,validThumbnailR
 import {BUILD_MEDIA_LIMITS,buildMediaObjectKey,ZOEBUILD_TIMING} from '@zoeskoul/build-contracts'
 
 function fail():never{throw Error('STORAGE_UNAVAILABLE')}
-async function request(peer:Peer,input:unknown,signal?:AbortSignal,path:string=peer==='hosting'?publicationReadRoute:routes[peer]){
+async function request(peer:Peer,input:unknown,signal?:AbortSignal,path:string=peer==='hosting'?publicationReadRoute:peer==='source'?objectRoutes.stream:routes[peer]){
   const origin=storageOrigin()
   const body=JSON.stringify(input)
   const timeout=AbortSignal.timeout((path===inspectionRoute||path===deliveryRoute||path===catalogReadRoute||path===thumbnailReadRoute)?ZOEBUILD_TIMING.storage.r2MaximumRequestMs+10_000:peer==='ai'?30_000:900_000)
@@ -233,9 +233,9 @@ export function remoteMediaStore(kind:CatalogRead['kind']):BuildMediaPrivateObje
   }
 }
 
-export async function* streamRevision(key:string,signal?:AbortSignal){
+export async function* streamRevision(key:string,signal?:AbortSignal,peer:'build'|'source'='build'){
   const scope=objectScope(key),{sha256}=catalogReadIdentity(scope)
-  const response=await request('build',scope,signal,objectRoutes.stream)
+  const response=await request(peer,scope,signal,objectRoutes.stream)
   const length=Number(response.headers.get('x-storage-length'))
   if(response.status!==200||!response.body||!Number.isSafeInteger(length)||length<1||length>ZOEBUILD_PROJECT_LIMITS.maxBinaryFileBytes||
     response.headers.get('x-storage-digest')!==sha256){await response.body?.cancel();fail()}

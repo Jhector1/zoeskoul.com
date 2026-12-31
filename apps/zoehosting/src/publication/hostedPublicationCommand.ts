@@ -11,10 +11,10 @@ import {classifyTanstackRuntimeHostRecovery,isTanstackWorkerHealthDiagnostic,isT
 import {openRunnerRuntimeDependencyStream} from "@zoeskoul/platform-server/server/runnerClient";
 import {checkV1Feature} from "../../../zoebuild/src/lib/billing/v1FeatureAccess";
 import {requireRunnerActorKey} from "../../../zoebuild/src/lib/server/runnerActorKey";
-import {createPrismaBuildProjectReader} from "../../../zoebuild/src/lib/build/readBuildProjects";
+import {projectReader} from "../authority/source";
 import {hasUnpublishedZoeMediaReferences} from "../../../zoebuild/src/lib/build/zoeMediaPreviewReference";
 import {executeTrustedProductionBuildAtRunner} from "../../../zoebuild/src/lib/build/buildExecutorValidation";
-import {createZoeBuildPrivateR2PublishBundleStore} from "../../../zoebuild/src/lib/build/cloudflareR2MediaServer";
+import type {BuildPublishBundleStore} from "@zoeskoul/build-application";
 import {remotePublicationStore} from "@zoeskoul/storage-client/client";
 import {stageTanstackPublishArtifact,type TanstackPublishArtifactReference} from "../../../zoebuild/src/lib/build/tanstackPublishArtifact";
 import {readVerifiedHostedBundle} from "./verifiedHostedBundle";
@@ -61,9 +61,9 @@ export async function hasUnresolvedHostedPublicationAllocation(client:Pick<Prism
  return rows.length>0;
 }
 function selected(s:Scope){return !!productionHostedScope(s.projectId,s.ownerId,process.env);}
-async function savedRequest(client:PrismaClient,s:Scope,verificationOnly=false){
+async function savedRequest(client:PrismaClient,s:Scope,verificationOnly=false,signal?:AbortSignal){
  need((verificationOnly||selected(s))&&!await checkV1Feature(s.ownerId,"publish"));
- const p=await createPrismaBuildProjectReader(client).getOwnedBuildProject(s.ownerId,s.projectId);
+ const p=await projectReader(client,s.ownerId,s.projectId,signal).getOwnedBuildProject(s.ownerId,s.projectId);
  need(p?.specification&&p.stackId==="tanstack-start-v1"&&p.status!=="archived"&&p.sourceVersion>0&&!hasUnpublishedZoeMediaReferences(p.workspace));
  const request=createRegisteredProductionBuildJob({workspace:p.workspace,buildProjectId:s.projectId,specification:p.specification,sourceVersion:p.sourceVersion},{detachedTransport:true});
  const databaseRequired=hostedPublicationRequiresDatabase(p.specification.requirements.database,request.files);
@@ -212,7 +212,7 @@ async function repairFirstPublicationContracts(client:PrismaClient,s:Scope,saved
    return !await tx.buildHostedPublicationOperation.findFirst({where:{buildProjectId:s.projectId,completedAt:null,supersededBy:null},select:{id:true}});
   },{isolationLevel:"Serializable"});
   if(!eligible)return saved;
-  const p=await createPrismaBuildProjectReader(client).getOwnedBuildProject(s.ownerId,s.projectId);
+  const p=await projectReader(client,s.ownerId,s.projectId).getOwnedBuildProject(s.ownerId,s.projectId);
   need(p?.specification&&p.sourceVersion===saved.sourceVersion&&p.stackId==="tanstack-start-v1"&&p.status!=="archived"&&!hasUnpublishedZoeMediaReferences(p.workspace));
   const current=createRegisteredProductionBuildJob({workspace:p.workspace,buildProjectId:s.projectId,specification:p.specification,sourceVersion:p.sourceVersion},{detachedTransport:true});
   need(hash(JSON.stringify({files:current.files,binaryFiles:current.binaryFiles??[]}))===saved.snapshotSha256);
@@ -251,20 +251,25 @@ export async function cancelQueuedPublication(client:PrismaClient,s:Scope,operat
   data:{status:"canceled",completedAt:new Date(),summary:"Publication canceled before dispatch"}});
  return result.count===1;
 }
-export async function enqueueHostedPublication(client:PrismaClient,s:Scope,repairAccess?:PublicationRepairAccess,expectedVersion?:number){
+export async function enqueueHostedPublication(client:PrismaClient,s:Scope,repairAccess?:PublicationRepairAccess,expectedVersion?:number,signal?:AbortSignal){
+ const checkRevision=(version:number)=>{
+  if(expectedVersion!==undefined&&expectedVersion!==version)throw Error("HOSTING_REVISION_CONFLICT");
+ };
  need(selected(s)&&!await checkV1Feature(s.ownerId,"publish"));
  need(await client.buildProject.findFirst({where:{id:s.projectId,stackId:"tanstack-start-v1",status:{not:"archived"},codeProject:{ownerId:s.ownerId,archivedAt:null}},select:{id:true}}));
- const old=await readHostedPublicationCommand(client,s);if(old&&["queued","running"].includes(old.status)){need(expectedVersion===undefined||expectedVersion===old.sourceVersion);return old;}
- const saved=await savedRequest(client,s);
- need(expectedVersion===undefined||expectedVersion===saved.sourceVersion);
+ const old=await readHostedPublicationCommand(client,s);if(old&&["queued","running"].includes(old.status)){checkRevision(old.sourceVersion);return old;}
+ const saved=await savedRequest(client,s,false,signal);
+ signal?.throwIfAborted();
+ checkRevision(saved.sourceVersion);
  const {sourceVersion,snapshotSha256}=repairAccess?await repairFirstPublicationContracts(client,s,saved,repairAccess):saved;
  for(let attempt=0;attempt<3;attempt++){
+  signal?.throwIfAborted();
   try{return await client.$transaction(async tx=>{
    const p=await tx.buildProject.findFirst({where:ownedWhere(s,sourceVersion),select:{hostedActivation:{select:{generation:true}}}});
    need(p);const generation=p.hostedActivation?.generation??0n;
    const meta:Meta={kind:PROVIDER,...s,sourceVersion,snapshotSha256,operationId:randomUUID(),expectedGeneration:generation.toString()};
    need(!await hostedManagementBusy(tx,s));
-   const existing=await readHostedPublicationCommand(tx,s);if(existing&&["queued","running"].includes(existing.status)){need(expectedVersion===undefined||expectedVersion===existing.sourceVersion);return existing;}
+   const existing=await readHostedPublicationCommand(tx,s);if(existing&&["queued","running"].includes(existing.status)){checkRevision(existing.sourceVersion);return existing;}
    if(await hasUnresolvedHostedPublicationAllocation(tx,s.projectId)){
     const retained=await tx.buildRun.findFirst({where:commandWhere(s)});need(retained);return view(s,retained);
    }
@@ -303,7 +308,7 @@ export async function enqueueHostedPublication(client:PrismaClient,s:Scope,repai
 }
 /** The worker entrypoint owns execution. Only the CAS winner may build or
  * dispatch. An interrupted running command is never automatically replayed. */
-export async function advanceHostedPublication(client:PrismaClient){
+export async function advanceHostedPublication(client:PrismaClient,embeddedStore?:()=>BuildPublishBundleStore){
  need((process.env.ZOEHOSTING_PROCESS==="worker"||process.env.ZOEBUILD_GENERATION_WORKER_PROCESS==="1"));
  if(!productionHostedConfig(process.env)||process.env.ZOEBUILD_RUNTIME_DEPENDENCY_EXPORT!=="1")return;
  const project={stackId:"tanstack-start-v1",status:{not:"archived" as const},codeProject:{archivedAt:null}};
@@ -325,7 +330,7 @@ export async function advanceHostedPublication(client:PrismaClient){
     need(mode==="remote");
     return remotePublicationStore({ownerId:s.ownerId,buildProjectId:s.projectId,sourceVersion,operationId},"hosting");
    }
-   if(mode===undefined||mode==="local")return createZoeBuildPrivateR2PublishBundleStore();
+   if((mode===undefined||mode==="local")&&embeddedStore)return embeddedStore();
    if(mode!=="remote")throw Error("HOSTED_PUBLICATION_STORAGE_CONFIGURATION");
    return remotePublicationStore({ownerId:s.ownerId,buildProjectId:s.projectId,sourceVersion,operationId});
  };
@@ -510,8 +515,8 @@ export async function advanceHostedPublication(client:PrismaClient){
   await client.buildRun.updateMany({where:running,data:{status:"failed",completedAt:new Date(),errorCode,summary:retry?PUBLICATION_RETRY_PENDING_SUMMARY:"Publication requires reconciliation; no preparation replay",...(retry?{meta:{...meta,automaticRetry:retry}}:{})}});
  }
 }
-export function startHostedPublicationSupervisor(client:PrismaClient){
+export function startHostedPublicationSupervisor(client:PrismaClient,embeddedStore?:()=>BuildPublishBundleStore){
  let stopped=false,timer:ReturnType<typeof setTimeout>|undefined,inFlight:Promise<void>|undefined;
- const tick=()=>{if(stopped)return;inFlight=(async()=>{if(!await advanceHostedManagement(client))await advanceHostedPublication(client);})().catch(()=>{console.warn("HOSTED_PUBLICATION_COMMAND_UNAVAILABLE");}).finally(()=>{inFlight=undefined;if(!stopped)timer=setTimeout(tick,2000);});};
+ const tick=()=>{if(stopped)return;inFlight=(async()=>{if(!await advanceHostedManagement(client))await advanceHostedPublication(client,embeddedStore);})().catch(()=>{console.warn("HOSTED_PUBLICATION_COMMAND_UNAVAILABLE");}).finally(()=>{inFlight=undefined;if(!stopped)timer=setTimeout(tick,2000);});};
  tick();return {async stop(){stopped=true;if(timer)clearTimeout(timer);await inFlight;}};
 }

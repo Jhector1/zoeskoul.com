@@ -25,7 +25,7 @@ async function fixture(service:Service,mail?:Parameters<typeof gateway>[3]){
   api.server.listen(0,'127.0.0.1')
   await once(api.server,'listening')
   const base='http://127.0.0.1:'+(api.server.address() as AddressInfo).port
-  const post=(peer:Exclude<Peer,'hosting'>,signal?:AbortSignal)=>{
+  const post=(peer:Exclude<Peer,'hosting'|'source'>,signal?:AbortSignal)=>{
     const body='{}'
     const response=fetch(base+routes[peer],{method:'POST',body,headers:headers(peer,keys[peer],body),
       signal:signal?AbortSignal.any([signal,AbortSignal.timeout(5000)]):AbortSignal.timeout(5000)})

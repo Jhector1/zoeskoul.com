@@ -13,4 +13,4 @@ for line in data.splitlines():
  if re.search(r'create|update|delete|INSERT|UPDATE|DELETE|apply|deploy|enqueue|activate|provision|dispatch|remove|pull|replace|renew|grant',body,re.I):hits[1].add(int(num))
 print('source\tmatched_lines\tpossible_writes')
 for path,cols in sorted(rows.items()):
- print(path,*[','.join(map(str,sorted(c))) for c in cols],sep='\t')
+ print(path,*[','.join(map(str,sorted(c))) or '-' for c in cols],sep='\t')

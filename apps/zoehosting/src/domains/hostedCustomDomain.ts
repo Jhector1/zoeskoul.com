@@ -69,6 +69,25 @@ async function reconcile(client:PrismaClient,row:BuildCustomDomain,provider:Prov
   throw new HostedCustomDomainError("CUSTOM_DOMAIN_PROVIDER_UNAVAILABLE");
  }
 }
+/** One provider read per tick. A conditional timestamp lease survives a
+ * process exit. Explicit customer reconciliation remains available throughout. */
+export async function reconcilePendingDomain(client:PrismaClient,provider:Provider,now=new Date()){
+ const row=await client.buildCustomDomain.findFirst({
+  where:{removedAt:null,operationKind:{not:"remove"},buildProjectId:{not:null},
+   updatedAt:{lt:new Date(now.getTime()-300_000)},
+   OR:[{operationStatus:"pending"},{operationStatus:"failed",errorCode:"CUSTOM_DOMAIN_PROVIDER_UNAVAILABLE"},
+       {operationStatus:"succeeded",OR:[{providerStatus:{not:"active"}},{sslStatus:{not:"active"}}]}]},
+  orderBy:[{updatedAt:"asc"},{hostname:"asc"}]
+ });
+ if(!row?.buildProjectId)return;
+ const claimed=await client.buildCustomDomain.updateMany({where:{
+  hostname:row.hostname,operationId:row.operationId,updatedAt:row.updatedAt,removedAt:null,
+  ownerId:row.ownerId,buildProjectId:row.buildProjectId,operationKind:{not:"remove"},
+  buildProject:{status:{not:"archived"},codeProject:{ownerId:row.ownerId,archivedAt:null}}
+ },data:{updatedAt:now}});
+ if(claimed.count===1)await reconcile(client,row,provider);
+}
+
 export async function readHostedCustomDomains(client:PrismaClient,scope:{ownerId:string;projectId:string},provider?:Provider){
  if(!ID.test(scope.ownerId)||!ID.test(scope.projectId))throw new HostedCustomDomainError("CUSTOM_DOMAIN_NOT_FOUND");
  const project=await client.buildProject.findFirst({where:{id:scope.projectId,status:{not:"archived"},codeProject:{ownerId:scope.ownerId,archivedAt:null}},select:{primaryCustomHostname:true,redirectCustomDomains:true,domainRedirects:true}});

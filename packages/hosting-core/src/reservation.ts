@@ -43,4 +43,3 @@ export function isValidReservation(hostname: string): boolean {
   const label = hostname.slice(0, -suffix.length);
   return /^site-[a-f0-9]{24}$/.test(label) || historicalHostedTitleLabel(label) === label;
 }
-
