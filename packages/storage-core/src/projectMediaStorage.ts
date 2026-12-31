@@ -286,6 +286,18 @@ export async function readPrivateBuildMediaForLocalVariant(input:PrivateReadInpu
   return readPrivateBuildMediaBounded(input,"image",true);
 }
 async function readPrivateBuildMediaBounded(input: PrivateReadInput, expectedKind: BuildStoredAssetKind|undefined, localOriginal:boolean): Promise<Readonly<{ asset: BuildMediaAsset; bytes: Uint8Array }> | null> {
+  const asset=await authorizePrivateAsset(input,expectedKind,localOriginal);
+  if(!asset)return null;
+  const bytes = await input.store.read(asset.objectKey);
+  if (!bytes || bytes.byteLength !== asset.byteLength || await sha256(bytes) !== asset.sha256) {
+    throw new BuildMediaStorageError("BUILD_MEDIA_OBJECT_INTEGRITY_FAILURE");
+  }
+  if (asset.kind === "image") assertBuildMediaImageSignature(bytes, asset.mimeType);
+  return { asset, bytes: Uint8Array.from(bytes) };
+}
+
+/** The same owner, identity and processing constraints apply to delegated reads. */
+export async function authorizePrivateAsset(input: Omit<PrivateReadInput,"store">,expectedKind:BuildStoredAssetKind|undefined,localOriginal=false) {
   const scope = await authorizeBuildMediaOwner({
     actorUserId: input.actorUserId, buildProjectId: input.buildProjectId,
     ownership: input.ownership,
@@ -305,10 +317,5 @@ async function readPrivateBuildMediaBounded(input: PrivateReadInput, expectedKin
   if (!localOriginal && !asset.managedOriginal && asset.origin === "uploaded" && asset.kind === "image" && !isBuildMediaRasterProcessingEligible(asset.width,asset.height))
     throw new BuildMediaStorageError("BUILD_MEDIA_ORIGINAL_PROCESSING_REQUIRED");
   if (asset.byteLength > BUILD_MEDIA_LIMITS.imageBytes) throw new BuildMediaStorageError("BUILD_MEDIA_SIZE_INVALID");
-  const bytes = await input.store.read(asset.objectKey);
-  if (!bytes || bytes.byteLength !== asset.byteLength || await sha256(bytes) !== asset.sha256) {
-    throw new BuildMediaStorageError("BUILD_MEDIA_OBJECT_INTEGRITY_FAILURE");
-  }
-  if (asset.kind === "image") assertBuildMediaImageSignature(bytes, asset.mimeType);
-  return { asset, bytes: Uint8Array.from(bytes) };
+  return asset;
 }

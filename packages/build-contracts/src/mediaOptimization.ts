@@ -1,3 +1,4 @@
+import {variantKey} from "./storageKeys";
 import { ZOEBUILD_MEDIA_LIMITS } from "./zoebuildResourcePolicy";
 import {BuildMediaContractError,parseBuildMediaAsset,type BuildMediaAsset,type BuildMediaProjectScope} from "./mediaGeneration";
 
@@ -50,5 +51,5 @@ export function planBuildMediaOptimization(value:unknown,scope:BuildMediaProject
   if(width<1||height<1)throw new BuildMediaContractError("BUILD_MEDIA_OPTIMIZATION_DIMENSIONS_INVALID");
   const profileId=id as BuildMediaOptimizationProfileId;
   return {source,profileId,profile,width,height,
-    variantIdentity:`project-media-variants/${source.scope.ownerId}/${source.scope.buildProjectId}/${source.id}/${source.sha256}/${profileId}`};
+    variantIdentity:variantKey(source.scope.ownerId,source.scope.buildProjectId,source.id,source.sha256,profileId)};
 }

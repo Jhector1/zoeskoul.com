@@ -1,3 +1,4 @@
+import {buildMediaObjectKey} from "@zoeskoul/storage-core/keys";
 import "server-only";
 import {isNativeAvMime,isWebsitePassiveAssetMime} from "@zoeskoul/build-executor-contracts";
 import { ZOEBUILD_PROJECT_LIMITS } from "@zoeskoul/build-executor-contracts";
@@ -87,7 +88,7 @@ export function createDurableManagedBinaryUploader(input: Readonly<{
     if (inspected.mimeType !== request.mimeType) return fail("MANAGED_UPLOAD_DECODE_MISMATCH");
     const sha = await sha256(bytes);
     const assetId = `asset_${crypto.randomUUID().replaceAll("-", "")}`;
-    const objectKey = `project-media/${scope.ownerId}/${scope.buildProjectId}/${assetId}/${sha}`;
+    const objectKey = buildMediaObjectKey({ownerId:scope.ownerId,buildProjectId:scope.buildProjectId},assetId,sha);
     const verified = validateServerVerifiedBinaryAsset({
       ...scope, assetId, objectKey, sha256: sha,
       mimeType: request.mimeType, byteLength: bytes.length,

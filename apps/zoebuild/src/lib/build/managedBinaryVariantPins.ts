@@ -1,3 +1,4 @@
+import {variantKey} from "@zoeskoul/storage-core/keys";
 /** Existing managed revision persistence policy for verified catalog derivatives. */
 import {ManagedBinaryRevisionError,validateManagedBinaryRevision,type ManagedBinaryBinding,type ManagedBinaryRevision} from "./managedBinaryRevision";
 
@@ -7,7 +8,7 @@ function fail(code:string):never {throw new ManagedBinaryRevisionError(code);}
 export function managedVariantIdentity(binding:ManagedBinaryBinding):string {
   const v=binding.variant;
   if (!v) return fail("MANAGED_DB_VARIANT_BINDING_INVALID");
-  return `project-media-variants/${binding.ownerId}/${binding.buildProjectId}/${v.sourceAssetId}/${v.sourceSha256}/${v.profileId}`;
+  return variantKey(binding.ownerId,binding.buildProjectId,v.sourceAssetId,v.sourceSha256,v.profileId);
 }
 function expectedPins(input:ManagedBinaryRevision):ManagedVariantPin[] {
   const revision=validateManagedBinaryRevision(input,{ownerId:input.ownerId,buildProjectId:input.buildProjectId},input.sourceVersion);

@@ -1,3 +1,4 @@
+import {publicationKey} from "@zoeskoul/storage-core/keys";
 import {resolveVerificationPolicy} from "./operationVerificationPolicy";
 import "server-only";
 import { createHash } from "node:crypto";
@@ -27,7 +28,7 @@ function requireValid(condition: unknown): asserts condition {
 }
 function objectKey(ref: Pick<TanstackPublishArtifactReference, "ownerId"|"buildProjectId"|"sourceVersion"|"artifactSha256"|"objectSha256">) {
   requireValid(ID.test(ref.ownerId) && ID.test(ref.buildProjectId) && Number.isSafeInteger(ref.sourceVersion) && ref.sourceVersion > 0 && HEX.test(ref.artifactSha256) && HEX.test(ref.objectSha256));
-  return `published-artifacts/${ref.ownerId}/${ref.buildProjectId}/${ref.sourceVersion}/${ref.artifactSha256}/${ref.objectSha256}`;
+  return publicationKey(ref.ownerId,ref.buildProjectId,ref.sourceVersion,ref.artifactSha256,ref.objectSha256);
 }
 
 /** No browser artifacts, no source changes, no deployment-ready claims. */

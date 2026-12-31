@@ -1,3 +1,4 @@
+import {buildMediaObjectKey,variantKey} from "@zoeskoul/storage-core/keys";
 /**
  * AI4B4E1: ZoeBuild-only managed binary revision contract.
  *
@@ -143,14 +144,14 @@ export function validateServerVerifiedBinaryAsset(
     }
     const ext = asset.mimeType === "video/mp4" ? "mp4" : asset.mimeType === "image/webp" ? "webp" : asset.mimeType === "image/jpeg" ? "jpg" : "";
     const reference = parseZoeMediaPreviewReference(`__zoebuild_media/v1/${v.sourceAssetId}/${v.profileId}/${asset.sha256}.${ext}`);
-    const key = `project-media-variants/${trusted.ownerId}/${trusted.buildProjectId}/${v.sourceAssetId}/${v.sourceSha256}/${v.profileId}/${asset.sha256}`;
+    const key = variantKey(trusted.ownerId,trusted.buildProjectId,v.sourceAssetId,v.sourceSha256,v.profileId)+"/"+asset.sha256;
     if (!reference || reference.profileId !== v.profileId || asset.objectKey !== key || asset.assetId !== managedVariantAssetId(key)) {
       return fail("MANAGED_BINARY_VARIANT_IDENTITY_INVALID");
     }
     return {...asset,variant:{sourceAssetId:v.sourceAssetId,sourceSha256:v.sourceSha256,profileId:v.profileId}};
   }
   if (asset.assetId.startsWith("variant_")) return fail("MANAGED_BINARY_METADATA_INVALID");
-  const expectedKey = `project-media/${trusted.ownerId}/${trusted.buildProjectId}/${asset.assetId}/${asset.sha256}`;
+  const expectedKey = buildMediaObjectKey({ownerId:trusted.ownerId,buildProjectId:trusted.buildProjectId},asset.assetId,asset.sha256);
   if (asset.objectKey !== expectedKey) {
     fail("MANAGED_BINARY_OBJECT_KEY_MISMATCH");
   }

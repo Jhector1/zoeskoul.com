@@ -1,3 +1,4 @@
+import {variantKey} from "@zoeskoul/storage-core/keys";
 import "server-only";
 import {prisma} from "@zoeskoul/platform-server/prisma";
 import {ensureManagedBinaryResourceAccount,lockPlatformResourceAccount,meteredMediaVariantOperation,reserveMeteredMediaVariantInTransaction,settleMeteredMediaVariantInTransaction} from "@zoeskoul/platform-server/billing/platformResourceLedger";
@@ -14,7 +15,7 @@ export function createPrismaBuildMediaOptimizationClaims(ownerId:string,generalP
         const key=meteredMediaVariantOperation(claim);
         await ensureManagedBinaryResourceAccount(tx,ownerId);
         await lockPlatformResourceAccount(tx,key);
-        if(claim.identity!==`project-media-variants/${ownerId}/${claim.buildProjectId}/${claim.sourceAssetId}/${claim.sourceSha256}/${claim.profileId}`)throw Error("MEDIA_OPTIMIZATION_IDENTITY_REFUSED");
+        if(claim.identity!==variantKey(ownerId,claim.buildProjectId,claim.sourceAssetId,claim.sourceSha256,claim.profileId))throw Error("MEDIA_OPTIMIZATION_IDENTITY_REFUSED");
         const source=await tx.buildMediaAsset.findFirst({where:{id:claim.sourceAssetId,ownerId,buildProjectId:claim.buildProjectId,sha256:claim.sourceSha256,state:"ready",visibility:"private",buildProject:{status:{not:"archived"},codeProject:{ownerId,archivedAt:null}}},select:{id:true}});
         if(!source)throw Error("MEDIA_OPTIMIZATION_SOURCE_REFUSED");
         const existing=await tx.buildMediaOptimizationAttempt.findUnique({where:{identity:claim.identity},select:{identity:true}});
