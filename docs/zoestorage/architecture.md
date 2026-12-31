@@ -60,3 +60,24 @@ the service, deny unverified normal reads, and do not grant the storage
 runtime broad Mail table access. Preserve pending bytes and the exact reserved
 reference on uncertain uploads; never fall back silently after remote refusal.
 Any wider authority or migration must be reviewed and tested before cutover.
+
+### Mail capability foundation (V1F3A)
+
+The additive grant migration defines two-minute opaque, hashed, single-claim
+capabilities. `mail_storage_issue` checks the existing `session_user`, enabled
+MailTenant and exact MailPrivateObject journal identity; unverified reads are
+refused. Storage may claim one operation and recheck it against current state,
+but cannot read Mail tables or enumerate grants. Expired grants can be pruned
+in bounded batches. The role provisioning scripts grant only the respective
+functions. No new object or financial authority is created. Migration 207 is
+unchanged; the new migration is 208.
+
+The HTTP data plane and production client cutover are not enabled by this
+foundation. Before activation, integrate bounded byte transfer, exact digest
+and namespace validation through the V1F2 identity, rechecks around I/O,
+cleanup scheduling, private network transport and credential removal. Treat
+bearers as secrets; do not log SQL arguments or HTTP ticket headers. A lost
+response requires a fresh authorized grant, never an automatic local fallback.
+The Mail caller still owns current product authorization and the final attach
+transaction. Tenant revocation prevents subsequent checks, not undoing an
+already committed immutable object PUT.

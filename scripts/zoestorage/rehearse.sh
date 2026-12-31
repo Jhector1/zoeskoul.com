@@ -64,3 +64,7 @@ cmp "$root/before" "$root/after"
 echo "RESTORE_UPGRADE_ADOPTION_CONSERVATION_PASS $(wc -l < "$root/after") checks"
 export STORAGE_FIXTURE_ROOT="$root"
 apps/zoestorage/node_modules/.bin/tsx apps/zoestorage/recovery.mts
+# Additional authorization boundary, still within the disposable restored cluster.
+sql -f packages/platform-server/scripts/zoemail/roles.sql
+sql -f scripts/zoestorage/mail-grants-test.sql
+echo STORAGE_MAIL_GRANT_ACCEPTANCE=PASS

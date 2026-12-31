@@ -4203,3 +4203,19 @@ model ZoeStorageAdoption {
   family String
   observed DateTime @default(now()) @db.Timestamptz(6)
 }
+
+// Short-lived transport capabilities; MailPrivateObject remains authoritative.
+model ZoeStorageMailGrant {
+  tokenHash String @id @db.VarChar(64)
+  tenantId String
+  runtimeLogin String @db.VarChar(63)
+  objectKey String
+  namespace String
+  kind String
+  sha256 String
+  byteLength Int
+  operation String
+  expires DateTime @db.Timestamptz(6)
+  claimedAt DateTime? @db.Timestamptz(6)
+  @@index([expires])
+}
