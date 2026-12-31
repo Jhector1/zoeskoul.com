@@ -575,6 +575,78 @@ class HousekeeperTests(unittest.TestCase):
         self.config['cache']=not self.config['cache']
         with self.assertRaisesRegex(RuntimeError,'HOUSEKEEPER_STAGE_CONFIG_DRIFT'):self.native_review_call(doc,rid)
 
+    def native_peer_fixture(self,doc,rid,path,status='new'):
+        local=self.native_review_call(doc,rid)
+        binding=e.safe_json(path.parent/'routine.json')
+        return {'schema':1,'scope':binding['scope'],'peer_host':'fixture-infra',
+                'prepared_sha256':local['prepared_sha256'],'journal_sha256':local['journal_sha256'],
+                'peer_status':status,'peer_phase_ready':status=='new','peer_active':False,'mutation_authorized':False}
+
+    def native_plan_call(self,doc,rid):
+        return hk.native_recovery_plan(self.base,'web','fixture',doc['component'],doc['checksum'],rid,self.config)
+
+    def test_native_recovery_plan_recreated_pair_read_only(self):
+        doc,name,svc,rid,journal,path=self.native_rollback_fixture()
+        self.native_recreate_fixture(name,svc,journal,path)
+        proof=self.native_peer_fixture(doc,rid,path)
+        before={p:p.read_bytes() for p in self.base.rglob('*.json')}
+        with patch.object(hk,'native_peer_observation',return_value=proof) as peer,patch.object(e,'apply_platform_review') as remove,patch.object(hk.subprocess,'run') as pull:
+            result=self.native_plan_call(doc,rid)
+            peer.assert_called_once_with(self.base,rid);remove.assert_not_called();pull.assert_not_called()
+        pair=result['prior_pairs'][name];repo=e.repo_of(doc['reference'])
+        self.assertEqual(pair,{'current':repo+'@'+IDS[0],'rollback':repo+'@'+IDS[1],'container_id':'e'*64,
+                               'current_image_id':IDS[0],'rollback_image_id':IDS[1]})
+        self.assertEqual(result['status'],'CROSS_HOST_RECOVERY_PLAN_REVIEWED')
+        self.assertEqual(result['plan_sha256'],e.digest({k:v for k,v in result.items() if k!='plan_sha256'}))
+        for key in ('mutation_authorized','candidate_discard_authorized','pair_rebound'):self.assertFalse(result[key])
+        self.assertEqual(before,{p:p.read_bytes() for p in self.base.rglob('*.json')})
+        self.assertEqual(hk.stage_reservations(self.base,'web','fixture')[doc['component']],doc)
+
+    def test_native_recovery_plan_peer_binding_and_status_refused(self):
+        doc,name,svc,rid,journal,path=self.native_rollback_fixture();proof=self.native_peer_fixture(doc,rid,path)
+        for bad in (dict(proof,peer_host='other'),dict(proof,scope=dict(proof['scope'],run_id='e'*64)),
+                    dict(proof,prepared_sha256='a'*64),dict(proof,journal_sha256='a'*64),dict(proof,peer_active=True),
+                    dict(proof,peer_status='opened',peer_phase_ready=False),dict(proof,peer_phase_ready=False),
+                    dict(proof,mutation_authorized=True),dict(proof,peer_status='drain-aborted')):
+            with patch.object(hk,'native_peer_observation',return_value=bad),self.assertRaisesRegex(RuntimeError,'HOUSEKEEPER_NATIVE_PEER_RESPONSE'):
+                self.native_plan_call(doc,rid)
+        with patch.object(hk,'native_peer_observation',return_value=self.native_peer_fixture(doc,rid,path,'rolled-back')):
+            result=self.native_plan_call(doc,rid)
+            self.assertIn('PEER_RELEASE_PAIR_RECONCILIATION_REQUIRED',result['blockers'])
+
+    def test_native_recovery_plan_rechecks_local_after_peer(self):
+        doc,name,svc,rid,journal,path=self.native_rollback_fixture();proof=self.native_peer_fixture(doc,rid,path)
+        def peer(*a):
+            self.rows[name]['State']['Health']['Status']='unhealthy';return proof
+        with patch.object(hk,'native_peer_observation',side_effect=peer),self.assertRaisesRegex(RuntimeError,'HOUSEKEEPER_NATIVE_ROLLBACK_HEALTH'):
+            self.native_plan_call(doc,rid)
+        self.assertEqual(hk.stage_reservations(self.base,'web','fixture')[doc['component']],doc)
+
+    def test_native_recovery_plan_reports_independent_candidate_pin(self):
+        doc,name,svc,rid,journal,path=self.native_rollback_fixture();proof=self.native_peer_fixture(doc,rid,path)
+        with patch.object(hk,'native_peer_observation',return_value=proof),patch.object(hk,'operation_protection',return_value=({IDS[3]},[])):
+            result=self.native_plan_call(doc,rid)
+        self.assertIn('INDEPENDENT_CANDIDATE_PIN',result['blockers'])
+        self.assertFalse(result['mutation_authorized'])
+
+    def test_native_peer_observation_verifies_exact_package(self):
+        import io,zipfile,os
+        stack=contextlib.ExitStack();self.addCleanup(stack.close)
+        stack.enter_context(patch.object(e,'EVIDENCE_UID',os.getuid()))
+        run='a'*64;raw=io.BytesIO();source=b'# fixture\n'
+        with zipfile.ZipFile(raw,'w') as z:z.writestr('application_update_activation.py',source)
+        content=raw.getvalue();tool=hk.hashlib.sha256(content).hexdigest()
+        folder=self.base/'runs'/run;code=folder/('routine-code-'+tool);code.mkdir(mode=0o700,parents=True)
+        hk.atomic_config(folder/'routine.json',{'role':'web','scope':{'run_id':run},'tool_sha256':tool})
+        for path,data in ((code/'package.zip',content),(code/'application_update_activation.py',source)):
+            path.write_bytes(data);path.chmod(0o600)
+        with patch.object(hk.subprocess,'run',return_value=__import__('types').SimpleNamespace(stdout=b'{"fixture":true}')) as cmd:
+            self.assertEqual(hk.native_peer_observation(self.base,run),{'fixture':True})
+            self.assertEqual(cmd.call_args.args[0],['/usr/bin/python3','-I','-B',str(code/'application_update_activation.py'),'transaction-recovery-peer-proof'])
+            (code/'application_update_activation.py').write_bytes(b'# drift\n')
+            with self.assertRaisesRegex(RuntimeError,'HOUSEKEEPER_NATIVE_PEER_PACKAGE_DIGEST'):hk.native_peer_observation(self.base,run)
+            cmd.assert_called_once()
+
     def test_routine_stage_disk_and_registry_and_plan_drift(self):
         repo,ref=self.routine_fixture()
         with self.mocks(),patch.object(hk,'disk_status',return_value={'admission_block_recommended':True}),patch.object(e,'registry_digest_proof') as proof:

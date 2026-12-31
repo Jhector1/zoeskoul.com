@@ -2097,9 +2097,49 @@ def routine_ingress_only_restore(d,m,cfg,pins,role,s,doc,v,record):
     record('rollback-health-passed',{'migrations_applied':0,'images_removed':False,'customer_acceptance':False});routine_save(d,v,status='rolled-back',finished=engine.now())
 
 
+def routine_recovery_peer_proof(d,m,cfg,pins,role,s,doc):
+    """Fresh read-only peer observation for a terminal Web rollback.
+
+    No phase submission, approval creation, journal rewrite or image change.
+    The housekeeper invokes this with the Web deployment lock held. A direct
+    invocation is diagnostic only; the result cannot authorize recovery.
+    """
+    engine,c,co,*_=routine_modules()
+    need(role=='web','ROUTINE_RECOVERY_PEER_WEB_ONLY')
+    routine_require_approval(d,s,cfg)
+    routine_assert_no_other(engine,d)
+    v=routine_state(d,s,role)
+    need(v['status']=='rolled-back' and v.get('finished') and v['events']
+         and v['events'][-1]['event']=='rollback-health-passed'
+         and v['events'][-1]['details']=={'migrations_applied':0,'images_removed':False,'customer_acceptance':False},
+         'ROUTINE_RECOVERY_PEER_TERMINAL')
+    def inactive():
+        need(not any(co.unit_active(routine_unit(s,role,phase)) for phase in ('deploy','rollback','database-resume')),
+             'ROUTINE_RECOVERY_PEER_ACTIVE')
+    inactive()
+    # The existing forced-command endpoint validates the exact scope, fresh
+    # nonce and the Runner's live proof. Open restored Runner status has
+    # phase_ready=False by design; never treat it as failed readiness.
+    r=routine_rpc(d,m,s)
+    need(r['scope']==s and HEX.fullmatch(r['nonce']) and r['active'] is False
+         and ((r['status']=='new' and r['phase_ready'] is True)
+              or (r['status']=='rolled-back' and r['phase_ready'] is False)),
+         'ROUTINE_RECOVERY_PEER_NOT_QUALIFIED')
+    inactive();need(routine_state(d,s,role)==v,'ROUTINE_RECOVERY_PEER_JOURNAL_DRIFT')
+    return {'schema':1,'scope':s,'peer_host':m['HOSTS']['infra'][1],
+            'prepared_sha256':sha(canonical(doc)),'journal_sha256':sha(canonical(v)),
+            'peer_status':r['status'],'peer_phase_ready':r['phase_ready'],
+            'peer_active':False,'mutation_authorized':False}
+
+
 def routine_transaction_entry(mode,extra=''):
     d,m,cfg,pins,role,s,doc=routine_context();engine,c,co,admission,a,app=routine_modules()
     import coordinator_peer as peer,fcntl
+    if mode=='transaction-recovery-peer-proof':
+        need(not extra,'ROUTINE_RECOVERY_PEER_ARGUMENTS')
+        import contextlib
+        with contextlib.redirect_stdout(sys.stderr):result=routine_recovery_peer_proof(d,m,cfg,pins,role,s,doc)
+        print(json.dumps(result,sort_keys=True),flush=True);return
     if mode=='transaction-status':
         v=routine_state(d,s,role);v['systemd_active']=bool(v.get('phase') and co.unit_active(routine_unit(s,role,v['phase'])))
         if v['status'] in ROUTINE_ACTIVE and not v['systemd_active']:v['status']='interrupted-or-inactive'

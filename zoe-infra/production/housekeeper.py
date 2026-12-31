@@ -9,12 +9,15 @@ existing deployment lock and image_retention.apply_platform_review().
 import argparse
 import hashlib
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
 import re
 import shutil
 import socket
+import stat
+import zipfile
 import subprocess
 import sys
 import tempfile
@@ -957,6 +960,101 @@ def native_rollback_review(base,role,host,key,checksum,run_id,config,docker=engi
             'mutation_authorized':False,'pair_rebinding_required':True,'peer_revalidation_required':True}
 
 
+def native_peer_observation(base,run_id):
+    """Invoke only the exact bound native package's read-only proof action.
+
+    The native entry revalidates its whole package and context before using
+    the existing authenticated peer transport. Older packages without this
+    action fail closed. No new SSH authority is enrolled here.
+    """
+    need(isinstance(run_id,str) and engine.HEX.fullmatch(run_id),'HOUSEKEEPER_NATIVE_ROLLBACK_RUN')
+    folder=base/'runs'/run_id;engine.safe_dir(folder)
+    binding=engine.safe_json(folder/'routine.json');tool=binding['tool_sha256']
+    need(isinstance(tool,str) and engine.HEX.fullmatch(tool) and binding['scope']['run_id']==run_id
+         and binding['role']=='web','HOUSEKEEPER_NATIVE_PEER_PACKAGE_SCOPE')
+    code=folder/('routine-code-'+tool);engine.safe_dir(code)
+    def read_private(path,limit):
+        st=path.lstat()
+        need(stat.S_ISREG(st.st_mode) and st.st_uid==engine.EVIDENCE_UID and not st.st_mode&0o077
+             and st.st_nlink==1 and path.resolve()==path and 0<st.st_size<=limit,
+             'HOUSEKEEPER_NATIVE_PEER_PACKAGE_SCOPE')
+        return path.read_bytes()
+    archive=read_private(code/'package.zip',2097152)
+    need(hashlib.sha256(archive).hexdigest()==tool,'HOUSEKEEPER_NATIVE_PEER_PACKAGE_DIGEST')
+    entry=code/'application_update_activation.py'
+    with zipfile.ZipFile(io.BytesIO(archive)) as z:
+        members=z.infolist();names=[m.filename for m in members]
+        need(len(names)==len(set(names)) and entry.name in names
+             and all(re.fullmatch(r'[A-Za-z0-9_.-]+',n) and n not in ('.','..','package.zip') for n in names)
+             and sum(m.file_size for m in members)<=64*1024**2
+             and set(p.name for p in code.iterdir())==set(names)|{'package.zip'},'HOUSEKEEPER_NATIVE_PEER_PACKAGE_SCOPE')
+        for member in members:
+            need(read_private(code/member.filename,64*1024**2)==z.read(member),'HOUSEKEEPER_NATIVE_PEER_PACKAGE_DIGEST')
+    result=subprocess.run(['/usr/bin/python3','-I','-B',str(entry),'transaction-recovery-peer-proof'],
+                          stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
+                          timeout=240,check=True,env={'PATH':'/usr/sbin:/usr/bin:/sbin:/bin','HOME':'/root','LC_ALL':'C'})
+    need(len(result.stdout)<=16384,'HOUSEKEEPER_NATIVE_PEER_RESPONSE')
+    return json.loads(result.stdout)
+
+
+def native_recovery_plan(base,role,host,key,checksum,run_id,config,docker=engine.D):
+    """Read-only cross-host qualification and exact prior-pair proposal.
+
+    Do not use this as an accepted pair or removal receipt. A subsequent
+    recovery transaction must revalidate peer, pin and native ownership
+    evidence under the relevant locks and persist its own durable intent.
+    """
+    local=native_rollback_review(base,role,host,key,checksum,run_id,config,docker)
+    doc=stage_reservations(base,role,host)[key]
+    binding=engine.safe_json(base/'runs'/run_id/'routine.json')
+    observed=native_peer_observation(base,run_id)
+    need(isinstance(observed,dict) and set(observed)=={'schema','scope','peer_host','prepared_sha256','journal_sha256',
+         'peer_status','peer_phase_ready','peer_active','mutation_authorized'} and observed['schema']==1
+         and observed['scope']==binding['scope'] and observed['peer_host']==binding['manifest']['HOSTS']['infra'][1]
+         and observed['prepared_sha256']==local['prepared_sha256'] and observed['journal_sha256']==local['journal_sha256']
+         and observed['peer_active'] is False and observed['mutation_authorized'] is False
+         and ((observed['peer_status']=='new' and observed['peer_phase_ready'] is True)
+              or (observed['peer_status']=='rolled-back' and observed['peer_phase_ready'] is False)),
+         'HOUSEKEEPER_NATIVE_PEER_RESPONSE')
+    images,rows=snapshot(docker);repo=engine.repo_of(doc['reference']);original=doc['family']['review']
+    old_rows={r['image_id']:r for r in original['images']}
+    pairs={};refs=set()
+    for name,pair in sorted(original['track_pairs'].items()):
+        need(name in local['live_consumers'] and 1<=len(pair)<=2 and pair[0]==local['live_consumers'][name]['image_id'],
+             'HOUSEKEEPER_NATIVE_PAIR_SCOPE')
+        def exact_ref(i):
+            choices=old_rows[i]['registry_refs']
+            need(isinstance(choices,list) and len(choices)==1 and isinstance(choices[0],str)
+                 and re.fullmatch(re.escape(repo)+r'@sha256:[a-f0-9]{64}',choices[0]),
+                 'HOUSEKEEPER_NATIVE_PAIR_DIGEST_AMBIGUOUS')
+            refs.add(choices[0]);return choices[0]
+        current=exact_ref(pair[0]);rollback=exact_ref(pair[1]) if len(pair)==2 else None
+        need(engine.resolve(images,current)==pair[0],'HOUSEKEEPER_NATIVE_PAIR_CURRENT_DRIFT')
+        pairs[name]={'current':current,'rollback':rollback,'container_id':local['live_consumers'][name]['container_id'],
+                     'current_image_id':pair[0],'rollback_image_id':pair[1] if len(pair)==2 else None}
+    need(set(pairs)==set(local['live_consumers']),'HOUSEKEEPER_NATIVE_PAIR_SCOPE')
+    for ref in sorted(refs):engine.registry_digest_proof(docker,ref)
+    routines=engine.read_routines(base,role,host)
+    pins,_=operation_protection(base,role,host,images,rows,routines,docker=docker)
+    candidate=local['candidate_id']
+    # Report independent pins, not a permission to ignore them. Other stages
+    # and cross-host reservations remain under their original authorities.
+    other_stages={k:d['checksum'] for k,d in stage_reservations(base,role,host).items() if k!=key}
+    blockers=['DURABLE_NATIVE_RECOVERY_AND_PAIR_REBINDING_REQUIRED']
+    if candidate in pins:blockers.append('INDEPENDENT_CANDIDATE_PIN')
+    if other_stages:blockers.append('OTHER_STAGE_RESERVATIONS_REQUIRE_REVIEW')
+    if observed['peer_status']=='rolled-back':blockers.append('PEER_RELEASE_PAIR_RECONCILIATION_REQUIRED')
+    need(native_rollback_review(base,role,host,key,checksum,run_id,config,docker)==local
+         and snapshot(docker)==(images,rows) and engine.read_routines(base,role,host)==routines
+         and stage_reservations(base,role,host)[key]==doc
+         and engine.safe_json(base/'runs'/run_id/'routine.json')==binding,
+         'HOUSEKEEPER_NATIVE_RECOVERY_PLAN_DRIFT')
+    result={'schema':1,'status':'CROSS_HOST_RECOVERY_PLAN_REVIEWED','local':local,'peer':observed,
+            'prior_pairs':pairs,'other_stage_reservations':other_stages,'blockers':blockers,
+            'mutation_authorized':False,'candidate_discard_authorized':False,'pair_rebound':False}
+    result['plan_sha256']=engine.digest(result);return result
+
+
 def stage_pull_guard(base,role,host,config,key,ref,docker=engine.D):
     """Reserve the exact routine slots under deployment.lock before mutation.
 
@@ -1463,7 +1561,7 @@ def reconcile(base,role,host,config,manifest,docker=engine.D):
 def main(argv=None):
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('action',choices=('plan','run','apply','enable','disable','cache','enable-cache','init-config',
-                                          'retirement-plan','retire-local','enrollment-plan','adopt-current','reconcile','admission-plan','admission-status','admission-restore','admission-finish','stage-status','stage-abandon','stage-discard-candidate','stage-native-rollback-review'))
+                                          'retirement-plan','retire-local','enrollment-plan','adopt-current','reconcile','admission-plan','admission-status','admission-restore','admission-finish','stage-status','stage-abandon','stage-discard-candidate','stage-native-rollback-review','stage-native-recovery-plan'))
     parser.add_argument('--role',choices=tuple(FAMILIES))
     parser.add_argument('--plan-sha')
     parser.add_argument('--reservation-id')
@@ -1478,10 +1576,10 @@ def main(argv=None):
     args=parser.parse_args(argv)
     need((args.action=='admission-plan')==(args.targets_json is not None),'HOUSEKEEPER_ADMISSION_OPTION_SCOPE')
     need((args.action in ('admission-restore','admission-finish'))==(isinstance(args.reservation_id,str) and bool(engine.HEX.fullmatch(args.reservation_id))) and (args.action=='admission-finish')==(args.direct_journal is not None),'HOUSEKEEPER_ADMISSION_RECOVERY_OPTION_SCOPE')
-    need((args.action in ('stage-abandon','stage-discard-candidate','stage-native-rollback-review'))==(args.stage_component is not None)==(args.stage_checksum is not None)
+    need((args.action in ('stage-abandon','stage-discard-candidate','stage-native-rollback-review','stage-native-recovery-plan'))==(args.stage_component is not None)==(args.stage_checksum is not None)
          and (args.stage_checksum is None or bool(engine.HEX.fullmatch(args.stage_checksum))),
          'HOUSEKEEPER_STAGE_OPTION_SCOPE')
-    need((args.action=='stage-native-rollback-review')==(args.native_run_id is not None)
+    need((args.action in ('stage-native-rollback-review','stage-native-recovery-plan'))==(args.native_run_id is not None)
          and (args.native_run_id is None or bool(engine.HEX.fullmatch(args.native_run_id))),
          'HOUSEKEEPER_NATIVE_ROLLBACK_OPTION_SCOPE')
     need(os.geteuid()==0,'HOUSEKEEPER_ROOT_REQUIRED')
@@ -1523,6 +1621,9 @@ def main(argv=None):
             docs=stage_reservations(engine.BASE,role,host)
             emit('HOUSEKEEPER_STAGE_RESERVATIONS',docs)
             emit('HOUSEKEEPER_STAGE_DISCARD_INTENTS',{key:i for key,doc in docs.items() if (i:=stage_discard_intent(engine.BASE,doc)) is not None});return 0
+        if args.action=='stage-native-recovery-plan':
+            plan=native_recovery_plan(engine.BASE,role,host,args.stage_component,args.stage_checksum,args.native_run_id,config)
+            emit('HOUSEKEEPER_NATIVE_RECOVERY_PLAN',plan);return 0
         if args.action=='stage-native-rollback-review':
             review=native_rollback_review(engine.BASE,role,host,args.stage_component,args.stage_checksum,args.native_run_id,config)
             emit('HOUSEKEEPER_NATIVE_ROLLBACK_REVIEW',review);return 0

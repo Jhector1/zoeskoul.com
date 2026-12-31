@@ -94,6 +94,29 @@ class SharedAdmissionTests(unittest.TestCase):
             native.routine_infra_transaction_selftest()
             native.routine_web_rollback_selftest()
 
+    def test_native_rollback_peer_proof_reuses_read_only_rpc(self):
+        import application_update_activation as native
+        d=Path('/fixture');m={'HOSTS':{'infra':['127.0.0.2','fixture-infra']}};cfg={};pins={};scope={'run_id':'a'*64};doc={'fixture':True}
+        v={'status':'rolled-back','finished':'fixture','events':[{'event':'rollback-health-passed',
+             'details':{'migrations_applied':0,'images_removed':False,'customer_acceptance':False}}]}
+        co=Mock();co.unit_active.return_value=False
+        response={'scope':scope,'nonce':'b'*64,'status':'new','active':False,'phase_ready':True}
+        def call():return native.routine_recovery_peer_proof(d,m,cfg,pins,'web',scope,doc)
+        with patch.object(native,'routine_modules',return_value=(Mock(),Mock(),co)), \
+             patch.object(native,'routine_require_approval'),patch.object(native,'routine_assert_no_other'), \
+             patch.object(native,'routine_state',return_value=v),patch.object(native,'routine_rpc',return_value=response) as rpc, \
+             patch.object(native,'routine_save') as save,patch.object(native,'routine_submit') as submit:
+            out=call();rpc.assert_called_once_with(d,m,scope);self.assertFalse(out['mutation_authorized'])
+            self.assertEqual(out['prepared_sha256'],native.sha(native.canonical(doc)))
+            self.assertEqual(out['journal_sha256'],native.sha(native.canonical(v)))
+            rpc.return_value=dict(response,status='rolled-back',phase_ready=False);self.assertEqual(call()['peer_status'],'rolled-back')
+            for bad in (dict(response,active=True),dict(response,status='opened'),dict(response,phase_ready=False),dict(response,nonce='wrong'),dict(response,scope={})):
+                rpc.return_value=bad
+                with self.assertRaisesRegex(RuntimeError,'ROUTINE_RECOVERY_PEER_NOT_QUALIFIED'):call()
+            co.unit_active.return_value=True
+            with self.assertRaisesRegex(RuntimeError,'ROUTINE_RECOVERY_PEER_ACTIVE'):call()
+            save.assert_not_called();submit.assert_not_called()
+
     def test_pending_reservation_fences_shared_lock_and_releases_fd(self):
         with tempfile.TemporaryDirectory() as tmp:
             base=Path(tmp).resolve();path=base/'deployment.lock';h=self.gate()

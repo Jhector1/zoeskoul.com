@@ -547,3 +547,48 @@ rollback or substitute for current cross-host, workload or native recovery
 health checks. Those, other operation pins, and accepted-pair rebinding must
 be resolved before implementing post-native destructive recovery. No timer
 or deployment writer invokes this command automatically.
+
+### HK3C2F: cross-host rollback recovery plan (read-only)
+
+After local Web terminal rollback qualification, build a checksum-bound
+proposal for the original per-track current/rollback pair, using the exact
+immutable registry references from the original displacement reservation. The
+proposal binds the restored container IDs, including legitimate replacements,
+and rechecks local evidence after observing the peer. It does not infer a
+predecessor from the newest local image, tag age, or failed candidate.
+
+The native package for this exact run now offers
+`transaction-recovery-peer-proof`. The housekeeper verifies the bound native
+package digest and on-disk member bytes before invoking that read-only entry.
+The entry verifies its native context, existing approval, terminal Web journal
+and inactive native transaction units, then uses the existing nonce-bound
+`routine-status` RPC (not a phase submission). It accepts only a freshly
+verified original ready Runner (`new`, phase-ready) or a restored open Runner
+(`rolled-back`, not phase-ready), both inactive. A revoked/missing peer key,
+older native package without the new proof entry, or any ambiguous response
+blocks the plan; this action does not enroll new credentials.
+
+After consolidated host qualification, the diagnostic invocation is:
+
+```sh
+sudo /usr/bin/python3 -I -B /usr/local/lib/zoe-housekeeper/housekeeper.py stage-native-recovery-plan \
+  --stage-component signer --stage-checksum <64-hex-checksum> --native-run-id <64-hex-run-id>
+```
+
+The `CROSS_HOST_RECOVERY_PLAN_REVIEWED` output includes the exact prior pairs,
+local and peer journal/preparation binding, other active local stage receipts,
+and a candidate-pin blocker when an independent local operation still holds
+the candidate. A rolled-back peer also requires its own release-pair
+reconciliation. An ambiguous prior registry alias is refused, not guessed.
+The plan checksum identifies this diagnostic, not an executable approval.
+`mutation_authorized`, `candidate_discard_authorized` and `pair_rebound` are
+always false. Native journals, config, active reservations and image residency
+are unchanged. No timer or writer invokes this diagnostic automatically.
+
+The Web deployment lock protects the local observation; the remote read-only
+status RPC is not a durable two-host exclusion lock. A subsequent recovery
+transaction must acquire/coordinate both relevant authorities, recheck live
+proof and independent pins, persist a resumable discard/restore intent, and
+commit accepted-pair rebinding without changing the historical native journals.
+This checkpoint does not implement that mutation, Runner-local recovery, or
+universal writer enrollment. Do not install it alone.
