@@ -458,6 +458,44 @@ describe.skipIf(!host)('private PostgreSQL attempt protocol',()=>{
       await api().cancel(b.id)
     }finally{vi.unstubAllEnvs()}
   })
+  it('wakes only affected waiting lanes when a terminal frame releases capacity',async()=>{
+    const running=job(),sameLane={...job(),provider:'deepseek'},mailJob=job(),unrelated={...job(),provider:'deepseek'}
+    const mail={...scope,capability:'email.design' as const},research={...scope,capability:'research.web.search' as const}
+    vi.stubEnv('ZOEAI_LIVE_EDIT_PARALLEL','1')
+    vi.stubEnv('ZOEAI_OPENAI_PARALLEL','1')
+    const receiver=new Store(db,key)
+    let unlisten:(()=>Promise<void>)|undefined
+    try{
+      await store.submit(scope,running)
+      expect((await store.claim('live-edit'))?.dispatch.id).toBe(running.id)
+      await store.submit(scope,sameLane)
+      await store.submit(mail,mailJob)
+      await store.submit(research,unrelated)
+      expect(await store.claim('live-edit')).toBeUndefined()
+      expect(await store.claim('interactive')).toBeUndefined()
+      // Subscribe after enqueue: only terminal capacity release can wake us.
+      unlisten=await receiver.listen('zoeai_queue')
+      const beforeLive=receiver.revision('live-edit'),beforeMail=receiver.revision('interactive')
+      const beforeResearch=receiver.revision('research')
+      const wakeLive=receiver.waitForWork('live-edit',beforeLive)
+      const wakeMail=receiver.waitForWork('interactive',beforeMail)
+      await store.append(running.id,{kind:'summary',delta:'progress'})
+      await store.append(running.id,{kind:'result',output})
+      await Promise.all([wakeLive,wakeMail])
+      // A fallback poll is not evidence of a notification.
+      expect(receiver.revision('live-edit')).toBe(beforeLive+1)
+      expect(receiver.revision('interactive')).toBe(beforeMail+1)
+      expect(receiver.revision('research')).toBe(beforeResearch)
+      expect((await store.claim('interactive'))?.dispatch.id).toBe(mailJob.id)
+      expect((await store.claim('live-edit'))?.dispatch.id).toBe(sameLane.id)
+      await store.append(mailJob.id,{kind:'result',output})
+      await store.append(sameLane.id,{kind:'result',output})
+    }finally{
+      if(unlisten)await unlisten()
+      await store.status(unrelated.id,research,true).catch(()=>{})
+      vi.unstubAllEnvs()
+    }
+  },10000)
   it('wakes a separate idle worker on enqueue and drains its completed result',async()=>{
     const receiver=new Store(db,key)
     const unlisten=await receiver.listen('zoeai_queue')

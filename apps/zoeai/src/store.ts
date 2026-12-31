@@ -149,15 +149,25 @@ export class Store {
   async append(id:string,frame:Frame){
     const final=isTerminalFrame(frame)
     await this.transaction(async db=>{
-      const row=(await db.query<Row>(`UPDATE "ZoeAiAttempt" SET cursor=cursor+1,
+      const row=(await db.query<Row & {lane:Lane,provider:string}>(`UPDATE "ZoeAiAttempt" SET cursor=cursor+1,
         payload=CASE WHEN $2 THEN NULL ELSE payload END,
         finished=CASE WHEN $2 THEN now() ELSE NULL END,
         state=CASE WHEN NOT $2 THEN state WHEN $3 IN ('result','media') THEN 'completed'
           WHEN state='cancelling' THEN 'cancelled' WHEN $3 IN ('interrupted','failed') THEN 'interrupted' ELSE 'failed' END
-        WHERE id=$1 AND state IN ('running','cancelling') RETURNING scope,cursor`,[id,final,frame.kind==='media'&&frame.result.state==='failed'?'rejected':frame.kind])).rows[0]
+        WHERE id=$1 AND state IN ('running','cancelling') RETURNING scope,cursor,lane,provider`,[id,final,frame.kind==='media'&&frame.result.state==='failed'?'rejected':frame.kind])).rows[0]
       if(!row)throw new Refused(409)
       await db.query('INSERT INTO "ZoeAiFrame" VALUES ($1,$2,$3)',[id,row.cursor,this.seal(id+row.scope+row.cursor,frame)])
-      await db.query("SELECT pg_notify('zoeai_frame',$1)",[id])
+      if(final){
+        // A terminal commit releases lane and provider capacity. Notify only
+        // lanes with eligible waiting work; the claim transaction still owns
+        // admission, and polling covers missed notifications or sweep recovery.
+        await db.query(`SELECT pg_notify(channel,payload) FROM (
+          SELECT 'zoeai_frame' AS channel,$1::text AS payload
+          UNION ALL
+          SELECT DISTINCT 'zoeai_queue',lane FROM "ZoeAiAttempt"
+            WHERE state='pending' AND deadline>now() AND (lane=$2 OR provider=$3)
+        ) AS notifications`,[id,row.lane,row.provider])
+      }else await db.query("SELECT pg_notify('zoeai_frame',$1)",[id])
     })
   }
   async status(id:string,scope:Scope,cancel=false){
