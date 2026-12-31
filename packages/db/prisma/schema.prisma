@@ -4225,3 +4225,9 @@ model ZoeStorageOriginalDispatch {
   writeId String @id @db.VarChar(32)
   dispatched DateTime @default(now()) @db.Timestamptz(6)
 }
+
+// Durable at-most-once screenshot write dispatch evidence.
+model ZoeStorageThumbnailDispatch {
+  operationId String @id @db.Uuid
+  dispatched DateTime @default(now()) @db.Timestamptz(6)
+}

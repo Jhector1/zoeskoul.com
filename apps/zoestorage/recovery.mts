@@ -1,15 +1,17 @@
 // Only the disposable cluster created by scripts/zoestorage/rehearse.sh.
 import assert from 'node:assert/strict'
-import {randomBytes,createHash} from 'node:crypto'
+import {randomBytes,randomUUID,createHash} from 'node:crypto'
 import {fork,type ChildProcess} from 'node:child_process'
 import {once} from 'node:events'
 import {resolve} from 'node:path'
 import {Pool} from 'pg'
 import {imageGrant,headers,secret,routes} from '@zoeskoul/storage-client/protocol'
-import {readImage,readCatalogObject,verifyOriginal,remoteOriginalInspection,remoteOriginalDelivery,completeOriginal,startOriginal,uploadOriginalPart} from '@zoeskoul/storage-client/client'
+import {readThumbnail,writeThumbnail,readImage,readCatalogObject,verifyOriginal,remoteOriginalInspection,remoteOriginalDelivery,completeOriginal,startOriginal,uploadOriginalPart} from '@zoeskoul/storage-client/client'
 import {gateway} from './src/http'
 import {authority} from './src/authority'
 import {originalWrites} from './src/originalWrites'
+import {thumbnailAuthority} from './src/thumbnailAuthority'
+import {thumbnailKey,thumbnailJournalId} from '@zoeskoul/storage-core/projectThumbnailIdentity'
 
 const root=process.env.STORAGE_FIXTURE_ROOT
 assert(root&&root.startsWith(resolve('.cache')+'/rehearse.')&&/\/rehearse\.[A-Za-z0-9]{8}$/.test(root))
@@ -17,6 +19,7 @@ const db=new Pool({host:'127.0.0.1',port:58438,database:'storage_upgrade',user:p
 const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGP8z8DAwMDAxMDAwMDAAAANHQEDasKb6QAAAABJRU5ErkJggg==','base64')
 const sha=(b:string|Buffer)=>createHash('sha256').update(b).digest('hex')
 const scope={ownerId:'owner',buildProjectId:'site'}
+const jpeg=Buffer.from([255,216,255,192,0,11,8,2,208,5,0,1,1,17,0,255,218,0,8,1,1,0,0,63,0,1,255,217])
 const v={...scope,assetId:'asset_'+'b'.repeat(32),writeId:'c'.repeat(32),sha256:sha('fixture'),byteLength:7}
 
 if(process.send){
@@ -49,7 +52,13 @@ if(process.send){
     async recoverStartedUpload(id){return process.argv[2]==='write-recover'?{...id,uploadId:'fixture'}:null},
     async putPart(id,n,bytes){assert.equal(id.uploadId,'fixture');assert.equal(n,1);assert.deepEqual(Buffer.from(bytes),Buffer.from('fixture'));return {partNumber:n,byteLength:bytes.length,etag:'"'+'d'.repeat(32)+'"'}}
   })
-  const api=gateway(db,keys,service,undefined,writes)
+  await assert.rejects(db.query('SELECT * FROM "BuildRun"'))
+  let thumbnail:Uint8Array|null=null
+  const api=gateway(db,keys,service,undefined,writes,thumbnailAuthority(db,{
+    async read(){return thumbnail},
+    async putIfAbsent(input){if(thumbnail)return 'already-exists';thumbnail=Buffer.from(input.bytes);return 'created'},
+    async replace(input){thumbnail=Buffer.from(input.bytes);if(process.argv[2]==='thumbnail-lost')throw Error('lost response')}
+  }))
   api.server.listen(0,'127.0.0.1',()=>process.send!(api.server.address()))
   process.on('SIGTERM',async()=>{await api.drain();await db.end();process.disconnect()})
 }else{
@@ -254,6 +263,37 @@ if(process.send){
       await db.query('UPDATE "CodeProject" SET "archivedAt"=NULL WHERE id=$1',['code'])
       await db.query('UPDATE "BuildMediaAsset" SET "trashedAt"=NULL WHERE id=$1',[assetId])
       await stop()
+    }
+    // Exact screenshot journal and durable dispatch evidence survive process restart.
+    const thumb={...scope,currentVersion:2,sourceVersion:2}
+    const objectKey=thumbnailKey({userId:scope.ownerId,buildProjectId:scope.buildProjectId,sourceVersion:2})
+    const journalId=thumbnailJournalId(objectKey),kind='zoebuild-project-thumbnail-v1'
+    const first={...thumb,operationId:randomUUID(),replace:false,sha256:sha(jpeg),byteLength:jpeg.length}
+    const refresh={...first,operationId:randomUUID(),replace:true}
+    const meta=(v:typeof first)=>JSON.stringify({kind,ownerId:v.ownerId,buildProjectId:v.buildProjectId,sourceVersion:v.sourceVersion,objectKey,sha256:v.sha256,replace:v.replace,operationId:v.operationId})
+    await db.query('UPDATE "BuildProject" SET "stackId"=$1 WHERE id=$2',['tanstack-start-v1','site'])
+    await db.query(`INSERT INTO "BuildRun" (id,"buildProjectId",operation,status,"sourceVersion",provider,meta,"updatedAt") VALUES ($1,'site','build','running',2,$2,$3::jsonb,now())`,[journalId,kind,meta(first)])
+    try{
+      await boot('thumbnail-lost')
+      assert.equal(await readThumbnail(thumb),null)
+      await assert.rejects(writeThumbnail({...first,replace:true},jpeg))
+      await assert.rejects(writeThumbnail({...first,ownerId:'other'},jpeg))
+      assert.equal(await writeThumbnail(first,jpeg),'created')
+      assert.deepEqual(await readThumbnail(thumb),jpeg)
+      await assert.rejects(writeThumbnail(first,jpeg))
+      await db.query('UPDATE "BuildRun" SET meta=$1::jsonb WHERE id=$2',[meta(refresh),journalId])
+      await assert.rejects(writeThumbnail(refresh,jpeg))
+      await stop();await boot('ok')
+      await assert.rejects(writeThumbnail(refresh,jpeg))
+      assert.equal((await db.query('SELECT count(*)::int AS n FROM "ZoeStorageThumbnailDispatch"')).rows[0].n,2)
+      await db.query('UPDATE "CodeProject" SET "archivedAt"=now() WHERE id=$1',['code'])
+      await assert.rejects(readThumbnail(thumb))
+      console.log('STORAGE_BUILD_THUMBNAIL_ACCEPTANCE=PASS')
+    }finally{
+      await stop()
+      await db.query('UPDATE "CodeProject" SET "archivedAt"=NULL WHERE id=$1',['code'])
+      await db.query('UPDATE "BuildProject" SET "stackId"=NULL WHERE id=$1',['site'])
+      await db.query('DELETE FROM "BuildRun" WHERE id=$1',[journalId])
     }
     assert.deepEqual((await db.query('SELECT state,"maximumUnits","settledUnits" FROM "PlatformResourceReservation"')).rows,
       [{state:'reserved',maximumUnits:'7',settledUnits:'0'}])

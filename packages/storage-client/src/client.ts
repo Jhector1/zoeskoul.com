@@ -1,13 +1,13 @@
 import {createHash} from 'node:crypto'
 import {BuildMediaR2Error} from '@zoeskoul/storage-core/r2Errors'
-import {headers,routes,catalogReadRoute,catalogReadIdentity,catalogReadLimit,type CatalogRead,inspectionRoute,deliveryRoute,completionRoute,secret,validInspection,originalStartRoute,originalPartRoute,originalWriteMetadataMax,validOriginalStart,validOriginalPart,type OriginalStart,type OriginalPart,type Peer,type Grant,type Verification,type OriginalInspection,type InspectionRequest} from './protocol'
+import {thumbnailReadRoute,thumbnailWriteRoute,thumbnailBytesMax,validThumbnailRead,validThumbnailWrite,type ThumbnailRead,type ThumbnailWrite,headers,routes,catalogReadRoute,catalogReadIdentity,catalogReadLimit,type CatalogRead,inspectionRoute,deliveryRoute,completionRoute,secret,validInspection,originalStartRoute,originalPartRoute,originalWriteMetadataMax,validOriginalStart,validOriginalPart,type OriginalStart,type OriginalPart,type Peer,type Grant,type Verification,type OriginalInspection,type InspectionRequest} from './protocol'
 import {BUILD_MEDIA_LIMITS,buildMediaObjectKey,ZOEBUILD_TIMING} from '@zoeskoul/build-contracts'
 
 function fail():never{throw Error('STORAGE_UNAVAILABLE')}
 async function request(peer:Peer,input:unknown,signal?:AbortSignal,path:string=routes[peer]){
   const origin=storageOrigin()
   const body=JSON.stringify(input)
-  const timeout=AbortSignal.timeout((path===inspectionRoute||path===deliveryRoute||path===catalogReadRoute)?ZOEBUILD_TIMING.storage.r2MaximumRequestMs+10_000:peer==='ai'?30_000:900_000)
+  const timeout=AbortSignal.timeout((path===inspectionRoute||path===deliveryRoute||path===catalogReadRoute||path===thumbnailReadRoute)?ZOEBUILD_TIMING.storage.r2MaximumRequestMs+10_000:peer==='ai'?30_000:900_000)
   const signed=headers(peer,secret(peer),body,path)
   const response=await fetch(origin+path,{method:'POST',headers:signed,body,
     signal:signal?AbortSignal.any([timeout,signal]):timeout,redirect:'error',cache:'no-store'}).catch(error=>{
@@ -133,4 +133,27 @@ export async function readCatalogObject(input:CatalogRead,signal?:AbortSignal){
   if(response.status!==200||!raw||!/^\d+$/.test(raw)||!Number.isSafeInteger(length)||length<1||length>catalogReadLimit(input.kind)||
      response.headers.get('x-storage-digest')!==identity.sha256){await response.body?.cancel();fail()}
   return readExact(response,length,identity.sha256)
+}
+
+export async function readThumbnail(input:ThumbnailRead,signal?:AbortSignal){
+  if(!validThumbnailRead(input))fail()
+  const response=await request('build',input,signal,thumbnailReadRoute)
+  if(response.status===204)return null
+  const length=Number(response.headers.get('content-length')),digest=response.headers.get('x-storage-digest')
+  if(response.status!==200||!Number.isSafeInteger(length)||length<1||length>thumbnailBytesMax||!digest||!/^[a-f0-9]{64}$/.test(digest)){await response.body?.cancel();fail()}
+  return readExact(response,length,digest)
+}
+export async function writeThumbnail(input:ThumbnailWrite,bytes:Uint8Array,signal?:AbortSignal){
+  if(!validThumbnailWrite(input)||bytes.byteLength!==input.byteLength)fail()
+  const snapshot=Buffer.from(bytes)
+  if(createHash('sha256').update(snapshot).digest('hex')!==input.sha256)fail()
+  const body=JSON.stringify(input),metadata=Buffer.from(body),prefix=Buffer.alloc(4)
+  if(metadata.length>originalWriteMetadataMax)fail()
+  prefix.writeUInt32BE(metadata.length)
+  const timeout=AbortSignal.timeout(ZOEBUILD_TIMING.storage.r2MaximumRequestMs+10_000)
+  const response=await fetch(storageOrigin()+thumbnailWriteRoute,{method:'POST',headers:{...headers('build',secret('build'),body,thumbnailWriteRoute),'content-type':'application/octet-stream'},
+    body:Uint8Array.from(Buffer.concat([prefix,metadata,snapshot])),signal:signal?AbortSignal.any([signal,timeout]):timeout,redirect:'error',cache:'no-store'})
+  const result=response.headers.get('x-storage-result')
+  if(response.status!==204||response.headers.get('x-storage-digest')!==input.sha256||(result!=='created'&&result!=='already-exists')||(input.replace&&result!=='created')){await response.body?.cancel();fail()}
+  return result
 }

@@ -11,3 +11,6 @@ GRANT SELECT ON "ZoeStorageOriginalWrite","ZoeStorageOriginalWritePart" TO zoest
 GRANT INSERT ON "ZoeStorageOriginalDispatch" TO zoestorage_runtime;
 
 GRANT SELECT ON "ZoeStorageCatalogRead" TO zoestorage_runtime;
+
+GRANT SELECT ON "ZoeStorageThumbnailScope","ZoeStorageThumbnailWrite" TO zoestorage_runtime;
+GRANT INSERT ON "ZoeStorageThumbnailDispatch" TO zoestorage_runtime;

@@ -1,6 +1,6 @@
 import {randomUUID,timingSafeEqual} from 'node:crypto'
 import {serviceProof,wireDigest} from '@zoeskoul/app-config/service-proof'
-import {BUILD_MEDIA_LIMITS,BUILD_MEDIA_OPTIMIZATION_MAX_BYTES,buildMediaObjectKey,variantKey,buildMediaOptimizationProfile,PRIVATE_ORIGINAL_RANGE_BYTES,PRIVATE_ORIGINAL_PART_BYTES,PRIVATE_ORIGINAL_MAX_PARTS} from '@zoeskoul/build-contracts'
+import {BUILD_MEDIA_LIMITS,BUILD_MEDIA_OPTIMIZATION_MAX_BYTES,buildMediaObjectKey,variantKey,buildMediaOptimizationProfile,PRIVATE_ORIGINAL_RANGE_BYTES,PRIVATE_ORIGINAL_PART_BYTES,PRIVATE_ORIGINAL_MAX_PARTS,ZOEBUILD_RENDERER_LIMITS} from '@zoeskoul/build-contracts'
 
 export type Scope={ownerId:string,buildProjectId:string,assetId:string}
 export type Image=Scope & {jobId:string,sha256:string,byteLength:number,mimeType:'image/png'|'image/webp'|'image/jpeg'}
@@ -102,4 +102,23 @@ export function catalogReadIdentity(v:CatalogRead){
   if(prefix!=='project-media-variants'||typeof variantSha256!=='string'||!/^[a-f0-9]{64}$/.test(variantSha256)||
      v.key!==variantKey(owner,project,assetId,sourceSha256,profileId)+'/'+variantSha256)throw Error('STORAGE_CATALOG_INVALID')
   return {assetId,sourceSha256,profileId,sha256:variantSha256}
+}
+
+export const thumbnailReadRoute='/v1/thumbnail/read' as const
+export const thumbnailWriteRoute='/v1/thumbnail/write' as const
+export const thumbnailBytesMax=ZOEBUILD_RENDERER_LIMITS.projectThumbnailJpegBytes
+export const thumbnailFrameMax=4+originalWriteMetadataMax+thumbnailBytesMax
+export type ThumbnailRead={ownerId:string;buildProjectId:string;currentVersion:number;sourceVersion:number}
+export type ThumbnailWrite=ThumbnailRead & {operationId:string;replace:boolean;sha256:string;byteLength:number}
+export function validThumbnailRead(v:ThumbnailRead){
+  return !!v&&typeof v==='object'&&Object.keys(v).sort().join(',')==='buildProjectId,currentVersion,ownerId,sourceVersion'&&
+    typeof v.ownerId==='string'&&v.ownerId.length>0&&v.ownerId.length<=128&&typeof v.buildProjectId==='string'&&/^[A-Za-z0-9_-]{4,128}$/.test(v.buildProjectId)&&
+    Number.isSafeInteger(v.currentVersion)&&Number.isSafeInteger(v.sourceVersion)&&v.sourceVersion>=1&&v.sourceVersion<=v.currentVersion&&v.currentVersion-v.sourceVersion<=3
+}
+export function validThumbnailWrite(v:ThumbnailWrite){
+  if(!v||typeof v!=='object')return false
+  const {operationId,replace,sha256,byteLength,...scope}=v
+  return validThumbnailRead(scope)&&v.currentVersion===v.sourceVersion&&typeof replace==='boolean'&&typeof operationId==='string'&&
+    /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(operationId)&&
+    typeof sha256==='string'&&/^[a-f0-9]{64}$/.test(sha256)&&Number.isSafeInteger(byteLength)&&byteLength>=16&&byteLength<=thumbnailBytesMax
 }

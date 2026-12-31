@@ -1,13 +1,14 @@
 import {createServer} from 'node:http'
 import type {Pool} from 'pg'
-import {routes,catalogReadRoute,inspectionRoute,deliveryRoute,completionRoute,originalStartRoute,originalPartRoute,originalPartFrameMax,originalWriteMetadataMax,proof,matches,type Peer} from '@zoeskoul/storage-client/protocol'
+import {thumbnailReadRoute,thumbnailWriteRoute,thumbnailFrameMax,routes,catalogReadRoute,inspectionRoute,deliveryRoute,completionRoute,originalStartRoute,originalPartRoute,originalPartFrameMax,originalWriteMetadataMax,proof,matches,type Peer} from '@zoeskoul/storage-client/protocol'
 import {CatalogReadUnavailable,type authority} from './authority'
 import type {mailAuthority} from './mailAuthority'
 import type {originalWrites} from './originalWrites'
+import type {thumbnailAuthority} from './thumbnailAuthority'
 import {mailRoutes,mailGrantHeader,validMailGrant} from '@zoeskoul/storage-client/mail'
 import {MAIL_PAYLOAD_LIMITS,MAIL_INVENTORY_RESPONSE_MAX} from '@zoeskoul/storage-core/mailIdentity'
 
-export function gateway(db:Pool,keys:Record<Peer,string>,service:Omit<ReturnType<typeof authority>,'inspect'|'complete'|'catalogRead'>&Partial<Pick<ReturnType<typeof authority>,'inspect'|'complete'|'catalogRead'>>,mail?:ReturnType<typeof mailAuthority>,writes?:ReturnType<typeof originalWrites>){
+export function gateway(db:Pool,keys:Record<Peer,string>,service:Omit<ReturnType<typeof authority>,'inspect'|'complete'|'catalogRead'>&Partial<Pick<ReturnType<typeof authority>,'inspect'|'complete'|'catalogRead'>>,mail?:ReturnType<typeof mailAuthority>,writes?:ReturnType<typeof originalWrites>,thumbnail?:ReturnType<typeof thumbnailAuthority>){
   // Retain the existing eight data handlers, reserving two for short AI reads
   // when long multipart verification is saturated. One separate readiness
   // probe fits alongside the eight data handlers and maintenance in the pool.
@@ -27,10 +28,12 @@ export function gateway(db:Pool,keys:Record<Peer,string>,service:Omit<ReturnType
     const completion=req.url===completionRoute&&!!service.complete
     const start=req.url===originalStartRoute&&!!writes
     const part=req.url===originalPartRoute&&!!writes
-    const peer=req.url===routes.build||catalogRead||inspection||delivery||completion||start||part?'build':req.url===routes.ai?'ai':null
+    const thumbRead=req.url===thumbnailReadRoute&&!!thumbnail
+    const thumbWrite=req.url===thumbnailWriteRoute&&!!thumbnail
+    const peer=req.url===routes.build||thumbRead||thumbWrite||catalogRead||inspection||delivery||completion||start||part?'build':req.url===routes.ai?'ai':null
     const operation=mail&&(req.url===mailRoutes.read?'read':req.url===mailRoutes.put?'put':req.url===mailRoutes.inventory?'inventory':req.url===mailRoutes.audit?'audit':null)
     const background=peer==='build'||!!operation
-    if(!ready&&(req.method!=='POST'||(!peer&&!operation)||req.headers['content-type']!==(operation||part?'application/octet-stream':'application/json')))return end(404)
+    if(!ready&&(req.method!=='POST'||(!peer&&!operation)||req.headers['content-type']!==(operation||part||thumbWrite?'application/octet-stream':'application/json')))return end(404)
     if(ready?checkingReady:active>=dataLimit||(background&&verifications>=verificationLimit))return end(503)
     if(ready)checkingReady=true
     else{
@@ -65,7 +68,7 @@ export function gateway(db:Pool,keys:Record<Peer,string>,service:Omit<ReturnType
           AND NOT has_table_privilege('"BuildMediaAsset"','UPDATE,DELETE,INSERT')
           AND NOT has_table_privilege('"MailPrivateObject"','SELECT')
           AND NOT has_table_privilege('"PlatformResourceAccount"','UPDATE')`)
-        return end(access.rowCount===1&&(!mail||await mail.ready())&&(!writes||await writes.ready())?204:503)
+        return end(access.rowCount===1&&(!mail||await mail.ready())&&(!writes||await writes.ready())&&(!thumbnail||await thumbnail.ready())?204:503)
       }
       if(operation&&mail){
         const token=req.headers[mailGrantHeader]
@@ -116,7 +119,7 @@ export function gateway(db:Pool,keys:Record<Peer,string>,service:Omit<ReturnType
       const time=String(req.headers['x-storage-time']),nonce=String(req.headers['x-storage-nonce'])
       if(!/^\d{13}$/.test(time)||!/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(nonce))return end(403)
       const size=Number(req.headers['content-length'])
-      if(!Number.isSafeInteger(size)||size<2||size>(part?originalPartFrameMax:4096))return end(413)
+      if(!Number.isSafeInteger(size)||size<2||size>(part?originalPartFrameMax:thumbWrite?thumbnailFrameMax:4096))return end(413)
       const chunks:Buffer[]=[]
       let received=0
       for await(const chunk of req){
@@ -128,18 +131,34 @@ export function gateway(db:Pool,keys:Record<Peer,string>,service:Omit<ReturnType
       abort.signal.throwIfAborted()
       const frame=Buffer.concat(chunks,received)
       let metadata=frame,partBytes:Buffer|undefined
-      if(part){
+      if(part||thumbWrite){
         if(frame.length<6)return end(400)
         const n=frame.readUInt32BE(0)
         if(n<2||n>originalWriteMetadataMax||4+n>=frame.length)return end(400)
         metadata=frame.subarray(4,4+n);partBytes=frame.subarray(4+n)
       }
       const body=new TextDecoder('utf-8',{fatal:true}).decode(metadata)
-      if(Math.abs(Date.now()-Number(time))>30_000||!matches(req.headers['x-storage-proof'],proof(peer,keys[peer],body,time,nonce,catalogRead?catalogReadRoute:inspection?inspectionRoute:delivery?deliveryRoute:completion?completionRoute:start?originalStartRoute:part?originalPartRoute:routes[peer])))return end(403)
+      if(Math.abs(Date.now()-Number(time))>30_000||!matches(req.headers['x-storage-proof'],proof(peer,keys[peer],body,time,nonce,thumbRead?thumbnailReadRoute:thumbWrite?thumbnailWriteRoute:catalogRead?catalogReadRoute:inspection?inspectionRoute:delivery?deliveryRoute:completion?completionRoute:start?originalStartRoute:part?originalPartRoute:routes[peer])))return end(403)
       const claim=await db.query(`INSERT INTO "ZoeStorageNonce" VALUES ($1,clock_timestamp()+interval '2 minutes')
         ON CONFLICT DO NOTHING`,[nonce])
       if(!claim.rowCount)return end(403)
       abort.signal.throwIfAborted()
+      if(thumbRead&&thumbnail){
+        const result=await thumbnail.read(JSON.parse(body),abort.signal)
+        abort.signal.throwIfAborted()
+        if(result===null)return end(204)
+        res.setHeader('x-storage-digest',result.sha256)
+        res.setHeader('content-type','application/octet-stream')
+        res.setHeader('content-length',result.bytes.length)
+        return res.end(result.bytes)
+      }
+      if(thumbWrite&&thumbnail&&partBytes){
+        const result=await thumbnail.write(JSON.parse(body),partBytes,abort.signal)
+        abort.signal.throwIfAborted()
+        res.setHeader('x-storage-digest',result.sha256)
+        res.setHeader('x-storage-result',result.result)
+        return end(204)
+      }
       if(catalogRead&&service.catalogRead){
         const result=await service.catalogRead(JSON.parse(body),abort.signal)
         abort.signal.throwIfAborted()

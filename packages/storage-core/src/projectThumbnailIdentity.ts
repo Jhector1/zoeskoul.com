@@ -5,3 +5,6 @@ export function thumbnailKey(scope:ProjectThumbnailScope){
   const owner=createHash("sha256").update(scope.userId).digest("hex");
   return `project-thumbnails/${owner}/${scope.buildProjectId}/${scope.sourceVersion}/homepage-v1`;
 }
+
+export {assertProjectThumbnailJpeg} from "@zoeskoul/build-executor-contracts";
+export function thumbnailJournalId(key:string){return "thumbnail-write:"+createHash("sha256").update(key).digest("hex");}

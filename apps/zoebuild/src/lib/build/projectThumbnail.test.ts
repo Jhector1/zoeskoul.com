@@ -1,7 +1,8 @@
 import { beforeEach,describe,expect,it,vi } from "vitest";
-const mocks=vi.hoisted(()=>({owner:vi.fn(),find:vi.fn(),read:vi.fn(),put:vi.fn(),replace:vi.fn(),runner:vi.fn()}));
+const mocks=vi.hoisted(()=>({owner:vi.fn(),find:vi.fn(),read:vi.fn(),put:vi.fn(),replace:vi.fn(),runner:vi.fn(),remoteRead:vi.fn(),remoteWrite:vi.fn()}));
 vi.mock("server-only",()=>({}));
-vi.mock("./projectThumbnailWrite",()=>({withOwnedThumbnailWrite:async(_client:unknown,_scope:unknown,_sha:string,write:()=>Promise<void>)=>write()}));
+vi.mock("@zoeskoul/storage-client/client",()=>({readThumbnail:mocks.remoteRead,writeThumbnail:mocks.remoteWrite}));
+vi.mock("./projectThumbnailWrite",()=>({withOwnedThumbnailWrite:async(_client:unknown,_scope:unknown,_sha:string,write:(id:string)=>Promise<void>)=>write("12345678-1234-4234-8234-123456789abc")}));
 vi.mock("./currentBuildAccess",()=>({loadCurrentBuildAccessSnapshot:mocks.owner}));
 vi.mock("@zoeskoul/platform-server/prisma",()=>({prisma:{buildProject:{findFirst:mocks.find}}}));
 vi.mock("./cloudflareR2MediaServer",()=>({createZoeBuildPrivateR2ThumbnailStore:()=>({read:mocks.read,putIfAbsent:mocks.put,replace:mocks.replace})}));
@@ -169,4 +170,19 @@ it("logs the sanitized cache-read stage in production without leaking raw storag
 it("shares one authorized immutable capture and write per revision",async()=>{
   await Promise.all([capture(),capture(),capture()]);
   expect(mocks.put).toHaveBeenCalledOnce();expect(mocks.runner).toHaveBeenCalledOnce();
+});
+
+it("delegates current and historical screenshot reads and exact writes without local fallback",async()=>{
+  vi.stubEnv("ZOESTORAGE_INTERNAL_URL","http://zoestorage:8078");
+  try{
+    mocks.remoteRead.mockResolvedValueOnce(null).mockResolvedValueOnce(jpeg);
+    expect(await readProjectThumbnailDisplay(req,project,3)).toMatchObject({version:2,bytes:jpeg});
+    expect(mocks.remoteRead.mock.calls.map(([scope])=>scope)).toEqual([3,2].map(sourceVersion=>({ownerId:"owner_a",buildProjectId:project,currentVersion:3,sourceVersion})));
+    mocks.remoteRead.mockResolvedValue(null);mocks.remoteWrite.mockResolvedValue("created");
+    await capture();
+    expect(mocks.remoteWrite).toHaveBeenCalledWith(expect.objectContaining({ownerId:"owner_a",buildProjectId:project,currentVersion:3,sourceVersion:3,operationId:"12345678-1234-4234-8234-123456789abc",replace:false,byteLength:jpeg.length}),jpeg,expect.any(AbortSignal));
+    mocks.remoteWrite.mockRejectedValueOnce(Error("storage unavailable"));
+    await expect(captureProjectThumbnail(req,project,preview,3,true)).rejects.toThrow("storage unavailable");
+    expect(mocks.read).not.toHaveBeenCalled();expect(mocks.put).not.toHaveBeenCalled();expect(mocks.replace).not.toHaveBeenCalled();
+  }finally{vi.unstubAllEnvs();}
 });

@@ -196,3 +196,6 @@ Pending original/variant persistence and reconciliation, pinned historical
 managed-revision byte access, project screenshot thumbnail storage, publication
 bundles and destructive reclamation retain their existing reviewed boundaries.
 The absent-URL local compatibility path remains until deployment cutover.
+
+### Project screenshot storage (V1F5C)
+Current-revision and bounded three-version historical reads use the private thumbnail service when delegated. The existing Build authorization and invalid-JPEG fallback remain. A new write is admitted only against the exact running BuildRun journal, including operation UUID, replace mode, digest and current owner/revision. A non-expiring dispatch receipt is inserted before external PUT, so a lost response or new nonce cannot repeat even a mutable refresh. The product still owns its generation lock and journal completion. An uncertain write remains running and blocks deletion; this patch does not introduce automatic recovery or delegate destructive reclamation. No raw object key or R2 credential is sent by the product in remote mode.

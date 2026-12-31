@@ -14,7 +14,7 @@ import { MAIL_PRIVATE_KEY, MAIL_INVENTORY_MAX_ITEMS, createMailObjectIdentity, t
 export { BuildMediaR2Error } from "./r2Errors";
 export type { MailPrivateObjectKind, MailPrivateObjectReference } from "./mailIdentity";
 import type { BuildMediaPrivateObjectStore } from "./projectMediaStorage";
-import { NATIVE_AV_MIME_BY_EXTENSION,WEBSITE_PASSIVE_ASSET_MIME_BY_EXTENSION,PROJECT_FILE_MIMES,PRIVATE_ORIGINAL_PART_BYTES,PRIVATE_ORIGINAL_RANGE_BYTES,PRIVATE_ORIGINAL_MAX_PARTS,ZOEBUILD_PROJECT_LIMITS,ZOEBUILD_HOSTING_LIMITS,ZOEBUILD_TIMING } from "@zoeskoul/build-contracts";
+import { NATIVE_AV_MIME_BY_EXTENSION,WEBSITE_PASSIVE_ASSET_MIME_BY_EXTENSION,PROJECT_FILE_MIMES,PRIVATE_ORIGINAL_PART_BYTES,PRIVATE_ORIGINAL_RANGE_BYTES,PRIVATE_ORIGINAL_MAX_PARTS,ZOEBUILD_PROJECT_LIMITS,ZOEBUILD_HOSTING_LIMITS,ZOEBUILD_TIMING,ZOEBUILD_RENDERER_LIMITS } from "@zoeskoul/build-contracts";
 
 export type BuildMediaR2Configuration = Readonly<{
   accountId: string;
@@ -91,7 +91,7 @@ export function createCloudflareR2MediaInventoryReader(rawConfig: BuildMediaR2Co
 /** Metadata and bounded digest verification for private retained objects.
  * Keep the existing key grammars and bucket credentials separate. */
 export function createCloudflareR2ThumbnailInventoryReader(rawConfig: BuildMediaR2Configuration, options: R2Options = {}) {
-  const {stat} = createPrivateStore(rawConfig, options, THUMBNAIL_KEY, 512 * 1024, new Set(["image/jpeg"]), false);
+  const {stat} = createPrivateStore(rawConfig, options, THUMBNAIL_KEY, ZOEBUILD_RENDERER_LIMITS.projectThumbnailJpegBytes, new Set(["image/jpeg"]), false);
   return {stat};
 }
 export function createCloudflareR2PublishInventoryReader(rawConfig: BuildMediaR2Configuration, options: R2Options = {}) {
@@ -155,7 +155,7 @@ export interface BuildThumbnailObjectStore extends BuildMediaPrivateObjectStore 
   replace(input: Parameters<BuildMediaPrivateObjectStore["putIfAbsent"]>[0]): Promise<void>;
 }
 export function createCloudflareR2ThumbnailStore(rawConfig: BuildMediaR2Configuration, options: R2Options = {}): BuildThumbnailObjectStore {
-  const {store, replace} = createPrivateStore(rawConfig, options, THUMBNAIL_KEY, 512 * 1024, new Set(["image/jpeg"]), false);
+  const {store, replace} = createPrivateStore(rawConfig, options, THUMBNAIL_KEY, ZOEBUILD_RENDERER_LIMITS.projectThumbnailJpegBytes, new Set(["image/jpeg"]), false);
   return {...store, replace};
 }
 
