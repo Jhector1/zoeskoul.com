@@ -16,7 +16,13 @@ export function gateway(db:Pool,keys:Record<Peer,string>,service:ReturnType<type
     try{
       if(req.method==='GET'&&req.url==='/ready'){
         await db.query('SELECT 1 FROM "ZoeStorageMultipart","ZoeStorageImage","ZoeAiFundedMedia","ZoeStorageNonce" LIMIT 0')
-        return end(204)
+        const access=await db.query(`SELECT 1 WHERE current_user='zoestorage_runtime'
+          AND has_table_privilege('"ZoeStorageNonce"','INSERT')
+          AND has_table_privilege('"ZoeStorageNonce"','DELETE')
+          AND NOT has_table_privilege('"BuildMediaAsset"','UPDATE,DELETE,INSERT')
+          AND NOT has_table_privilege('"MailPrivateObject"','SELECT')
+          AND NOT has_table_privilege('"PlatformResourceAccount"','UPDATE')`)
+        return end(access.rowCount===1?204:503)
       }
       const peer=req.url===routes.build?'build':req.url===routes.ai?'ai':null
       if(!peer||req.method!=='POST'||req.headers['content-type']!=='application/json')return end(404)

@@ -41,4 +41,3 @@ Physical identity is the scoped bucket plus immutable key. Multiple logical
 references include revision manifests, pinned variants and Mail foreign keys.
 A matching digest is never a cross-tenant capability. Adoption receipts are
 audit evidence only and cannot authorize a read, release a hold or drive purge.
-

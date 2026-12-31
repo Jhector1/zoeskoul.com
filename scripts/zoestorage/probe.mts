@@ -1,4 +1,5 @@
 // Local, synthetic hot-path comparison. No provider, filesystem secrets or product rows.
+import {resolve} from 'node:path'
 import {createRequire} from 'node:module'
 import {createCloudflareR2OriginalMultipartStore,createCloudflareR2ManagedBinaryChunkReader,createCloudflareR2ThumbnailStore} from '../../packages/build-application/src/cloudflareR2ObjectStore'
 import {authorizeBuildMediaOwner} from '../../packages/build-application/src/projectMediaStorage'
@@ -18,6 +19,7 @@ async function bench(name:string,fn:()=>Promise<unknown>,n=200){
  stats[name]=[n,...[.5,.95,.99].map(p=>Number(times[Math.ceil(n*p)-1].toFixed(5)))]
 }
 try{
+ if((await db.query('SHOW data_directory')).rows[0].data_directory!==resolve('.cache/pg'))throw Error('Disposable fixture required')
  await db.query('CREATE TEMP TABLE catalog AS SELECT i AS id,i%100 AS folder, false AS ready FROM generate_series(1,100000) i; CREATE INDEX ON catalog(folder,id); CREATE UNIQUE INDEX ON catalog(id); ANALYZE catalog')
  await bench('list',()=>db.query('SELECT * FROM catalog ORDER BY id LIMIT 41'))
  await bench('folder',()=>db.query('SELECT * FROM catalog WHERE folder=57 ORDER BY id LIMIT 41'))

@@ -1,0 +1,121 @@
+// Only the disposable cluster created by scripts/zoestorage/rehearse.sh.
+import assert from 'node:assert/strict'
+import {randomBytes,createHash} from 'node:crypto'
+import {fork,type ChildProcess} from 'node:child_process'
+import {once} from 'node:events'
+import {resolve} from 'node:path'
+import {Pool} from 'pg'
+import {imageGrant,headers,secret,routes} from '@zoeskoul/storage-client/protocol'
+import {readImage,verifyOriginal} from '@zoeskoul/storage-client/client'
+import {gateway} from './src/http'
+import {authority} from './src/authority'
+
+const root=process.env.STORAGE_FIXTURE_ROOT
+assert(root&&root.startsWith(resolve('.cache')+'/rehearse.')&&/\/rehearse\.[A-Za-z0-9]{8}$/.test(root))
+const db=new Pool({host:'127.0.0.1',port:58438,database:'storage_upgrade',user:process.send?'zoestorage_runtime':'storage_test'})
+const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGP8z8DAwMDAxMDAwMDAAAANHQEDasKb6QAAAABJRU5ErkJggg==','base64')
+const sha=(b:string|Buffer)=>createHash('sha256').update(b).digest('hex')
+const scope={ownerId:'owner',buildProjectId:'site'}
+const v={...scope,assetId:'asset_'+'b'.repeat(32),writeId:'c'.repeat(32),sha256:sha('fixture'),byteLength:7}
+
+if(process.send){
+  const keys={ai:secret('ai'),build:secret('build')}
+  await assert.rejects(db.query('SELECT * FROM "MailPrivateObject"'))
+  await assert.rejects(db.query('UPDATE "PlatformResourceAccount" SET "usedUnits"=0 WHERE FALSE'))
+  const service=authority(db,{
+    images:{async read(){return png}},
+    originals:{
+      async committedIdentity(){return process.argv[2]==='missing'?'absent':'matching'},
+      async readRange(){
+        if(process.argv[2]==='timeout')throw new DOMException('Timeout','TimeoutError')
+        if(process.argv[2]==='revoke'){
+          process.send!('reading')
+          await once(process,'message')
+        }
+        if(process.argv[2]==='hold'){
+          process.send!('reading')
+          await new Promise(()=>{})
+        }
+        return Buffer.from(process.argv[2]==='corrupt'?'corrupt':'fixture')
+      }
+    }
+  },keys.build)
+  const api=gateway(db,keys,service)
+  api.server.listen(0,'127.0.0.1',()=>process.send!(api.server.address()))
+  process.on('SIGTERM',async()=>{await api.drain();await db.end();process.disconnect()})
+}else{
+  assert.equal((await db.query('SHOW data_directory')).rows[0].data_directory,root+'/db')
+  const password=randomBytes(32).toString('hex')
+  await db.query("ALTER ROLE zoestorage_runtime PASSWORD '"+password+"'")
+  await db.query('UPDATE "BuildMediaGenerationJob" SET "createdAt"=now() WHERE id=$1',['historic-job'])
+  process.env.ZOESTORAGE_AI_SECRET=randomBytes(32).toString('hex')
+  process.env.ZOESTORAGE_BUILD_SECRET=randomBytes(32).toString('hex')
+  let child:ChildProcess|undefined
+  async function boot(mode:string){
+    child=fork(new URL(import.meta.url),[mode],{env:{...process.env,DATABASE_URL:'',ZOE_FRESH_POSTGRES_ADMIN_URL:'',PGPASSWORD:password}})
+    const [{port}]=await once(child,'message',{signal:AbortSignal.timeout(30000)})
+    process.env.ZOESTORAGE_INTERNAL_URL='http://127.0.0.1:'+port
+    assert.equal((await fetch(process.env.ZOESTORAGE_INTERNAL_URL+'/ready')).status,204)
+    return child
+  }
+  async function stop(signal:NodeJS.Signals='SIGTERM'){
+    if(!child||child.exitCode!==null||child.signalCode!==null)return
+    const done=once(child,'exit')
+    child.kill(signal)
+    await done
+  }
+  try{
+    const worker=await boot('hold')
+    const body=JSON.stringify(v)
+    const h=headers('build',secret('build'),body)
+    const post=()=>fetch(process.env.ZOESTORAGE_INTERNAL_URL+routes.build,{method:'POST',headers:h,body})
+    const reading=once(worker,'message',{signal:AbortSignal.timeout(15000)})
+    const lost=post().catch(()=>null)
+    assert.equal((await reading)[0],'reading')
+    await stop('SIGKILL')
+    assert.equal(await lost,null)
+    await boot('corrupt')
+    assert.equal((await post()).status,403)
+    await assert.rejects(verifyOriginal(v))
+    await stop()
+    for(const mode of ['missing','timeout']){
+      await boot(mode)
+      await assert.rejects(verifyOriginal(v))
+      await stop()
+    }
+    const inFlight=await boot('revoke')
+    const fetchStarted=once(inFlight,'message',{signal:AbortSignal.timeout(15000)})
+    const pending=assert.rejects(verifyOriginal(v))
+    assert.equal((await fetchStarted)[0],'reading')
+    await db.query('UPDATE "CodeProject" SET "archivedAt"=now() WHERE id=$1',['code'])
+    inFlight.send('resume')
+    await pending
+    await db.query('UPDATE "CodeProject" SET "archivedAt"=NULL WHERE id=$1',['code'])
+    await stop()
+    await boot('ok')
+    await Promise.all([verifyOriginal(v),verifyOriginal(v)])
+    await assert.rejects(verifyOriginal({...v,ownerId:'other'}))
+    await assert.rejects(verifyOriginal({...v,writeId:'d'.repeat(32)}))
+    const grant=imageGrant({...scope,assetId:'asset_'+'a'.repeat(32),mimeType:'image/png',
+      byteLength:png.length,sha256:sha(png),jobId:'historic-job'})
+    assert.deepEqual(await readImage(grant),png)
+    for(const [name,run] of Object.entries({signedImage:()=>readImage(grant),signedVerify:()=>verifyOriginal(v)})){
+      const times:number[]=[]
+      for(let i=-10;i<100;i++){
+        const start=performance.now()
+        await run()
+        if(i>=0)times.push(performance.now()-start)
+      }
+      times.sort((a,b)=>a-b)
+      console.log('LOCAL_HTTP_MS',name,...[49,94,98].map(i=>times[i].toFixed(3)))
+    }
+    await assert.rejects(readImage({...grant,image:{...grant.image,assetId:v.assetId}}))
+    await db.query('UPDATE "CodeProject" SET "archivedAt"=now() WHERE id=$1',['code'])
+    await assert.rejects(readImage(grant))
+    await assert.rejects(verifyOriginal(v))
+    await db.query('UPDATE "CodeProject" SET "archivedAt"=NULL WHERE id=$1',['code'])
+    assert.deepEqual((await db.query('SELECT state,"maximumUnits","settledUnits" FROM "PlatformResourceReservation"')).rows,
+      [{state:'reserved',maximumUnits:'7',settledUnits:'0'}])
+    console.log('RESTRICTED_ROLE_PROCESS_KILL_REPLAY_CORRUPTION_REVOCATION_PASS')
+  }finally{await stop();await db.end()}
+}

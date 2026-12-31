@@ -5,7 +5,11 @@ import {createCloudflareR2PrivateObjectStore,createCloudflareR2OriginalMultipart
 import {authority} from './authority'
 import {gateway} from './http'
 
-const url=new URL(process.env.ZOESTORAGE_DATABASE_URL??'')
+function databaseUrl(){
+  try{return new URL(process.env.ZOESTORAGE_DATABASE_URL??'')}
+  catch{throw Error('STORAGE_DATABASE_CONFIGURATION')}
+}
+const url=databaseUrl()
 if(url.protocol!=='postgresql:'||url.username!=='zoestorage_runtime'||!url.password||url.search||url.hash||
    !/^\/[a-zA-Z0-9_]+$/.test(url.pathname))throw Error('STORAGE_DATABASE_CONFIGURATION')
 const keys={build:secret('build'),ai:secret('ai')}
