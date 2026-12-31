@@ -66,6 +66,9 @@ export STORAGE_FIXTURE_ROOT="$root"
 apps/zoestorage/node_modules/.bin/tsx apps/zoestorage/recovery.mts
 createdb -T storage_upgrade storage_objects
 apps/zoestorage/node_modules/.bin/tsx apps/zoestorage/persistence.mts
+createdb -T storage_upgrade storage_retire
+apps/zoestorage/node_modules/.bin/tsx apps/zoestorage/lifecycle.mts
+sql -d storage_retire -f scripts/zoestorage/recovery.sql > "$root/retirement-review"
 # Additional authorization boundary, still within the disposable restored cluster.
 sql -f packages/platform-server/scripts/zoemail/roles.sql
 sql -f scripts/zoestorage/mail-grants-test.sql

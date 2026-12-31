@@ -1,3 +1,5 @@
+import {retirementAuthority,dispatched,fencedMultipart} from './retirementAuthority'
+import {createCloudflareR2NativeReclamationStore,createCloudflareR2ThumbnailReclamationStore,createCloudflareR2OrphanRemoval} from '@zoeskoul/storage-core/cloudflareR2ObjectStore'
 import {objectAuthority} from './objectAuthority'
 import {createCloudflareR2MediaInventoryReader,createCloudflareR2ManagedBinaryChunkReader,createCloudflareR2PublishInventoryReader} from '@zoeskoul/storage-core/cloudflareR2ObjectStore'
 import {Pool} from 'pg'
@@ -22,7 +24,7 @@ const keys={build:secret('build'),ai:secret('ai')}
 const config=readPrivateR2Configuration('builder-media')
 const db=new Pool({connectionString:url.href,max:10,connectionTimeoutMillis:3000,statement_timeout:5000})
 db.on('error',()=>console.error('STORAGE_DB_DISCONNECTED'))
-const originals=createCloudflareR2OriginalMultipartStore(config)
+const originals=fencedMultipart(db,createCloudflareR2OriginalMultipartStore(config))
 const images=createCloudflareR2PrivateObjectStore(config),variants=createCloudflareR2VariantStore(config)
 const service=authority(db,{images,variants,originals},keys.build)
 // Disabled until the separately reviewed tenant worker cutover. Never use
@@ -36,10 +38,24 @@ const publicationMode=process.env.ZOESTORAGE_PUBLICATION_ENABLED
 if(publicationMode!==undefined&&publicationMode!=='0'&&publicationMode!=='1')throw Error('STORAGE_PUBLICATION_CONFIGURATION')
 const publicationConfig=publicationMode==='1'?readPrivateR2Configuration('builder-publish'):undefined
 if(publicationConfig&&[config,mailConfig].some(c=>c&&c.accountId===publicationConfig.accountId&&c.bucket===publicationConfig.bucket))throw Error('STORAGE_PUBLICATION_CONFIGURATION')
-const publication=publicationConfig&&publicationAuthority(db,createCloudflareR2PublishBundleStore(publicationConfig))
+const bundles=publicationConfig&&createCloudflareR2PublishBundleStore(publicationConfig)
+const publication=bundles&&publicationAuthority(db,{readChunks:bundles.readChunks,
+  putStreamIfAbsent:input=>dispatched(db,input.key,'publication',()=>bundles.putStreamIfAbsent(input))})
 const objects=objectAuthority(db,{original:images,variant:variants,chunks:createCloudflareR2ManagedBinaryChunkReader(config),
   media:createCloudflareR2MediaInventoryReader(config),publication:publicationConfig&&createCloudflareR2PublishInventoryReader(publicationConfig)})
-const api=gateway(db,keys,service,mail,originalWrites(db,originals),thumbnailAuthority(db,createCloudflareR2ThumbnailStore(config)),publication,objects)
+const screens=createCloudflareR2ThumbnailStore(config)
+const thumbnails=thumbnailAuthority(db,{...screens,
+  replace:input=>dispatched(db,input.key,'thumbnail',()=>screens.replace(input)),
+  putIfAbsent:input=>dispatched(db,input.key,'thumbnail',()=>screens.putIfAbsent(input))})
+const reclaim=process.env.ZOESTORAGE_RECLAMATION_ENABLED
+if(reclaim!==undefined&&reclaim!=='0'&&reclaim!=='1')throw Error('STORAGE_RECLAMATION_CONFIGURATION')
+const retirement=reclaim==='1'?retirementAuthority(db,{
+  multipart:originals,media:createCloudflareR2MediaInventoryReader(config),
+  ...createCloudflareR2NativeReclamationStore(config),...createCloudflareR2ThumbnailReclamationStore(config),
+  removeVariant:createCloudflareR2OrphanRemoval(config,'variant'),
+  publication:publicationConfig&&{...createCloudflareR2PublishInventoryReader(publicationConfig),remove:createCloudflareR2OrphanRemoval(publicationConfig,'publication')}
+}):undefined
+const api=gateway(db,keys,service,mail,originalWrites(db,originals),thumbnails,publication,objects,retirement)
 let maintenance:Promise<void>|undefined
 const timer=setInterval(()=>{
   if(maintenance)return

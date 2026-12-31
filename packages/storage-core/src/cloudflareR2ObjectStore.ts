@@ -115,6 +115,13 @@ export function createCloudflareR2ThumbnailReclamationStore(rawConfig: BuildMedi
   return {removeThumbnail};
 }
 
+/** Exact unreferenced orphans only. Kept off all product data ports. */
+export function createCloudflareR2OrphanRemoval(config: BuildMediaR2Configuration, family:"variant"|"publication",options:R2Options={}){
+  const {removeOrphan}=createPrivateStore(config,options,family==="variant"?VARIANT_KEY:PUBLISH_KEY,
+    family==="variant"?IMAGE_BYTES_LIMIT:PUBLISH_BUNDLE_BYTES_LIMIT,new Set());
+  return removeOrphan;
+}
+
 /** Separate immutable derivative namespace; original keys remain disallowed. */
 export function createCloudflareR2VariantStore(rawConfig: BuildMediaR2Configuration, options: R2Options = {}): BuildMediaPrivateObjectStore {
   return createPrivateStore(rawConfig, options, VARIANT_KEY, IMAGE_BYTES_LIMIT, new Set(["image/jpeg","image/webp","video/mp4"])).store;
@@ -682,6 +689,13 @@ function createPrivateStore(rawConfig: BuildMediaR2Configuration, options: R2Opt
   async function removeNative(key: string): Promise<void> {
     if (keyPattern !== KEY || !/^project-media\/[A-Za-z0-9_-]{4,128}\/[A-Za-z0-9_-]{4,128}\/asset_[0-9a-f]{32}\/[0-9a-f]{64}$/.test(key))
       refuse("BUILD_MEDIA_R2_RECLAIM_KEY_INVALID");
+    return removeExact(key);
+  }
+  async function removeOrphan(key:string){
+    if(keyPattern!==VARIANT_KEY&&keyPattern!==PUBLISH_KEY)refuse("BUILD_MEDIA_R2_RECLAIM_KEY_INVALID");
+    return removeExact(safeKey(key,keyPattern));
+  }
+  async function removeExact(key:string){
     const response = await signedRequest({method: "DELETE", key});
     try {
       if (response.status !== 204) throw new BuildMediaR2Error("BUILD_MEDIA_R2_DELETE_FAILED", response.status);
@@ -724,5 +738,5 @@ function createPrivateStore(rawConfig: BuildMediaR2Configuration, options: R2Opt
       });
     } finally {await response.body?.cancel().catch(()=>{});}
   }
-  return {store, listMail, readChunks, putPublishChunks, stat, removeNative, removeThumbnail, multipart, async replace(input: Parameters<BuildMediaPrivateObjectStore["putIfAbsent"]>[0]) { await put(input, true); }};
+  return {store, listMail, readChunks, putPublishChunks, stat, removeNative, removeOrphan, removeThumbnail, multipart, async replace(input: Parameters<BuildMediaPrivateObjectStore["putIfAbsent"]>[0]) { await put(input, true); }};
 }

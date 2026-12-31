@@ -163,3 +163,31 @@ export function bufferedIdentity(input:BufferedWrite){
     scope.kind==='variant'&&mimeType!==buildMediaOptimizationProfile(id.profileId).mimeType)throw Error('STORAGE_BUFFERED_INVALID')
   return id
 }
+
+import {thumbnailKey} from '@zoeskoul/storage-core/projectThumbnailIdentity'
+export const retirementRoute='/v1/lifecycle/retire' as const
+type Project={ownerId:string;buildProjectId:string}
+export type Retirement=({action:'cancel'|'purge'}&OriginalInspection)|
+  ({action:'stale';key:string}&Project)|({action:'thumbnail';operationId:string;sourceVersion:number}&Project)|
+  ({action:'orphan';key:string;reviewId:string}&Project)
+export function retirementKey(v:Retirement){
+  function need(ok:unknown):asserts ok{if(!ok)throw Error('STORAGE_RETIREMENT_INVALID')}
+  const uuid=/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/
+  need(v&&typeof v==='object'&&typeof v.ownerId==='string'&&/^[A-Za-z0-9_-]{4,128}$/.test(v.ownerId))
+  const names=Object.keys(v).sort().join()
+  if(v.action==='thumbnail'){
+    need(names==='action,buildProjectId,operationId,ownerId,sourceVersion'&&uuid.test(v.operationId))
+    return thumbnailKey({userId:v.ownerId,buildProjectId:v.buildProjectId,sourceVersion:v.sourceVersion})
+  }
+  if(v.action==='orphan'||v.action==='stale'){
+    if(v.action==='orphan')need(names==='action,buildProjectId,key,ownerId,reviewId'&&uuid.test(v.reviewId))
+    else need(names==='action,buildProjectId,key,ownerId')
+    const id=v.action==='orphan'&&v.key.startsWith('published-artifacts/')?publicationIdentity(v.key):
+      objectScope(v.key,v.action==='stale'?'original':'variant')
+    need(id.ownerId===v.ownerId&&id.buildProjectId===v.buildProjectId)
+    return v.key
+  }
+  const {action,...original}=v
+  need((action==='cancel'||action==='purge')&&names==='action,assetId,buildProjectId,byteLength,ownerId,sha256,uploadId,writeId'&&validInspection({...original,operation:'identity'}))
+  return buildMediaObjectKey({ownerId:v.ownerId,buildProjectId:v.buildProjectId},v.assetId,v.sha256)
+}

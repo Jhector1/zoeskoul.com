@@ -1,3 +1,5 @@
+import type {retirementAuthority} from './retirementAuthority'
+import {retirementRoute} from '@zoeskoul/storage-client/protocol'
 import type {objectAuthority} from './objectAuthority'
 import {objectRoutes,objectMetadataHeader,bufferedIdentity} from '@zoeskoul/storage-client/protocol'
 import {createServer} from 'node:http'
@@ -15,7 +17,7 @@ import type {thumbnailAuthority} from './thumbnailAuthority'
 import {mailRoutes,mailGrantHeader,validMailGrant} from '@zoeskoul/storage-client/mail'
 import {MAIL_PAYLOAD_LIMITS,MAIL_INVENTORY_RESPONSE_MAX} from '@zoeskoul/storage-core/mailIdentity'
 
-export function gateway(db:Pool,keys:Record<Peer,string>,service:Omit<ReturnType<typeof authority>,'inspect'|'complete'|'catalogRead'>&Partial<Pick<ReturnType<typeof authority>,'inspect'|'complete'|'catalogRead'>>,mail?:ReturnType<typeof mailAuthority>,writes?:ReturnType<typeof originalWrites>,thumbnail?:ReturnType<typeof thumbnailAuthority>,publication?:ReturnType<typeof publicationAuthority>,objects?:ReturnType<typeof objectAuthority>){
+export function gateway(db:Pool,keys:Record<Peer,string>,service:Omit<ReturnType<typeof authority>,'inspect'|'complete'|'catalogRead'>&Partial<Pick<ReturnType<typeof authority>,'inspect'|'complete'|'catalogRead'>>,mail?:ReturnType<typeof mailAuthority>,writes?:ReturnType<typeof originalWrites>,thumbnail?:ReturnType<typeof thumbnailAuthority>,publication?:ReturnType<typeof publicationAuthority>,objects?:ReturnType<typeof objectAuthority>,retirement?:ReturnType<typeof retirementAuthority>){
   // Retain the existing eight data handlers, reserving two for short AI reads
   // when long multipart verification is saturated. One separate readiness
   // probe fits alongside the eight data handlers and maintenance in the pool.
@@ -41,7 +43,7 @@ export function gateway(db:Pool,keys:Record<Peer,string>,service:Omit<ReturnType
     const pubRead=req.url===publicationReadRoute&&!!publication
     const pubWrite=req.url===publicationWriteRoute&&!!publication
     const pub=pubRead||pubWrite
-    const objectPath=objects&&Object.values(objectRoutes).find(path=>req.url===path)
+    const objectPath=retirement&&req.url===retirementRoute?retirementRoute:objects&&Object.values(objectRoutes).find(path=>req.url===path)
     const buffered=objectPath===objectRoutes.put
     const peer=objectPath||pub||req.url===routes.build||thumbRead||thumbWrite||catalogRead||inspection||delivery||completion||start||part?'build':req.url===routes.ai?'ai':null
     const operation=mail&&(req.url===mailRoutes.read?'read':req.url===mailRoutes.put?'put':req.url===mailRoutes.inventory?'inventory':req.url===mailRoutes.audit?'audit':null)
@@ -89,7 +91,7 @@ export function gateway(db:Pool,keys:Record<Peer,string>,service:Omit<ReturnType
           AND NOT has_table_privilege('"BuildMediaAsset"','UPDATE,DELETE,INSERT')
           AND NOT has_table_privilege('"MailPrivateObject"','SELECT')
           AND NOT has_table_privilege('"PlatformResourceAccount"','UPDATE')`)
-        return end(access.rowCount===1&&(!mail||await mail.ready())&&(!writes||await writes.ready())&&(!thumbnail||await thumbnail.ready())&&(!publication||await publication.ready())&&(!objects||await objects.ready())?204:503)
+        return end(access.rowCount===1&&(!mail||await mail.ready())&&(!writes||await writes.ready())&&(!thumbnail||await thumbnail.ready())&&(!publication||await publication.ready())&&(!objects||await objects.ready())&&(!retirement||await retirement.ready())?204:503)
       }
       if(operation&&mail){
         const token=req.headers[mailGrantHeader]
@@ -203,6 +205,10 @@ export function gateway(db:Pool,keys:Record<Peer,string>,service:Omit<ReturnType
         ON CONFLICT DO NOTHING`,[nonce])
       if(!claim.rowCount)return end(403)
       abort.signal.throwIfAborted()
+      if(objectPath===retirementRoute&&retirement){
+        await retirement.retire(JSON.parse(body),abort.signal)
+        return end(204)
+      }
       if(objectPath===objectRoutes.stat&&objects){
         const n=await objects.stat(JSON.parse(body),abort.signal)
         res.setHeader('x-storage-length',n===null?'absent':String(n))

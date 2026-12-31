@@ -251,3 +251,10 @@ export async function measureObject(input:Measurement){
   if(!n||!/^[1-9][0-9]{0,18}$/.test(n)||BigInt(n)>9223372036854775807n)fail()
   return BigInt(n)
 }
+
+import {retirementRoute,retirementKey,type Retirement} from './protocol'
+export async function retireObject(input:Retirement){
+  retirementKey(input)
+  const response=await request('build',input,undefined,retirementRoute)
+  if(response.status!==204){await response.body?.cancel();fail()}
+}

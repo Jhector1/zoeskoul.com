@@ -26,13 +26,13 @@ function issue(file:string,code:string){
   for(const {fileName:name} of ts.preProcessFile(code,true,true).importedFiles){
     const target=name.startsWith('.')?relative(root,resolve(root,dirname(file),name)):name
     if(/(?:^|\/)zoestorage(?:\/|$)|@aws-sdk\/client-s3|aws-sdk\/clients\/s3/.test(target))return 'service dependency'
-    if(file.startsWith('apps/')&&/(?:storage-core\/(?:src\/)?cloudflareR2|build-application\/cloudflare-r2)/.test(target)&&
+    if(file.startsWith('apps/')&&/(?:storage-core\/(?:src\/)?(?:cloudflareR2|buildPorts)|build-application\/cloudflare-r2)/.test(target)&&
       !(file===b+'cloudflareR2MediaServer.ts'&&target==='@zoeskoul/build-application/cloudflare-r2-server-config'))return 'private adapter'
   }
 }
 it('rejects direct and transitive service barrels, duplicate keys, writers and policies',()=>{
   for(const code of ['export * from "../../../apps/zoestorage/src/main"',
-    'import("@aws-sdk/client-s3")','export * from "@zoeskoul/storage-core/cloudflareR2ObjectStore"',
+    'import("@aws-sdk/client-s3")','import("@zoeskoul/storage-core/buildPorts")','export * from "@zoeskoul/storage-core/cloudflareR2ObjectStore"',
     'db.buildMediaAsset.updateMany({})','function evaluateResourceGrowth(){}',
     'const k=\x60project-media/\x24{owner}\x60'])
     expect(issue('apps/example/src/file.ts',code)).toBeTruthy()

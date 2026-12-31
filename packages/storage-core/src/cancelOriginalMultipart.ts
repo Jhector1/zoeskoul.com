@@ -8,7 +8,7 @@ export interface OriginalMultipartCancellationPort{
 }
 /** The caller holds a durable canceling phase; no complete claim can enter
  * from that phase. The exact known upload and immutable object must both be absent. */
-export async function confirmOriginalMultipartCancellation(s:MultipartSession,port:OriginalMultipartCancellationPort,check:()=>Promise<void>=async()=>{}){
+export async function confirmOriginalMultipartCancellation(s:Pick<MultipartSession,"phase"|"key"|"writeId"|"uploadId"|"byteLength">,port:OriginalMultipartCancellationPort,check:()=>Promise<void>=async()=>{}){
  if(s.phase!=="canceling"||!s.uploadId)throw Error("BUILD_MEDIA_MULTIPART_CANCELLATION_INVALID");
  const id={key:s.key,writeId:s.writeId,byteLength:s.byteLength,uploadId:s.uploadId};
  await check();

@@ -18,3 +18,5 @@ GRANT INSERT ON "ZoeStorageThumbnailDispatch" TO zoestorage_runtime;
 GRANT SELECT ON "ZoeStoragePublicationStage","ZoeStoragePublicationReservation","ZoeStoragePublicationRetained" TO zoestorage_runtime;
 GRANT SELECT ON "ZoeStorageBuffered","ZoeStorageDerivative","ZoeStorageRetained","ZoeStorageMediaMeasurement","ZoeStorageReleaseMeasurement" TO zoestorage_runtime;
 GRANT SELECT,INSERT(identity,"objectKey","byteLength"),UPDATE(confirmed) ON "ZoeStorageBufferedDispatch" TO zoestorage_runtime;
+GRANT EXECUTE ON FUNCTION public.zoestorage_dispatch(text,text,uuid),public.zoestorage_ack(text,uuid) TO zoestorage_runtime;
+GRANT SELECT ON "ZoeStorageOriginalRetirement","ZoeStorageStaleIntent","ZoeStorageThumbnailRetirement","ZoeStorageOrphanRetirement" TO zoestorage_runtime;

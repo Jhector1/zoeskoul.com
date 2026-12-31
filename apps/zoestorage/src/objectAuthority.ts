@@ -1,3 +1,4 @@
+import {dispatched} from './retirementAuthority'
 import {createHash} from 'node:crypto'
 import type {Pool} from 'pg'
 import {buildMediaOptimizationProfile,ZOEBUILD_PROJECT_LIMITS} from '@zoeskoul/build-contracts'
@@ -32,7 +33,9 @@ export function objectAuthority(db:Pool,ports:Ports){
   return {
     async ready(){
       await db.query('SELECT 1 FROM "ZoeStorageBuffered","ZoeStorageDerivative","ZoeStorageRetained","ZoeStorageMediaMeasurement","ZoeStorageReleaseMeasurement" LIMIT 0')
-      const access=await db.query(`SELECT 1 WHERE has_column_privilege('"ZoeStorageBufferedDispatch"','confirmed','UPDATE')
+      const access=await db.query(`SELECT 1 WHERE has_function_privilege('public.zoestorage_dispatch(text,text,uuid)','EXECUTE')
+        AND has_function_privilege('public.zoestorage_ack(text,uuid)','EXECUTE')
+        AND has_column_privilege('"ZoeStorageBufferedDispatch"','confirmed','UPDATE')
         AND has_column_privilege('"ZoeStorageBufferedDispatch"','identity','INSERT')
         AND NOT has_table_privilege('"ZoeStorageBufferedDispatch"','DELETE,TRUNCATE,UPDATE')
         AND NOT has_table_privilege('"BuildManagedBinaryRevision"','SELECT,UPDATE,DELETE')`)
@@ -76,7 +79,7 @@ export function objectAuthority(db:Pool,ports:Ports){
         await check()
         return {result:'already-exists',sha256}
       }
-      const result=await ports[kind].putIfAbsent({key,bytes,sha256,mimeType})
+      const result=await dispatched(db,key,'buffered',()=>ports[kind].putIfAbsent({key,bytes,sha256,mimeType}))
       need(result==='created'||result==='already-exists')
       const ack=await db.query('UPDATE "ZoeStorageBufferedDispatch" SET confirmed=now() WHERE identity=$1 AND "objectKey"=$2 AND confirmed IS NULL',[identity,key])
       need(ack.rowCount===1)

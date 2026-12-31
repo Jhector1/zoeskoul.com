@@ -4239,3 +4239,24 @@ model ZoeStorageBufferedDispatch {
   dispatched DateTime @default(now()) @db.Timestamptz(6)
   confirmed DateTime? @db.Timestamptz(6)
 }
+
+model ZoeStorageMutation {
+  id String @id @db.Uuid
+  objectKey String
+  action String
+  dispatched DateTime @default(now()) @db.Timestamptz(6)
+  confirmed DateTime? @db.Timestamptz(6)
+  @@index([objectKey])
+}
+
+model ZoeStorageOrphanReview {
+  id String @id @db.Uuid
+  ownerId String
+  buildProjectId String
+  objectKey String @unique
+  operationKey String
+  byteLength BigInt
+  reviewSha256 String
+  eligibleAt DateTime @db.Timestamptz(6)
+  revokedAt DateTime? @db.Timestamptz(6)
+}

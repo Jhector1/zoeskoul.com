@@ -11,6 +11,7 @@ import {isProjectTrashTimestamp} from "./projectFileOrganizationContract";
 import {MediaHttpError} from "./privateMediaTransport";
 import {createZoeBuildOriginalMultipartStore,createZoeBuildNativeReclamationStore} from "./cloudflareR2MediaServer";
 import {verifyCompletedOriginalPurge,type CompletedOriginalPurgePort} from "./verifyCompletedOriginalPurge";
+import {retireObject} from "@zoeskoul/storage-client/client";
 import type {MultipartScope} from "./durableOriginalMultipart";
 const idPattern=/^asset_[a-f0-9]{32}$/;
 const unavailable=()=>new MediaHttpError(409,"BUILD_MEDIA_PURGE_REFERENCED_OR_UNPROVEN");
@@ -147,7 +148,11 @@ export async function advanceOwnedCompletedOriginalPurge(check:()=>Promise<void>
   return claim.count===1;
  },txOptions);
  if(!eligible)return;
- await verifyCompletedOriginalPurge({key:row.objectKey,writeId:row.writeId,uploadId:row.uploadId,byteLength:originalMediaByteLengthFromDatabase(row.byteLength)},port(),fenced);
+ if(process.env.ZOESTORAGE_INTERNAL_URL!==undefined){
+  await fenced();
+  await retireObject({...scope,action:"purge",assetId:row.assetId,writeId:row.writeId,uploadId:row.uploadId,
+   byteLength:originalMediaByteLengthFromDatabase(row.byteLength),sha256:row.sha256});
+ }else await verifyCompletedOriginalPurge({key:row.objectKey,writeId:row.writeId,uploadId:row.uploadId,byteLength:originalMediaByteLengthFromDatabase(row.byteLength)},port(),fenced);
  await settleOwnedCompletedOriginalPurge(scope,row.assetId,fenced,client);
  }finally{await projectLock.close();}
 }

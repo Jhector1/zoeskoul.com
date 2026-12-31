@@ -6,6 +6,7 @@ import {requireRunnerActorKey} from "../server/runnerActorKey";
 import {drainTrustedReactProjectPreviewsAtRunner} from "./reactPreviewRunnerClient";
 import {assessOwnedBuildProjectDeletion,BuildProjectDeleteBlockedError,finalizeOwnedBuildProjectDeletion} from "./deleteOwnedBuildProject";
 import {thumbnailKey} from "./projectThumbnailIdentity";
+import {retireObject} from "@zoeskoul/storage-client/client";
 import {createZoeBuildThumbnailReclamationStore} from "./cloudflareR2MediaServer";
 import {requestPagesOriginRetirementInTransaction} from "./reactPreviewPagesProvision";
 import {PAGES_PREVIEW_PROVIDER} from "./reactPreviewPagesProvisionCore";
@@ -121,7 +122,9 @@ export async function advanceOwnedProjectDeletion(client:PrismaClient,projectId:
    if(cmd.thumbnailNextVersion<=end){
     for(let v=cmd.thumbnailNextVersion;v<=end;v++){
      await lock.check();
-     await port.reclaimThumbnail(thumbnailKey({userId:cmd.ownerId,buildProjectId:projectId,sourceVersion:v}));
+     if(process.env.ZOESTORAGE_INTERNAL_URL!==undefined){
+       await retireObject({action:"thumbnail",ownerId:cmd.ownerId,buildProjectId:projectId,sourceVersion:v,operationId:cmd.operationId});
+     }else await port.reclaimThumbnail(thumbnailKey({userId:cmd.ownerId,buildProjectId:projectId,sourceVersion:v}));
     }
     await lock.check();
     const next={...cmd,thumbnailNextVersion:end+1};
