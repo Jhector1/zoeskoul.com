@@ -61,7 +61,7 @@ export function client(scope:Scope,config=peer()){
   async function run(payload:TextDispatch,request:AiJsonRequest,signal?:AbortSignal):Promise<AiJsonTextResult>{
     for await(const frame of execute(payload,signal)){
             switch(frame.kind){
-              case 'summary': try{request.onReasoningSummaryDelta?.(frame.delta)}catch{} break
+              case 'summary': try{await request.onReasoningSummaryDelta?.(frame.delta)}catch{} break
               case 'commentary': try{await request.onCommentaryMessage?.(frame.message)}catch{} break
               case 'result': return frame.output
               case 'incomplete': throw new AiJsonIncompleteResponseError(frame.receipt,frame.reason)
@@ -91,7 +91,7 @@ export function remoteTransport(provider:string,model:string,scope:Scope,operati
     provider,model,request,operationKey,id:request.clientRequestId??'zb-'+randomUUID(),
     summary:!!request.onReasoningSummaryDelta,commentary:!!request.onCommentaryMessage
   })
-  return {providerId:provider,model,capabilities:{text:true,image:provider==='openai',video:false,audio:false},
+  return {forOperation:key=>remoteTransport(provider,model,scope,key,signal),providerId:provider,model,capabilities:{text:true,image:provider==='openai',video:false,audio:false},
     billingEndpointBaseUrl:provider==='openai'?'https://api.openai.com/v1':provider==='deepseek'?'https://api.deepseek.com':undefined,
     ...(provider==='openai'?{countInputTokens:(r:AiJsonRequest)=>api.count(payload(r))}:{}),
     generateJsonText:(r)=>api.run(payload(r),r,signal)}

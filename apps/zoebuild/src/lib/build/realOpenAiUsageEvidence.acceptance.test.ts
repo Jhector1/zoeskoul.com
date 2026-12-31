@@ -6,7 +6,7 @@
 import {describe,it,expect} from "vitest";
 import {gatherOpenAiProviderEvidence,makeRealOpenAiProviderTransport,
   validateRealProviderProbeConfig,REAL_PROVIDER_GLOBAL_ENDPOINT,
-  REAL_PROVIDER_OUTPUT_TOKEN_CAP} from "./realOpenAiUsageEvidence";
+  REAL_PROVIDER_OUTPUT_TOKEN_CAP} from "@zoeskoul/ai-core/realOpenAiUsageEvidence";
 const enabled=process.env.ZOEBUILD_REAL_PROVIDER_ACCEPTANCE_RUN==="V12J11A_SINGLE_REAL_REQUEST_APPROVED";
 
 describe.runIf(enabled)("V12J.11A actual OpenAI provider token count + paid response",()=>{

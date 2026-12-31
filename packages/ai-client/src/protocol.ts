@@ -22,6 +22,7 @@ export type Scope = {
   revision?:number
   sessionHash?:string
   epoch?:string
+  mailRequestId?:string
   expiresAt?:number
   capability:keyof typeof capabilities
 }

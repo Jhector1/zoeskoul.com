@@ -1,3 +1,4 @@
+import {generationReservationKey,mailOperationId} from '@zoeskoul/ai-core/generationFundingIdentity'
 import {mediaExecution,mediaModel,mediaAvailable} from "./media"
 import type {Pool} from 'pg'
 import {assertAiJsonInputEnvelope,boundedAiJsonOutputTokens,type AiJsonTransport} from '@zoeskoul/ai-json'
@@ -57,9 +58,30 @@ export async function checkBinding(pool:Pool,scope:Scope,d:TextDispatch){
   const free=key.startsWith('zb:free-generation:')
   const admin=key.startsWith('zb:admin-support:')
   const {product,route}=capabilities[scope.capability]
-  if(product==='zoemail'?!key.startsWith('zm:'):
-      !(free||admin||key.startsWith(route==='plan'?'zb:plan:':'zb:edit:'+scope.projectId+':')))throw new Refused()
+  const op=d.operationKey
+  if(!op||op.length>150||generationReservationKey(scope.userId,op,free?'free_generation':admin?'admin_support':undefined)!==key)throw new Refused()
+  if(product==='zoemail'){
+    if(!scope.mailRequestId||!scope.projectId||free||admin||
+       op!==mailOperationId(scope.userId,scope.projectId,scope.capability==='email.propose',scope.mailRequestId)+':edit')throw new Refused()
+  }else if(!op.startsWith(route==='plan'?'zb:plan:':'zb:edit:'+scope.projectId+':'))throw new Refused()
   return {pricingVersionId,free}
+}
+export async function authorizeProject(pool:Pool,scope:Scope){
+  if(capabilities[scope.capability].route==='media'){
+    const owned=await pool.query('SELECT 1 FROM "ZoeAiAuthorizedProject" WHERE id=$1 AND "ownerId"=$2',[scope.projectId,scope.userId])
+    if(!owned.rowCount)throw new Refused()
+    return
+  }
+    if(scope.projectId){
+      if(typeof scope.expiresAt!=='number'||!Number.isSafeInteger(scope.expiresAt)||scope.expiresAt<=Date.now())throw new Refused()
+      const mail=capabilities[scope.capability].product==='zoemail'
+      if(mail?!scope.epoch:!scope.sessionHash||!Number.isSafeInteger(scope.revision))throw new Refused()
+      const owner=await pool.query(`SELECT 1 FROM "ZoeAiAuthorizedProject" p JOIN "ZoeAiActiveGrant" a
+        ON a."userId"=p."ownerId" WHERE p.id=$1 AND p."ownerId"=$2 AND
+        (CASE WHEN $3 THEN a.epoch::text=$4 ELSE a."sessionHash"=$5 AND p."currentVersion"=$6 END) LIMIT 1`,
+        [scope.projectId,scope.userId,mail,scope.epoch,scope.sessionHash,scope.revision])
+      if(!owner.rowCount)throw new Refused()
+    }
 }
 export function resolver(pool:Pool):Resolve{
   return async(scope,d,count)=>{
@@ -72,16 +94,7 @@ export function resolver(pool:Pool):Resolve{
     const r=d.request
     if(!r||Object.keys(r).some(k=>!['system','user','schemaName','responseJsonSchema','maxOutputTokens',
         'serviceTier','clientRequestId','requestReasoningSummary'].includes(k)))throw new Refused(400)
-    if(scope.projectId){
-      if(typeof scope.expiresAt!=='number'||!Number.isSafeInteger(scope.expiresAt)||scope.expiresAt<=Date.now())throw new Refused()
-      const mail=capabilities[scope.capability].product==='zoemail'
-      if(mail?!scope.epoch:!scope.sessionHash||!Number.isSafeInteger(scope.revision))throw new Refused()
-      const owner=await pool.query(`SELECT 1 FROM "ZoeAiAuthorizedProject" p JOIN "ZoeAiActiveGrant" a
-        ON a."userId"=p."ownerId" WHERE p.id=$1 AND p."ownerId"=$2 AND
-        (CASE WHEN $3 THEN a.epoch::text=$4 ELSE a."sessionHash"=$5 AND p."currentVersion"=$6 END) LIMIT 1`,
-        [scope.projectId,scope.userId,mail,scope.epoch,scope.sessionHash,scope.revision])
-      if(!owner.rowCount)throw new Refused()
-    }
+    await authorizeProject(pool,scope)
     if(scope.capability==='email.propose'&&r.schemaName!=='ZoeMailProposalV1'||
       scope.capability==='email.design'&&r.schemaName!=='ZoeMailDesignV1'||
       route==='conversation'&&!['ZoeSemanticIntentV1','ZoeProfessionalAnswerV1'].includes(r.schemaName))throw new Refused()

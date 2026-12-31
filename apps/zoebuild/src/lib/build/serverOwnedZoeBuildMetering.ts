@@ -143,7 +143,7 @@ export function createRequiredZoeBuildAssistantTransport(input: Readonly<{
       // server-owned agent may opt into provider public summaries; the meter
       // selects the exact per-ordinal request before count/reserve/bind.
       return executeMeteredAiJsonRequest({
-        transport: input.transport,
+        transport: input.transport.forOperation?.(operationKey) ?? input.transport,
         request: {
           system: request.system,
           user: request.user,

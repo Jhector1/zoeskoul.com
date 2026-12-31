@@ -1,4 +1,3 @@
-import {randomUUID} from 'node:crypto'
 import {client} from '@zoeskoul/ai-client/client'
 import {peer,type MediaCommand} from '@zoeskoul/ai-client/protocol'
 import {ZOEBUILD_MEDIA_LIMITS} from '@zoeskoul/build-application'
@@ -19,13 +18,14 @@ function provider<T extends ZoeVideoGenerationRequest|ZoeImageGenerationRequest>
   const model=video?ZOE_GEMINI_VIDEO_MODEL:ZOE_OPENAI_IMAGE_MODEL
   const {ownerId,buildProjectId,jobId,referenceAssetId}=binding
   const limit=video?ZOEBUILD_MEDIA_LIMITS.generatedVideoBytes:ZOEBUILD_MEDIA_LIMITS.restrictedImageBytes
-  async function execute(media:MediaCommand,signal?:AbortSignal,onCompleted?:()=>Promise<void>):Promise<ZoeMediaProviderResult>{
+  async function execute(media:MediaCommand,signal?:AbortSignal,onCompleted?:()=>Promise<void>,leaseId?:string):Promise<ZoeMediaProviderResult>{
     const poll=media.action==='poll'
+    if(poll&&!leaseId)throw Error("ZOEAI_POLL_LEASE_REQUIRED")
     const api=client({userId:ownerId,workspaceId:ownerId,projectId:buildProjectId,
       capability:poll?'media.video.poll':video?'media.video.generate':'media.image.generate'})
     const chunks:Buffer[]=[]
     let size=0
-    for await(const frame of api.execute({id:'zb-'+(poll?randomUUID():jobId),model,provider:providerId,media},signal)){
+    for await(const frame of api.execute({id:'zb-'+(poll?leaseId:jobId),model,provider:providerId,media},signal)){
       if(frame.kind==='download'&&poll){await onCompleted?.();continue}
       if(frame.kind==='bytes'){
         const bytes=Buffer.from(frame.data,'base64')
@@ -47,8 +47,8 @@ function provider<T extends ZoeVideoGenerationRequest|ZoeImageGenerationRequest>
     const {reference,...params}=request as ZoeImageGenerationRequest|ZoeVideoGenerationRequest
     return execute({action:'start',jobId,input:{...params,referenceAssetId},
       ...(reference?{reference:{mimeType:reference.mimeType,data:Buffer.from(reference.bytes).toString('base64')}}:{})},signal)
-  },...(video?{poll:(providerJobId:string,signal?:AbortSignal,onCompleted?:()=>Promise<void>)=>
-    execute({action:'poll',jobId,providerJobId},signal,onCompleted)}:{})}
+  },...(video?{poll:(providerJobId:string,signal?:AbortSignal,onCompleted?:()=>Promise<void>,leaseId?:string)=>
+    execute({action:'poll',jobId,providerJobId},signal,onCompleted,leaseId)}:{})}
 }
 
 export const imageClient=(binding:Binding)=>provider<ZoeImageGenerationRequest>(binding,'image')

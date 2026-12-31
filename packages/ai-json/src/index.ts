@@ -115,6 +115,8 @@ export class AiJsonUnsupportedModalityError
 }
 
 export interface AiJsonTransport {
+  /** Bind a single signed child dispatch to its server-selected parent operation. */
+  forOperation?(operationKey:string):AiJsonTransport;
   readonly providerId: string;
   readonly model: string;
   readonly capabilities:

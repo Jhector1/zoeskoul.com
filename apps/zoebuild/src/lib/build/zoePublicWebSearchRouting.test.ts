@@ -1,7 +1,7 @@
 import {test} from "vitest";
 import assert from "node:assert/strict";
 import {presentZoeSearchMarkdown} from "./zoeSearchMarkdownPresentation";
-import {publicWebSearchDecision,renderZoeSearchResponse,requestZoePublicWebSearch} from "./zoePublicWebSearch";
+import {publicWebSearchDecision,renderZoeSearchResponse,requestZoePublicWebSearch} from "@zoeskoul/ai-core/zoePublicWebSearch";
 
 function fixture(text:string){
  return {status:"completed",output:[

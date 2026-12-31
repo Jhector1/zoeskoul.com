@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {publicWebSearchDecision,renderZoeSearchResponse,requestZoePublicWebSearch} from "../src/lib/build/zoePublicWebSearch.ts";
+import {publicWebSearchDecision,renderZoeSearchResponse,requestZoePublicWebSearch} from "@zoeskoul/ai-core/zoePublicWebSearch";
 
 const question="Search the web for the latest React release";
 const url="https://react.dev/blog";

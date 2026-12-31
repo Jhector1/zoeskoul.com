@@ -1,13 +1,12 @@
 import {createServer,type IncomingMessage,type ServerResponse} from 'node:http'
 import {timingSafeEqual} from 'node:crypto'
 import {once} from 'node:events'
-import {setTimeout as delay} from 'node:timers/promises'
 import {AiJsonInputCountError} from '@zoeskoul/ai-json'
 import {capabilities,proof,wireDigest,type Scope,type Dispatch} from '@zoeskoul/ai-client/protocol'
 import {Store,Refused,limit} from './store'
 import type {Resolve} from './worker'
 
-type Dependencies={store:Store,secret:string,resolve:Resolve,models:(scope:Scope)=>unknown,ready:()=>Promise<boolean>,maxBytes:number}
+type Dependencies={authorize:(scope:Scope)=>Promise<void>,store:Store,secret:string,resolve:Resolve,models:(scope:Scope)=>unknown,ready:()=>Promise<boolean>,maxBytes:number}
 const idPattern=/^zb-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 function authenticate(req:IncomingMessage,secret:string){
   const header=(name:string)=>String(req.headers['x-ai-'+name]??'')
@@ -21,14 +20,14 @@ function authenticate(req:IncomingMessage,secret:string){
   if(!scope||!valid(scope.userId)||!valid(scope.workspaceId)||scope.workspaceId!==scope.userId||
     typeof scope.capability!=='string'||!Object.hasOwn(capabilities,scope.capability)||
     (scope.capability==='website.generate'?scope.projectId!==undefined:!valid(scope.projectId!))||
-    Object.keys(scope).some(k=>!['userId','workspaceId','projectId','capability','revision','sessionHash','epoch','expiresAt'].includes(k)))throw new Refused()
+    Object.keys(scope).some(k=>!['userId','workspaceId','projectId','capability','revision','sessionHash','epoch','mailRequestId','expiresAt'].includes(k)))throw new Refused()
   return {scope,nonce,hash}
 }
 function reply(res:ServerResponse,code:number,data:unknown){
   res.writeHead(code,{'content-type':'application/json','cache-control':'no-store'})
   res.end(JSON.stringify(data))
 }
-export function gateway({store,secret,resolve,models,ready,maxBytes}:Dependencies){
+export function gateway({authorize,store,secret,resolve,models,ready,maxBytes}:Dependencies){
   if(!/^[a-f0-9]{64}$/.test(secret))throw Error('ZOEAI_SECRET_REQUIRED')
   let active=0,counts=0,readingBytes=0
   const server=createServer({requestTimeout:15000,headersTimeout:10000,maxHeaderSize:8192},async(req,res)=>{
@@ -82,6 +81,8 @@ export function gateway({store,secret,resolve,models,ready,maxBytes}:Dependencie
       const match=/^\/v1\/executions\/([^/?]+)(?:\/(cancel|events\?after=(\d{1,9})))?$/.exec(path)
       if(!match||!idPattern.test(match[1]!)||get===(match[2]==='cancel'))throw new Refused(404)
       const id=match[1]!
+      if(get)await authorize(scope)
+      let checked=Date.now()
       let status=await store.status(id,scope,!get)
       if(match[3]===undefined)return reply(res,200,status)
       let cursor=Number(match[3])
@@ -90,6 +91,10 @@ export function gateway({store,secret,resolve,models,ready,maxBytes}:Dependencie
       res.flushHeaders()
       const signal=AbortSignal.timeout(305000)
       while(!res.destroyed&&!signal.aborted){
+        if(Date.now()-checked>=1000||scope.expiresAt!==undefined&&scope.expiresAt<=Date.now()){
+          await authorize(scope)
+          checked=Date.now()
+        }
         if(cursor<status.cursor){
           const batch=await store.frames(id,scope,cursor)
           if(!batch.length)break
@@ -98,7 +103,7 @@ export function gateway({store,secret,resolve,models,ready,maxBytes}:Dependencie
             cursor=event.cursor
           }
         }else if(status.finished)break
-        else await delay(8)
+        else await store.waitForFrame(id,cursor)
         status=await store.status(id,scope)
       }
       res.end()

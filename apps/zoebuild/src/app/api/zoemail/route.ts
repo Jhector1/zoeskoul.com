@@ -2,7 +2,8 @@ import {draftMail} from "@zoeskoul/ai-core/mail";
 import {mailDesignLimits,parseMailAiRequest} from "@zoeskoul/platform-server/mail/sdk";
 import {mailAiGateway,mailAiServicePath,mailApplicationRequestAllowed} from "@zoeskoul/app-config/mail";
 import {activeAccountsSessionProof} from "@zoeskoul/platform-server/auth/accountsSessionProof";
-import {createHash,timingSafeEqual} from "node:crypto";
+import {mailOperationId} from "@zoeskoul/ai-core/generationFundingIdentity";
+import {timingSafeEqual} from "node:crypto";
 import {getBuildProjectCommand,resolveBuildAccess} from "@zoeskoul/build-application";
 import {prisma} from "@zoeskoul/platform-server/prisma";
 import {verifyAccountsSessionAuthority} from "@zoeskoul/platform-server/auth/accountsSessionAuthority";
@@ -37,7 +38,7 @@ export async function POST(req:Request){
  if(!owned)throw Error();return owned;
  };
  const project=await check();
- const transport=createRequiredZoeBuildAssistantTransport({transport:createZoeBuildAiJsonTransport(await resolveProjectAssistantTextModel(userId),{userId,workspaceId:userId,projectId,epoch:session.epoch,expiresAt:session.expiresAt,capability:plan?"email.propose":"email.design"},req.signal),userId,operationId:"zm:"+createHash("sha256").update(JSON.stringify([userId,projectId,plan===true,requestId])).digest("hex"),purpose:"edit",beforeReserve:async()=>{await check();}});
+ const transport=createRequiredZoeBuildAssistantTransport({transport:createZoeBuildAiJsonTransport(await resolveProjectAssistantTextModel(userId),{userId,workspaceId:userId,projectId,mailRequestId:requestId,epoch:session.epoch,expiresAt:session.expiresAt,capability:plan?"email.propose":"email.design"},req.signal),userId,operationId:mailOperationId(userId,projectId,plan===true,requestId),purpose:"edit",beforeReserve:async()=>{await check();}});
  const draft=await draftMail(input,project.title,transport);
  await check();
  return Response.json(draft,{headers:{"Cache-Control":"no-store"}});

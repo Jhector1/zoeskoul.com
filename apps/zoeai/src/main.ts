@@ -5,13 +5,14 @@ import {ZOE_EDIT_REQUEST_MAX_BYTES} from '@zoeskoul/ai-core/zoeSourceEditLimits'
 import {gateway} from './http'
 import {Store,limit} from './store'
 import {work} from './worker'
-import {models,resolver} from './registry'
+import {models,resolver,authorizeProject} from './registry'
 
 const {ZOEAI_DATABASE_URL:connectionString,ZOEAI_DATA_KEY:key,ZOEAI_BUILD_SECRET:secret,ZOEAI_ROLE:role}=process.env
 if(!connectionString||!key||!/^[a-f0-9]{64}$/.test(key)||key===secret||
    (role!=='gateway'&&role!=='worker'))throw Error('ZOEAI_CONFIGURATION_REQUIRED')
 const pool=new Pool({connectionString,application_name:'zoeai-'+role,max:limit('POOL',12,64),connectionTimeoutMillis:3000,statement_timeout:8000})
 pool.on('error',()=>console.error('ZOEAI_DATABASE_UNAVAILABLE'))
+if(role==='gateway'&&limit('POOL',12,64)<2)throw Error('ZOEAI_GATEWAY_POOL_REQUIRED')
 const store=new Store(pool,Buffer.from(key,'hex'))
 const stop=new AbortController()
 const resolve=resolver(pool)
@@ -25,7 +26,8 @@ const ready=async()=>{
   return !stop.signal.aborted
 }
 await ready()
-const server=role==='gateway'?gateway({store,resolve,models,secret:secret??'',ready,maxBytes:2*ZOE_EDIT_REQUEST_MAX_BYTES+4096})
+const unlisten=role==='gateway'?await store.listen():undefined
+const server=role==='gateway'?gateway({store,authorize:scope=>authorizeProject(pool,scope),resolve,models,secret:secret??'',ready,maxBytes:2*ZOE_EDIT_REQUEST_MAX_BYTES+4096})
   :createServer(async(req,res)=>{
     if(req.method!=='GET'||!['/health/live','/health/ready'].includes(req.url!)){
       res.writeHead(404).end()
@@ -42,6 +44,7 @@ async function drain(){
   clearInterval(cleanup)
   if(server)await new Promise<void>(done=>server.close(()=>done()))
   await Promise.all(workers)
+  await unlisten?.()
   await pool.end()
 }
 process.once('SIGTERM',()=>void drain())

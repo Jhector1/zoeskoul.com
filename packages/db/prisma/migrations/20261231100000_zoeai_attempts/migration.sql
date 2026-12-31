@@ -29,9 +29,19 @@ CREATE VIEW "ZoeAiBoundRequest" AS
     AND p."createdAt">(CURRENT_TIMESTAMP AT TIME ZONE 'UTC') - interval '5 minutes';
 
 CREATE VIEW "ZoeAiActiveGrant" AS
-  SELECT a."userId",a.epoch,s."sessionHash" FROM "ZoeBuildGenerationAccountAuthority" a
+  SELECT a."userId",a.epoch,
+    CASE WHEN support."ticketHash" IS NULL OR
+      (support."revokedAt" IS NULL AND support."expiresAt">(clock_timestamp() AT TIME ZONE 'UTC')
+       AND support."targetId"=a."userId" AND support."targetEpoch"=a.epoch AND support."actorEpoch"=authority.epoch
+       AND 'admin'::"UserRole"=ANY(actor.roles) AND NOT ('admin'::"UserRole"=ANY(target.roles)))
+    THEN s."sessionHash" END AS "sessionHash"
+  FROM "ZoeBuildGenerationAccountAuthority" a
   LEFT JOIN "ZoeBuildGenerationSessionAuthority" s
-    ON s."userId"=a."userId" AND s.epoch=a.epoch AND s."revokedAt" IS NULL;
+    ON s."userId"=a."userId" AND s.epoch=a.epoch AND s."revokedAt" IS NULL
+  LEFT JOIN "ZoeBuildSupportSession" support ON support."sessionHash"=s."sessionHash"
+  LEFT JOIN "ZoeBuildGenerationAccountAuthority" authority ON authority."userId"=support."actorId"
+  LEFT JOIN "User" actor ON actor.id=support."actorId"
+  LEFT JOIN "User" target ON target.id=support."targetId";
 
 -- Only already funded media jobs. No subscriber data, project content or storage credentials.
 CREATE VIEW "ZoeAiFundedMedia" AS

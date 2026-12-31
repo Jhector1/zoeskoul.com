@@ -1,3 +1,4 @@
+import {offeredProjectTools,type ProjectAction} from './tools';
 import {currentZoeAgentRepairStrategy} from "./zoeAgentRepairStrategy";
 import { generateZoeAgentStepWithContextRecovery, standaloneCompilerRepairSourcePages, declaredZoeDependencyVersions, standaloneRepairReadCoverage, standaloneRepairReadAlreadyReturned } from "./zoeAgentContextWindow";
 import { parseAiJsonText, type AiJsonRequest } from "@zoeskoul/ai-json";
@@ -101,7 +102,7 @@ export function zoeProjectAgentResponseSchema(mediaAvailable=false,mediaGenerati
     type: "object", additionalProperties: false,
     required: ["kind", "path", "query", "prefix", "offset", "limit", "summary", "edits", "patches", "reads", ...(publicProgress?["publicUpdate"]:[])],
     properties: {
-      kind: {type: "string", enum: ["list", "read", "read_many", "inspect", "search", "patch", "stage", "read_staged", "unstage", "propose", ...(pagePlanning?["page_plan"]:[]), ...(mediaAvailable?["media_list","media_select"]:[]), ...(mediaAvailable&&mediaGeneration?["media_generate"]:[]), ...(functionalVerification?["functional_plan"]:[]), ...(shopifyDiscovery?["shopify_discover"]:[]), ...(databaseSchema?["database_schema"]:[]), ...(enabledMailProposals()?["mail_prepare"]:[])]},
+      kind: {type: "string", enum: offeredProjectTools({pagePlanning,mediaAvailable,mediaGeneration,functionalVerification,shopifyDiscovery,databaseSchema,mail:enabledMailProposals()})},
       path: {type: "string"},
       query: {type: "string"},
       prefix: {type: "string"},
@@ -126,7 +127,7 @@ export function zoeProjectAgentResponseSchema(mediaAvailable=false,mediaGenerati
 }
 
 type InspectionAction = Readonly<{
-  kind: "list" | "read" | "read_many" | "inspect" | "search" | "patch" | "stage" | "read_staged" | "unstage" | "propose" | "media_list" | "media_select" | "media_generate" | "functional_plan" | "shopify_discover" | "database_schema" | "mail_prepare" | "page_plan";
+  kind: ProjectAction;
   path: string; query: string; prefix: string; offset: number; limit: number;
   summary: string; edits: unknown[]; patches: unknown[]; reads: unknown[]; publicUpdate?:unknown;
 }>;

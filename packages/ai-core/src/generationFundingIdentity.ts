@@ -23,3 +23,7 @@ export function meteredFundingIdentityMatches(key: string, scope?: MeteredFundin
     key.startsWith("zb:admin-support:") ? "admin_support" : undefined;
   return (scope === undefined || scope === "free_chat" || scope === "free_generation" || scope === "admin_support") && scope === keyScope;
 }
+
+export function mailOperationId(userId:string,projectId:string,proposal:boolean,requestId:string){
+  return "zm:"+createHash("sha256").update(JSON.stringify([userId,projectId,proposal,requestId])).digest("hex");
+}

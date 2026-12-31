@@ -21,7 +21,7 @@ export async function advanceAuthorizedCreditMeteredZoeVideo(input:AuthorizedAdv
   if(storage.actorUserId!==binding.ownerId || storage.buildProjectId!==binding.buildProjectId || !provider.poll)
     throw Error("MEDIA_VIDEO_ADVANCE_SCOPE_INVALID");
   const port=createCreditMeteredVideoPollPort(binding);
-  return advanceDurableVideoJob(port,pollId,async (providerId,onCompleted)=>{
+  return advanceDurableVideoJob(port,pollId,async (providerId,onCompleted,leaseId)=>{
     // If a prior process persisted the immutable asset but lost the final
     // database acknowledgment, recover it under the same durable lease.
     const current=await port.read(pollId);
@@ -31,7 +31,7 @@ export async function advanceAuthorizedCreditMeteredZoeVideo(input:AuthorizedAdv
       // Stored bytes alone are not provider usage evidence. Credit-funded
       // recovery must repeat the safe GET, never submit another generation.
     }
-    return onCompleted?provider.poll!(providerId,undefined,onCompleted):provider.poll!(providerId);
+    return onCompleted?provider.poll!(providerId,undefined,onCompleted,leaseId):provider.poll!(providerId);
   },async(lease,bytes,onValidated)=>{
     const metadata=(()=>{try{
       const result=inspectPrivateMp4(bytes);

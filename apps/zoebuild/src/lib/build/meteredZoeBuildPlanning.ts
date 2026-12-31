@@ -79,7 +79,8 @@ export function createMeteredZoeBuildAttemptPlanner(input: Readonly<{
     throw new Error("BUILD_AI_METERING_IDENTITY_INVALID");
   }
   const fundingScope = metering.fundingScope;
-  const idempotencyKey = generationReservationKey(metering.userId, `${metering.operationId}:attempt:${attemptIndex}`, fundingScope);
+  const operationKey = `${metering.operationId}:attempt:${attemptIndex}`;
+  const idempotencyKey = generationReservationKey(metering.userId, operationKey, fundingScope);
 
   return {
     async generateProjectSpecification(request) {
@@ -118,7 +119,7 @@ export function createMeteredZoeBuildAttemptPlanner(input: Readonly<{
             throw new Error("BUILD_AI_METERING_TRANSPORT_MISMATCH");
           }
           return executeMeteredAiJsonRequest({
-            transport,
+            transport:transport.forOperation?.(operationKey) ?? transport,
             request: { ...dispatchRequest, maxOutputTokens: policy.maxOutputTokens },
             client: metering.client,
             userId: metering.userId,

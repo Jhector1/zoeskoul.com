@@ -37,7 +37,7 @@ export interface ZoeMediaGenerationProvider<Request extends ZoeImageGenerationRe
   readonly model: string;
   start(request: Request, signal?: AbortSignal): Promise<ZoeMediaProviderResult>;
   /** Only a durable, owner-authorized job may supply a provider job ID. */
-  poll?(providerJobId: string, signal?: AbortSignal, onCompleted?:()=>Promise<void>): Promise<ZoeMediaProviderResult>;
+  poll?(providerJobId: string, signal?: AbortSignal, onCompleted?:()=>Promise<void>,leaseId?:string): Promise<ZoeMediaProviderResult>;
 }
 export class ZoeMediaProviderError extends Error {
   constructor(readonly code: "MEDIA_INVALID_REQUEST" | "MEDIA_PROVIDER_NOT_CONFIGURED" |

@@ -40,7 +40,7 @@ export async function mediaExecution(db:Pool,scope:Scope,d:MediaDispatch):Promis
   const video=provider==='gemini'?createZoeGeminiVideoProvider({model,apiKey:resolveZoeGeminiVideoKey()??''}):undefined
   const image=provider==='openai'?createZoeOpenAiImageProvider({model,apiKey:process.env.OPENAI_API_KEY??''}):undefined
   if(media.action==='poll'){
-    if(!video||job.providerJobId!==media.providerJobId)throw new Refused()
+    if(!video||d.id!=="zb-"+job.pollLeaseId||job.providerJobId!==media.providerJobId)throw new Refused()
   }else{
     if(media.action!=='start'||!media.input)throw new Refused()
     const data={...media.input,requestId:media.jobId}

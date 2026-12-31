@@ -1,4 +1,5 @@
 import {createCipheriv,createDecipheriv,randomBytes} from 'node:crypto'
+import {EventEmitter} from 'node:events'
 import type {Pool,PoolClient} from 'pg'
 import {capabilities,digest,type Scope,type Dispatch,type Frame,type Lane} from '@zoeskoul/ai-client/protocol'
 
@@ -22,6 +23,36 @@ type Row={id:string,scope:string,fingerprint:string,payload:string,state:string,
 export class Store {
   constructor(readonly pool:Pool,private key:Buffer){
     if(key.length!==32)throw Error('ZOEAI_DATA_KEY_REQUIRED')
+  }
+  // LISTEN is a wake-up hint only. The signed cursor and PostgreSQL rows
+  // remain authoritative across reconnects, lost notifications and restarts.
+  private readonly wake=new EventEmitter().setMaxListeners(0)
+  private listening=false
+  async listen(){
+    const conn=await this.pool.connect()
+    conn.on('notification',message=>{if(message.payload?.startsWith('zb-'))this.wake.emit(message.payload)})
+    conn.on('error',()=>{this.listening=false;console.error('ZOEAI_NOTIFY_UNAVAILABLE')})
+    await conn.query('LISTEN zoeai_frame')
+    this.listening=true
+    return async()=>{
+      if(this.listening)await conn.query('UNLISTEN zoeai_frame').catch(()=>{})
+      this.listening=false
+      conn.release(true)
+    }
+  }
+  async waitForFrame(id:string,cursor:number){
+    // A cursor check after registering covers the read-to-subscribe race.
+    await new Promise<void>((resolve,reject)=>{
+      const done=()=>{
+        clearTimeout(timer)
+        this.wake.off(id,done)
+        resolve()
+      }
+      const timer=setTimeout(done,this.listening?500:40)
+      this.wake.once(id,done)
+      void this.pool.query('SELECT 1 FROM "ZoeAiAttempt" WHERE id=$1 AND (cursor>$2 OR finished IS NOT NULL)',[id,cursor])
+        .then(r=>{if(r.rowCount)done()},e=>{reject(e);done()})
+    })
   }
   private seal(aad:string,data:unknown){
     const iv=randomBytes(12),c=createCipheriv('aes-256-gcm',this.key,iv)
@@ -104,6 +135,7 @@ export class Store {
         WHERE id=$1 AND state IN ('running','cancelling') RETURNING scope,cursor`,[id,final,frame.kind==='media'&&frame.result.state==='failed'?'rejected':frame.kind])).rows[0]
       if(!row)throw new Refused(409)
       await db.query('INSERT INTO "ZoeAiFrame" VALUES ($1,$2,$3)',[id,row.cursor,this.seal(id+row.scope+row.cursor,frame)])
+      await db.query("SELECT pg_notify('zoeai_frame',$1)",[id])
     })
   }
   async status(id:string,scope:Scope,cancel=false){

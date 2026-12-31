@@ -5,9 +5,10 @@ import {createServer} from 'node:net'
 import {randomBytes,randomUUID} from 'node:crypto'
 import {once} from 'node:events'
 import {readFileSync} from 'node:fs'
-import {imageClient} from '@zoeskoul/ai-core/mediaClient'
+import {videoGenerationFingerprint} from '@zoeskoul/ai-core/zoeVideoGenerationInput'
+import {imageClient,videoClient} from '@zoeskoul/ai-core/mediaClient'
 import {mediaGenerationFingerprint} from '@zoeskoul/ai-core/zoeMediaGeneration'
-import {ZOE_OPENAI_IMAGE_MODEL} from '@zoeskoul/ai-core/mediaModels'
+import {ZOE_OPENAI_IMAGE_MODEL,ZOE_GEMINI_VIDEO_MODEL} from '@zoeskoul/ai-core/mediaModels'
 import {client} from '@zoeskoul/ai-client/client'
 import {digest,headers,type Scope,type TextDispatch} from '@zoeskoul/ai-client/protocol'
 import {AiJsonIncompleteResponseError} from '@zoeskoul/ai-json'
@@ -39,16 +40,18 @@ describe.skipIf(!host)('private PostgreSQL attempt protocol',()=>{
   if(host&&!/^\/private\/tmp\/zoeai-pg\.[a-zA-Z0-9]+$/.test(host))throw Error('unsafe fixture')
   const db=new Pool({host,user:'zoeai_test',database:'postgres',port:5432})
   const store=new Store(db,key)
-  const server=gateway({store,secret,resolve,ready:async()=>true,models:()=>[],maxBytes:16384})
+  const server=gateway({store,authorize:async()=>{},secret,resolve,ready:async()=>true,models:()=>[],maxBytes:16384})
+  let unlisten:()=>Promise<void>
   let origin:string
   beforeAll(async()=>{
+    unlisten=await store.listen()
     server.listen(0,'127.0.0.1')
     await once(server,'listening')
     const address=server.address()
     if(!address||typeof address==='string')throw Error()
     origin='http://127.0.0.1:'+address.port
   })
-  afterAll(async()=>{server.close();await db.end()})
+  afterAll(async()=>{server.close();await unlisten();await db.end()})
   const api=(s=scope)=>client(s,{origin,secret})
   it('rejects forged requests, nonce replays, scope overrides and excessive payloads',async()=>{
     const path='/v1/models'
@@ -61,6 +64,7 @@ describe.skipIf(!host)('private PostgreSQL attempt protocol',()=>{
   })
   it('requires exact reserved request and active ownership, independently of the product signer',async()=>{
     const d=job()
+    d.operationKey='zb:edit:first:attempt'
     d.request={...request,clientRequestId:d.id,maxOutputTokens:200,serviceTier:'default'}
     await expect(resolver(db)(scope,d,false)).rejects.toThrow()
     const {clientRequestId,...body}=d.request
@@ -69,6 +73,7 @@ describe.skipIf(!host)('private PostgreSQL attempt protocol',()=>{
       [clientRequestId,digest({provider:d.provider,model:d.model,request:body})])
     expect((await checkBinding(db,scope,d)).pricingVersionId).toBe('price')
     await expect(checkBinding(db,{...scope,projectId:'other'},d)).rejects.toThrow()
+    await expect(checkBinding(db,scope,{...d,operationKey:'zb:edit:first:other'})).rejects.toThrow()
     await expect(checkBinding(db,scope,{...d,request:{...d.request,user:'changed'}})).rejects.toThrow()
     await db.query(`UPDATE "AiCreditReservation" SET status='settled' WHERE id='r'`)
     await expect(checkBinding(db,scope,d)).rejects.toThrow()
@@ -138,6 +143,47 @@ describe.skipIf(!host)('private PostgreSQL attempt protocol',()=>{
       expect(provider).toHaveBeenCalledTimes(1)
       await db.query(`UPDATE "AiCreditReservation" SET status='settled' WHERE id='img'`)
       await expect(resolve(owner,d,false)).rejects.toThrow()
+    }finally{vi.unstubAllGlobals();vi.unstubAllEnvs()}
+  },15000)
+  it('polls only under the active video lease and waits for the durable download checkpoint',async()=>{
+    const model=ZOE_GEMINI_VIDEO_MODEL,jobId=randomUUID(),leaseId=randomUUID()
+    const providerJobId='v1_fixture'
+    const owner={...scope,projectId:'videos',capability:'media.video.poll' as const}
+    const request={kind:'video',prompt:'snow',aspectRatio:'16:9',durationSeconds:5,resolution:'360p'} as const
+    const video=Buffer.from('000000106674797069736f6d00000000','hex')
+    const transport=fetch
+    const provider=vi.fn(async()=>Response.json({id:providerJobId,model,object:'interaction',status:'completed',
+      steps:[{type:'model_output',content:[{type:'video',mime_type:'video/mp4',data:video.toString('base64')}]}],usage:{tokens:40}}))
+    vi.stubGlobal('fetch',(url:string,init:RequestInit)=>{
+      if(url.startsWith(origin+'/'))return transport(url,init)
+      if(url==='https://generativelanguage.googleapis.com/v1beta/interactions/'+providerJobId&&init.method==='GET')return provider()
+      throw Error('Egress forbidden')
+    })
+    vi.stubEnv('ZOEAI_VIDEO_ENABLED','1')
+    vi.stubEnv('GEMINI_API_KEY','fixture-only')
+    vi.stubEnv('ZOEAI_INTERNAL_URL',origin)
+    vi.stubEnv('ZOEAI_BUILD_SECRET',secret)
+    try{
+      await db.query(`INSERT INTO "CodeProject" VALUES ('vid',1,'owner',NULL);
+        INSERT INTO "BuildProject" VALUES ('videos','vid','draft');
+        INSERT INTO "AiCreditReservation" VALUES ('vid','owner','price','zb:video','reserved')`)
+      await db.query(`INSERT INTO "BuildMediaGenerationJob"(id,"ownerId","buildProjectId","modelId","providerId","requestSha256",state,"creditReservationId",funding,"providerJobId","pollLeaseId","pollLeaseUntil")
+        VALUES ($1,'owner','videos',$2,'gemini',$3,'pending','vid','credit-metered',$4,$5,now()+interval '60 seconds')`,
+        [jobId,model,videoGenerationFingerprint({...request,requestId:jobId},model),providerJobId,leaseId])
+      const resolve=resolver(db)
+      const d={id:'zb-'+randomUUID(),model,provider:'gemini',media:{action:'poll' as const,providerJobId,jobId}}
+      await expect(resolve(owner,d,false)).rejects.toThrow()
+      const product=videoClient({ownerId:'owner',buildProjectId:'videos',jobId})
+      const checkpoint=vi.fn(async()=>{
+        await db.query(`UPDATE "BuildMediaGenerationJob" SET "videoImportStage"='downloading' WHERE id=$1 AND "pollLeaseId"=$2`,[jobId,leaseId])
+      })
+      const delivery=product.poll!(providerJobId,undefined,checkpoint,leaseId)
+      await vi.waitFor(async()=>expect((await store.status('zb-'+leaseId,owner)).state).toBe('pending'))
+      await step(store,'media-generation',resolve)
+      const result=await delivery
+      expect(result.state==='completed'&&video.equals(result.media.bytes)).toBe(true)
+      expect(checkpoint).toHaveBeenCalledOnce()
+      expect(provider).toHaveBeenCalledOnce()
     }finally{vi.unstubAllGlobals();vi.unstubAllEnvs()}
   },15000)
   it('starts and drains independent gateway and worker processes against the migrated database',async()=>{
