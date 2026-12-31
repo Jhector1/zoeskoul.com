@@ -9,7 +9,15 @@ export function canRetryVerificationOnly(state:ZoeAgentCheckpointState){
  // Only the exact completed server-owned smoke plan, not a working/repair draft.
  try{return state.sourceScope==="standalone-draft"&&state.phase==="working"&&readStandaloneDraftVerificationPlan(state)?.format===2;}catch{return false;}
 }
-export function verificationRetryCheckpointCurrent(state:ZoeAgentCheckpointState,digest:unknown){return (canRetryVerificationOnly(state)||state.phase==="proposal-ready"&&state.sourceScope===undefined&&!state.pendingImage&&state.stagedEdits.length>0&&state.observations.at(-1)?.action!=="shopify_content_approval")&&typeof digest==="string"&&verificationRetryDraftDigest(state)===digest;}
+function readyProposal(state:ZoeAgentCheckpointState){return state.phase==="proposal-ready"&&state.sourceScope===undefined&&!state.pendingImage&&state.stagedEdits.length>0&&state.observations.at(-1)?.action!=="shopify_content_approval";}
+export function verificationRetryCheckpointCurrent(state:ZoeAgentCheckpointState,digest:unknown){return (canRetryVerificationOnly(state)||readyProposal(state))&&typeof digest==="string"&&verificationRetryDraftDigest(state)===digest;}
+/** Only an acknowledged checkpoint with the same durable phase and ordinal.
+ * A ready source proposal resumes through the existing model-free reviewed
+ * edit path. This predicate does not grant execution, verification or saving. */
+export function recoverableGatewayCheckpoint(state:ZoeAgentCheckpointState,phase:ZoeAgentCheckpointState["phase"]|undefined,ordinal:number){
+ return state.phase===phase&&state.nextStep===ordinal&&!state.pendingImage&&
+   (state.phase==="working"||readyProposal(state)&&typeof state.proposalSummary==="string");
+}
 /** Pure candidate conversion; the checkpoint store owns all authorization and
  * CAS. This does not attest compilation or grant any tool/AI execution. */
 export function prepareStandaloneVerificationRecovery(previous:ZoeAgentCheckpointState):ZoeAgentCheckpointState|null{

@@ -1,5 +1,5 @@
 import {describe,it,expect} from "vitest";
-import {unchangedCompatibilityRejection,canRetryVerificationOnly,prepareStandaloneVerificationRecovery,verificationRetryCheckpointCurrent,verificationRetryDraftDigest} from "./zoeVerificationRetryPolicy";
+import {unchangedCompatibilityRejection,canRetryVerificationOnly,prepareStandaloneVerificationRecovery,verificationRetryCheckpointCurrent,verificationRetryDraftDigest,recoverableGatewayCheckpoint} from "./zoeVerificationRetryPolicy";
 import {readStandaloneDraftVerificationPlan} from "./standaloneDraftVerificationPlan";
 import type {ZoeAgentCheckpointState} from "./zoeAgentCheckpointState";
 const ordinary:ZoeAgentCheckpointState={phase:"verification-pending",nextStep:14,stagedEdits:[{path:"src/styles.css",content:".row { display: grid; }",create:false}],fullyReadPaths:["src/styles.css"],inspected:[["src/styles.css",[{start:0,end:23}]]],observations:[{action:"candidate-build-rejected",arguments:{draftSha256:"a".repeat(64)},response:{reason:"ISOLATED_COMPILER_ERRORS"}}],responseCorrections:0,proposalSummary:"Align the table",mediaReuse:true,mediaGeneration:true,publicProgress:true};
@@ -35,4 +35,27 @@ it("stops an unchanged confirmed resource failure without exhausting transport o
   expect(unchangedCompatibilityRejection(pending)).toBe("resource");
   expect(unchangedCompatibilityRejection({...pending,verificationInterruption:{...pending.verificationInterruption,policySha256:undefined}})).toBeNull();
   expect(unchangedCompatibilityRejection({...pending,verificationInterruption:{...pending.verificationInterruption,reason:"runner-transport"}})).toBeNull();
+});
+
+describe("acknowledged remote checkpoint recovery",()=>{
+ const ready:ZoeAgentCheckpointState={...ordinary,phase:"proposal-ready"};
+ it("accepts the exact working ordinal and completed source proposal",()=>{
+  expect(recoverableGatewayCheckpoint({...ordinary,phase:"working"},"working",14)).toBe(true);
+  expect(recoverableGatewayCheckpoint(ready,"proposal-ready",14)).toBe(true);
+  expect(verificationRetryCheckpointCurrent(ready,verificationRetryDraftDigest(ready))).toBe(true);
+ });
+ it("refuses a changed ordinal, phase or unacknowledged checkpoint",()=>{
+  expect(recoverableGatewayCheckpoint(ready,"proposal-ready",13)).toBe(false);
+  expect(recoverableGatewayCheckpoint(ready,"working",14)).toBe(false);
+  expect(recoverableGatewayCheckpoint(ready,undefined,14)).toBe(false);
+  expect(recoverableGatewayCheckpoint(ordinary,"verification-pending",14)).toBe(false);
+  expect(recoverableGatewayCheckpoint({...ordinary,phase:"media-pending"},"media-pending",14)).toBe(false);
+ });
+ it("does not recover an incomplete, standalone or approval-pending ready proposal",()=>{
+  for(const state of [{...ready,stagedEdits:[]},{...ready,proposalSummary:undefined},
+    {...ready,sourceScope:"standalone-draft" as const},
+    {...ready,observations:[{action:"shopify_content_approval",arguments:{},response:{}}]},
+    {...ready,pendingImage:{} as NonNullable<ZoeAgentCheckpointState["pendingImage"]>}])
+   expect(recoverableGatewayCheckpoint(state,"proposal-ready",14)).toBe(false);
+ });
 });

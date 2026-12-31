@@ -6,7 +6,7 @@ import {billingDenial,billingFailureReason,generationDenial} from "./zoeBillingD
 import {prepareCompatibleProject} from "@zoeskoul/build-preparation";
 import {verificationFailure} from "./verificationFailure";
 import {checkV1DatabaseAuthoring} from "@/lib/billing/v1DatabaseAuthoringAccess";
-import {canRetryVerificationOnly,verificationRetryCheckpointCurrent,verificationRetryDraftDigest} from "./zoeVerificationRetryPolicy";
+import {canRetryVerificationOnly,recoverableGatewayCheckpoint,verificationRetryCheckpointCurrent,verificationRetryDraftDigest} from "./zoeVerificationRetryPolicy";
 import "server-only";
 import {readZoeSavedRepairScope,savedRepairAllowsEdits} from "./zoeSavedRepairScope";
 import {readZoeRepairProvenance,matchesSavedRepairProvenance} from "./zoeSavedRepairScope";
@@ -31,7 +31,7 @@ import {ZOE_EDIT_REQUEST_MAX_BYTES} from "@/lib/build/zoeSourceEditLimits";
 import { continueZoeGeneration, ZOE_MAX_EXISTING_EDIT_AUTOMATIC_RESUMES, readZoeGenerationCommit, requestedZoeBackgroundSave, type ZoeGenerationPause, type ZoeGenerationReply } from "@/lib/build/zoeGenerationContinuation";
 import {eligibleTanstackSaveScope,mayAutoApplyVerifiedTanstackEdit} from "@/lib/build/zoeAutoApplyStyleEdit";
 import { zoeAgentExecutionEnd } from "@/lib/build/zoeAgentStepBudget";
-import {canUpgradeZoeAgentExistingMedia,reconcileVerificationCheckpoint} from "@/lib/build/zoeAgentCheckpointState";
+import {canUpgradeZoeAgentExistingMedia,reconcileVerificationCheckpoint,type ZoeAgentCheckpointState} from "@/lib/build/zoeAgentCheckpointState";
 import {parseStandaloneProviderRecovery} from "@/lib/build/zoeStandaloneProviderRecovery";
 import { createPrismaZoeAgentCheckpointStore, readOwnedZoeAgentCheckpoint, ZoeAgentCheckpointError } from "@/lib/build/zoeAgentCheckpointStore";
 import { admitV1FreeTextOperation, authorizeV1FreeTextOperation } from "@/lib/billing/v1FreeWebsitePlanningAdmission";
@@ -325,9 +325,9 @@ export async function executeZoeEdit(req: Request, ctx: { params: Promise<{build
   let generationStage: ZoeEditFailureStage = "setup";
   let checkpointFiles = 0;
   let durableNextStep=0;
-  let durableWorking=false;
+  let durablePhase:ZoeAgentCheckpointState["phase"]|undefined;
   function normalPause(error:unknown):ZoeGenerationPause|null {
-    if(!durableWorking || !(error instanceof ZoeProjectAgentError) || error.code!=="AGENT_INSPECTION_INCOMPLETE" ||
+    if(durablePhase!=="working" || !(error instanceof ZoeProjectAgentError) || error.code!=="AGENT_INSPECTION_INCOMPLETE" ||
        !error.progress || error.progress.modelSteps!==durableNextStep)return null;
     const madeProgress=error.progress.madeProgress===true;
     const retainedImages=error.progress.retainedMediaCount??0;
@@ -556,21 +556,23 @@ export async function executeZoeEdit(req: Request, ctx: { params: Promise<{build
         // The client only supplies this evidence after the checkpoint callback
         // returned successfully and before it invoked another product tool.
         // Reconstruct the saved ordinal, never the lost JavaScript continuation.
-        const gatewayLost=error instanceof WorkflowUnavailable&&error.checkpointReplyLost&&durableWorking;
+        const gatewayLost=error instanceof WorkflowUnavailable&&error.checkpointReplyLost&&(durablePhase==="working"||durablePhase==="proposal-ready");
         const ordinal=gatewayLost?durableNextStep:recoverableMeteredInputCount(error)?failedInputCountOrdinal:undefined;
         if(ordinal===undefined||!backgroundAuthorized||!execution||!checkpointStore||!binding||
           !canRecover())return null;
         await recheckFundingAuthority();
         const current=await checkpointStore.read();
-        if(!current||current.state.phase!=="working"||current.state.nextStep!==ordinal||current.state.pendingImage||current.funding!==funding)return null;
+        if(!current||current.funding!==funding||
+          !recoverableGatewayCheckpoint(current.state,gatewayLost?durablePhase:"working",ordinal))return null;
         // Keep the same sealed grant and checkpoint. The existing supervisor
         // owns reconstruction, epoch fencing, the retry limit and funding checks.
         // Neither a failed provider call nor an uncertain tool outcome is replayed here.
         recoveryPending=true;
-        console.warn("[ZOE-GENERATION-SUPERVISOR] checkpoint recovery deferred",{requestId,nextStep:current.state.nextStep,reason:gatewayLost?"gateway-continuation-lost":"model-input-count",
+        console.warn("[ZOE-GENERATION-SUPERVISOR] checkpoint recovery deferred",{requestId,nextStep:current.state.nextStep,reason:gatewayLost?"gateway-continuation-lost":"model-input-count",phase:current.state.phase,
           ...(!gatewayLost?{diagnostic:diagnoseZoeEditFailure(error,"agent_inspection")}:{})});
         return {nextStep:current.state.nextStep,stagedFiles:current.state.stagedEdits.length,madeProgress:false,
-          message:gatewayLost?"Temporary AI service interruption. The saved task will resume from its retained checkpoint within its existing authorization.":
+          message:gatewayLost?(current.state.phase==="proposal-ready"?"The AI response was interrupted after saving the completed proposal. The saved proposal will be recovered within its existing authorization without another model call.":
+            "Temporary AI service interruption. The saved task will resume from its retained checkpoint within its existing authorization."):
             "Temporary model input check interruption. The saved task will retry automatically within its existing authorization."};
       };
       const recoveryMessage="Temporary verification interruption. The saved candidate is preserved and the worker will retry automatically within the current authorization. No new AI request is needed for this retry.";
@@ -813,7 +815,7 @@ export async function executeZoeEdit(req: Request, ctx: { params: Promise<{build
         await executionCheck();
         const state=await checkpointStore!.upgradeExistingMedia(restored!.state);
         restored={...restored!,state};
-        durableNextStep=state.nextStep;durableWorking=state.phase==="working";
+        durableNextStep=state.nextStep;durablePhase=state.phase;
         await executionCheck();
       }
       // Ordinary resume retains the frozen tool configuration. Only the
@@ -910,7 +912,7 @@ export async function executeZoeEdit(req: Request, ctx: { params: Promise<{build
             await measureZoeAssistantPhase("checkpoint_write",()=>checkpointStore.preserve(evidence?{...state,verifiedCandidate:evidence}:state,previous),{requestId,stepIndex:state.nextStep});
             if(!standaloneDraft&&state.stagedEdits.length)void schedulePreview(state);
             checkpointFiles=state.stagedEdits.length;
-            durableNextStep=state.nextStep; durableWorking=state.phase==="working";
+            durableNextStep=state.nextStep; durablePhase=state.phase;
             if(previous?.phase==="verification-pending"&&(state.phase==="working"||state.phase==="proposal-ready"))await execution?.clearVerificationRecovery();
           },requireRuntimeReceipt:true,sourceOnlyWarning:async proposal=>{
             if(!execution||!requiredMetering||standaloneDraft||existingStandaloneApplication||placement||placementReceipt||savedRepair||functionalVerification||
@@ -1020,7 +1022,7 @@ export async function executeZoeEdit(req: Request, ctx: { params: Promise<{build
               recoverModelStep:recoverableMeteredAgentStep,restoreCheckpoint:repairedCandidate??restored?.state,resumeCheckpoint:continueSlice,requireStandaloneVerificationPlan:automaticRepairAllowed||verificationOnly,
               ...(!restored&&!zoeGenerationStepPolicy.standaloneFunctionalTesting?{standaloneFunctionalTesting:false as const}:{}),
               ...(publicProgress?{publicProgress:true as const}:{}),
-              checkpoint:async(state,previous)=>{await measureZoeAssistantPhase("checkpoint_write",()=>checkpointStore.preserve(state,previous),{requestId,stepIndex:state.nextStep});checkpointFiles=state.stagedEdits.length;durableNextStep=state.nextStep;durableWorking=state.phase==="working";}}),{requestId});
+              checkpoint:async(state,previous)=>{await measureZoeAssistantPhase("checkpoint_write",()=>checkpointStore.preserve(state,previous),{requestId,stepIndex:state.nextStep});checkpointFiles=state.stagedEdits.length;durableNextStep=state.nextStep;durablePhase=state.phase;}}),{requestId});
             if(draft.state==="clarification"){
               if(standaloneCompilerRepairFinalizeRequested)throw new ZoeAgentCheckpointError("AGENT_CHECKPOINT_CONFLICT");
               return {ok:true,clarification:draft.clarification};
@@ -1270,7 +1272,7 @@ export async function executeZoeEdit(req: Request, ctx: { params: Promise<{build
         restore:current=>{
           restored=current;
           checkpointFiles=current.state.stagedEdits.length;
-          durableNextStep=current.state.nextStep;durableWorking=true;
+          durableNextStep=current.state.nextStep;durablePhase=current.state.phase;
         },
         conflict:()=>{throw new ZoeAgentCheckpointError("AGENT_CHECKPOINT_CONFLICT");},
       });
