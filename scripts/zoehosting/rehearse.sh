@@ -25,13 +25,30 @@ test "$(sql -c "SELECT public.hosting_authority_change(2,'closed','private')")" 
 export DATABASE_URL="postgresql://$PGUSER:$PGPASSWORD@$PGHOST:$PGPORT/$PGDATABASE"
 (cd apps/zoehosting && node --import tsx probe.ts seed)
 export API_PASSWORD=$(openssl rand -hex 24)
+export WORKER_PASSWORD=$(openssl rand -hex 24)
+(cd apps/zoehosting && node --import tsx worker-probe.ts seed)
 sql <<'SQL'
 \getenv password API_PASSWORD
 ALTER ROLE zoehosting_api LOGIN PASSWORD :'password';
+\getenv password WORKER_PASSWORD
+ALTER ROLE zoehosting_worker LOGIN PASSWORD :'password';
 SQL
 export DATABASE_URL="postgresql://zoehosting_api:$API_PASSWORD@$PGHOST:$PGPORT/$PGDATABASE"
 export ZOEHOSTING_BUILD_SECRET=$(openssl rand -hex 32)
-unset API_PASSWORD PGPASSWORD ZOE_FRESH_POSTGRES_ADMIN_URL
+owner_password="$PGPASSWORD"
+worker_url="postgresql://zoehosting_worker:$WORKER_PASSWORD@$PGHOST:$PGPORT/$PGDATABASE"
+unset API_PASSWORD WORKER_PASSWORD PGPASSWORD ZOE_FRESH_POSTGRES_ADMIN_URL
 (cd apps/zoehosting && node --import tsx probe.ts)
 
+(cd apps/zoehosting && node --import tsx worker-probe.ts api)
 bash scripts/zoehosting/benchmark.sh
+# Both receipt executions are ordinary restricted logins on the disposable DB.
+(cd apps/zoehosting && env -i HOME="$HOME" PATH="$PATH" LANG=C DATABASE_URL="$worker_url" node --import tsx worker-probe.ts worker)
+(cd apps/zoehosting && env -i HOME="$HOME" PATH="$PATH" LANG=C DATABASE_URL="$worker_url" node --import tsx worker-probe.ts replay)
+PGPASSWORD="$owner_password" sql -c 'GRANT UPDATE (title) ON "CodeProject" TO zoehosting_worker'
+(cd apps/zoehosting && env -i HOME="$HOME" PATH="$PATH" LANG=C DATABASE_URL="$worker_url" node --import tsx worker-probe.ts drift)
+PGPASSWORD="$owner_password" sql -c 'REVOKE UPDATE (title) ON "CodeProject" FROM zoehosting_worker'
+# Recheck the exact original ACL after revoking the injected column grant.
+(cd apps/zoehosting && env -i HOME="$HOME" PATH="$PATH" LANG=C DATABASE_URL="$worker_url" node --import tsx worker-probe.ts replay)
+unset owner_password worker_url
+printf 'HOSTING_RESTRICTED_JOURNAL_REHEARSAL=PASS\n'

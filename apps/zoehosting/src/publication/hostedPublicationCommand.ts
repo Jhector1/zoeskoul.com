@@ -1,5 +1,6 @@
 import {admissionConflict} from "./admissionConflict";
 import {withHostingAdmission} from "../authority/admission";
+import {hostingDatabasePrivileges} from "../authority/databasePrivileges";
 import {validGeneration} from "@zoeskoul/hosting-core/identity";
 import {hostedPublicationFailureCode} from "./hostedPublicationFailureEvidence";
 import "server-only";
@@ -519,6 +520,10 @@ export async function advanceHostedPublication(client:PrismaClient,embeddedStore
 }
 export function startHostedPublicationSupervisor(client:PrismaClient,embeddedStore?:()=>BuildPublishBundleStore){
  let stopped=false,timer:ReturnType<typeof setTimeout>|undefined,inFlight:Promise<void>|undefined;
- const tick=()=>{if(stopped)return;inFlight=withHostingAdmission(client,embeddedStore?"embedded-worker":"private-worker",async()=>{if(!await advanceHostedManagement(client))await advanceHostedPublication(client,embeddedStore);}).catch(()=>{console.warn("HOSTED_PUBLICATION_COMMAND_UNAVAILABLE");}).finally(()=>{inFlight=undefined;if(!stopped)timer=setTimeout(tick,2000);});};
+ const tick=()=>{if(stopped)return;inFlight=(async()=>{
+  if(!embeddedStore&&!await hostingDatabasePrivileges(client,"worker"))throw Error("HOSTING_DATABASE_PRIVILEGES");
+  if(stopped)return;
+  await withHostingAdmission(client,embeddedStore?"embedded-worker":"private-worker",async()=>{if(!await advanceHostedManagement(client))await advanceHostedPublication(client,embeddedStore);});
+ })().catch(()=>{console.warn("HOSTED_PUBLICATION_COMMAND_UNAVAILABLE");}).finally(()=>{inFlight=undefined;if(!stopped)timer=setTimeout(tick,2000);});};
  tick();return {async stop(){stopped=true;if(timer)clearTimeout(timer);await inFlight;}};
 }

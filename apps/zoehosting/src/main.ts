@@ -5,6 +5,7 @@ import {platformPostgres} from "@zoeskoul/app-config/postgres-policy";
 import {prisma} from "@zoeskoul/db";
 import {api} from "./http/api";
 import {hostingAuthorityReady,withHostingAdmission} from "./authority/admission";
+import {hostingDatabasePrivileges,hostingDatabaseUrl} from "./authority/databasePrivileges";
 import {secret} from "@zoeskoul/hosting-client/client";
 import {secret as storageSecret} from "@zoeskoul/storage-client/protocol";
 
@@ -17,9 +18,7 @@ async function main(){
  if(mode!=="api"&&mode!=="worker")throw Error("HOSTING_MODE");
  if(Object.keys(process.env).some(k=>/R2_|^AWS_|^OPENAI_|^STRIPE_|^ZOESTORAGE_(BUILD|AI)_SECRET|^AUTH_SECRET/.test(k)))
   throw Error("HOSTING_CREDENTIAL_SCOPE");
- const url=new URL(process.env.DATABASE_URL??"");
- if(url.protocol!=="postgresql:"||url.username!=="zoehosting_"+mode||!url.password||url.search||url.hash)
-  throw Error("HOSTING_DATABASE_SCOPE");
+ const url=hostingDatabaseUrl(process.env,mode);
  if(process.env.ZOEHOSTING_BIND==="private"||mode==="worker"){
   storageSecret("source");
   const systemId=process.env.ZOEBUILD_APP_DB_PLATFORM_SYSTEM_ID;
@@ -32,6 +31,7 @@ async function main(){
    AND (SELECT system_identifier::text=${systemId} FROM pg_control_system()) AS ok`;
   if(!row?.ok)throw Error("HOSTING_DATABASE_SCOPE");
  }
+ if(!await hostingDatabasePrivileges(prisma,mode))throw Error("HOSTING_DATABASE_PRIVILEGES");
  const {productionHostedConfig}=require("./authority/hostedProductionPolicy") as typeof import("./authority/hostedProductionPolicy");
  if(!productionHostedConfig(process.env))throw Error("HOSTING_CONFIGURATION");
  let close:()=>Promise<void>;
@@ -47,6 +47,7 @@ async function main(){
     const provider=require("./domains/cloudflareCustomHostnameProvider") as typeof import("./domains/cloudflareCustomHostnameProvider");
     const {reconcilePendingDomain}=require("./domains/hostedCustomDomain") as typeof import("./domains/hostedCustomDomain");
     const config=provider.cloudflareCustomHostnameConfig(process.env);
+    if(!await hostingDatabasePrivileges(prisma,"api"))throw Error("HOSTING_DATABASE_PRIVILEGES");
     await withHostingAdmission(prisma,"private-api",async()=>{
      abort.signal.throwIfAborted();
      await reconcilePendingDomain(prisma,provider.createCloudflareCustomHostnameProvider(config,fetch,abort.signal));
@@ -67,7 +68,7 @@ async function main(){
    if(req.method!=="GET"||!["/live","/ready"].includes(req.url??"")){res.writeHead(404).end();return}
    try{
     if(req.url==="/ready"){
-     if(!await hostingAuthorityReady(prisma,"private-worker")){res.writeHead(503).end();return}
+     if(!await hostingDatabasePrivileges(prisma,"worker")||!await hostingAuthorityReady(prisma,"private-worker")){res.writeHead(503).end();return}
      await prisma.buildRun.findFirst({select:{id:true}});
     }
     res.writeHead(204).end();

@@ -3,6 +3,7 @@ import {registerHooks} from "node:module";
 import {pathToFileURL} from "node:url";
 import {resolve} from "node:path";
 import {prisma} from "@zoeskoul/db";
+import {withHostingAdmission} from "./src/authority/admission";
 import assert from "node:assert/strict";
 import {projectId,secret} from "../../packages/build-preparation/src/tanstackTestFixtures";
 
@@ -28,12 +29,16 @@ async function benchmark(){
   const order=["baseline","candidate"] as const;
   for(const label of i%2?[...order].reverse():order){
    const service=label==="baseline"?baseline:candidate;
-   const start=performance.now();
-   const result=await service.enqueueHostedPublication(prisma,scope);
-   if(i>=0)samples[label].push(performance.now()-start);
-   assert.equal(result.status,"queued");
-   const row=await prisma.buildRun.findUniqueOrThrow({where:{id:result.id}});
-   assert(await candidate.cancelQueuedPublication(prisma,scope,(row.meta as {operationId:string}).operationId));
+   // Both implementations use the same current database guard and durable
+   // admission. Compare the orchestration path, not two different schemas.
+   await withHostingAdmission(prisma,"private-api",async()=>{
+    const start=performance.now();
+    const result=await service.enqueueHostedPublication(prisma,scope);
+    if(i>=0)samples[label].push(performance.now()-start);
+    assert.equal(result.status,"queued");
+    const row=await prisma.buildRun.findUniqueOrThrow({where:{id:result.id}});
+    assert(await candidate.cancelQueuedPublication(prisma,scope,(row.meta as {operationId:string}).operationId));
+   });
   }
  }
  const summary=(times:number[])=>{

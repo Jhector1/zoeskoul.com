@@ -1,5 +1,6 @@
 import {prisma} from "@zoeskoul/db";
 import {hostingAuthorityReady,withHostingAdmission} from "./admission";
+import {hostingDatabasePrivileges} from "./databasePrivileges";
 import type {HostingScope} from "@zoeskoul/hosting-core/identity";
 import type {Command} from "@zoeskoul/hosting-client/client";
 import {productionHostedScope} from "./hostedProductionPolicy";
@@ -43,6 +44,7 @@ export async function execute(scope:HostingScope,command:Command,signal:AbortSig
  });
 }
 export async function claim(id:string){
+ if(!await hostingDatabasePrivileges(prisma,"api"))throw Error("HOSTING_DATABASE_PRIVILEGES");
  // No cleanup privilege on other services' replay journals.
  return prisma.$transaction(async tx=>{
   await tx.$executeRaw`DELETE FROM "ZoeHostingNonce" WHERE nonce IN
@@ -56,5 +58,5 @@ export async function ready(){
   AND has_table_privilege('"ZoeHostingNonce"','SELECT')
   AND has_table_privilege('"ZoeHostingNonce"','DELETE')
   AND NOT has_table_privilege('"User"','UPDATE') AS ok`;
- return row?.ok===true&&await hostingAuthorityReady(prisma,"private-api");
+ return row?.ok===true&&await hostingDatabasePrivileges(prisma,"api")&&await hostingAuthorityReady(prisma,"private-api");
 }

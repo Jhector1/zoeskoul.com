@@ -15,7 +15,9 @@ GRANT SELECT ON "CodeProjectRevision","BuildManagedBinaryRevision","BuildManaged
  "PlatformBuilderCatalogPriceBinding","PlatformBuilderCatalogRevision","PlatformResourceGrant",
  "PlatformResourceAccount","PlatformResourceReservation" TO zoehosting_api,zoehosting_worker;
 GRANT SELECT(id,roles,"stripeCustomerId") ON "User" TO zoehosting_api,zoehosting_worker;
-GRANT INSERT,UPDATE ON "BuildRun" TO zoehosting_api,zoehosting_worker;
+GRANT INSERT ON "BuildRun" TO zoehosting_api,zoehosting_worker;
+GRANT UPDATE ("sourceVersion",status,meta,"startedAt","completedAt","errorCode",summary,"updatedAt")
+ ON "BuildRun" TO zoehosting_api,zoehosting_worker;
 GRANT UPDATE ("primaryCustomHostname","redirectCustomDomains","domainRedirects","updatedAt")
  ON "BuildProject" TO zoehosting_api;
 GRANT INSERT,UPDATE ON "BuildCustomDomain" TO zoehosting_api;
