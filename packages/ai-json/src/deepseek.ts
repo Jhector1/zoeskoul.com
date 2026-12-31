@@ -16,7 +16,7 @@ type DeepSeekClientLike = {
   chat: {
     completions: {
       create(
-        args: unknown, options?: {headers:Record<string,string>},
+        args: unknown, options?: {signal?:AbortSignal,headers:Record<string,string>},
       ): Promise<unknown>;
     };
   };
@@ -232,7 +232,7 @@ export function createDeepSeekAiJsonTransport(
           ...(maxOutputTokens === undefined ? {} : { max_tokens: maxOutputTokens }),
           temperature:
             AI_JSON_DEFAULT_TEMPERATURE,
-        },request.clientRequestId ? {headers:{"X-Client-Request-Id":request.clientRequestId}} : undefined);
+        },request.clientRequestId || request.signal ? {...(request.signal?{signal:request.signal}:{}),headers:request.clientRequestId?{"X-Client-Request-Id":request.clientRequestId}:{}} : undefined);
 
       const body = response as {id?:unknown; model?:unknown; service_tier?:unknown;
         choices?:Array<{finish_reason?:string}>};

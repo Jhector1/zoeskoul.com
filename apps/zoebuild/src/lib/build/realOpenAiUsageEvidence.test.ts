@@ -2,7 +2,7 @@ import {describe,it,expect,vi} from "vitest";
 import type { AiJsonTextResult, AiJsonTransport } from "@zoeskoul/ai-json";
 import {validateRealProviderProbeConfig,gatherOpenAiProviderEvidence,validateActualProviderUsage,
   REAL_PROVIDER_GLOBAL_ENDPOINT,REAL_PROVIDER_OUTPUT_TOKEN_CAP,
-  type RealProviderEvidence} from "./realOpenAiUsageEvidence";
+  type RealProviderEvidence} from "@zoeskoul/ai-core/realOpenAiUsageEvidence";
 
 const approved = {provider:"openai",model:"model-sample",approvedModel:"model-sample",apiKey:"unit-test-placeholder",
   approval:"V12J11A_SINGLE_REAL_REQUEST_APPROVED",runtimeNodeEnv:"test",creditsEnforcement:"disabled"};

@@ -105,7 +105,7 @@ describe("Zoé server-owned capability awareness", () => {
     for(const route of ["answer","intent","edit"]){
       const s=readFileSync(new URL(route==="intent"?"./zoeAssistantIntentService.ts":route==="edit"?"./zoeAssistantEditService.ts":"./zoeAssistantAnswerService.ts",import.meta.url),"utf8");
       expect(s).toContain("resolveZoeCapabilityReality(");
-      expect(s).toContain("ZOE_CAPABILITY_CONVERSATION_POLICY");
+      expect(readFileSync(new URL(route==="edit"?"../../../../zoeai/src/workflows.ts":"../../../../zoeai/src/conversation.ts",import.meta.url),"utf8")).toContain("ZOE_CAPABILITY_CONVERSATION_POLICY");
       expect(s).toContain("capabilityEvidence");
     }
   });

@@ -1,3 +1,4 @@
+import {mailDraft} from "@zoeskoul/ai-client/mail";
 import { catalog as currentCatalog, publicationId, publish } from "./publication";
 import {mailManualStudioEnabled,mailAiGateway,mailAiServicePath} from "@zoeskoul/app-config/mail";
 import {attestMailRuntime} from "./runtime";
@@ -123,10 +124,7 @@ async function performStudio(actor: Actor, input: Input) {
     });
     const body=JSON.stringify(payload);
     need(Buffer.byteLength(body)<=mailDesignLimits.wireBytes,"TOO_LARGE");
-    const r=await fetch(gateway.origin+mailAiServicePath,{
-      method:"POST",redirect:"error",signal,
-      headers:{"x-zoemail-ai":gateway.secret,"x-zoemail-project":projectId,"Content-Type":"application/json"},body,
-    });
+    const r=await mailDraft(gateway,mailAiServicePath,projectId,body,signal,tenantId);
     need(r.ok, "MAIL_POLICY_UNAVAILABLE");
     const bytes=await readBoundedRequestBody(r,mailDesignLimits.wireBytes,{signal});
     need(bytes,"TOO_LARGE");

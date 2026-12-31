@@ -18,9 +18,9 @@ vi.mock("@zoeskoul/build-ai", () => ({
   createBuildAiPlannerFromJsonTransport: (transport: {
     generateJsonText: (input: object) => Promise<{metadata: {provider: string; model: string}}>;
   }) => ({
-    generateProjectSpecification: async (input: {prompt: string; maxOutputTokens?: number}) => {
+    generateProjectSpecification: async (input: {prompt: string; media?: unknown; maxOutputTokens?: number}) => {
       const result = await transport.generateJsonText({
-        system: "system", user: input.prompt, schemaName: "test",
+        system: "system", user: input.prompt, media: input.media, schemaName: "test",
         responseJsonSchema: {type: "object", properties: {page: {type: "string"}}},
         maxOutputTokens: input.maxOutputTokens,
       });
@@ -28,7 +28,7 @@ vi.mock("@zoeskoul/build-ai", () => ({
     },
   }),
 }));
-import { createMeteredZoeBuildAttemptPlanner } from "./meteredZoeBuildPlanning";
+import { createMeteredZoeBuildAttemptPlanner } from "../../../tests/meteredPlanFixture";
 
 const candidate = {
   provider: "openai" as const, model: "approved-test-model",

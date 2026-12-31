@@ -1,0 +1,576 @@
+source	classification	compiled into selected entries
+apps/zoeai/src/agentEntry.ts	canonical ZoeAI	Service
+apps/zoeai/src/browserAgent.ts	canonical ZoeAI	Service
+apps/zoeai/src/conversation.ts	canonical ZoeAI	Service
+apps/zoeai/src/http.ts	canonical ZoeAI	Service
+apps/zoeai/src/main.ts	canonical ZoeAI	Service
+apps/zoeai/src/media.ts	canonical ZoeAI	Service
+apps/zoeai/src/publicWebSearch.ts	canonical ZoeAI	Service
+apps/zoeai/src/registry.ts	canonical ZoeAI	Service
+apps/zoeai/src/store.ts	canonical ZoeAI	Service
+apps/zoeai/src/worker.ts	canonical ZoeAI	Service
+apps/zoeai/src/workflows.ts	canonical ZoeAI	Service
+apps/zoebuild/src/app/[locale]/billing/AiCreditPacksPanel.tsx	product presentation	outside selected entries
+apps/zoebuild/src/app/[locale]/billing/AiCreditsPanel.tsx	product presentation	outside selected entries
+apps/zoebuild/src/app/[locale]/billing/BuilderBillingClient.tsx	product presentation	outside selected entries
+apps/zoebuild/src/app/[locale]/billing/BuilderPackageCards.tsx	product presentation	outside selected entries
+apps/zoebuild/src/app/[locale]/billing/CustomAiCreditTopUp.tsx	product presentation	outside selected entries
+apps/zoebuild/src/app/[locale]/billing/MediaCreditReservationGuide.tsx	product presentation	outside selected entries
+apps/zoebuild/src/app/[locale]/billing/aiCreditPurchasePolicy.ts	product domain	outside selected entries
+apps/zoebuild/src/app/[locale]/billing/customAiCreditTopUpPolicy.ts	product domain	outside selected entries
+apps/zoebuild/src/app/[locale]/projects/[buildProjectId]/BuildWorkspaceClient.tsx	product presentation	outside selected entries
+apps/zoebuild/src/app/[locale]/projects/[buildProjectId]/CommerceWorkspacePanel.tsx	product presentation	outside selected entries
+apps/zoebuild/src/app/[locale]/projects/[buildProjectId]/CustomDomainSettings.tsx	product presentation	outside selected entries
+apps/zoebuild/src/app/[locale]/projects/[buildProjectId]/ProjectBuilderShell.tsx	product presentation	outside selected entries
+apps/zoebuild/src/app/[locale]/projects/[buildProjectId]/RetainedGenerationReauthorization.tsx	product presentation	outside selected entries
+apps/zoebuild/src/app/[locale]/projects/[buildProjectId]/ShopifyAgentApproval.tsx	product presentation	outside selected entries
+apps/zoebuild/src/app/[locale]/projects/[buildProjectId]/ShopifyConnectionPanel.tsx	product presentation	outside selected entries
+apps/zoebuild/src/app/[locale]/projects/[buildProjectId]/SiteSettingsWorkspacePanel.tsx	product presentation	outside selected entries
+apps/zoebuild/src/app/[locale]/projects/[buildProjectId]/ZoeAssistantMessage.tsx	product presentation	outside selected entries
+apps/zoebuild/src/app/[locale]/projects/[buildProjectId]/ZoeChatActivityRow.tsx	product presentation	outside selected entries
+apps/zoebuild/src/app/[locale]/projects/[buildProjectId]/ZoeChatGeneratedImage.tsx	product presentation	outside selected entries
+apps/zoebuild/src/app/[locale]/projects/[buildProjectId]/ZoeChatGeneratedVideo.tsx	product presentation	outside selected entries
+apps/zoebuild/src/app/[locale]/projects/[buildProjectId]/ZoeChatInteractionCard.tsx	product presentation	outside selected entries
+apps/zoebuild/src/app/[locale]/projects/[buildProjectId]/ZoeChatMessageActions.tsx	product presentation	outside selected entries
+apps/zoebuild/src/app/[locale]/projects/[buildProjectId]/ZoeGenerationEmailNotice.tsx	product presentation	outside selected entries
+apps/zoebuild/src/app/[locale]/projects/[buildProjectId]/ZoeSearchSourceCards.tsx	product presentation	outside selected entries
+apps/zoebuild/src/app/[locale]/projects/[buildProjectId]/ZoeThinkingPanel.tsx	product presentation	outside selected entries
+apps/zoebuild/src/app/[locale]/projects/[buildProjectId]/zoeActivityIcon.ts	product presentation	outside selected entries
+apps/zoebuild/src/app/[locale]/projects/page.tsx	product presentation	outside selected entries
+apps/zoebuild/src/app/api/billing/credit-packs/checkout/route.ts	product domain	outside selected entries
+apps/zoebuild/src/app/api/billing/credit-packs/recovery/route.ts	product domain	outside selected entries
+apps/zoebuild/src/app/api/billing/credit-packs/route.ts	product domain	outside selected entries
+apps/zoebuild/src/app/api/billing/credits/route.ts	product domain	outside selected entries
+apps/zoebuild/src/app/api/build/plan/route.ts	product domain	Build
+apps/zoebuild/src/app/api/build/projects/[buildProjectId]/assistant/attempt-status/route.ts	product domain	Build
+apps/zoebuild/src/app/api/build/projects/[buildProjectId]/assistant/context/route.ts	product domain	Build
+apps/zoebuild/src/app/api/build/projects/[buildProjectId]/assistant/edit/route.ts	product domain	Build
+apps/zoebuild/src/app/api/build/projects/[buildProjectId]/assistant/generation-email/route.ts	product domain	Build
+apps/zoebuild/src/app/api/build/projects/[buildProjectId]/assistant/history/route.ts	product domain	Build
+apps/zoebuild/src/app/api/build/projects/[buildProjectId]/assistant/source-thumbnail/[turnId]/[sourceNumber]/route.ts	product domain	Build
+apps/zoebuild/src/app/api/build/projects/[buildProjectId]/assistant/submissions/route.ts	product domain	Build
+apps/zoebuild/src/app/api/build/projects/[buildProjectId]/assistant/tasks/route.ts	product domain	Build
+apps/zoebuild/src/app/api/build/projects/[buildProjectId]/assistant/verify-build/route.ts	product domain	Build
+apps/zoebuild/src/app/api/build/projects/[buildProjectId]/commerce/providers/shopify/oauth/[environment]/start/route.ts	product domain	Build
+apps/zoebuild/src/app/api/build/projects/[buildProjectId]/media/generate/route.ts	product domain	Build
+apps/zoebuild/src/app/api/build/projects/[buildProjectId]/media/video/route.ts	product domain	outside selected entries
+apps/zoebuild/src/app/api/build/projects/[buildProjectId]/source-history/route.ts	product domain	outside selected entries
+apps/zoebuild/src/app/api/build/projects/import/route.ts	product domain	outside selected entries
+apps/zoebuild/src/app/api/internal/ai-result-retention/route.ts	product domain	outside selected entries
+apps/zoebuild/src/app/api/zoemail/route.ts	product domain	Build
+apps/zoebuild/src/components/builder/ProjectMediaLibrary.tsx	product presentation	outside selected entries
+apps/zoebuild/src/components/builder/ProjectVideoPreview.tsx	product presentation	outside selected entries
+apps/zoebuild/src/components/builder/PublishProjectButton.tsx	product presentation	outside selected entries
+apps/zoebuild/src/components/builder/ZoeBillingActionLinks.tsx	product presentation	outside selected entries
+apps/zoebuild/src/components/builder/ZoeBuildLanding.tsx	product presentation	outside selected entries
+apps/zoebuild/src/components/builder/ZoeBuildModeTabs.tsx	product presentation	outside selected entries
+apps/zoebuild/src/components/builder/ZoeBuildPromptComposer.tsx	product presentation	outside selected entries
+apps/zoebuild/src/components/builder/projectMediaApplicationImport.ts	product presentation	Build
+apps/zoebuild/src/components/builder/projectMediaClient.ts	product presentation	Build
+apps/zoebuild/src/components/builder/projectMultipartClient.ts	product presentation	Build
+apps/zoebuild/src/components/builder/projectSuggestions.ts	product presentation	outside selected entries
+apps/zoebuild/src/components/builder/projectUploadDigest.ts	product presentation	Build
+apps/zoebuild/src/components/builder/useReactDevelopmentPreview.ts	product presentation	outside selected entries
+apps/zoebuild/src/components/support/SupportSessionBar.tsx	product presentation	outside selected entries
+apps/zoebuild/src/lib/appOrigins.ts	product domain	Build
+apps/zoebuild/src/lib/auth/buildHandoff.ts	product domain	Build
+apps/zoebuild/src/lib/auth/supportPolicy.ts	product domain	Build
+apps/zoebuild/src/lib/auth/supportSession.ts	product domain	Build
+apps/zoebuild/src/lib/billing/creditShortage.ts	product domain	Build,Service
+apps/zoebuild/src/lib/billing/nativeStorageDisplay.ts	product domain	outside selected entries
+apps/zoebuild/src/lib/billing/platformBillingFlowEvidence.ts	product domain	outside selected entries
+apps/zoebuild/src/lib/billing/standaloneDatabaseInventory.ts	product domain	Build
+apps/zoebuild/src/lib/billing/v1DatabaseAuthoringAccess.ts	product domain	Build
+apps/zoebuild/src/lib/billing/v1FeatureAccess.ts	product domain	Build
+apps/zoebuild/src/lib/billing/v1FreeChatPresentation.ts	product presentation	outside selected entries
+apps/zoebuild/src/lib/billing/v1FreeWebsitePlanningAdmission.ts	product domain	Build
+apps/zoebuild/src/lib/billing/v1LocalTextStatus.ts	product domain	outside selected entries
+apps/zoebuild/src/lib/billing/v1PlanCapabilityPolicy.ts	product domain	Build
+apps/zoebuild/src/lib/build/activeSavedHistoryVersion.ts	product domain	Build
+apps/zoebuild/src/lib/build/advanceManagedImageReplacement.ts	product domain	outside selected entries
+apps/zoebuild/src/lib/build/aiBillingOperationIdentity.ts	product domain	Build
+apps/zoebuild/src/lib/build/aiBrowserAttemptRecovery.ts	product domain	outside selected entries
+apps/zoebuild/src/lib/build/aiCreditResultCrypto.ts	temporary compatibility	Build
+apps/zoebuild/src/lib/build/aiCreditResultJournal.ts	temporary compatibility	outside selected entries
+apps/zoebuild/src/lib/build/aiCreditResultRetention.ts	temporary compatibility	outside selected entries
+apps/zoebuild/src/lib/build/aiProjectScope.ts	product domain	Build
+apps/zoebuild/src/lib/build/billingReadinessDetail.ts	product domain	outside selected entries
+apps/zoebuild/src/lib/build/bootstrapBuildProjectLockfile.ts	product domain	Build
+apps/zoebuild/src/lib/build/boundedLunaEditReviewV12J16.ts	temporary compatibility	outside selected entries
+apps/zoebuild/src/lib/build/buildAccessSnapshot.ts	product domain	Build
+apps/zoebuild/src/lib/build/buildExecutorValidation.ts	product domain	Build
+apps/zoebuild/src/lib/build/buildPlanMedia.ts	product domain	Build
+apps/zoebuild/src/lib/build/buildWorkspaceMutation.ts	product domain	Build
+apps/zoebuild/src/lib/build/canonicalRasterVariant.ts	product domain	Build
+apps/zoebuild/src/lib/build/catalogSourceLifecycle.ts	product domain	Build
+apps/zoebuild/src/lib/build/catalogSourceLifecyclePlan.ts	product domain	Build
+apps/zoebuild/src/lib/build/cloudflareR2MediaServer.ts	product domain	Build
+apps/zoebuild/src/lib/build/committedPublicationSummary.ts	product domain	Build
+apps/zoebuild/src/lib/build/controlOwnedPreviews.ts	product domain	Build
+apps/zoebuild/src/lib/build/costAwareZoeBuildPlanning.ts	shared contract or client	Build
+apps/zoebuild/src/lib/build/createBuildProject.ts	product domain	outside selected entries
+apps/zoebuild/src/lib/build/createZoeBuildAiPlanner.ts	shared contract or client	Build
+apps/zoebuild/src/lib/build/creditMediaDeploymentPolicy.ts	product domain	Build
+apps/zoebuild/src/lib/build/creditMeteredImageCompletion.ts	product domain	Build
+apps/zoebuild/src/lib/build/creditMeteredVideoCompletion.ts	product domain	Build
+apps/zoebuild/src/lib/build/currentBuildAccess.ts	product domain	Build
+apps/zoebuild/src/lib/build/deleteOwnedBuildProject.ts	product domain	outside selected entries
+apps/zoebuild/src/lib/build/editorReferenceWorkspace.ts	product domain	Build
+apps/zoebuild/src/lib/build/editorReferenceWorkspaceFormat.ts	product domain	Build
+apps/zoebuild/src/lib/build/fetchAuthoritativeAppliedProject.ts	product domain	outside selected entries
+apps/zoebuild/src/lib/build/firstReviewedPaidEditModelV12J16B.ts	product domain	Build
+apps/zoebuild/src/lib/build/geminiVideoUsageReview.ts	temporary compatibility	Build
+apps/zoebuild/src/lib/build/generationFundingIdentity.ts	temporary compatibility	Build
+apps/zoebuild/src/lib/build/hostedActivationEvidence.ts	product domain	Build
+apps/zoebuild/src/lib/build/hostedProductionPolicy.ts	product domain	Build
+apps/zoebuild/src/lib/build/hostedPublicationDatabasePlan.ts	product domain	outside selected entries
+apps/zoebuild/src/lib/build/initialBuildGenerationAuthority.ts	product domain	Build
+apps/zoebuild/src/lib/build/initialBuildGenerationContract.ts	product domain	Build
+apps/zoebuild/src/lib/build/initialGeneratedProjectTitle.ts	product domain	Build
+apps/zoebuild/src/lib/build/initialWorkerPromotion.ts	product domain	Build
+apps/zoebuild/src/lib/build/initialWorkspaceAuthority.ts	product domain	Build
+apps/zoebuild/src/lib/build/inspectWebsiteLibraryFile.ts	product domain	Build
+apps/zoebuild/src/lib/build/invalidateManagedDependenciesOnManifestEdit.ts	product domain	Build
+apps/zoebuild/src/lib/build/lockProjectMediaReferences.ts	product domain	Build
+apps/zoebuild/src/lib/build/managedBinaryCommit.ts	product domain	Build
+apps/zoebuild/src/lib/build/managedBinaryNativePlacement.ts	product domain	Build
+apps/zoebuild/src/lib/build/managedBinaryPrismaPolicy.ts	product domain	Build
+apps/zoebuild/src/lib/build/managedBinaryR2Read.ts	product domain	Build
+apps/zoebuild/src/lib/build/managedBinaryReadPolicy.ts	product domain	Build
+apps/zoebuild/src/lib/build/managedBinaryResource.ts	product domain	Build
+apps/zoebuild/src/lib/build/managedBinaryRevision.ts	product domain	Build
+apps/zoebuild/src/lib/build/managedBinaryRevisionDigest.ts	product domain	Build
+apps/zoebuild/src/lib/build/managedBinarySourceWriter.ts	product domain	Build
+apps/zoebuild/src/lib/build/managedBinaryStaging.ts	product domain	Build
+apps/zoebuild/src/lib/build/managedBinaryUploadJournal.ts	product domain	Build
+apps/zoebuild/src/lib/build/managedBinaryVariantBinding.ts	product domain	Build
+apps/zoebuild/src/lib/build/managedBinaryVariantPins.ts	product domain	Build
+apps/zoebuild/src/lib/build/managedBinaryWorkspace.ts	product domain	Build
+apps/zoebuild/src/lib/build/managedCatalogProjection.ts	product domain	Build
+apps/zoebuild/src/lib/build/managedImageReplacementCommand.ts	product domain	Build
+apps/zoebuild/src/lib/build/managedImageReplacementJournal.ts	product domain	Build
+apps/zoebuild/src/lib/build/managedImageReplacementOrganization.ts	product domain	Build
+apps/zoebuild/src/lib/build/managedImageReplacementPromotion.ts	product domain	Build
+apps/zoebuild/src/lib/build/managedNativeRasterPolicy.ts	product domain	Build
+apps/zoebuild/src/lib/build/managedOriginalAuthorityInTransaction.ts	product domain	Build
+apps/zoebuild/src/lib/build/managedSourceAssetLinks.ts	product domain	Build
+apps/zoebuild/src/lib/build/mediaCreditReservationGuide.ts	product domain	outside selected entries
+apps/zoebuild/src/lib/build/mediaGenerationBudget.ts	temporary compatibility	outside selected entries
+apps/zoebuild/src/lib/build/mediaUsageEvidenceRedaction.ts	temporary compatibility	outside selected entries
+apps/zoebuild/src/lib/build/meteredAiJsonExecution.ts	temporary compatibility	outside selected entries
+apps/zoebuild/src/lib/build/meteredZoeBuildPlanning.ts	product domain	Build
+apps/zoebuild/src/lib/build/openAiImageUsageReview.ts	product domain	Build
+apps/zoebuild/src/lib/build/operationVerificationPolicy.ts	product domain	Build
+apps/zoebuild/src/lib/build/originalMultipartPolicy.ts	product domain	Build
+apps/zoebuild/src/lib/build/ownedMultipartDelivery.ts	product domain	Build
+apps/zoebuild/src/lib/build/ownedOriginalPurge.ts	product domain	Build
+apps/zoebuild/src/lib/build/prepareInitialWorkerWorkspace.ts	product domain	Build
+apps/zoebuild/src/lib/build/previewOwnerSessions.ts	product domain	Build
+apps/zoebuild/src/lib/build/prismaBuildMediaCatalog.ts	product domain	Build
+apps/zoebuild/src/lib/build/prismaBuildMediaOptimizationClaims.ts	product domain	Build
+apps/zoebuild/src/lib/build/prismaBuildMediaVariantCatalog.ts	product domain	Build
+apps/zoebuild/src/lib/build/prismaManagedBinaryPort.ts	product domain	Build
+apps/zoebuild/src/lib/build/prismaManagedBinaryRead.ts	product domain	Build
+apps/zoebuild/src/lib/build/privateBuildMediaHttp.ts	product domain	Build
+apps/zoebuild/src/lib/build/privateMediaTransport.ts	product domain	Build
+apps/zoebuild/src/lib/build/privateMp4Inspector.ts	product domain	Build
+apps/zoebuild/src/lib/build/privateMultipartDelivery.ts	product domain	Build
+apps/zoebuild/src/lib/build/privateNativeRasterInspector.ts	product domain	Build
+apps/zoebuild/src/lib/build/privatePngInspector.ts	product domain	Build
+apps/zoebuild/src/lib/build/privateRasterInspection.ts	product domain	Build
+apps/zoebuild/src/lib/build/privateWebsitePassiveAssetInspector.ts	product domain	Build
+apps/zoebuild/src/lib/build/productionAiBillingReadiness.ts	temporary compatibility	outside selected entries
+apps/zoebuild/src/lib/build/productionAiBillingRegistry.ts	temporary compatibility	outside selected entries
+apps/zoebuild/src/lib/build/projectApplicationBinary.ts	product domain	Build
+apps/zoebuild/src/lib/build/projectAssistantResize.ts	product domain	outside selected entries
+apps/zoebuild/src/lib/build/projectDatabaseBrowserClient.ts	product domain	Build
+apps/zoebuild/src/lib/build/projectDatabaseBrowserConfiguration.ts	product domain	Build
+apps/zoebuild/src/lib/build/projectDatabaseBrowserContract.ts	product domain	Build,Service
+apps/zoebuild/src/lib/build/projectDocumentExtraction.ts	product domain	Build
+apps/zoebuild/src/lib/build/projectEditorReferenceWorkspace.ts	product domain	Build
+apps/zoebuild/src/lib/build/projectFileInventory.ts	product domain	Build
+apps/zoebuild/src/lib/build/projectFileOrganization.ts	product domain	Build
+apps/zoebuild/src/lib/build/projectFileOrganizationContract.ts	product domain	Build
+apps/zoebuild/src/lib/build/projectFileReadEvidence.ts	product domain	Build
+apps/zoebuild/src/lib/build/projectFileSelection.ts	product domain	Build
+apps/zoebuild/src/lib/build/projectFileTextEvidence.ts	product domain	Build
+apps/zoebuild/src/lib/build/projectTextPolicyBounds.ts	temporary compatibility	outside selected entries
+apps/zoebuild/src/lib/build/projectUploadIdentity.ts	product domain	Build
+apps/zoebuild/src/lib/build/promoteProjectLibraryReplacement.ts	product domain	Build
+apps/zoebuild/src/lib/build/publicSuffixList.snapshot.ts	product domain	Build
+apps/zoebuild/src/lib/build/publishOrigins.ts	product domain	Build
+apps/zoebuild/src/lib/build/publishedArtifactIdentity.ts	product domain	Build
+apps/zoebuild/src/lib/build/publishedDeploymentStatus.ts	product domain	Build
+apps/zoebuild/src/lib/build/publishedMediaRateEvidence.ts	temporary compatibility	Build
+apps/zoebuild/src/lib/build/publishedModelPriceReviews.ts	temporary compatibility	outside selected entries
+apps/zoebuild/src/lib/build/quickImportAvInspector.ts	product domain	Build
+apps/zoebuild/src/lib/build/quickImportAvSignature.ts	product domain	Build
+apps/zoebuild/src/lib/build/quickSupport.ts	product domain	Build
+apps/zoebuild/src/lib/build/reactCommerceCapability.ts	product domain	Build
+apps/zoebuild/src/lib/build/reactPreviewApplicationOrigin.ts	product domain	Build
+apps/zoebuild/src/lib/build/reactPreviewPublicSuffix.ts	product domain	Build
+apps/zoebuild/src/lib/build/reactPreviewRunnerClient.ts	product domain	Build
+apps/zoebuild/src/lib/build/reactPreviewSessionRecovery.ts	product domain	outside selected entries
+apps/zoebuild/src/lib/build/readBuildProjects.ts	product domain	Build
+apps/zoebuild/src/lib/build/readManagedBinaryRevisionInTransaction.ts	product domain	Build
+apps/zoebuild/src/lib/build/requestZoeBuildPlan.ts	product domain	outside selected entries
+apps/zoebuild/src/lib/build/resolveRetainedBinarySource.ts	product domain	Build
+apps/zoebuild/src/lib/build/retainedBinarySourceTransport.ts	product domain	Build
+apps/zoebuild/src/lib/build/reviewedAiBillingRegistry.ts	temporary compatibility	outside selected entries
+apps/zoebuild/src/lib/build/reviewedMediaPricing.ts	temporary compatibility	Build
+apps/zoebuild/src/lib/build/revisionHistoryInspection.ts	product domain	Build
+apps/zoebuild/src/lib/build/saveBuildProjectSource.ts	product domain	Build
+apps/zoebuild/src/lib/build/serverOwnedZoeBuildMetering.ts	product domain	Build
+apps/zoebuild/src/lib/build/shopifyChatContinuation.ts	product domain	Build
+apps/zoebuild/src/lib/build/sourceMediaDelivery.ts	product domain	Build
+apps/zoebuild/src/lib/build/standaloneActiveRuntimePlan.ts	product domain	Build
+apps/zoebuild/src/lib/build/standaloneAdditiveMigrationPolicy.ts	product domain	Build
+apps/zoebuild/src/lib/build/standaloneDatabaseTransport.ts	product domain	Build
+apps/zoebuild/src/lib/build/standaloneDevelopmentDataPreservation.ts	product domain	Build
+apps/zoebuild/src/lib/build/standaloneDevelopmentMigrationAuthority.ts	product domain	Build
+apps/zoebuild/src/lib/build/standaloneDevelopmentMigrationJournal.ts	product domain	Build
+apps/zoebuild/src/lib/build/standaloneDevelopmentMigrationPlan.ts	product domain	Build
+apps/zoebuild/src/lib/build/standaloneDevelopmentMigrationTicket.ts	product domain	Build
+apps/zoebuild/src/lib/build/standaloneDevelopmentSchemaAdmission.ts	product domain	Build
+apps/zoebuild/src/lib/build/standaloneDraftVerificationPlan.ts	product domain	Build,Service
+apps/zoebuild/src/lib/build/standaloneExistingDataCopyTransport.ts	product domain	Build
+apps/zoebuild/src/lib/build/standaloneExistingDataRecoveryArchive.ts	product domain	Build
+apps/zoebuild/src/lib/build/standaloneExistingDataVerification.ts	product domain	Build
+apps/zoebuild/src/lib/build/standaloneInitialDevelopmentApplyOrder.ts	product domain	Build
+apps/zoebuild/src/lib/build/standaloneRepairContinuation.ts	product domain	Build,Service
+apps/zoebuild/src/lib/build/standaloneSyntheticBrowserDebug.ts	product domain	Build
+apps/zoebuild/src/lib/build/standaloneTrustedAdditiveApply.ts	product domain	Build
+apps/zoebuild/src/lib/build/standaloneTrustedExistingDataApply.ts	product domain	Build
+apps/zoebuild/src/lib/build/standaloneVerificationDatabaseAuthority.ts	product domain	Build
+apps/zoebuild/src/lib/build/standaloneVerificationMigrationJournal.ts	product domain	Build
+apps/zoebuild/src/lib/build/standaloneVerificationRuntimeJournal.ts	product domain	Build
+apps/zoebuild/src/lib/build/standaloneVerifiedSourcePromotion.ts	product domain	Build
+apps/zoebuild/src/lib/build/starterProjectSpecifications.ts	product domain	Build
+apps/zoebuild/src/lib/build/v1LocalCreditMediaAdmission.ts	product domain	Build
+apps/zoebuild/src/lib/build/v1LocalProjectTextBilling.ts	product domain	Build
+apps/zoebuild/src/lib/build/verificationFailure.ts	product domain	Build
+apps/zoebuild/src/lib/build/verifiedAiCreditReservationPolicy.ts	temporary compatibility	outside selected entries
+apps/zoebuild/src/lib/build/verifyCompletedOriginalPurge.ts	product domain	Build
+apps/zoebuild/src/lib/build/websitePassiveAssetStructure.ts	product domain	Build
+apps/zoebuild/src/lib/build/zoeAgentBuildFeedback.ts	product domain	Build
+apps/zoebuild/src/lib/build/zoeAgentCheckpointState.ts	product domain	Build
+apps/zoebuild/src/lib/build/zoeAgentCheckpointStore.ts	product domain	Build
+apps/zoebuild/src/lib/build/zoeAgentCommitOutcome.ts	product domain	Build
+apps/zoebuild/src/lib/build/zoeAgentContextWindow.ts	temporary compatibility	outside selected entries
+apps/zoebuild/src/lib/build/zoeAgentEditConvergence.ts	temporary compatibility	outside selected entries
+apps/zoebuild/src/lib/build/zoeAgentExecution.ts	product domain	Build
+apps/zoebuild/src/lib/build/zoeAgentFunctionalVerification.ts	product domain	Build,Service
+apps/zoebuild/src/lib/build/zoeAgentImageExecution.ts	product domain	Build
+apps/zoebuild/src/lib/build/zoeAgentIntentHandoff.ts	product domain	Build
+apps/zoebuild/src/lib/build/zoeAgentMediaIntent.ts	product domain	Build,Service
+apps/zoebuild/src/lib/build/zoeAgentRepairStrategy.ts	temporary compatibility	outside selected entries
+apps/zoebuild/src/lib/build/zoeAgentStepBudget.ts	temporary compatibility	Build
+apps/zoebuild/src/lib/build/zoeAiBillingAction.ts	product domain	Build
+apps/zoebuild/src/lib/build/zoeAnswerActivity.ts	product presentation	Build
+apps/zoebuild/src/lib/build/zoeAnswerEventStream.ts	product domain	Build
+apps/zoebuild/src/lib/build/zoeAssistantAnswerService.ts	product domain	Build
+apps/zoebuild/src/lib/build/zoeAssistantEditService.ts	product domain	Build
+apps/zoebuild/src/lib/build/zoeAssistantExecutionLifetime.ts	product domain	outside selected entries
+apps/zoebuild/src/lib/build/zoeAssistantIntentService.ts	product domain	Build
+apps/zoebuild/src/lib/build/zoeAssistantPerformance.ts	product domain	Build
+apps/zoebuild/src/lib/build/zoeAssistantProjectContext.ts	product domain	Build
+apps/zoebuild/src/lib/build/zoeAssistantRequestControl.ts	product domain	outside selected entries
+apps/zoebuild/src/lib/build/zoeAssistantServiceIntent.ts	product domain	Build
+apps/zoebuild/src/lib/build/zoeAssistantSourceEvidence.ts	product domain	Build
+apps/zoebuild/src/lib/build/zoeAutoApplyStyleEdit.ts	product domain	Build
+apps/zoebuild/src/lib/build/zoeBillingDiagnostic.ts	product domain	Build
+apps/zoebuild/src/lib/build/zoeBrowserDebugAgent.ts	shared contract or client	Build
+apps/zoebuild/src/lib/build/zoeCapabilityEvidence.ts	product domain	Build
+apps/zoebuild/src/lib/build/zoeCapabilityReality.ts	product domain	Build
+apps/zoebuild/src/lib/build/zoeChatActivity.ts	product presentation	Build,Service
+apps/zoebuild/src/lib/build/zoeChatAutoFollow.ts	product domain	outside selected entries
+apps/zoebuild/src/lib/build/zoeChatDocumentExport.ts	product domain	Build
+apps/zoebuild/src/lib/build/zoeChatGeneratedDocument.ts	product domain	outside selected entries
+apps/zoebuild/src/lib/build/zoeChatGeneratedImage.ts	product domain	Build
+apps/zoebuild/src/lib/build/zoeChatHistoryClient.ts	product domain	outside selected entries
+apps/zoebuild/src/lib/build/zoeChatHistoryContract.ts	temporary compatibility	Build
+apps/zoebuild/src/lib/build/zoeChatImageGeneration.ts	product domain	outside selected entries
+apps/zoebuild/src/lib/build/zoeChatInteraction.ts	product domain	Build
+apps/zoebuild/src/lib/build/zoeChatMessageActions.ts	product domain	outside selected entries
+apps/zoebuild/src/lib/build/zoeChatRevisionAncestry.ts	product domain	Build
+apps/zoebuild/src/lib/build/zoeChatTurns.ts	product domain	outside selected entries
+apps/zoebuild/src/lib/build/zoeChatVideoGeneration.ts	product domain	Build
+apps/zoebuild/src/lib/build/zoeComposerImageAttachments.ts	product domain	Build
+apps/zoebuild/src/lib/build/zoeConversationContext.ts	temporary compatibility	outside selected entries
+apps/zoebuild/src/lib/build/zoeConversationTransport.ts	shared contract or client	Build
+apps/zoebuild/src/lib/build/zoeConversationV2.ts	temporary compatibility	Build
+apps/zoebuild/src/lib/build/zoeDatabaseAllocationBinding.ts	product domain	Build
+apps/zoebuild/src/lib/build/zoeDatabaseRecordCommand.ts	product domain	Build
+apps/zoebuild/src/lib/build/zoeDatabaseRecordCommandJournal.ts	product domain	Build
+apps/zoebuild/src/lib/build/zoeDatabaseRecordProposal.ts	product domain	Build
+apps/zoebuild/src/lib/build/zoeDatabaseRecordQuery.ts	product domain	Build
+apps/zoebuild/src/lib/build/zoeDatabaseSchemaCompletion.ts	product domain	Build,Service
+apps/zoebuild/src/lib/build/zoeDatabaseSchemaTool.ts	product domain	Build
+apps/zoebuild/src/lib/build/zoeDeploymentEvidence.ts	product domain	Build
+apps/zoebuild/src/lib/build/zoeDeploymentReality.ts	product domain	Build
+apps/zoebuild/src/lib/build/zoeDocumentFormat.ts	product domain	Build
+apps/zoebuild/src/lib/build/zoeDraftSyntax.ts	product domain	Build,Service
+apps/zoebuild/src/lib/build/zoeDurableGenerationGrant.ts	product domain	Build
+apps/zoebuild/src/lib/build/zoeDurableMediaIntent.ts	product domain	Build
+apps/zoebuild/src/lib/build/zoeDurableMediaPlacement.ts	product domain	Build
+apps/zoebuild/src/lib/build/zoeEditClarification.ts	product domain	Build
+apps/zoebuild/src/lib/build/zoeEditEventStream.ts	product domain	outside selected entries
+apps/zoebuild/src/lib/build/zoeEditFailureDiagnostic.ts	product domain	Build
+apps/zoebuild/src/lib/build/zoeExactSourcePatch.ts	temporary compatibility	outside selected entries
+apps/zoebuild/src/lib/build/zoeFrameworkApiReference.ts	product domain	Service
+apps/zoebuild/src/lib/build/zoeFrameworkReference.generated.ts	product domain	Service
+apps/zoebuild/src/lib/build/zoeFreshEditorSubmission.ts	product domain	outside selected entries
+apps/zoebuild/src/lib/build/zoeFrontendRecoveryPolicy.ts	product domain	Build
+apps/zoebuild/src/lib/build/zoeGeminiVideoGeneration.ts	temporary compatibility	Build
+apps/zoebuild/src/lib/build/zoeGeneratedDocument.ts	product domain	Build
+apps/zoebuild/src/lib/build/zoeGeneratedDocumentReceipt.ts	product domain	Build
+apps/zoebuild/src/lib/build/zoeGenerationAdmission.ts	product domain	Build
+apps/zoebuild/src/lib/build/zoeGenerationCompletionEmail.ts	product domain	Build
+apps/zoebuild/src/lib/build/zoeGenerationContinuation.ts	product domain	Build
+apps/zoebuild/src/lib/build/zoeGenerationEmailConfig.ts	product domain	Build
+apps/zoebuild/src/lib/build/zoeGenerationEmailJournal.ts	product domain	Build
+apps/zoebuild/src/lib/build/zoeGenerationEmailPolicy.ts	product domain	Build
+apps/zoebuild/src/lib/build/zoeGenerationStepPolicy.ts	product domain	Build,Service
+apps/zoebuild/src/lib/build/zoeGenerationSubmission.ts	product domain	Build
+apps/zoebuild/src/lib/build/zoeGenerationSubmissionHttp.ts	product domain	Build
+apps/zoebuild/src/lib/build/zoeGenerationSubmissionJournal.ts	product domain	Build
+apps/zoebuild/src/lib/build/zoeGenerationSupervisor.ts	product domain	outside selected entries
+apps/zoebuild/src/lib/build/zoeImageReferenceEvidence.ts	product domain	Build
+apps/zoebuild/src/lib/build/zoeInitialGenerationRetry.ts	product domain	Build
+apps/zoebuild/src/lib/build/zoeIntentFailureDiagnostic.ts	product domain	Build
+apps/zoebuild/src/lib/build/zoeInterruptedProviderRecovery.ts	product domain	Build
+apps/zoebuild/src/lib/build/zoeLocalVideoCodec.ts	product domain	Build
+apps/zoebuild/src/lib/build/zoeMediaGeneration.ts	temporary compatibility	Build
+apps/zoebuild/src/lib/build/zoeMediaGenerationProvider.ts	temporary compatibility	outside selected entries
+apps/zoebuild/src/lib/build/zoeMediaHttp.ts	product domain	Build
+apps/zoebuild/src/lib/build/zoeMediaJobStore.ts	product domain	Build
+apps/zoebuild/src/lib/build/zoeMediaJournal.ts	product domain	Build
+apps/zoebuild/src/lib/build/zoeMediaOptimizationServer.ts	product domain	Build
+apps/zoebuild/src/lib/build/zoeMediaPlacement.ts	product domain	Build
+apps/zoebuild/src/lib/build/zoeMediaPlacementServer.ts	product domain	Build
+apps/zoebuild/src/lib/build/zoeMediaPreviewReference.ts	product domain	Build,Service
+apps/zoebuild/src/lib/build/zoeNativeMediaLiterals.ts	product domain	Build
+apps/zoebuild/src/lib/build/zoeOpenAiImageGeneration.ts	temporary compatibility	Build
+apps/zoebuild/src/lib/build/zoeOriginalMultipartAdvance.ts	product domain	outside selected entries
+apps/zoebuild/src/lib/build/zoePreparationRecovery.ts	product domain	Build
+apps/zoebuild/src/lib/build/zoeProductionBillingGate.ts	temporary compatibility	outside selected entries
+apps/zoebuild/src/lib/build/zoeProjectAgentLoop.ts	shared contract or client	Build
+apps/zoebuild/src/lib/build/zoeProjectAgentPorts.ts	product domain	Service
+apps/zoebuild/src/lib/build/zoeProjectFileCommandContract.ts	product domain	Build
+apps/zoebuild/src/lib/build/zoeProjectFileCommands.ts	product domain	Build
+apps/zoebuild/src/lib/build/zoeProjectFileTools.ts	product domain	Build,Service
+apps/zoebuild/src/lib/build/zoeProjectImageGeneration.ts	product domain	Build
+apps/zoebuild/src/lib/build/zoeProjectVideoGeneration.ts	product domain	Build
+apps/zoebuild/src/lib/build/zoeProposalRejectionEvidence.ts	temporary compatibility	outside selected entries
+apps/zoebuild/src/lib/build/zoePublicActivityText.ts	product presentation	Build,Service
+apps/zoebuild/src/lib/build/zoePublicPagePlan.ts	product domain	Service
+apps/zoebuild/src/lib/build/zoePublicWebSearch.ts	temporary compatibility	outside selected entries
+apps/zoebuild/src/lib/build/zoeReactDesignEvidence.ts	product domain	Build
+apps/zoebuild/src/lib/build/zoeReactEditReadiness.ts	product domain	Build
+apps/zoebuild/src/lib/build/zoeReactIsolatedBuild.ts	product domain	Build
+apps/zoebuild/src/lib/build/zoeReactPageGraphValidation.ts	product domain	Build
+apps/zoebuild/src/lib/build/zoeReactRouteEdits.ts	product domain	Build
+apps/zoebuild/src/lib/build/zoeReadOnlyIntentRecovery.ts	shared contract or client	Build
+apps/zoebuild/src/lib/build/zoeRetainedGenerationAuthority.ts	product domain	Build
+apps/zoebuild/src/lib/build/zoeRetainedResumeCommand.ts	product domain	Build
+apps/zoebuild/src/lib/build/zoeReviewedProposalSessionV12K11N.ts	product domain	outside selected entries
+apps/zoebuild/src/lib/build/zoeSavedGenerationTasks.ts	product domain	Build
+apps/zoebuild/src/lib/build/zoeSavedRepairProvenance.ts	product domain	Build
+apps/zoebuild/src/lib/build/zoeSavedRepairScope.ts	product domain	Build
+apps/zoebuild/src/lib/build/zoeSavedRevisionDiagnostic.ts	product domain	outside selected entries
+apps/zoebuild/src/lib/build/zoeSearchMarkdownPresentation.ts	product presentation	outside selected entries
+apps/zoebuild/src/lib/build/zoeSearchSourceCards.ts	product presentation	outside selected entries
+apps/zoebuild/src/lib/build/zoeSearchSourceThumbnail.ts	product domain	Build
+apps/zoebuild/src/lib/build/zoeSemanticIntent.ts	product domain	Build
+apps/zoebuild/src/lib/build/zoeShopifyApproval.ts	product domain	Build,Service
+apps/zoebuild/src/lib/build/zoeShopifyDiscoveryContract.ts	product domain	Build,Service
+apps/zoebuild/src/lib/build/zoeShopifyDiscoveryTool.ts	product domain	Build
+apps/zoebuild/src/lib/build/zoeSourceEditLimits.ts	temporary compatibility	Build
+apps/zoebuild/src/lib/build/zoeSourceOnlySave.ts	product domain	Build
+apps/zoebuild/src/lib/build/zoeSourceSaveWarning.ts	product domain	Build
+apps/zoebuild/src/lib/build/zoeStandaloneBrowserRepair.ts	product domain	Build
+apps/zoebuild/src/lib/build/zoeStandaloneCompilerPreflight.ts	product domain	Build,Service
+apps/zoebuild/src/lib/build/zoeStandaloneDraftAuthority.ts	product domain	Build
+apps/zoebuild/src/lib/build/zoeStandaloneDraftDependencies.ts	product domain	Build
+apps/zoebuild/src/lib/build/zoeStandaloneDraftMigration.ts	product domain	Build
+apps/zoebuild/src/lib/build/zoeStandalonePreparationDiagnostic.ts	product domain	Build
+apps/zoebuild/src/lib/build/zoeStandaloneProviderRecovery.ts	product domain	Build
+apps/zoebuild/src/lib/build/zoeStaticPageLinks.ts	product domain	Build
+apps/zoebuild/src/lib/build/zoeTanstackAgentProposal.ts	product domain	Build
+apps/zoebuild/src/lib/build/zoeTanstackEditProposal.ts	product domain	Build
+apps/zoebuild/src/lib/build/zoeTanstackReviewedCommit.ts	product domain	Build
+apps/zoebuild/src/lib/build/zoeTanstackSourcePolicy.ts	product domain	Build,Service
+apps/zoebuild/src/lib/build/zoeTanstackWorkerCandidate.ts	product domain	Build
+apps/zoebuild/src/lib/build/zoeTanstackWorkerReceipt.ts	product domain	Build
+apps/zoebuild/src/lib/build/zoeTanstackWorkerTransport.ts	product domain	Build
+apps/zoebuild/src/lib/build/zoeTargetedSourceEdit.ts	product domain	Build
+apps/zoebuild/src/lib/build/zoeTaskWatch.ts	product domain	Build
+apps/zoebuild/src/lib/build/zoeUploadedImage.ts	product domain	Build
+apps/zoebuild/src/lib/build/zoeUploadedProjectFile.ts	product domain	Build
+apps/zoebuild/src/lib/build/zoeVerificationRetry.ts	product domain	Build
+apps/zoebuild/src/lib/build/zoeVerificationRetryPolicy.ts	product domain	Build
+apps/zoebuild/src/lib/build/zoeVerifiedCandidateEvidence.ts	product domain	Build,Service
+apps/zoebuild/src/lib/build/zoeVersionChatScope.ts	product domain	Build
+apps/zoebuild/src/lib/build/zoeVideoAuthorizedAdvance.ts	product domain	outside selected entries
+apps/zoebuild/src/lib/build/zoeVideoBackgroundBatch.ts	temporary compatibility	outside selected entries
+apps/zoebuild/src/lib/build/zoeVideoFailure.ts	temporary compatibility	Build
+apps/zoebuild/src/lib/build/zoeVideoGenerationInput.ts	temporary compatibility	Build
+apps/zoebuild/src/lib/build/zoeVideoImportStage.ts	temporary compatibility	outside selected entries
+apps/zoebuild/src/lib/build/zoeVideoJobLifecycle.ts	temporary compatibility	Build
+apps/zoebuild/src/lib/build/zoeVideoReferencePlacement.ts	product domain	Build,Service
+apps/zoebuild/src/lib/build/zoeVideoTransport.ts	product domain	Build
+apps/zoebuild/src/lib/build/zoeWorkingPreview.ts	product domain	Build
+apps/zoebuild/src/lib/commerce/candidateCommerceAuthority.ts	product domain	Build
+apps/zoebuild/src/lib/commerce/candidateCommerceAuthorityError.ts	product domain	Build
+apps/zoebuild/src/lib/commerce/candidateCommerceGrantStore.ts	product domain	Build
+apps/zoebuild/src/lib/commerce/commerceCartToken.ts	product domain	Build
+apps/zoebuild/src/lib/commerce/commercePaymentProviderRef.ts	product domain	Build
+apps/zoebuild/src/lib/commerce/commercePreviewOperations.ts	product domain	Build
+apps/zoebuild/src/lib/commerce/commerceProviderCatalog.ts	product domain	Build
+apps/zoebuild/src/lib/commerce/commerceProviderExecutableManifests.ts	product domain	Build
+apps/zoebuild/src/lib/commerce/commerceProviderResolver.ts	product domain	Build
+apps/zoebuild/src/lib/commerce/commerceRuntime.ts	product domain	Build
+apps/zoebuild/src/lib/commerce/commerceRuntimeRegistry.ts	product domain	Build
+apps/zoebuild/src/lib/commerce/externalCommerceCartHandle.ts	product domain	Build
+apps/zoebuild/src/lib/commerce/nativeCommerceCart.ts	product domain	Build
+apps/zoebuild/src/lib/commerce/nativeCommerceCatalog.ts	product domain	Build
+apps/zoebuild/src/lib/commerce/nativeCommerceCheckout.ts	product domain	Build
+apps/zoebuild/src/lib/commerce/nativeCommerceProvider.ts	product domain	Build
+apps/zoebuild/src/lib/commerce/nativePreviewCommerceContract.ts	product domain	Build
+apps/zoebuild/src/lib/commerce/paymentService.ts	product domain	Build
+apps/zoebuild/src/lib/commerce/readBoundedRequestBody.ts	product domain	Build
+apps/zoebuild/src/lib/commerce/shopifyBoundPreviewRouting.ts	product domain	Build
+apps/zoebuild/src/lib/commerce/shopifyCommerceRuntimeAdapter.ts	product domain	Build
+apps/zoebuild/src/lib/commerce/shopifyConnectorAuthorization.ts	product domain	Build
+apps/zoebuild/src/lib/commerce/shopifyContentContract.ts	product domain	Build,Service
+apps/zoebuild/src/lib/commerce/shopifyContentReads.ts	product domain	Build
+apps/zoebuild/src/lib/commerce/shopifyContentWrites.ts	product domain	Build,Service
+apps/zoebuild/src/lib/commerce/shopifyEffectiveAccessScopes.ts	product domain	Build
+apps/zoebuild/src/lib/commerce/shopifyFilePublish.ts	product domain	Build,Service
+apps/zoebuild/src/lib/commerce/shopifyFilePublishContract.ts	product domain	Build,Service
+apps/zoebuild/src/lib/commerce/shopifyHostedCheckout.ts	product domain	Build
+apps/zoebuild/src/lib/commerce/shopifyInstallationContext.ts	product domain	Build
+apps/zoebuild/src/lib/commerce/shopifyMutationJournal.ts	product domain	Build,Service
+apps/zoebuild/src/lib/commerce/shopifyOAuthCallbackBoundary.ts	product domain	Build
+apps/zoebuild/src/lib/commerce/shopifyOAuthRouteAccess.ts	product domain	Build
+apps/zoebuild/src/lib/commerce/shopifyOAuthRouteFlow.ts	product domain	Build
+apps/zoebuild/src/lib/commerce/shopifyOAuthTransport.ts	product domain	Build
+apps/zoebuild/src/lib/commerce/shopifyOpaqueCartBridge.ts	product domain	Build
+apps/zoebuild/src/lib/commerce/shopifyOwnedMediaSource.ts	product domain	Build
+apps/zoebuild/src/lib/commerce/shopifyOwnerContent.ts	product domain	Build
+apps/zoebuild/src/lib/commerce/shopifyOwnerMutationExecution.ts	product domain	Build
+apps/zoebuild/src/lib/commerce/shopifyPermissionPlan.ts	product domain	Build
+apps/zoebuild/src/lib/commerce/shopifyPreviewRouting.ts	product domain	Build
+apps/zoebuild/src/lib/commerce/shopifyRuntimeRegistration.ts	product domain	Build
+apps/zoebuild/src/lib/commerce/shopifySharedCommerceBinding.ts	product domain	Build
+apps/zoebuild/src/lib/commerce/shopifySharedInstallation.ts	product domain	Build
+apps/zoebuild/src/lib/commerce/shopifyStorefrontCart.ts	product domain	Build
+apps/zoebuild/src/lib/commerce/shopifyStorefrontCatalog.ts	product domain	Build
+apps/zoebuild/src/lib/commerce/shopifyStorefrontDomain.ts	product domain	Build,Service
+apps/zoebuild/src/lib/commerce/shopifyStorefrontGraphql.ts	product domain	Build
+apps/zoebuild/src/lib/commerce/stripeCommerceCheckout.ts	product domain	Build
+apps/zoebuild/src/lib/commerce/stripeCommerceReconciliation.ts	product domain	Build
+apps/zoebuild/src/lib/integrations/connectorAuthorizationContract.ts	product domain	Build
+apps/zoebuild/src/lib/integrations/connectorAuthorizationRegistry.ts	product domain	Build
+apps/zoebuild/src/lib/integrations/connectorAuthorizationWaiting.ts	product domain	Build
+apps/zoebuild/src/lib/integrations/connectorInstallationAuthority.ts	product domain	Build
+apps/zoebuild/src/lib/integrations/connectorInstallationEnvelope.ts	product domain	Build
+apps/zoebuild/src/lib/integrations/providerDirectoryCatalog.ts	product domain	Build
+apps/zoebuild/src/lib/server/runnerActorKey.ts	product domain	Build
+apps/zoemail/src/applications.ts	product domain	Mail
+apps/zoemail/src/commands.ts	product domain	outside selected entries
+apps/zoemail/src/input.ts	product domain	Mail
+apps/zoemail/src/network.ts	product domain	Mail
+apps/zoemail/src/payloadStorage.ts	product domain	Mail
+apps/zoemail/src/provider.ts	product domain	Mail
+apps/zoemail/src/publication.ts	product domain	Mail
+apps/zoemail/src/runtime.ts	product domain	Mail
+apps/zoemail/src/runtimePolicy.ts	product domain	Mail
+apps/zoemail/src/store.ts	product domain	Mail
+apps/zoemail/src/studio.ts	product domain	Mail
+apps/zoemail/src/vault.ts	product domain	Mail
+apps/zoemail/src/workspaceCapabilities.ts	product domain	outside selected entries
+packages/ai-client/src/client.ts	shared contract or client	Build
+packages/ai-client/src/mail.ts	shared contract or client	Mail
+packages/ai-client/src/protocol.ts	shared contract or client	Build,Service
+packages/ai-client/src/workflow.ts	shared contract or client	Build,Service
+packages/ai-client/src/zoeMediaGenerationProvider.ts	shared contract or client	Service
+packages/ai-client/src/zoeVideoFailure.ts	shared contract or client	Build
+packages/ai-core/src/aiCreditResultCrypto.ts	shared contract or client	Build,Service
+packages/ai-core/src/aiCreditResultJournal.ts	shared contract or client	Build
+packages/ai-core/src/aiCreditResultRetention.ts	shared contract or client	outside selected entries
+packages/ai-core/src/boundedLunaEditReviewV12J16.ts	canonical ZoeAI	outside selected entries
+packages/ai-core/src/buildAgent.ts	canonical ZoeAI	Service
+packages/ai-core/src/buildAgentContract.ts	shared contract or client	Build,Service
+packages/ai-core/src/config.ts	canonical ZoeAI	Build,Service
+packages/ai-core/src/geminiVideoUsageReview.ts	shared contract or client	Build
+packages/ai-core/src/generationFundingIdentity.ts	shared contract or client	Build,Service
+packages/ai-core/src/intentRecovery.ts	canonical ZoeAI	Service
+packages/ai-core/src/localPolicy.ts	canonical ZoeAI	Build,Service
+packages/ai-core/src/mail.ts	canonical ZoeAI	Service
+packages/ai-core/src/mediaClient.ts	shared contract or client	Build
+packages/ai-core/src/mediaGenerationBudget.ts	shared contract or client	Build
+packages/ai-core/src/mediaModels.ts	canonical ZoeAI	Build,Service
+packages/ai-core/src/mediaUsageEvidenceRedaction.ts	canonical ZoeAI	outside selected entries
+packages/ai-core/src/meteredAiJsonExecution.ts	shared contract or client	Build,Service
+packages/ai-core/src/planProject.ts	canonical ZoeAI	Service
+packages/ai-core/src/planning.ts	canonical ZoeAI	Service
+packages/ai-core/src/productionAiBillingReadiness.ts	shared contract or client	Build,Service
+packages/ai-core/src/productionAiBillingRegistry.ts	shared contract or client	Build,Service
+packages/ai-core/src/projectPrompts.ts	canonical ZoeAI	Build,Service
+packages/ai-core/src/projectTextPolicyBounds.ts	canonical ZoeAI	Build,Service
+packages/ai-core/src/providers.ts	canonical ZoeAI	Service
+packages/ai-core/src/publishedMediaRateEvidence.ts	shared contract or client	Build
+packages/ai-core/src/publishedModelPriceReviews.ts	shared contract or client	Build,Service
+packages/ai-core/src/queryRedaction.ts	shared contract or client	Build
+packages/ai-core/src/realOpenAiUsageEvidence.ts	canonical ZoeAI	outside selected entries
+packages/ai-core/src/reviewedAiBillingRegistry.ts	shared contract or client	Build,Service
+packages/ai-core/src/reviewedMediaPricing.ts	shared contract or client	Build
+packages/ai-core/src/selectionError.ts	shared contract or client	Build,Service
+packages/ai-core/src/tools.ts	shared contract or client	Build,Service
+packages/ai-core/src/verifiedAiCreditReservationPolicy.ts	shared contract or client	Build,Service
+packages/ai-core/src/zoeAgentContextWindow.ts	canonical ZoeAI	Build,Service
+packages/ai-core/src/zoeAgentEditConvergence.ts	canonical ZoeAI	Service
+packages/ai-core/src/zoeAgentRepairStrategy.ts	canonical ZoeAI	Service
+packages/ai-core/src/zoeAgentStepBudget.ts	canonical ZoeAI	Build,Service
+packages/ai-core/src/zoeChatHistoryContract.ts	shared contract or client	Build,Service
+packages/ai-core/src/zoeConversationContext.ts	shared contract or client	Build
+packages/ai-core/src/zoeConversationV2.ts	canonical ZoeAI	Build,Service
+packages/ai-core/src/zoeExactSourcePatch.ts	canonical ZoeAI	Service
+packages/ai-core/src/zoeGeminiVideoCredential.ts	canonical ZoeAI	Service
+packages/ai-core/src/zoeGeminiVideoGeneration.ts	canonical ZoeAI	Service
+packages/ai-core/src/zoeMediaGeneration.ts	canonical ZoeAI	Build,Service
+packages/ai-core/src/zoeMediaGenerationProvider.ts	canonical ZoeAI	outside selected entries
+packages/ai-core/src/zoeOpenAiImageGeneration.ts	canonical ZoeAI	Service
+packages/ai-core/src/zoeProductionBillingGate.ts	canonical ZoeAI	Build,Service
+packages/ai-core/src/zoeProposalRejectionEvidence.ts	canonical ZoeAI	Build,Service
+packages/ai-core/src/zoePublicWebSearch.ts	canonical ZoeAI	Build,Service
+packages/ai-core/src/zoeSearchMarkdownPresentation.ts	canonical ZoeAI	Service
+packages/ai-core/src/zoeSearchSourceCards.ts	shared contract or client	Build
+packages/ai-core/src/zoeSourceEditLimits.ts	shared contract or client	Build,Service
+packages/ai-core/src/zoeVideoBackgroundBatch.ts	canonical ZoeAI	outside selected entries
+packages/ai-core/src/zoeVideoFailure.ts	shared contract or client	Build
+packages/ai-core/src/zoeVideoGenerationInput.ts	canonical ZoeAI	Build,Service
+packages/ai-core/src/zoeVideoImportStage.ts	shared contract or client	Build
+packages/ai-core/src/zoeVideoJobLifecycle.ts	shared contract or client	Build
+packages/ai-json/src/aiJsonInputEnvelope.ts	canonical ZoeAI	Build,Service
+packages/ai-json/src/claude.ts	canonical ZoeAI	Service
+packages/ai-json/src/deepseek.ts	canonical ZoeAI	Service
+packages/ai-json/src/gemini.ts	canonical ZoeAI	Service
+packages/ai-json/src/index.ts	canonical ZoeAI	Build,Service
+packages/ai-json/src/openAi30mCacheBilling.ts	canonical ZoeAI	Build,Service
+packages/ai-json/src/openai.ts	canonical ZoeAI	Build,Service
+packages/ai-json/src/pricing.ts	canonical ZoeAI	Build,Service
+packages/ai-json/src/textTokenCeiling.ts	canonical ZoeAI	Build,Service
+packages/ai-json/src/usage.ts	canonical ZoeAI	Service
+packages/build-ai/src/index.ts	canonical ZoeAI	Build,Service
+packages/build-routing/src/index.ts	canonical ZoeAI	Service
+packages/zoemail-ui/src/Campaigns.tsx	product presentation	outside selected entries
+packages/zoemail-ui/src/MailWorkspace.tsx	product presentation	outside selected entries
+packages/zoemail-ui/src/Marketing.tsx	product presentation	outside selected entries
+packages/zoemail-ui/src/MessageFrame.tsx	product presentation	outside selected entries
+packages/zoemail-ui/src/Studio.tsx	product presentation	outside selected entries
+packages/zoemail-ui/src/Workspace.tsx	product presentation	outside selected entries
+packages/zoemail-ui/src/dialogs.tsx	product presentation	outside selected entries
+packages/zoemail-ui/src/index.ts	product presentation	outside selected entries
+packages/zoemail-ui/src/types.ts	product presentation	outside selected entries

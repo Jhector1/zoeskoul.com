@@ -11,7 +11,7 @@ import { parseAiJsonText } from "@zoeskoul/ai-json";
 import type { WorkspaceStateV2 } from "@zoeskoul/learner-workspace/ide/types";
 import { BuildWorkspaceMutationError } from "./buildWorkspaceMutation";
 import { makeZoeEditClarification } from "./zoeEditClarification";
-import { runZoeProjectAgent } from "./zoeProjectAgentLoop";
+import { runZoeProjectAgent,type AgentAuthority } from "./zoeProjectAgentLoop";
 import { ZoeEditInputError, type ZoeSourceEditProposal } from "./zoeTargetedSourceEdit";
 import { prepareTanstackReviewedEdit, resolveTanstackRequestedPage } from "./zoeTanstackEditProposal";
 import { isTanstackSourceWorkspace, standaloneNativeToolIssue } from "./zoeTanstackSourcePolicy";
@@ -31,7 +31,7 @@ export type TanstackAgentProposalOutcome =
  * Uses only the caller-provided isolated verifier; never promotes source or
  * trusts model-supplied source hashes.
  */
-export async function generateTanstackAgentProposal(input: Readonly<{
+export async function generateTanstackAgentProposal(input: AgentAuthority & Readonly<{
   workspace: WorkspaceStateV2;
   project: Readonly<{
     title: string; stackId: string | null; sourceVersion: number; activePath: string | null;
@@ -92,6 +92,7 @@ export async function generateTanstackAgentProposal(input: Readonly<{
     }
   };
   const output = await runZoeProjectAgent({
+    authority:input.authority,editPolicy:input.editPolicy,
     workspace: input.workspace, project: input.project,
     userRequest: input.userRequest, conversation: input.conversation,
     system: input.system, generate: input.generate, capabilityEvidence: input.capabilityEvidence,
@@ -167,7 +168,7 @@ export async function generateTanstackAgentProposal(input: Readonly<{
  * source tools, checkpoint loop and canonical assembler, but cannot return a
  * reviewed proposal or invoke a build. No public route admits this scope yet.
  * A later database-aware verifier must own execution and promotion. */
-type StandaloneDraftInput = Pick<Parameters<typeof runZoeProjectAgent>[0],
+type StandaloneDraftInput = AgentAuthority & Pick<Parameters<typeof runZoeProjectAgent>[0],
   "workspace"|"project"|"userRequest"|"conversation"|"generate"|"capabilityEvidence"|"contextPayloadBytes"|"recoverModelStep"|"restoreCheckpoint"|"resumeCheckpoint"|"maxSteps"|"publicProgress"|"requireStandaloneVerificationPlan"|"standaloneFunctionalTesting"> &
   Readonly<{checkpoint:NonNullable<Parameters<typeof runZoeProjectAgent>[0]["checkpoint"]>;requestedPage?:string|null}>;
 export async function generateStandaloneApplicationDraft(input:StandaloneDraftInput) {
@@ -207,8 +208,9 @@ export async function generateStandaloneApplicationDraft(input:StandaloneDraftIn
     }
   }
   const output=await runZoeProjectAgent({
+    authority:input.authority,editPolicy:input.editPolicy,
     workspace,project,userRequest:input.userRequest,conversation:input.conversation,generate:input.generate,capabilityEvidence:input.capabilityEvidence,
-    system:"Prepare only the requested application source in the private standalone draft. No execution, save, dependency approval, resource allocation or deployment is authorized. Use the existing TanStack Start runtime and standard PostgreSQL/Prisma application data boundary. Implement application-owned authentication only when requested or necessary. Do not use real credentials or the ZoeBuild platform database. Preserve existing behavior and migration history. Use the same agent inspection, staging and exact patch tools. Report the result as unverified source, not a working deployment.",
+    system:"",
     ...(requestedPage?{initialInspection:{preferredPath:requestedPage.exists?requestedPage.path:project.activePath,requestedPage}}:{}),
     sourceScope,checkpoint:input.checkpoint,restoreCheckpoint:restored,resumeCheckpoint:input.resumeCheckpoint,requireStandaloneVerificationPlan:input.requireStandaloneVerificationPlan,standaloneFunctionalTesting:input.standaloneFunctionalTesting,
     ...(input.publicProgress?{publicProgress:true as const}:{}),

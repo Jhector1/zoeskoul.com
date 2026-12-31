@@ -27,7 +27,7 @@ const post=(value:unknown)=>POST(new Request(base,{method:"POST",body:JSON.strin
 const get=(query="")=>GET(new Request(base+query),ctx);
 beforeEach(()=>{
   vi.resetAllMocks();vi.stubEnv("ZOEBUILD_VIDEO_PILOT_360P","0");f.creditMode.mockReturnValue(false);f.creditAuthorize.mockImplementation((...args:unknown[])=>f.authorize(...args));f.creditStart.mockResolvedValue({fundingScope:"free_generation"});f.creditPort.mockReturnValue(f);f.creditPollPort.mockReturnValue(f);f.sameOrigin.mockReturnValue(true);f.authorize.mockResolvedValue({scope:{ownerId:"owner_test",buildProjectId:"project_test"},userId:"owner_test",bound:{ownership:{},catalog:{}}});
-  f.claim.mockResolvedValue({fresh:true,job});f.read.mockResolvedValue(pending);f.list.mockResolvedValue([pending]);f.findJob.mockResolvedValue({...pending,funding:"credit-metered"});f.recover.mockImplementation((...args:unknown[])=>f.authorize(...args));vi.stubEnv("GEMINI_API_KEY","fixture");
+  f.claim.mockResolvedValue({fresh:true,job});f.read.mockResolvedValue(pending);f.list.mockResolvedValue([pending]);f.findJob.mockResolvedValue({...pending,funding:"credit-metered"});f.recover.mockImplementation((...args:unknown[])=>f.authorize(...args));vi.stubEnv("ZOEAI_INTERNAL_URL","http://zoeai:8080");vi.stubEnv("ZOEAI_BUILD_SECRET","e".repeat(64));vi.stubEnv("ZOEAI_VIDEO_ENABLED","1");
   f.saveDispatch.mockImplementation(async(j:VideoJob,o:VideoDispatchOutcome)=>({...j,...o}));f.acquirePoll.mockResolvedValue({job:pending,leaseId:"lease"});
   f.finishPoll.mockImplementation(async(l:VideoPollLease,o:VideoPollOutcome,failureCode?:VideoFailureCode)=>({...l.job,state:o==="retry"?"pending":o,failureCode}));
   f.start.mockResolvedValue({state:"pending",providerJobId:"v1_fixture"} satisfies ZoeMediaProviderResult);
@@ -71,7 +71,7 @@ describe("private video generation route",()=>{
   });
   it("does not poll an absent job or require provider keys for read-only recovery",async()=>{
     f.findJob.mockResolvedValue(null);expect((await post({kind:"poll",jobId:id})).status).toBe(404);expect(f.poll).not.toHaveBeenCalled();
-    vi.stubEnv("GEMINI_API_KEY","");f.findJob.mockResolvedValue({...pending,funding:"credit-metered"});
+    vi.stubEnv("ZOEAI_VIDEO_ENABLED","");f.findJob.mockResolvedValue({...pending,funding:"credit-metered"});
     expect((await get("?jobId="+id)).status).toBe(200);expect((await post({kind:"poll",jobId:id})).status).toBe(503);expect(f.acquirePoll).not.toHaveBeenCalled();
   });
   it("returns the claim-level daily reset without starting or polling a provider",async()=>{

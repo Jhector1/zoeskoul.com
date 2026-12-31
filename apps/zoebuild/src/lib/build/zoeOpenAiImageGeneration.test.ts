@@ -1,7 +1,7 @@
 import { Buffer } from "node:buffer";
 import { describe, expect, it, vi } from "vitest";
 vi.mock("server-only",()=>({}));
-import { createZoeOpenAiImageProvider, ZOE_OPENAI_IMAGE_MODEL } from "./zoeOpenAiImageGeneration";
+import { createZoeOpenAiImageProvider, ZOE_OPENAI_IMAGE_MODEL } from "@zoeskoul/ai-core/zoeOpenAiImageGeneration";
 import type { ZoeImageGenerationRequest } from "./zoeMediaGenerationProvider";
 const request: ZoeImageGenerationRequest = {kind:"image",prompt:"A blue square",aspectRatio:"1:1",quality:"medium",background:"opaque"};
 // Deliberately a header-only fixture; full decoding belongs to asset ingestion.

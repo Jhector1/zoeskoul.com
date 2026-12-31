@@ -12,7 +12,7 @@ import {providerNanoUsdToCreditUnits, ZOEBUILD_OWNER_APPROVED_COMMERCIAL_TARGET}
 import {executeMeteredAiJsonRequest} from "./meteredAiJsonExecution";
 import {createPrismaAiCreditResultJournal} from "./aiCreditResultJournal";
 import {aiCreditResultKeyring} from "./aiCreditResultCrypto";
-import {makeRealOpenAiProviderTransport,REAL_PROVIDER_GLOBAL_ENDPOINT} from "./realOpenAiUsageEvidence";
+import {makeRealOpenAiProviderTransport,REAL_PROVIDER_GLOBAL_ENDPOINT} from "@zoeskoul/ai-core/realOpenAiUsageEvidence";
 import {ZOEBUILD_PUBLISHED_STANDARD_PRICE_REVIEWS} from "./publishedModelPriceReviews";
 vi.mock("server-only",()=>({}));
 

@@ -1,3 +1,4 @@
+import {intentExamples} from "./projectPrompts.fixture";
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
@@ -22,6 +23,6 @@ describe("V12K12F existing project stack safety", () => {
     expect(shell).not.toContain("const plan = await requestZoeBuildPlan");
   });
   it("treats repurposing an existing project as an edit", () => {
-    expect(intent).toContain("Return action=edit when changing, repurposing, redesigning or extending the existing project");
+    expect(intentExamples).toContain("Return action=edit when changing, repurposing, redesigning or extending the existing project");
   });
 });

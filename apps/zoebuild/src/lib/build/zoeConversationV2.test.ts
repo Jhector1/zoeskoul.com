@@ -46,10 +46,10 @@ describe("Zoé V2 natural language and authoritative outcomes",()=>{
     const shell=read("../../app/[locale]/projects/[buildProjectId]/ProjectBuilderShell.tsx");
     expect(answer).toContain("resolveZoeDeploymentReality({");
     expect(answer).toContain("deploymentEvidence,");
-    expect(answer).toContain("ZOE_NATURAL_CONVERSATION_POLICY,");
+    expect(read("../../../../zoeai/src/conversation.ts")).toContain("ZOE_NATURAL_CONVERSATION_POLICY");
     expect(shell).toContain("describeZoeActionReceipt(");
     expect(answer).toContain("getBuildProjectCommand(");
-    expect(answer).toContain("createZoeConversationTransport()");
+    expect(answer).toContain("createZoeConversationTransport(aiProjectScope(req,");
     expect(answer).not.toContain("createRequiredZoeBuildAssistantTransport");
   });
   it("prioritizes natural language but preserves existing review gates",()=>{

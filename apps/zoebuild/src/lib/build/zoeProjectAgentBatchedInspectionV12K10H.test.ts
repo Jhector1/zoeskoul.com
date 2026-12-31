@@ -1,7 +1,7 @@
 import {describe, expect, it} from "vitest";
 import type {WorkspaceStateV2} from "@zoeskoul/learner-workspace/ide/types";
 import {runZoeProjectAgent, zoeProjectAgentResponseSchema, ZoeProjectAgentError,
-  ZOE_PROJECT_AGENT_MAX_STEPS} from "./zoeProjectAgentLoop";
+  ZOE_PROJECT_AGENT_MAX_STEPS} from "../../../tests/agentFixture";
 
 function workspace(files: Record<string,string>): WorkspaceStateV2 {
   const nodes: Record<string,unknown>[] = [];

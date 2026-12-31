@@ -7,11 +7,14 @@ import { createPrismaZoeAgentCheckpointStore,listOwnedZoeAgentCheckpoints,readOw
 import {agentImageObservation} from "./zoeAgentMediaIntent";
 import type { ZoeAgentCheckpointState } from "./zoeAgentCheckpointState";
 import type { WorkspaceStateV2 } from "@zoeskoul/learner-workspace/ide/types";
-import {runZoeProjectAgent} from "./zoeProjectAgentLoop";
+import {runZoeProjectAgent} from "../../../tests/agentFixture";
 const enabled=process.env.ZOEBUILD_AGENT_CHECKPOINT_ACCEPTANCE==="LOCAL_ONLY";
 it.runIf(enabled)("persists and restores a private checkpoint on verified local PostgreSQL",async()=>{
   const url=new URL(process.env.DATABASE_URL??"");
-  if(process.platform!=="darwin"||!["postgres:","postgresql:"].includes(url.protocol)||!["localhost","127.0.0.1","[::1]"].includes(url.hostname)||url.port!=="55432"||url.pathname!=="/learnoir_db"||(url.searchParams.get("schema")??"public")!=="public"||url.searchParams.has("options"))throw Error("LOCAL_DATABASE_REFUSED");
+  const fixture=process.env.ZOEAI_BUILD_FIXTURE;
+  if(fixture&&!/^\/private\/tmp\/zoe-working-[a-zA-Z0-9]{8}$/.test(fixture))throw Error("LOCAL_DATABASE_REFUSED");
+  const port=fixture?55438:55432;
+  if(process.platform!=="darwin"||!["postgres:","postgresql:"].includes(url.protocol)||!["localhost","127.0.0.1","[::1]"].includes(url.hostname)||url.port!==String(port)||url.pathname!=="/learnoir_db"||(url.searchParams.get("schema")??"public")!=="public"||url.searchParams.has("options"))throw Error("LOCAL_DATABASE_REFUSED");
   const {getPrismaClient}=await import("@zoeskoul/db");const db=getPrismaClient();
   const buildProjectId="cmx5gxu68000l84dlzui4kr4a",userId="cmt4l07dg000cgqdlou8oshpk",operationId=`zb:edit:${buildProjectId}:${randomUUID()}`;
   const mediaOperationId=`zb:edit:${buildProjectId}:${randomUUID()}`;
@@ -21,7 +24,11 @@ it.runIf(enabled)("persists and restores a private checkpoint on verified local 
   const stalledOperationId=`zb:edit:${buildProjectId}:${randomUUID()}`;
   let authorized=false;
   try{
-    const identity=await db.$queryRaw<Array<{ok:boolean}>>`SELECT current_database()='learnoir_db' AND current_schema()='public' AND inet_server_port()=55432 AND host(inet_server_addr()) IN ('127.0.0.1','::1') AND NOT pg_is_in_recovery() AS ok`;
+    const identity=await db.$queryRaw<Array<{ok:boolean}>>`SELECT current_database()='learnoir_db' AND current_schema()='public' AND inet_server_port()=${port} AND host(inet_server_addr()) IN ('127.0.0.1','::1') AND NOT pg_is_in_recovery() AS ok`;
+    if(fixture){
+      const [target]=await db.$queryRaw<Array<{dir:string;dbrole:string}>>`SELECT current_setting('data_directory') AS dir,current_user::text AS dbrole`;
+      if(target?.dir!==fixture+"/data"||target.dbrole!=="zoeai_fixture")throw Error("DATABASE_IDENTITY_REFUSED");
+    }
     if(!identity[0]?.ok)throw Error("DATABASE_IDENTITY_REFUSED");
     const owner=await db.buildProject.findFirst({where:{id:buildProjectId,status:{not:"archived"},codeProject:{ownerId:userId,archivedAt:null}},select:{codeProject:{select:{id:true,currentVersion:true}}}});
     if(!owner)throw Error("PROJECT_IDENTITY_REFUSED");authorized=true;

@@ -38,6 +38,16 @@ describe("durable generation reconstruction",()=>{
  it("uses the exact new initial queue epoch and rejects malformed epochs",async()=>{const retry={...row,meta:{continuationGrant:{fixture:true},queueExecutionId:next}};const f=fixture(retry);expect(await recoverDurableGeneration(retry,f.port)).toBe("recovered");expect(f.dispatch).toHaveBeenCalledWith(expect.objectContaining({executionId:next,body:grant.body}));const invalid={...retry,meta:{...retry.meta,queueExecutionId:"bad"}};const g=fixture(invalid);expect(await recoverDurableGeneration(invalid,g.port)).toBe("paused");expect(g.dispatch).not.toHaveBeenCalled();});
  it("does not steal a live owner",async()=>{const f=fixture(row,{ownership:async()=>null});expect(await recoverDurableGeneration(row,f.port)).toBe("busy");expect(f.dispatch).not.toHaveBeenCalled();});
  it("resumes the exact checkpoint rather than repeating intent",async()=>{const running={...row,id:uuid,status:"running" as const};type Checkpoint=Awaited<ReturnType<GenerationSupervisorPort["checkpoint"]>>;const f=fixture(running,{checkpoint:async()=>({sourceVersion:0,draft:{funding:"paid"}} as Checkpoint)});expect(await recoverDurableGeneration(running,f.port)).toBe("recovered");expect(f.dispatch).toHaveBeenCalledWith(expect.objectContaining({priorRunning:true,executionId:next,route:"edit",body:{resumeCheckpoint:true,baseVersion:0,autoContinue:true,autoApplyVerified:true}}));});
+ it("reconstructs a ready proposal on an existing revision without widening the original save grant",async()=>{
+  const running={...row,id:uuid,status:"running" as const,sourceVersion:3,currentVersion:3};
+  const state:ZoeAgentCheckpointState={phase:"proposal-ready",nextStep:4,stagedEdits:[{path:"src/styles.css",content:".row { display: grid }",create:false}],fullyReadPaths:[],inspected:[],observations:[],responseCorrections:0,proposalSummary:"Style"};
+  const g:GenerationGrant={...grant,body:{prompt:"edit",baseVersion:3,conversation:[],autoContinue:true}};
+  type Checkpoint=Awaited<ReturnType<GenerationSupervisorPort["checkpoint"]>>;
+  const f=fixture(running,{open:()=>g,checkpoint:async()=>({sourceVersion:3,draft:{funding:"paid",state}} as Checkpoint)});
+  expect(await recoverDurableGeneration(running,f.port)).toBe("recovered");
+  expect(f.dispatch).toHaveBeenCalledWith(expect.objectContaining({priorRunning:true,executionId:next,route:"edit",body:{resumeCheckpoint:true,baseVersion:3,autoContinue:true}}));
+  expect(f.dispatch.mock.calls[0]![0].body).not.toHaveProperty("autoApplyVerified");
+ });
  it("reconstructs an exact prepared standalone verification-only task without redispatching intent",async()=>{
   const state:ZoeAgentCheckpointState={phase:"verification-pending",nextStep:14,stagedEdits:[{path:"src/styles.css",content:".row { display: grid }",create:false}],fullyReadPaths:[],inspected:[],observations:[],responseCorrections:0,proposalSummary:"Style"};
   const prepared=prepareStandaloneVerificationRecovery(state)!;

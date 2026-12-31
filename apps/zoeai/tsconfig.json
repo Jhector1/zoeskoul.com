@@ -1,0 +1,18 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "types": [
+      "node"
+    ],
+    "jsx": "react-jsx",
+    "paths": {
+      "@/*": [
+        "../zoebuild/src/*"
+      ]
+    }
+  },
+  "include": [
+    "src/**/*.ts",
+    "../../packages/platform-server/src/types/server-only.d.ts"
+  ]
+}

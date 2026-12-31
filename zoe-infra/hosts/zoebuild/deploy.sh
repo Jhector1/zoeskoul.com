@@ -177,7 +177,7 @@ case "${1:-}" in
     ;;
   live-web-search-self-test)
     test "$#" -eq 1
-    exec node --test "$HERE/../../../apps/zoebuild/scripts/zoebuild-public-web-search.test.mjs"
+    exec pnpm --dir "$HERE/../../.." --filter @zoeskoul/zoeai exec node --import tsx --test "$HERE/../../../apps/zoebuild/scripts/zoebuild-public-web-search.test.mjs"
     ;;
   cloudflare-pages-canary-self-test)
     test "$#" -eq 1

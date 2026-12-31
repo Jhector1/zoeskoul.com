@@ -1,6 +1,6 @@
 import {describe, expect, it} from "vitest";
 import type {WorkspaceStateV2} from "@zoeskoul/learner-workspace/ide/types";
-import {runZoeProjectAgent, ZoeProjectAgentError} from "./zoeProjectAgentLoop";
+import {runZoeProjectAgent, ZoeProjectAgentError} from "../../../tests/agentFixture";
 
 function workspace(files: Record<string,string>): WorkspaceStateV2 {
   const nodes: Record<string,unknown>[] = [];

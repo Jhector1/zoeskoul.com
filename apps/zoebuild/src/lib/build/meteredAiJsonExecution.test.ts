@@ -1,3 +1,5 @@
+import {createHash} from "node:crypto";
+import {generationReservationKey} from "@zoeskoul/ai-core/generationFundingIdentity";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { PrismaClient } from "@zoeskoul/db";
 import type { AiJsonTextResult, AiJsonTransport, AiPricingVersion } from "@zoeskoul/ai-json";
@@ -635,19 +637,56 @@ describe("V12J.10A encrypted result journal composition", () => {
   });
 });
 
-it("recovers a previously funded agent ordinal without new provider usage or reservation",async()=>{
+describe("exact retained agent ordinal recovery",()=>{
   const operation="zb:edit:project-a:123e4567-e89b-42d3-a456-426614174000:edit:step:12";
-  const journal={preserve:vi.fn(),restore:vi.fn(async()=>defaultGenerate())};
-  // The mock journal is used in place of its independently tested receipt validation.
-  const client={aiCreditReservation:{findUnique:vi.fn(async()=>({userId:params.userId}))}} as unknown as PrismaClient;
-  await executeMeteredAiJsonRequest({...params,client,idempotencyKey:operation,agentStepOperationKey:operation,resultJournal:journal});
-  expect(journal.restore).toHaveBeenCalledOnce();expect(countInputTokens).not.toHaveBeenCalled();expect(generate).not.toHaveBeenCalled();expect(mocks.reserve).not.toHaveBeenCalled();
-});
-it("blocks an alternate-funded ordinal when its journal is not recoverable",async()=>{
-  const operation="zb:edit:project-a:123e4567-e89b-42d3-a456-426614174000:edit:step:12";
-  const client={aiCreditReservation:{findUnique:vi.fn(async()=>({userId:params.userId}))}} as unknown as PrismaClient;
-  await expect(executeMeteredAiJsonRequest({...params,client,idempotencyKey:operation,agentStepOperationKey:operation,resultJournal:{preserve:vi.fn(),restore:vi.fn(async()=>null)}})).rejects.toThrow("AI_METERING_REPLAY_REVIEW_REQUIRED");
-  expect(countInputTokens).not.toHaveBeenCalled();expect(generate).not.toHaveBeenCalled();expect(mocks.reserve).not.toHaveBeenCalled();
+  const alternate=generationReservationKey(params.userId,operation,"free_generation");
+  const fingerprint=createHash("sha256").update(JSON.stringify({provider:"openai",model:transport.model,
+    request:{serviceTier:"default",...params.request}})).digest("hex");
+  const row=(key=operation,sha:string|null=fingerprint,userId=params.userId)=>({userId,idempotencyKey:key,providerRequest:{requestSha256:sha}});
+  const fixture=(rows:ReturnType<typeof row>[])=>{
+    const findMany=vi.fn(async()=>rows);
+    const client={aiCreditReservation:{findMany}} as unknown as PrismaClient;
+    return {...params,client,idempotencyKey:operation,agentStepOperationKey:operation};
+  };
+  it.each([operation,alternate])("restores the exact original result without a provider count or new reservation (%s)",async key=>{
+    const cached=await defaultGenerate();events.length=0;
+    const journal={preserve:vi.fn(),restore:vi.fn(async()=>cached)};
+    const beforeReserve=vi.fn(async()=>{}),checkTextAuthorization=vi.fn(()=>undefined);
+    countInputTokens.mockRejectedValueOnce(Error("provider unavailable"));
+    const input=fixture([row(key)]);
+    expect(await executeMeteredAiJsonRequest({...input,resultJournal:journal,beforeReserve,checkTextAuthorization})).toEqual(cached);
+    expect(input.client.aiCreditReservation.findMany).toHaveBeenCalledOnce();
+    expect(journal.restore).toHaveBeenCalledWith({userId:params.userId,idempotencyKey:key,requestSha256:fingerprint});
+    expect(beforeReserve).toHaveBeenCalledTimes(2);expect(checkTextAuthorization).toHaveBeenCalledTimes(2);
+    expect(countInputTokens).not.toHaveBeenCalled();expect(generate).not.toHaveBeenCalled();expect(mocks.reserve).not.toHaveBeenCalled();
+  });
+  it.each([operation,alternate])("refuses an uncertain retained ordinal (%s)",async key=>{
+    const journal={preserve:vi.fn(),restore:vi.fn(async()=>null)};
+    await expect(executeMeteredAiJsonRequest({...fixture([row(key)]),resultJournal:journal})).rejects.toThrow(key===operation?"AI_METERING_ALREADY_RESERVED":"AI_METERING_REPLAY_REVIEW_REQUIRED");
+    expect(countInputTokens).not.toHaveBeenCalled();expect(generate).not.toHaveBeenCalled();expect(mocks.reserve).not.toHaveBeenCalled();
+  });
+  it.each([
+    {rows:[row(operation,"a".repeat(64))]}, {rows:[row(operation,null)]},
+    {rows:[row(operation,fingerprint,"other-owner")]}, {rows:[row(operation),row(alternate)]},
+  ])("rejects conflicting or incomplete retained identity %#",async({rows})=>{
+    const journal={preserve:vi.fn(),restore:vi.fn()};
+    await expect(executeMeteredAiJsonRequest({...fixture(rows),resultJournal:journal})).rejects.toThrow("AI_METERING_REPLAY_REVIEW_REQUIRED");
+    expect(journal.restore).not.toHaveBeenCalled();expect(countInputTokens).not.toHaveBeenCalled();expect(mocks.reserve).not.toHaveBeenCalled();expect(generate).not.toHaveBeenCalled();
+  });
+  it.each([1,2])("checks current product authority before journal recovery and disclosure (denial %s)",async denyAt=>{
+    const cached=await defaultGenerate();const journal={preserve:vi.fn(),restore:vi.fn(async()=>cached)};
+    const denied=Error("revoked");let checks=0;
+    const beforeReserve=vi.fn(async()=>{if(++checks===denyAt)throw denied;});
+    await expect(executeMeteredAiJsonRequest({...fixture([row()]),beforeReserve,resultJournal:journal})).rejects.toBe(denied);
+    expect(journal.restore).toHaveBeenCalledTimes(denyAt-1);
+    expect(countInputTokens).not.toHaveBeenCalled();expect(mocks.reserve).not.toHaveBeenCalled();expect(generate).not.toHaveBeenCalled();
+  });
+  it("preserves the typed settled failure without new inference",async()=>{
+    const cached=await defaultGenerate();
+    const journal={preserve:vi.fn(),restore:vi.fn(async()=>({...cached,text:"",terminalFailure:{kind:"incomplete" as const,reason:"max_output_tokens" as const}}))};
+    await expect(executeMeteredAiJsonRequest({...fixture([row()]),resultJournal:journal})).rejects.toMatchObject({code:"AI_METERING_INCOMPLETE_SETTLED"});
+    expect(countInputTokens).not.toHaveBeenCalled();expect(mocks.reserve).not.toHaveBeenCalled();expect(generate).not.toHaveBeenCalled();
+  });
 });
 
 it("checks durable Stop after input counting and before any wallet reservation",async()=>{
@@ -657,7 +696,7 @@ it("checks durable Stop after input counting and before any wallet reservation",
 });
 it("admits agent source beyond the short-text 64 KiB envelope only after the real count gate",async()=>{
   const operation="zb:edit:project-a:123e4567-e89b-42d3-a456-426614174000:edit:step:72";
-  const client={aiCreditReservation:{findUnique:vi.fn(async()=>null)}} as unknown as PrismaClient;
+  const client={aiCreditReservation:{findMany:vi.fn(async()=>[])}} as unknown as PrismaClient;
   const input={...params,client,idempotencyKey:operation,agentStepOperationKey:operation,request:{...params.request,user:"x".repeat(70*1024)}};
   countInputTokens.mockResolvedValueOnce(params.maxCombinedInputTokens+1);
   await expect(executeMeteredAiJsonRequest(input)).rejects.toThrow("AI_METERING_INPUT_CEILING_EXCEEDED");
@@ -689,7 +728,7 @@ describe("server-owned agent public-summary request identity",()=>{
   const reviewedPrice={...price,model};
   const summaryCallback=()=>{};
   const make=(rows:unknown[]=[])=>({...params,transport:{...transport,model},pricingCatalog:[reviewedPrice],idempotencyKey:operation,agentStepOperationKey:operation,
-    client:{aiCreditReservation:{findMany:vi.fn(async()=>rows),findUnique:vi.fn(async()=>null)}} as unknown as PrismaClient,
+    client:{aiCreditReservation:{findMany:vi.fn(async()=>rows)}} as unknown as PrismaClient,
     onReasoningSummaryDelta:summaryCallback});
   function configure(){
     generate.mockImplementation(async()=>{const output=await defaultGenerate();return {...output,metadata:{...output.metadata,model}};});
@@ -704,10 +743,20 @@ describe("server-owned agent public-summary request identity",()=>{
     configure();const initial=make();const {onReasoningSummaryDelta:_,...old}=initial;
     await executeMeteredAiJsonRequest(old);
     const digest=mocks.bind.mock.calls[0]![0].requestSha256;
-    generate.mockClear();mocks.reserve.mockResolvedValueOnce({id:"r1",created:false,status:"settled"});
+    generate.mockClear();countInputTokens.mockClear();mocks.reserve.mockClear();
     const result=await defaultGenerate();const journal={preserve:vi.fn(),restore:vi.fn(async()=>({...result,metadata:{...result.metadata,model}}))};
     await executeMeteredAiJsonRequest({...make([{userId:params.userId,idempotencyKey:operation,providerRequest:{requestSha256:digest}}]),resultJournal:journal});
-    expect(journal.restore).toHaveBeenCalledWith(expect.objectContaining({requestSha256:digest}));expect(generate).not.toHaveBeenCalled();
+    expect(journal.restore).toHaveBeenCalledWith(expect.objectContaining({requestSha256:digest}));expect(generate).not.toHaveBeenCalled();expect(countInputTokens).not.toHaveBeenCalled();expect(mocks.reserve).not.toHaveBeenCalled();
+  });
+  it("recovers an originally summary-enabled ordinal even when presentation is now disabled",async()=>{
+    configure();await executeMeteredAiJsonRequest(make());
+    const digest=mocks.bind.mock.calls[0]![0].requestSha256;
+    const {onReasoningSummaryDelta:_,...recovery}=make([{userId:params.userId,idempotencyKey:operation,providerRequest:{requestSha256:digest}}]);
+    generate.mockClear();countInputTokens.mockClear();mocks.reserve.mockClear();
+    const result=await defaultGenerate();const journal={preserve:vi.fn(),restore:vi.fn(async()=>({...result,metadata:{...result.metadata,model}}))};
+    await executeMeteredAiJsonRequest({...recovery,resultJournal:journal});
+    expect(journal.restore).toHaveBeenCalledWith(expect.objectContaining({requestSha256:digest}));
+    expect(generate).not.toHaveBeenCalled();expect(countInputTokens).not.toHaveBeenCalled();expect(mocks.reserve).not.toHaveBeenCalled();
   });
   it("fails closed for an existing unmatched binding",async()=>{
     await expect(executeMeteredAiJsonRequest(make([{userId:params.userId,idempotencyKey:operation,providerRequest:{requestSha256:"a".repeat(64)}}])))

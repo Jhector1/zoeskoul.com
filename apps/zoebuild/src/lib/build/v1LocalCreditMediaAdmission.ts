@@ -1,5 +1,5 @@
 import "server-only";
-import {resolveZoeGeminiVideoKey} from "./zoeGeminiVideoCredential";
+import {mediaConfigured} from "@zoeskoul/ai-core/mediaClient";
 import {resolveBuildAccess} from "@zoeskoul/build-application";
 import {prisma} from "@zoeskoul/platform-server/prisma";
 import {readBuilderFreeMonth} from "@zoeskoul/platform-server/ai-credits/ledger";
@@ -19,7 +19,7 @@ type Authorized=Awaited<ReturnType<typeof requirePrivateMediaProject>>;
 /** Provider readiness is independent of the deployment host. The authenticated
  * job claim still checks the exact reviewed quote and reserves credits. */
 export function localCreditMediaProviderConfigured(kind:"image"|"video",env:Env=process.env,_platform=process.platform):boolean{
-  return kind==="image"?Boolean(env.OPENAI_API_KEY?.trim()):Boolean(resolveZoeGeminiVideoKey(env));
+  return mediaConfigured(kind,env);
 }
 export async function authorizeLocalCreditMedia(req:Request,projectId:string,kind:"image"|"video"){
   if(!localCreditMediaProviderConfigured(kind))throw new MediaGenerationError("MEDIA_PROVIDER_UNAVAILABLE",503);

@@ -1,7 +1,7 @@
 import {describe,it,expect} from "vitest";
 import type {AiJsonRequest} from "@zoeskoul/ai-json";
 import type {WorkspaceStateV2} from "@zoeskoul/learner-workspace/ide/types";
-import {runZoeProjectAgent} from "./zoeProjectAgentLoop";
+import {runZoeProjectAgent} from "../../../tests/agentFixture";
 import type {ZoeAgentCheckpointState} from "./zoeAgentCheckpointState";
 
 const workspace=()=>({version:2,language:"web",nodes:[

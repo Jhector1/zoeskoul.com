@@ -1,7 +1,7 @@
 import {Buffer} from "node:buffer";
 import {describe,expect,it,vi} from "vitest";
 vi.mock("server-only",()=>({}));
-import {createZoeGeminiVideoProvider,ZOE_GEMINI_VIDEO_MODEL} from "./zoeGeminiVideoGeneration";
+import {createZoeGeminiVideoProvider,ZOE_GEMINI_VIDEO_MODEL} from "@zoeskoul/ai-core/zoeGeminiVideoGeneration";
 import type {ZoeVideoGenerationRequest} from "./zoeMediaGenerationProvider";
 const request:ZoeVideoGenerationRequest={kind:"video",prompt:"A moving camera",aspectRatio:"16:9",durationSeconds:5,resolution:"720p"};
 const id="v1_fixture";

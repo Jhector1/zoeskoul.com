@@ -5,7 +5,7 @@ import {resolveProductionZoeBuildBillingProfile} from "./reviewedAiBillingRegist
 
 describe("V12J.25 production billing conversion owner",()=>{
   it("enforces cross-app conversion before model pricing/ops approvals",()=>{
-    const source=readFileSync(new URL("./reviewedAiBillingRegistry.ts",import.meta.url),"utf8");
+    const source=readFileSync(new URL("../../../../../packages/ai-core/src/reviewedAiBillingRegistry.ts",import.meta.url),"utf8");
     expect(source).toContain("assertZoeCommercialConversion(policy.conversion)");
   });
   it("still blocks unapproved models without making a provider request",()=>{

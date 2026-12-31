@@ -1,3 +1,4 @@
+import {intentExamples} from "./projectPrompts.fixture";
 import {describe,it,expect} from "vitest";
 import {readFileSync} from "node:fs";
 import {encodeZoeAnswerEvents,readZoeAnswerEventStream} from "./zoeAnswerEventStream";
@@ -11,7 +12,8 @@ describe("E17L.5 professional answer architecture",()=>{
     expect(parseZoeSemanticIntent({action:"answer",pagePath:"none",provider:"",reply:"",conversationMode:"discuss"}).action).toBe("answer");
     expect(parseZoeSemanticIntent({action:"answer",pagePath:"none",provider:"",reply:"A long speculative answer",conversationMode:"discuss"}).reply).toBe("");
     const intent=source("./zoeAssistantIntentService.ts");
-    expect(intent).toContain('"For action=answer return reply as an empty string');
+    expect(source("../../../../zoeai/src/conversation.ts")).toContain("intentPrompt({...input.facts,...policyText}");
+    expect(intentExamples).toContain('For action=answer return reply as an empty string');
     const shell=source("../../app/[locale]/projects/[buildProjectId]/ProjectBuilderShell.tsx");
     expect(intent).toContain('intent.action==="answer"');
     expect(intent).toContain('readZoeAnswerEventStream(answerResponse)');
@@ -33,7 +35,7 @@ describe("E17L.5 professional answer architecture",()=>{
   it("requires canonical owner and entitlement gates on the second operation",()=>{
     const route=source("./zoeAssistantAnswerService.ts");
     for(const fragment of ["getBuildProjectCommand(","enforceSameOriginPost(req)","await executionFence()",
-      "createZoeConversationTransport()", "ZOE_CHAT_MESSAGE_MAX_UTF8_BYTES"])
+      "createZoeConversationTransport(aiProjectScope(req,", "ZOE_CHAT_MESSAGE_MAX_UTF8_BYTES"])
       expect(route).toContain(fragment);
     expect(route).not.toContain("directProviderCall");
     expect(route).not.toContain("createRequiredZoeBuildAssistantTransport");

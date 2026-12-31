@@ -29,7 +29,11 @@ def canonical():
     # The V1 staging receipt covers the approved 203-migration deployment,
     # not a new V2 source candidate. Validate the full current manifest first,
     # then explicitly select the historical boundary (never accept unknown tails).
-    require(names[203:] == ['20261230160000_zoemail_project_catalog'],
+    require(names[203:] == [
+        '20261230160000_zoemail_project_catalog',
+        '20261231100000_zoeai_attempts',
+        '20261231110000_zoeai_workspace',
+    ],
             'Review post-V1 migration boundary')
     names = names[:203]
     checks = {name: bootstrap['digest'](files[name + '/migration.sql']) for name in names}

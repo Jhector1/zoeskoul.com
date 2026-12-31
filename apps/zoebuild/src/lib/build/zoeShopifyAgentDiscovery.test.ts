@@ -1,6 +1,6 @@
 import {describe,it,expect,vi} from "vitest";
 import type {WorkspaceStateV2} from "@zoeskoul/learner-workspace/ide/types";
-import {runZoeProjectAgent} from "./zoeProjectAgentLoop";
+import {runZoeProjectAgent} from "../../../tests/agentFixture";
 import type {ZoeAgentCheckpointState} from "./zoeAgentCheckpointState";
 const workspace={version:2,language:"web",nodes:[{id:"src",kind:"folder",name:"src",parentId:null,createdAt:1,updatedAt:1},{id:"routes",kind:"folder",name:"routes",parentId:"src",createdAt:1,updatedAt:1},{id:"home",kind:"file",name:"index.tsx",parentId:"routes",createdAt:1,updatedAt:1,content:"export const Route = {};"}],openTabs:[],activeFileId:null,entryFileId:null,stdin:"",expanded:[],leftPct:25} as unknown as WorkspaceStateV2;
 const call=(path:string,query="")=>({text:JSON.stringify({kind:"shopify_discover",path,query,prefix:"",offset:0,limit:5,summary:"",edits:[],patches:[],reads:[]})});

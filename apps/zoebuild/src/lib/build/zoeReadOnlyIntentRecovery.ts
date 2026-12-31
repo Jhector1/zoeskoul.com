@@ -1,26 +1,17 @@
-/** Only platform-funded, read-only classification enters this retry boundary.
- * The caller performs fresh owner/authority fences outside each retry catch.
- * Never pass a mutation, metered generation, or a dispatch into classify. */
+import {runWorkflow,type Authority} from "@zoeskoul/ai-client/workflow";
+
+// Routing and credit-bearing effects are outside the read-only recovery boundary.
 export async function retryZoeReadOnlyIntent<T>(port:Readonly<{
-  authorize:()=>Promise<void>; classify:()=>Promise<T>;
-  onExhausted?:(error:unknown)=>void;
-  shouldRetry?:(error:unknown)=>boolean;
-  sleep?:(ms:number)=>Promise<void>;
+  scope:Authority["scope"];signal?:AbortSignal;authorize:()=>Promise<void>;classify:()=>Promise<T>;
+  onExhausted?:(error:unknown)=>void;shouldRetry:(error:unknown)=>boolean;
 }>):Promise<T>{
-  const sleep=port.sleep??(ms=>new Promise<void>(resolve=>setTimeout(resolve,ms)));
-  for(let attempt=0;;attempt++){
-    await port.authorize();
-    let value:T;
-    try{value=await port.classify();}
-    catch(error){
-      if(port.shouldRetry?.(error)===false)throw error;
-      if(attempt>=2){port.onExhausted?.(error);throw error;}
-      await sleep(250*2**attempt);
-      continue;
-    }
-    await port.authorize();
-    return value;
-  }
+  let last:unknown;
+  const result=await runWorkflow({scope:port.scope,signal:port.signal,check:port.authorize},"classification",{
+    generate:port.classify,recoverModelStep:(e:unknown)=>{last=e;return port.shouldRetry(e)?"RETRY":null;}
+  });
+  if(result.kind==="exhausted"){port.onExhausted?.(last);throw last;}
+  if(result.kind!=="done")throw Error("ZOEAI_CLASSIFICATION_UNAVAILABLE");
+  return result.value as T;
 }
 
 /** Only a provider/response failure in the read-only classification is replayable. */

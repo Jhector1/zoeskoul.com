@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 const route = readFileSync(new URL("./zoeAssistantEditService.ts",import.meta.url),"utf8");
-const agent = readFileSync(new URL("./zoeProjectAgentLoop.ts",import.meta.url),"utf8");
+const agent = readFileSync(new URL("../../../../../packages/ai-core/src/buildAgent.ts",import.meta.url),"utf8");
 
 describe("P3B7E4B2E TanStack editing ownership and metering",()=>{
   it("checks owner permissions, CSRF, entitlement, archive and CAS before TanStack proposal",()=>{
@@ -17,12 +17,12 @@ describe("P3B7E4B2E TanStack editing ownership and metering",()=>{
     const end=route.indexOf("// All retired runtimes remain blocked",start);
     const post=route.slice(start,end);
     for(const marker of ["resolveTanstackRequestedPage(project.workspace, requestedPage)",
-      "requireZoeAiBillingOperationId", 'resolveProjectAssistantTextModel(access.userId,freeFunding?"free_generation":undefined)',
+      "requireZoeAiBillingOperationId", 'resolveProjectAssistantTextModel(editScope,freeFunding?"free_generation":undefined)',
       "createRequiredZoeBuildAssistantTransport", "generateTanstackAgentProposal",
       'send("proposal"', 'send("clarification"']) expect(post).toContain(marker);
     expect(post).toContain("resolveZoeCapabilityReality({");
     expect(post).toContain("aiEditAllowed:freeFunding || resolveBuildAccess(access).canEditWithAi");
-    expect(post).toContain("system,generate,capabilityEvidence");
+    expect(post).toContain("system:\"\",editPolicy,generate,capabilityEvidence");
     expect(post).toContain("{recoverModelStep:recoverableMeteredAgentStep}");
     expect(post.indexOf("resolveZoeCapabilityReality({")).toBeLessThan(post.indexOf("generateTanstackAgentProposal({"));
     expect(post).not.toContain("saveBuildProjectSourceCommand");

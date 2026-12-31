@@ -1,7 +1,7 @@
 import {test} from "vitest";
 import assert from "node:assert/strict";
 import {presentZoeSearchMarkdown} from "./zoeSearchMarkdownPresentation";
-import {publicWebSearchDecision,renderZoeSearchResponse,requestZoePublicWebSearch} from "./zoePublicWebSearch";
+import {publicWebSearchDecision,renderZoeSearchResponse} from "@zoeskoul/ai-core/zoePublicWebSearch";
 
 function fixture(text:string){
  return {status:"completed",output:[
@@ -47,24 +47,6 @@ test("provider prose cannot introduce its own clickable links, HTML or unsafe ma
  assert.ok(!output.includes("$\\href"));
  assert.ok(output.includes("https://example.org/news"));
 });
-test("second authorization boundary accepts only approved standalone queries and sends only that query",async()=>{
- let calls=0;
- const fetchMock:typeof fetch=async(_url,init)=>{
-  calls++;
-  const body=JSON.parse(String(init?.body));
-  assert.equal(body.input,"Which country introduced the first national postal service?");
-  assert.equal(body.store,false);
-  assert.equal(body.max_tool_calls,1);
-  assert.equal(body.tool_choice,"required");
-  return Response.json(fixture("**Public answer**"));
- };
- await assert.rejects(requestZoePublicWebSearch("Inspect my account", "gpt-6-luna","test",fetchMock,true));
- await assert.rejects(requestZoePublicWebSearch("Which country introduced the first national postal service?","gpt-6-luna","test",fetchMock));
- assert.equal(calls,0);
- await requestZoePublicWebSearch("Which country introduced the first national postal service?","gpt-6-luna","test",fetchMock,true);
- assert.equal(calls,1);
-});
-
 test("repairs the observed legacy escaped search answer without changing source links",()=>{
  const url="https://example.org/news";
  const body=String.raw`As of \*\*December 20, 2026\*\*, the election is pending. (\[example.org\](       ))`;

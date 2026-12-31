@@ -16,11 +16,17 @@ cleanup_first_tenant(){
 trap cleanup_first_tenant EXIT
 openssl rand -hex 32 >"$scratch/pw"
 initdb -U fixture -D "$scratch/db" -E UTF8 --no-locale --auth-local=trust --auth-host=scram-sha-256 --pwfile="$scratch/pw" >/dev/null
-pg_ctl -D "$scratch/db" -l "$scratch/server" -o "-k $scratch -h 127.0.0.1 -p $PGPORT" -w start >/dev/null
+if ! pg_ctl -D "$scratch/db" -l "$scratch/server" -o "-k $scratch -h 127.0.0.1 -p $PGPORT" -w start >/dev/null; then
+  echo "DISPOSABLE_POSTGRES_START_FAILED" >&2
+  if [[ -f "$scratch/server" ]]; then
+    cat "$scratch/server" >&2
+  fi
+  exit 1
+fi
 cluster=$(psql -XAtw postgres -c 'SELECT system_identifier FROM pg_control_system()')
 ZOE_FRESH_POSTGRES_ADMIN_URL="postgresql://fixture:$(cat "$scratch/pw")@127.0.0.1:$PGPORT/postgres" \
  python3 packages/db/scripts/bootstrap-fresh-database.py --new-database "$PGDATABASE" --expected-system-id "$cluster" >"$scratch/bootstrap"
-grep -F 'MIGRATION_CHECKSUMS=PASS (204/204)' "$scratch/bootstrap"
+grep -F 'MIGRATION_CHECKSUMS=PASS (206/206)' "$scratch/bootstrap"
 test "$(psql -XAtw postgres -c "SELECT current_setting('server_version_num')::int/10000")" = "$ZOE_POSTGRES_MAJOR"
 psql -Xwq -v ON_ERROR_STOP=1 -f packages/platform-server/scripts/zoemail/roles.sql
 export ZOEMAIL_FIRST_SOCKET="$scratch"

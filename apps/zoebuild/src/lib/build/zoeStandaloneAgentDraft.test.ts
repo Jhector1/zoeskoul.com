@@ -1,3 +1,8 @@
+vi.mock("./zoeProjectAgentLoop",async(importOriginal)=>{
+  const original=await importOriginal<typeof import("./zoeProjectAgentLoop")>();
+  const {createProjectAgent}=await import("@zoeskoul/ai-core/buildAgent");
+  return {...original,...createProjectAgent(await import("./zoeProjectAgentPorts"))};
+});
 import {reopenStandaloneBrowserRepair} from "./zoeStandaloneBrowserRepair";
 import {readStandaloneDraftVerificationPlan,parseStandaloneDraftVerificationPlan} from "./standaloneDraftVerificationPlan";
 import {candidateCommitRequestDigest} from "./zoeVerifiedCandidateEvidence";
@@ -13,7 +18,7 @@ import {prepareTanstackReviewedEdit} from "./zoeTanstackEditProposal";
 import {generateStandaloneApplicationDraft} from "./zoeTanstackAgentProposal";
 import {createZoeProjectFileTools} from "./zoeProjectFileTools";
 import type {ZoeAgentCheckpointState} from "./zoeAgentCheckpointState";
-import {runZoeProjectAgent} from "./zoeProjectAgentLoop";
+import {runZoeProjectAgent} from "../../../tests/agentFixture";
 import {buildZoeCapabilityEvidence} from "./zoeCapabilityEvidence";
 const scope="standalone-draft" as const;
 const manifest=JSON.stringify({name:"fixture",packageManager:"pnpm@10.33.0",scripts:{build:"vite build && tsc --noEmit"},dependencies:{react:"19.2.3"}});

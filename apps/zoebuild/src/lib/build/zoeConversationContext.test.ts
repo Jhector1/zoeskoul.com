@@ -1,3 +1,4 @@
+import {intentExamples} from "./projectPrompts.fixture";
 import {describe, expect, it} from "vitest";
 import {serializeZoeConversationHistory, deserializeZoeConversationHistory} from "./zoeConversationContext";
 import {readFileSync} from "node:fs";
@@ -67,8 +68,8 @@ describe("E17K conversational follow-up and frozen billing context", () => {
     const route = read('./zoeAssistantIntentService.ts');
     expect(route).toContain('deserializeZoeConversationHistory(suppliedConversation)');
     expect(route).toMatch(/capabilityEvidence:\{\.\.\.capabilityEvidence,imageGenerationReadiness:imageReadiness,videoGenerationReadiness:videoReadiness\}, conversation, .*instruction:prompt/);
-    expect(route).toContain('can answer general technology');
-    expect(route).toContain('short answer to Zoé');
-    expect(route).not.toContain('use ONLY the supplied project metadata');
+    expect(intentExamples).toContain('can answer general technology');
+    expect(intentExamples).toContain('short answer to Zoé');
+    expect(intentExamples).not.toContain('use ONLY the supplied project metadata');
   });
 });

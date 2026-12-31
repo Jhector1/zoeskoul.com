@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { WorkspaceStateV2 } from "@zoeskoul/learner-workspace/ide/types";
-import { runZoeProjectAgent } from "./zoeProjectAgentLoop";
+import { runZoeProjectAgent } from "../../../tests/agentFixture";
 
 function fixture(files: Record<string,string>): WorkspaceStateV2 {
   const nodes: Record<string,unknown>[] = [];

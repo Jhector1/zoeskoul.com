@@ -13,12 +13,12 @@ const fixture=()=>({...scope,id,kind:"video",state:"pending",funding:"credit-met
 afterEach(()=>{vi.unstubAllEnvs();vi.resetAllMocks();});
 describe("server-owned funded video recovery",()=>{
  it("polls the existing provider ID without a browser or a new start",async()=>{
-  vi.stubEnv("GEMINI_API_KEY","fixture");const job=fixture();f.query.mockResolvedValue([job]);f.owner.mockResolvedValue(scope);f.acquire.mockResolvedValue({job,leaseId:"lease"});f.read.mockResolvedValue(job);f.asset.mockResolvedValue(null);f.poll.mockResolvedValue({state:"pending",providerJobId:job.providerJobId});
+  vi.stubEnv("ZOEAI_INTERNAL_URL","http://zoeai:8080");vi.stubEnv("ZOEAI_BUILD_SECRET","e".repeat(64));vi.stubEnv("ZOEAI_VIDEO_ENABLED","1");const job=fixture();f.query.mockResolvedValue([job]);f.owner.mockResolvedValue(scope);f.acquire.mockResolvedValue({job,leaseId:"lease"});f.read.mockResolvedValue(job);f.asset.mockResolvedValue(null);f.poll.mockResolvedValue({state:"pending",providerJobId:job.providerJobId});
   await advanceDueCreditMeteredZoeVideos();expect(f.acquire).toHaveBeenCalledExactlyOnceWith(id);expect(f.poll).toHaveBeenCalledExactlyOnceWith(job.providerJobId);expect(f.finish).toHaveBeenCalledWith({job,leaseId:"lease"},"pending");expect(f.start).not.toHaveBeenCalled();
  });
  it("does not poll a leased job or a project whose owner is no longer authorized",async()=>{
-  vi.stubEnv("GEMINI_API_KEY","fixture");const job=fixture();f.query.mockResolvedValue([job]);f.owner.mockRejectedValueOnce(Error("BUILD_MEDIA_ACCESS_DENIED"));await advanceDueCreditMeteredZoeVideos();expect(f.acquire).not.toHaveBeenCalled();
+  vi.stubEnv("ZOEAI_INTERNAL_URL","http://zoeai:8080");vi.stubEnv("ZOEAI_BUILD_SECRET","e".repeat(64));vi.stubEnv("ZOEAI_VIDEO_ENABLED","1");const job=fixture();f.query.mockResolvedValue([job]);f.owner.mockRejectedValueOnce(Error("BUILD_MEDIA_ACCESS_DENIED"));await advanceDueCreditMeteredZoeVideos();expect(f.acquire).not.toHaveBeenCalled();
   f.owner.mockResolvedValue(scope);f.acquire.mockResolvedValue(null);f.read.mockResolvedValue(job);await advanceDueCreditMeteredZoeVideos();expect(f.poll).not.toHaveBeenCalled();expect(f.start).not.toHaveBeenCalled();
  });
- it("does not scan or dispatch without provider configuration",async()=>{vi.stubEnv("GEMINI_API_KEY","");await advanceDueCreditMeteredZoeVideos();expect(f.query).not.toHaveBeenCalled();expect(f.start).not.toHaveBeenCalled();});
+ it("does not scan or dispatch without provider configuration",async()=>{vi.stubEnv("ZOEAI_VIDEO_ENABLED","");await advanceDueCreditMeteredZoeVideos();expect(f.query).not.toHaveBeenCalled();expect(f.start).not.toHaveBeenCalled();});
 });

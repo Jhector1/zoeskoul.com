@@ -4154,3 +4154,40 @@ model MailCampaign {
  @@unique([tenantId,eventId])
  @@index([tenantId,status,scheduledAt])
 }
+
+/// Single-use provider attempt linked by clientRequestId to an existing binding.
+model ZoeAiAttempt {
+  id          String @id
+  scope       String
+  fingerprint String
+  tenant      String
+  product     String
+  lane        String
+  provider    String
+  state       String
+  payload     String?
+  cursor      Int @default(0)
+  created     DateTime @default(now()) @db.Timestamptz(6)
+  started     DateTime? @db.Timestamptz(6)
+  deadline    DateTime @db.Timestamptz(6)
+  finished    DateTime? @db.Timestamptz(6)
+  frames      ZoeAiFrame[]
+
+  @@index([lane, state, created])
+  @@index([provider, state])
+  @@index([finished])
+}
+
+model ZoeAiFrame {
+  attempt String
+  cursor Int
+  payload String
+  job ZoeAiAttempt @relation(fields:[attempt], references:[id], onDelete:Cascade, onUpdate:NoAction)
+  @@id([attempt, cursor])
+}
+
+model ZoeAiNonce {
+  nonce String @id @db.Uuid
+  expires DateTime @db.Timestamptz(6)
+  @@index([expires])
+}

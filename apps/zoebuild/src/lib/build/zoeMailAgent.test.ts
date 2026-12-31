@@ -1,10 +1,12 @@
 import { it, expect, vi } from "vitest";
 import { readFileSync, writeFileSync } from "node:fs";
-import { runZoeProjectAgent, zoeProjectAgentResponseSchema } from "./zoeProjectAgentLoop";
+import { runZoeProjectAgent, zoeProjectAgentResponseSchema } from "../../../tests/agentFixture";
+import { enabledMailProposals } from "./zoeProjectAgentLoop";
 import { reviewProposal } from "@zoeskoul/platform-server/mail/sdk";
 it("generates a review-only native form and binds the proposed website to its stable ID", async () => {
   vi.stubEnv("ZOEMAIL_AI_ENABLED", "0");
   try {
+    expect(enabledMailProposals()).toBe(false);
     expect(zoeProjectAgentResponseSchema().properties.kind.enum).not.toContain("mail_prepare");
     vi.stubEnv("ZOEMAIL_AI_ENABLED", "1");
     vi.stubEnv("ZOEMAIL_GATEWAY_SECRET", "x".repeat(50));
@@ -27,6 +29,7 @@ it("generates a review-only native form and binds the proposed website to its st
     };
     let formId = "";
     const result = await runZoeProjectAgent({
+      mailProposalsEnabled:enabledMailProposals(),
       workspace: {
         version: 2,
         language: "web",

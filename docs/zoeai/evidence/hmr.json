@@ -1,0 +1,110 @@
+[
+  {
+    "remote": false,
+    "warmup": true,
+    "firstToken": 125.72851399999854,
+    "firstWrite": 211.5484809999998,
+    "writeMs": 5.285717999999179,
+    "visible": 254.89897799999926,
+    "total": 383.4198489999999
+  },
+  {
+    "remote": true,
+    "warmup": true,
+    "firstToken": 80.56875000000036,
+    "firstWrite": 167.05729799999972,
+    "writeMs": 4.194680999999036,
+    "visible": 199.00044700000035,
+    "total": 474.33102300000064
+  },
+  {
+    "remote": true,
+    "warmup": false,
+    "firstToken": 69.87271299999884,
+    "firstWrite": 162.31811899999957,
+    "writeMs": 2.9395210000002407,
+    "visible": 193.54774499999985,
+    "total": 333.73143600000003
+  },
+  {
+    "remote": false,
+    "warmup": false,
+    "firstToken": 32.77657200000067,
+    "firstWrite": 75.25856700000077,
+    "writeMs": 7.562632000001031,
+    "visible": 107.15194700000029,
+    "total": 186.67921000000024
+  },
+  {
+    "remote": true,
+    "warmup": false,
+    "firstToken": 57.53584299999966,
+    "firstWrite": 133.1843170000011,
+    "writeMs": 3.4270680000008724,
+    "visible": 163.7821469999999,
+    "total": 293.95448000000033
+  },
+  {
+    "remote": false,
+    "warmup": false,
+    "firstToken": 28.031236000000717,
+    "firstWrite": 64.51548999999977,
+    "writeMs": 4.028585000000021,
+    "visible": 93.72856300000058,
+    "total": 181.70570700000098
+  },
+  {
+    "remote": false,
+    "warmup": false,
+    "firstToken": 31.797975000001315,
+    "firstWrite": 88.83047000000079,
+    "writeMs": 5.605101000001014,
+    "visible": 128.01372100000117,
+    "total": 216.93668900000011
+  },
+  {
+    "remote": true,
+    "warmup": false,
+    "firstToken": 62.162586999998894,
+    "firstWrite": 147.42894999999953,
+    "writeMs": 5.184438999998747,
+    "visible": 177.57667899999979,
+    "total": 471.38600899999983
+  },
+  {
+    "remote": true,
+    "warmup": false,
+    "firstToken": 58.11958600000071,
+    "firstWrite": 269.2256040000011,
+    "writeMs": 59.99151999999958,
+    "visible": 322.1694299999999,
+    "total": 502.90492900000027
+  },
+  {
+    "remote": false,
+    "warmup": false,
+    "firstToken": 54.98452300000099,
+    "firstWrite": 93.6958080000004,
+    "writeMs": 3.6543610000007902,
+    "visible": 123.59953999999925,
+    "total": 192.9155690000007
+  },
+  {
+    "remote": false,
+    "warmup": false,
+    "firstToken": 29.165612000000692,
+    "firstWrite": 96.77930299999935,
+    "writeMs": 5.544111000001067,
+    "visible": 126.59923700000036,
+    "total": 191.39894300000014
+  },
+  {
+    "remote": true,
+    "warmup": false,
+    "firstToken": 54.16511900000114,
+    "firstWrite": 130.9635049999997,
+    "writeMs": 3.978451999999379,
+    "visible": 160.62204999999994,
+    "total": 296.66188800000054
+  }
+]

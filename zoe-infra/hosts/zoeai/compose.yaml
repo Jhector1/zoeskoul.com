@@ -1,0 +1,41 @@
+# Review overlay. The operator supplies an existing private service network.
+name: zoeai
+x-runtime: &runtime
+  image: ghcr.io/jhector1/zoeskoul-zoeai@sha256:${ZOEAI_DIGEST:?verified bare sha256 required}
+  init: true
+  read_only: true
+  tmpfs: ["/tmp:size=64m,mode=1777"]
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  stop_grace_period: 330s
+  mem_limit: 2g
+  cpus: 2
+  pids_limit: 128
+  volumes:
+    - ${ZOEAI_APPROVAL_DIRECTORY:?approved directory required}:/run/zoebuild-billing-approval:ro
+  logging:
+    driver: json-file
+    options: {max-size: "10m", max-file: "3"}
+  networks: [private]
+  env_file: ["${ZOEAI_WORKER_ENV:?worker env file required}"]
+services:
+  zoeai:
+    <<: *runtime
+    env_file: ["${ZOEAI_GATEWAY_ENV:?gateway env file required}"]
+    environment: {ZOEAI_ROLE: gateway, ZOEAI_BIND: 0.0.0.0}
+  interactive:
+    <<: *runtime
+    environment: {ZOEAI_ROLE: worker, ZOEAI_LANES: "interactive,live-edit"}
+  generation:
+    <<: *runtime
+    environment: {ZOEAI_ROLE: worker, ZOEAI_LANES: application-generation}
+  media:
+    <<: *runtime
+    environment: {ZOEAI_ROLE: worker, ZOEAI_LANES: media-generation, ZOEAI_MEDIA_GENERATION_PARALLEL: "2"}
+  research:
+    <<: *runtime
+    environment: {ZOEAI_ROLE: worker, ZOEAI_LANES: research}
+networks:
+  private:
+    external: true
+    name: ${ZOEAI_PRIVATE_NETWORK:?existing private network required}
