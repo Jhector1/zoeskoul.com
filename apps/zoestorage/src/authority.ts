@@ -11,10 +11,11 @@ type Ports={images:Pick<BuildMediaPrivateObjectStore,'read'>,
 function requireAccess(ok:unknown):asserts ok{if(!ok)throw Error('STORAGE_REFUSED')}
 export function authority(db:Pool,ports:Ports,buildKey:string){
   return {
-    async image(grant:Grant){
+    async image(grant:Grant,signal?:AbortSignal){
       const i=grant.image
       const key=buildMediaObjectKey({ownerId:i.ownerId,buildProjectId:i.buildProjectId},i.assetId,i.sha256)
       const check=async()=>{
+        signal?.throwIfAborted()
         requireAccess(checkGrant(grant,buildKey))
         const result=await db.query(`SELECT 1 FROM "ZoeStorageImage" a
           JOIN "ZoeAiFundedMedia" j USING ("ownerId","buildProjectId")

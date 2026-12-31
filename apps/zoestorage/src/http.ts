@@ -4,17 +4,45 @@ import {routes,proof,matches,type Peer} from '@zoeskoul/storage-client/protocol'
 import type {authority} from './authority'
 
 export function gateway(db:Pool,keys:Record<Peer,string>,service:ReturnType<typeof authority>){
-  let active=0,draining=false
+  // Retain the existing eight data handlers, reserving two for short AI reads
+  // when long multipart verification is saturated. One separate readiness
+  // probe fits alongside the eight data handlers and maintenance in the pool.
+  const dataLimit=8,verificationLimit=6
+  let active=0,verifications=0,checkingReady=false,draining=false
+  let drainPromise:Promise<void>|undefined
+  let handlersDrained:(()=>void)|undefined
   const server=createServer({requestTimeout:10_000,headersTimeout:5000,maxHeaderSize:4096},async(req,res)=>{
     res.setHeader('cache-control','no-store')
     const end=(status:number)=>{res.statusCode=status;res.end()}
     if(req.method==='GET'&&req.url==='/health')return end(204)
-    if(draining||active>=8)return end(503)
-    active++
+    if(draining)return end(503)
+    const ready=req.method==='GET'&&req.url==='/ready'
+    const peer=req.url===routes.build?'build':req.url===routes.ai?'ai':null
+    if(!ready&&(!peer||req.method!=='POST'||req.headers['content-type']!=='application/json'))return end(404)
+    if(ready?checkingReady:active>=dataLimit||(peer==='build'&&verifications>=verificationLimit))return end(503)
+    if(ready)checkingReady=true
+    else{
+      active++
+      if(peer==='build')verifications++
+    }
     const abort=new AbortController()
-    res.on('close',()=>abort.abort())
+    // Keep the slot until work AND response transmission finish. Disconnecting
+    // must not free capacity while an uncancellable object read is still active.
+    let workDone=false,released=false
+    const release=()=>{
+      if(released||!workDone||(!res.writableFinished&&!res.destroyed))return
+      released=true
+      if(ready)checkingReady=false
+      else{
+        active--
+        if(peer==='build')verifications--
+      }
+      if(!active&&!checkingReady)handlersDrained?.()
+    }
+    res.once('finish',release)
+    res.once('close',()=>{abort.abort();release()})
     try{
-      if(req.method==='GET'&&req.url==='/ready'){
+      if(ready){
         await db.query('SELECT 1 FROM "ZoeStorageMultipart","ZoeStorageImage","ZoeAiFundedMedia","ZoeStorageNonce" LIMIT 0')
         const access=await db.query(`SELECT 1 WHERE current_user='zoestorage_runtime'
           AND has_table_privilege('"ZoeStorageNonce"','INSERT')
@@ -24,34 +52,54 @@ export function gateway(db:Pool,keys:Record<Peer,string>,service:ReturnType<type
           AND NOT has_table_privilege('"PlatformResourceAccount"','UPDATE')`)
         return end(access.rowCount===1?204:503)
       }
-      const peer=req.url===routes.build?'build':req.url===routes.ai?'ai':null
-      if(!peer||req.method!=='POST'||req.headers['content-type']!=='application/json')return end(404)
+      if(!peer)return end(404)
       const time=String(req.headers['x-storage-time']),nonce=String(req.headers['x-storage-nonce'])
       if(!/^\d{13}$/.test(time)||!/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(nonce))return end(403)
       const size=Number(req.headers['content-length'])
       if(!Number.isSafeInteger(size)||size<2||size>4096)return end(413)
       const chunks:Buffer[]=[]
-      for await(const chunk of req)chunks.push(chunk)
-      const body=Buffer.concat(chunks).toString('utf8')
+      let received=0
+      for await(const chunk of req){
+        received+=chunk.length
+        if(received>size)return end(413)
+        chunks.push(chunk)
+      }
+      if(received!==size)return end(400)
+      abort.signal.throwIfAborted()
+      const body=Buffer.concat(chunks,received).toString('utf8')
       if(Math.abs(Date.now()-Number(time))>30_000||!matches(req.headers['x-storage-proof'],proof(peer,keys[peer],body,time,nonce)))return end(403)
       const claim=await db.query(`INSERT INTO "ZoeStorageNonce" VALUES ($1,clock_timestamp()+interval '2 minutes')
         ON CONFLICT DO NOTHING`,[nonce])
       if(!claim.rowCount)return end(403)
+      abort.signal.throwIfAborted()
       if(peer==='build'){
         const result=await service.verify(JSON.parse(body),abort.signal)
+        abort.signal.throwIfAborted()
         res.setHeader('x-storage-digest',result.sha256)
         return end(204)
       }
-      const bytes=await service.image(JSON.parse(body))
+      const bytes=await service.image(JSON.parse(body),abort.signal)
+      abort.signal.throwIfAborted()
       res.setHeader('content-type','application/octet-stream')
       res.setHeader('content-length',bytes.length)
       res.end(bytes)
     }catch{
-      if(!res.headersSent)end(req.url==='/ready'?503:403)
-      else res.destroy()
-    }finally{active--}
+      if(!res.destroyed){
+        if(!res.headersSent)end(ready?503:403)
+        else res.destroy()
+      }
+    }finally{workDone=true;release()}
   })
   server.maxConnections=64
   server.on('close',()=>{draining=true})
-  return {server,drain(){draining=true;return new Promise<void>(resolve=>server.close(()=>resolve()))}}
+  return {server,drain(){
+    if(drainPromise)return drainPromise
+    draining=true
+    const handlers=new Promise<void>(resolve=>{
+      if(!active&&!checkingReady)resolve()
+      else handlersDrained=resolve
+    })
+    const connections=new Promise<void>(resolve=>server.close(()=>resolve()))
+    return drainPromise=Promise.all([handlers,connections]).then(()=>{})
+  }}
 }

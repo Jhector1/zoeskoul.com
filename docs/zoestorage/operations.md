@@ -80,8 +80,15 @@ migration, image build, external object inspection or traffic switch is approved
    verify a synthetic exact-scope read, stale and cross-tenant denial, and
    timeout recovery. Monitor aggregate latency, 403 and 503 rates, pool wait,
    RSS, stale holds, jobs in completing, pin mismatches and purge backlog.
-   The server allows eight active handlers and 64 connections. SIGTERM stops
-   new work and drains connections. The process can be killed after the stop
+   The server allows eight data handlers and 64 connections; at most six data
+   handlers may verify multipart originals. AI image reads can use all available
+   data slots, including the two protected from long verifications. A separate
+   single readiness probe is admitted while data slots are full. A slot is
+   retained until the operation settles and the response finishes or closes,
+   including when a disconnected caller leaves an object read in flight.
+   Excess requests receive 503 before nonce consumption. This is local handler
+   isolation, not a guarantee against upstream R2 or database contention.
+   SIGTERM stops new work and drains connections and admitted handlers. The process can be killed after the stop
    grace period. Verification is read-only apart from replay protection.
 7. Enable AI receiving first, then Build sending. Set ZOESTORAGE_INTERNAL_URL
    to http://zoestorage:8078 on both, with matching peer secrets. When absent,
