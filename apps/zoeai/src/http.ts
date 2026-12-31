@@ -5,7 +5,7 @@ import {createServer,type IncomingMessage,type ServerResponse} from 'node:http'
 import {timingSafeEqual} from 'node:crypto'
 import {once} from 'node:events'
 import {AiJsonInputCountError} from '@zoeskoul/ai-json'
-import {capabilities,proof,wireDigest,type Scope,type Dispatch} from '@zoeskoul/ai-client/protocol'
+import {capabilities,proof,wireDigest,isTerminalFrame,type Scope,type Dispatch} from '@zoeskoul/ai-client/protocol'
 import {Store,Refused,limit} from './store'
 import type {Resolve} from './worker'
 
@@ -92,8 +92,16 @@ export function gateway({authorize,store,secret,resolve,models,ready,maxBytes}:D
       const match=/^\/v1\/executions\/([^/?]+)(?:\/(cancel|events\?after=(\d{1,9})))?$/.exec(path)
       if(!match||!idPattern.test(match[1]!)||get===(match[2]==='cancel'))throw new Refused(404)
       const id=match[1]!
-      await authorize(scope)
-      let checked=Date.now()
+      let checked=0
+      const expired=()=>scope.expiresAt!==undefined&&scope.expiresAt<=Date.now()
+      const authorizationDue=()=>Date.now()-checked>=1000||expired()
+      const refreshAuthority=async()=>{
+        const started=Date.now()
+        await authorize(scope)
+        if(expired())throw new Refused()
+        checked=started
+      }
+      await refreshAuthority()
       let status=await store.status(id,scope,!get)
       if(match[3]===undefined)return reply(res,200,status)
       let cursor=Number(match[3])
@@ -102,16 +110,23 @@ export function gateway({authorize,store,secret,resolve,models,ready,maxBytes}:D
       res.flushHeaders()
       const signal=AbortSignal.timeout(305000)
       while(!res.destroyed&&!signal.aborted){
-        if(Date.now()-checked>=1000||scope.expiresAt!==undefined&&scope.expiresAt<=Date.now()){
-          await authorize(scope)
-          checked=Date.now()
-        }
+        if(authorizationDue())await refreshAuthority()
         if(cursor<status.cursor){
           const batch=await store.frames(id,scope,cursor)
           if(!batch.length)break
           for(const event of batch){
-            if(!res.write(JSON.stringify(event)+'\n'))await once(res,'drain',{signal:AbortSignal.timeout(10000)})
+            if(res.destroyed||signal.aborted)break
+            const terminal=isTerminalFrame(event.frame)
+            // Reading frames or waiting for drain may outlast the last grant
+            // check. A terminal result always requires a fresh check.
+            if(terminal||authorizationDue())await refreshAuthority()
+            if(res.destroyed||signal.aborted)break
+            const writable=res.write(JSON.stringify(event)+'\n')
             cursor=event.cursor
+            // The final frame and finished state were committed atomically.
+            // Do not query the same terminal attempt again just to end the stream.
+            if(terminal)return res.end()
+            if(!writable)await once(res,'drain',{signal:AbortSignal.timeout(10000)})
           }
         }else if(status.finished)break
         else await store.waitForFrame(id,cursor)

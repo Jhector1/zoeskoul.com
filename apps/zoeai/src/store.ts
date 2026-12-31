@@ -1,7 +1,7 @@
 import {createCipheriv,createDecipheriv,randomBytes} from 'node:crypto'
 import {EventEmitter} from 'node:events'
 import type {Pool,PoolClient} from 'pg'
-import {capabilities,lanes,digest,type Scope,type Dispatch,type Frame,type Lane} from '@zoeskoul/ai-client/protocol'
+import {capabilities,lanes,digest,isTerminalFrame,type Scope,type Dispatch,type Frame,type Lane} from '@zoeskoul/ai-client/protocol'
 
 export class Refused extends Error {
   constructor(readonly status=403){super('ZOEAI_REFUSED')}
@@ -147,7 +147,7 @@ export class Store {
     return {...job,deadline:row.deadline,wait:row.started.getTime()-row.created.getTime()}
   }
   async append(id:string,frame:Frame){
-    const final=!['summary','commentary','download','bytes'].includes(frame.kind)
+    const final=isTerminalFrame(frame)
     await this.transaction(async db=>{
       const row=(await db.query<Row>(`UPDATE "ZoeAiAttempt" SET cursor=cursor+1,
         payload=CASE WHEN $2 THEN NULL ELSE payload END,

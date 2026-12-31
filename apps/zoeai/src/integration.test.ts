@@ -544,6 +544,44 @@ describe.skipIf(!host)('private PostgreSQL attempt protocol',()=>{
       }finally{
         await db.query(`INSERT INTO "PlatformBusinessPermission" VALUES ('co','writer','project','shared','project.edit')`)
       }
+      // Revoke a real grant after the scoped frame read, not merely before
+      // opening a new stream. A terminal result requires fresh authorization;
+      // progress may use the bounded interval, but not an expired check.
+      for(const terminal of [true,false]){
+        const attempt=job()
+        await store.submit(shared,attempt)
+        expect((await store.claim('live-edit'))?.dispatch.id).toBe(attempt.id)
+        await store.append(attempt.id,{kind:'summary',delta:'first'})
+        const receiving=caller.events(attempt.id)
+        const readFrames=store.frames.bind(store)
+        try{
+          expect((await receiving.next()).value).toEqual({cursor:1,frame:{kind:'summary',delta:'first'}})
+          const delayed=vi.spyOn(store,'frames').mockImplementationOnce(async(...args)=>{
+            const batch=await readFrames(...args)
+            await db.query(`DELETE FROM "PlatformBusinessPermission" WHERE "businessId"='co' AND "userId"='writer' AND permission='project.edit'`)
+            if(!terminal)await new Promise(resolve=>setTimeout(resolve,1100))
+            return batch
+          })
+          try{
+            await store.append(attempt.id,terminal?{kind:'result',output}:{kind:'summary',delta:'withheld'})
+            // Destroyed HTTP streams may reject or end; neither may deliver
+            // the already-read frame. The durable journal remains untouched.
+            const next=await receiving.next().catch(()=>({done:true as const}))
+            expect(next.done).toBe(true)
+            expect(delayed).toHaveBeenCalledOnce()
+            expect((await store.status(attempt.id,shared)).cursor).toBe(2)
+            await expect(caller.status(attempt.id)).rejects.toThrow('403')
+          }finally{delayed.mockRestore()}
+        }finally{
+          await receiving.return(undefined).catch(()=>{})
+          await db.query(`INSERT INTO "PlatformBusinessPermission" SELECT 'co','writer','project','shared','project.edit'
+            WHERE NOT EXISTS (SELECT 1 FROM "PlatformBusinessPermission" WHERE "businessId"='co' AND "userId"='writer' AND kind='project' AND "resourceId"='shared' AND permission='project.edit')`)
+          if(!terminal){
+            await store.status(attempt.id,shared,true)
+            await store.append(attempt.id,{kind:'failed',code:'fixture cleanup'})
+          }
+        }
+      }
       await store.submit(shared,task)
       expect((await caller.status(task.id)).state).toBe('pending')
       const invoked=vi.fn()

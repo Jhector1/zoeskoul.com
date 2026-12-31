@@ -53,6 +53,10 @@ export type Frame =
   | {kind:'rejected',receipt:AiJsonResponseRejectedError['receipt'],reason:AiJsonResponseRejectedError['rejectionReason']}
   | {kind:'interrupted',code:AiJsonOpenAiStreamError['code'],evidence:AiJsonOpenAiStreamError['evidence']}
   | {kind:'failed',code:string}
+/** Terminal frames atomically close the durable attempt. */
+export function isTerminalFrame(frame:Frame){
+  return !['summary','commentary','download','bytes'].includes(frame.kind)
+}
 export function digest(data:unknown){return createHash('sha256').update(JSON.stringify(data)).digest('hex')}
 export function wireDigest(body:string){return createHash('sha256').update(body).digest('hex')}
 export function proof(secret:string,method:string,path:string,scope:string,body:string,time:string,nonce:string){
