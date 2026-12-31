@@ -818,3 +818,66 @@ with mocked Docker/SQL and preflight dependencies:
 (cd zoe-infra/hosts/zoebuild/production/deployment &&
  python3 -B -m unittest mail_admission_test -q)
 ```
+
+### HK3C3D: Accounts, Payment and Learning Runner candidate staging
+
+The historical V20E21 Accounts/Payment authority cutover is a single-use,
+revision-pinned transition with first-time service creation and specific database
+migrations. It is not a routine upgrade controller. Do not rerun it or fabricate
+its receipts to activate a newer image.
+
+The installed housekeeper provides a common `product-stage-plan` /
+`product-stage-pull` interface for already-enrolled, healthy existing tracks:
+`accounts` and `payment` on Web, `learning_runner` on Infra. The component roster
+selects only the Accounts service, canonical Payment service or Learning Runner
+respectively. The independent Stripe relay, Upstash relay and ZoeBuild Runner
+remain separate consumers, not replacement targets. First releases, topology
+changes, migration, authority changes and service activation are not provided.
+
+The plan is read-only with respect to images, containers and release state. It
+reports the proposed slot projection and a `HOUSEKEEPER_PRODUCT_STAGE_SCOPE_SHA`
+that binds the immutable candidate digest and exact source revision, host policy,
+selected healthy Compose identity and current digest, all shared consumer IDs,
+original reviewed track pairs, and exact proposed displacement (including aliases).
+The approval remains stable on exact pull
+retry, including after a displaced rollback is absent. The slot projection is
+recomputed by the canonical planner and verified again immediately before the
+stage reservation or eviction. This is approval of a candidate for local
+staging under the two-image policy, **not** approval of a service restart.
+
+Example syntax for a future qualified installation (do not run this checkpoint
+on production yet):
+
+```
+sudo /usr/bin/python3 -I -B /usr/local/lib/zoe-housekeeper/housekeeper.py \
+  product-stage-plan --product-component accounts \
+  --candidate-reference "$IMMUTABLE_ACCOUNTS_REF" --candidate-revision "$REVIEWED_SHA"
+# Review the scope and projected slots; only then supply the exact scope hash.
+sudo /usr/bin/python3 -I -B /usr/local/lib/zoe-housekeeper/housekeeper.py \
+  product-stage-pull --product-component accounts \
+  --candidate-reference "$IMMUTABLE_ACCOUNTS_REF" --candidate-revision "$REVIEWED_SHA" \
+  --product-scope-sha "$REVIEWED_SCOPE_SHA"
+```
+
+The CLI holds the existing deployment lock and refuses competing direct
+admissions, recovery fences, conflicting same-repository stages, unknown pairs,
+mutable references and changed baselines. It uses the existing durable stage
+reservation, registry proof, non-force eviction and post-pull inventory checks.
+A verified already-resident image is reused; image metadata must match the
+approved linux/amd64 source revision. A failed or interrupted pull leaves the
+stage receipt and its pins. Existing `stage-status`, `stage-abandon` and
+`stage-discard-candidate` apply according to their existing recovery contracts;
+there is no new image-removal implementation. A displaced rollback is restored
+only after its slot is free. A staged product receipt cannot be treated as a
+ZoeBuild native rollback receipt.
+
+A successful result is `STAGED_NOT_ACTIVATED`. No Compose file, service, database,
+Stripe endpoint, OAuth configuration, worker timer, runtime or customer artifact
+is changed. Do not install or use this stage interface for a production upgrade
+until the owning routine product activation and recovery controllers are qualified;
+otherwise the candidate is intentionally pinned without an activation handoff.
+The historical V20E21 controller is unchanged. The current tests mock Docker
+and host I/O, including the actual staging CLI dispatch. Live host acceptance,
+first-release enrollment, routine Accounts/Payment authority-preserving upgrades,
+Learning Runner drain/activation and product-native post-activation handoff remain
+open. ZoeAI and external Commerce remain outside this scope.

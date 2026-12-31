@@ -285,7 +285,14 @@ def reference_ids(value, images):
 
 
 STAGE_DIRECTORY = 'release-stage-reservations'
-STAGE_KEYS = frozenset({'app','signer','runner','shared_web'})
+# Existing rootful product service tracks only. Shared repository consumers
+# (Stripe relay and ZoeBuild Runner) are not selected by these components.
+PRODUCT_STAGE_COMPONENTS = {
+    'accounts': ('web','ghcr.io/jhector1/zoeskoul-accounts','zoeskoul-accounts','accounts'),
+    'payment': ('web','ghcr.io/jhector1/zoeskoul-payment','zoeskoul-payment','payment'),
+    'learning_runner': ('infra','ghcr.io/jhector1/zoeskoul-runner','zoeskoul-learning-runner-1','runner'),
+}
+STAGE_KEYS = frozenset({'app','signer','runner','shared_web'}) | PRODUCT_STAGE_COMPONENTS.keys()
 
 
 def stage_reservations(base,role,host):
@@ -313,6 +320,10 @@ def stage_reservations(base,role,host):
                         and set(b)=={'container_id','image_id'} and isinstance(b['container_id'],str) and HEX.fullmatch(b['container_id'])
                         and isinstance(b['image_id'],str) and ID.fullmatch(b['image_id']) for n,b in baseline.items()),
                 'RETENTION_STAGE_RECEIPT_SCOPE')
+        if key in PRODUCT_STAGE_COMPONENTS:
+            expected_role,repo,name,_=PRODUCT_STAGE_COMPONENTS[key]
+            require(role==expected_role and repo_of(ref)==repo and names==[name],
+                    'RETENTION_PRODUCT_STAGE_SCOPE')
         if doc['schema']==2:
             family=doc['family'];repo=repo_of(ref)
             require(isinstance(doc['config_sha256'],str) and HEX.fullmatch(doc['config_sha256'])
@@ -466,7 +477,7 @@ def native_recovery_intent(base,role,host,*,receipts=None):
     intent=safe_json(path)
     require(isinstance(intent,dict) and set(intent)=={'schema','role','host','component','reservation','run_id','plan','checksum'}
          and intent['schema']==1 and role=='web' and intent['role']==role and intent['host']==host
-         and isinstance(intent['component'],str) and intent['component'] in STAGE_KEYS
+         and isinstance(intent['component'],str) and intent['component'] in STAGE_KEYS - PRODUCT_STAGE_COMPONENTS.keys()
          and isinstance(intent['reservation'],str) and HEX.fullmatch(intent['reservation'])
          and isinstance(intent['run_id'],str) and HEX.fullmatch(intent['run_id'])
          and intent['checksum']==digest({k:v for k,v in intent.items() if k!='checksum'}),

@@ -1529,4 +1529,156 @@ class HousekeeperTests(unittest.TestCase):
         with patch('builtins.input',return_value='RETIRE-V20E21-LOCAL-RESIDENCY'),contextlib.redirect_stdout(io.StringIO()):
             hk.approve_phrase('review','RETIRE-V20E21-LOCAL-RESIDENCY')
 
+    def product_stage_fixture(self,key, *, rollback=True):
+        role,repo,name,service=e.PRODUCT_STAGE_COMPONENTS[key]
+        project='zoeskoul-learning' if key=='learning_runner' else 'fixture-'+key
+        self.controller_fixture(role,repo,[(name,project,service)],rollback=rollback)
+        self.rows[name]['Config']['Labels']['com.docker.compose.config-hash']='c'*64
+        # The Payment relay and ZoeBuild Runner independently share the
+        # release repository and must retain their own current image.
+        sibling={'payment':'zoeskoul-stripe-relay','learning_runner':'zoebuild-runner-runner-1'}.get(key)
+        if sibling:
+            self.images.append(im(IDS[2],repo));self.rows[sibling]=row(sibling,IDS[2],'2'*64,repo=repo)
+            self.config['pairs'][sibling]={'current':repo+'@'+IDS[2],'rollback':None}
+        uid=patch.object(e,'EVIDENCE_UID',__import__('os').getuid());uid.start();self.addCleanup(uid.stop)
+        return role,repo,name,self.config['host'],repo+'@'+IDS[3]
+
+    def product_stage_remove(self,base,role,repo,review,refresh,docker):
+        doc=next(iter(hk.stage_reservations(base,role,self.config['host']).values()))
+        self.assertEqual(doc['schema'],2)
+        def remove(i):
+            self.assertEqual(i,IDS[1]);self.images[:]=[im for im in self.images if im['Id']!=i]
+        return e.execute_plan(review,refresh,remove,lambda event,i:None)
+
+    def test_product_stage_actual_pull_and_shared_tracks(self):
+        for key in ('accounts','payment','learning_runner'):
+            with self.subTest(key=key),tempfile.TemporaryDirectory() as d:
+                base=Path(d).resolve();role,repo,name,host,ref=self.product_stage_fixture(key)
+                old_rows=json.loads(json.dumps(self.rows))
+                def pull(cmd,**kw):
+                    self.assertEqual(cmd,e.D+['pull','--platform','linux/amd64',ref])
+                    doc=hk.stage_reservations(base,role,host)[key]
+                    self.assertEqual(doc['reference'],ref);self.assertEqual(doc['targets'],[name])
+                    self.assertNotIn(IDS[1],{im['Id'] for im in self.images})
+                    self.images.append(self.controller_image(repo))
+                with self.mocks(),patch.object(e,'registry_digest_proof'),patch.object(hk,'disk_status',return_value={'admission_block_recommended':False}),patch.object(e,'apply_platform_review',side_effect=self.product_stage_remove) as remove,patch.object(hk.subprocess,'run',side_effect=pull) as download:
+                    plan=hk.product_stage_plan(base,role,host,self.config,key,ref,'a'*40)
+                    self.assertEqual(hk.stage_reservations(base,role,host),{});remove.assert_not_called();download.assert_not_called()
+                    approved=plan['scope_sha256'];result=hk.product_stage_pull(base,role,host,self.config,key,ref,'a'*40,approved)
+                    self.assertEqual(result['status'],'STAGED_NOT_ACTIVATED');self.assertFalse(result['activation_authorized'])
+                    self.assertEqual(result['image_id'],IDS[3]);self.assertEqual(self.rows,old_rows)
+                    self.assertEqual(hk.product_stage_pull(base,role,host,self.config,key,ref,'a'*40,approved),result)
+                    self.assertEqual(hk.product_stage_plan(base,role,host,self.config,key,ref,'a'*40)['scope_sha256'],approved)
+                    remove.assert_called_once();download.assert_called_once()
+                    self.assertEqual({i['Id'] for i in self.images},{IDS[0],IDS[3]}|({IDS[2]} if key!='accounts' else set()))
+
+    def test_product_stage_first_current_only_and_noop(self):
+        key='accounts';role,repo,name,host,ref=self.product_stage_fixture(key,rollback=False)
+        with self.mocks(),patch.object(e,'registry_digest_proof'),patch.object(hk,'disk_status',return_value={'admission_block_recommended':False}),patch.object(e,'apply_platform_review') as remove,patch.object(hk.subprocess,'run',side_effect=lambda *a,**k:self.images.append(self.controller_image(repo))) as download:
+            self.images[0].update(Os='linux',Architecture='amd64')
+            current=repo+'@'+IDS[0];p=hk.product_stage_plan(self.base,role,host,self.config,key,current,'b'*40)
+            result=hk.product_stage_pull(self.base,role,host,self.config,key,current,'b'*40,p['scope_sha256'])
+            self.assertIsNone(result['reservation']);download.assert_not_called();remove.assert_not_called()
+            p=hk.product_stage_plan(self.base,role,host,self.config,key,ref,'a'*40)
+            result=hk.product_stage_pull(self.base,role,host,self.config,key,ref,'a'*40,p['scope_sha256'])
+            self.assertEqual(hk.stage_reservations(self.base,role,host)[key]['schema'],1)
+            self.assertEqual(hk.product_stage_pull(self.base,role,host,self.config,key,ref,'a'*40,p['scope_sha256']),result)
+            remove.assert_not_called();download.assert_called_once()
+
+    def test_product_stage_refuses_approval_health_and_scope_drift(self):
+        key='payment';role,repo,name,host,ref=self.product_stage_fixture(key)
+        with self.mocks(),patch.object(e,'registry_digest_proof'),patch.object(e,'apply_platform_review') as remove,patch.object(hk.subprocess,'run') as download:
+            plan=hk.product_stage_plan(self.base,role,host,self.config,key,ref,'a'*40)
+            with self.assertRaisesRegex(RuntimeError,'HOUSEKEEPER_PRODUCT_STAGE_APPROVAL_DRIFT'):
+                hk.product_stage_pull(self.base,role,host,self.config,key,ref,'a'*40,'0'*64)
+            self.rows['zoeskoul-stripe-relay']['Id']='f'*64
+            with self.assertRaisesRegex(RuntimeError,'HOUSEKEEPER_PRODUCT_STAGE_APPROVAL_DRIFT'):
+                hk.product_stage_pull(self.base,role,host,self.config,key,ref,'a'*40,plan['scope_sha256'])
+            self.rows[name]['State']['Health']['Status']='unhealthy'
+            with self.assertRaisesRegex(RuntimeError,'HOUSEKEEPER_PRODUCT_STAGE_SERVICE_IDENTITY'):
+                hk.product_stage_plan(self.base,role,host,self.config,key,ref,'a'*40)
+            with self.assertRaisesRegex(RuntimeError,'HOUSEKEEPER_PRODUCT_STAGE_SCOPE'):
+                hk.product_stage_plan(self.base,role,host,self.config,'accounts',ref,'a'*40)
+            self.assertEqual(hk.stage_reservations(self.base,role,host),{});remove.assert_not_called();download.assert_not_called()
+
+    def test_product_stage_pull_failure_exact_retry_and_restore(self):
+        key='payment';role,repo,name,host,ref=self.product_stage_fixture(key)
+        with self.mocks(),patch.object(e,'registry_digest_proof'),patch.object(hk,'disk_status',return_value={'admission_block_recommended':False}),patch.object(e,'apply_platform_review',side_effect=self.product_stage_remove) as remove:
+            p=hk.product_stage_plan(self.base,role,host,self.config,key,ref,'a'*40)
+            with patch.object(hk.subprocess,'run',side_effect=OSError('lost pull')):
+                with self.assertRaisesRegex(OSError,'lost pull'):
+                    hk.product_stage_pull(self.base,role,host,self.config,key,ref,'a'*40,p['scope_sha256'])
+            doc=hk.stage_reservations(self.base,role,host)[key]
+            self.assertEqual(hk.product_stage_plan(self.base,role,host,self.config,key,ref,'a'*40)['scope_sha256'],p['scope_sha256'])
+            with self.assertRaisesRegex(RuntimeError,'HOUSEKEEPER_PRODUCT_STAGE_RESERVATION_CONFLICT'):
+                hk.product_stage_plan(self.base,role,host,self.config,key,repo+'@'+IDS[4],'a'*40)
+            with patch.object(hk.subprocess,'run',side_effect=lambda *a,**k:self.images.append(im(IDS[1],repo))):
+                hk.abandon_stage(self.base,role,host,key,doc['checksum'],config=self.config)
+            self.assertEqual(hk.stage_reservations(self.base,role,host),{});remove.assert_called_once()
+            self.assertEqual({i['Id'] for i in self.images},{IDS[0],IDS[1],IDS[2]})
+
+    def test_product_stage_wrong_candidate_metadata_retains_reservation(self):
+        key='accounts';role,repo,name,host,ref=self.product_stage_fixture(key)
+        with self.mocks(),patch.object(e,'registry_digest_proof'),patch.object(hk,'disk_status',return_value={'admission_block_recommended':False}),patch.object(e,'apply_platform_review',side_effect=self.product_stage_remove) as remove,patch.object(hk.subprocess,'run',side_effect=lambda *a,**k:self.images.append(self.controller_image(repo,architecture='arm64'))) as download:
+            p=hk.product_stage_plan(self.base,role,host,self.config,key,ref,'a'*40)
+            with self.assertRaisesRegex(RuntimeError,'HOUSEKEEPER_CONTROLLER_CANDIDATE_IDENTITY'):
+                hk.product_stage_pull(self.base,role,host,self.config,key,ref,'a'*40,p['scope_sha256'])
+            self.assertIsNotNone(hk.stage_reservations(self.base,role,host).get(key));remove.assert_called_once();download.assert_called_once()
+            with self.assertRaisesRegex(RuntimeError,'HOUSEKEEPER_CONTROLLER_CANDIDATE_IDENTITY'):
+                hk.product_stage_pull(self.base,role,host,self.config,key,ref,'a'*40,p['scope_sha256'])
+            remove.assert_called_once();download.assert_called_once()
+
+    def test_product_stage_shared_rollback_remains_for_other_track(self):
+        key='payment';role,repo,name,host,ref=self.product_stage_fixture(key)
+        self.rows['zoeskoul-stripe-relay']['Image']=IDS[1]
+        self.rows['zoeskoul-stripe-relay']['Config']['Image']=repo+'@'+IDS[1]
+        self.config['pairs']['zoeskoul-stripe-relay']['current']=repo+'@'+IDS[1]
+        self.images[:]=[im for im in self.images if im['Id']!=IDS[2]]
+        with self.mocks(),patch.object(e,'registry_digest_proof'),patch.object(hk,'disk_status',return_value={'admission_block_recommended':False}),patch.object(e,'apply_platform_review') as remove,patch.object(hk.subprocess,'run',side_effect=lambda *a,**k:self.images.append(self.controller_image(repo))) as download:
+            p=hk.product_stage_plan(self.base,role,host,self.config,key,ref,'a'*40)
+            self.assertEqual(p['projection']['evict_before_pull'],[])
+            hk.product_stage_pull(self.base,role,host,self.config,key,ref,'a'*40,p['scope_sha256'])
+            self.assertEqual({im['Id'] for im in self.images},{IDS[0],IDS[1],IDS[3]})
+            self.assertEqual(hk.stage_reservations(self.base,role,host)[key]['schema'],1)
+            remove.assert_not_called();download.assert_called_once()
+
+    def test_product_stage_cli_lock_and_explicit_approval(self):
+        import os
+        key='accounts';role,repo,name,host,ref=self.product_stage_fixture(key,rollback=False)
+        config_path=self.base/'config.json';manifest_path=self.base/'manifest.json'
+        hk.atomic_config(config_path,self.config);hk.atomic_config(manifest_path,self.manifest)
+        flags=['--product-component',key,'--candidate-reference',ref,'--candidate-revision','a'*40]
+        with self.mocks(),patch.object(hk,'CONFIG',config_path),patch.object(e,'BASE',self.base),patch.object(hk,'manifest_path',return_value=manifest_path),patch.object(hk.os,'geteuid',return_value=0),patch.object(hk.os,'umask'),patch.object(hk.os,'environ',{}),patch.object(hk.socket,'gethostname',return_value=host),patch.object(e,'acquire_deployment_lock',side_effect=lambda base:os.open(base/'deployment.lock',os.O_CREAT|os.O_RDWR,0o600)) as lock,patch.object(e,'registry_digest_proof'),patch.object(hk,'disk_status',return_value={'admission_block_recommended':False}),patch.object(e,'apply_platform_review') as remove,patch.object(hk.subprocess,'run',side_effect=lambda *a,**k:self.images.append(self.controller_image(repo))) as download:
+            with self.assertRaisesRegex(RuntimeError,'HOUSEKEEPER_PRODUCT_STAGE_OPTION_SCOPE'):
+                hk.main(['product-stage-pull',*flags])
+            lock.assert_not_called();download.assert_not_called()
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(hk.main(['product-stage-plan',*flags]),0)
+            approval=next(line.split('=',1)[1] for line in out.getvalue().splitlines() if line.startswith('HOUSEKEEPER_PRODUCT_STAGE_SCOPE_SHA='))
+            lock.assert_called_once_with(self.base);download.assert_not_called()
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(hk.main(['product-stage-pull',*flags,'--product-scope-sha',approval]),0)
+            self.assertIn('STAGED_NOT_ACTIVATED',out.getvalue());self.assertEqual(lock.call_count,2)
+            download.assert_called_once();remove.assert_not_called()
+            self.assertIsNotNone(hk.stage_reservations(self.base,role,host).get(key))
+
+    def test_product_stage_alias_drift_requires_new_approval(self):
+        key='accounts';role,repo,name,host,ref=self.product_stage_fixture(key)
+        with self.mocks(),patch.object(e,'registry_digest_proof'),patch.object(e,'apply_platform_review') as remove,patch.object(hk.subprocess,'run') as download:
+            p=hk.product_stage_plan(self.base,role,host,self.config,key,ref,'a'*40)
+            self.images[1]['RepoTags']=[repo+':older-rollback']
+            fresh=hk.product_stage_plan(self.base,role,host,self.config,key,ref,'a'*40)
+            self.assertNotEqual(fresh['scope_sha256'],p['scope_sha256'])
+            with self.assertRaisesRegex(RuntimeError,'HOUSEKEEPER_PRODUCT_STAGE_APPROVAL_DRIFT'):
+                hk.product_stage_pull(self.base,role,host,self.config,key,ref,'a'*40,p['scope_sha256'])
+            self.assertEqual(hk.stage_reservations(self.base,role,host),{});remove.assert_not_called();download.assert_not_called()
+
+    def test_product_stage_refuses_projection_drift_before_eviction(self):
+        key='accounts';role,repo,name,host,ref=self.product_stage_fixture(key)
+        with self.mocks(),patch.object(e,'registry_digest_proof'),patch.object(e,'apply_platform_review') as remove:
+            with self.assertRaisesRegex(RuntimeError,'HOUSEKEEPER_PRODUCT_STAGE_PROJECTION_DRIFT'):
+                hk.stage_pull_guard(self.base,role,host,self.config,key,ref,expected_projection={})
+            self.assertEqual(hk.stage_reservations(self.base,role,host),{});remove.assert_not_called()
+
+
 if __name__=='__main__':unittest.main(verbosity=2)

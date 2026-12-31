@@ -576,6 +576,7 @@ def admission_plan(base,role,host,config,targets,docker=engine.D):
 
 
 def routine_stage_targets(key):
+    if key in engine.PRODUCT_STAGE_COMPONENTS:return (engine.PRODUCT_STAGE_COMPONENTS[key][2],)
     # Reuse the activation controller's authoritative component/service map.
     # Do not sweep unrelated consumers of the same repository (hosted renewal,
     # the learning runner or the shared Web scheduler).
@@ -887,7 +888,8 @@ def native_rollback_review(base,role,host,key,checksum,run_id,config,docker=engi
     pair can therefore cease to bind their IDs. Do not rewrite a baseline or
     infer permission to remove a candidate from this diagnostic.
     """
-    need(role=='web' and config['role']==role and config['host']==host,
+    need(role=='web' and config['role']==role and config['host']==host
+         and key not in engine.PRODUCT_STAGE_COMPONENTS,
          'HOUSEKEEPER_NATIVE_ROLLBACK_WEB_ONLY')
     doc=stage_reservations(base,role,host).get(key)
     if archived is not None:
@@ -1391,7 +1393,7 @@ def execute_native_recovery(base,role,host,checksum,config,docker=engine.D):
     return finish_native_recovery(base,intent,completion,config,docker)
 
 
-def stage_pull_guard(base,role,host,config,key,ref,docker=engine.D):
+def stage_pull_guard(base,role,host,config,key,ref,docker=engine.D, *, expected_projection=None):
     """Reserve the exact routine slots under deployment.lock before mutation.
 
     A displaced rollback has a durable original plan and immutable digest.
@@ -1402,6 +1404,9 @@ def stage_pull_guard(base,role,host,config,key,ref,docker=engine.D):
          'HOUSEKEEPER_ADMISSION_ENFORCE_REQUIRED')
     need(key in STAGE_KEYS,'HOUSEKEEPER_STAGE_COMPONENT_SCOPE')
     names=sorted(routine_stage_targets(key));repo=engine.repo_of(ref)
+    if key in engine.PRODUCT_STAGE_COMPONENTS:
+        expected_role,expected_repo,_,_=engine.PRODUCT_STAGE_COMPONENTS[key]
+        need((role,repo)==(expected_role,expected_repo),'HOUSEKEEPER_PRODUCT_STAGE_SCOPE')
     need(repo in config['enabled'],'HOUSEKEEPER_STAGE_ENROLLMENT_REQUIRED')
     images,rows=snapshot(docker)
     baseline=stage_consumers(images,rows,repo)
@@ -1420,9 +1425,14 @@ def stage_pull_guard(base,role,host,config,key,ref,docker=engine.D):
         else:need(other==key,'HOUSEKEEPER_STAGE_RECOVERY_REQUIRED')
     if existing:
         need(existing['reference']==ref and existing['baseline']==baseline,'HOUSEKEEPER_STAGE_RECOVERY_REQUIRED')
-        if existing['schema']==2:return resume_stage_displacement(base,existing,config,docker)
+        if existing['schema']==2:
+            need(expected_projection is None or existing['family']['projection']==expected_projection,
+                 'HOUSEKEEPER_PRODUCT_STAGE_PROJECTION_DRIFT')
+            return resume_stage_displacement(base,existing,config,docker)
     plan=admission_plan(base,role,host,config,{name:ref for name in names},docker)
     need(not plan['execution_blocked'],'HOUSEKEEPER_OPERATION_BLOCKED')
+    need(expected_projection is None or plan['families'][repo]==expected_projection,
+         'HOUSEKEEPER_PRODUCT_STAGE_PROJECTION_DRIFT')
     if not plan['ready_without_eviction']:
         need(existing is None,'HOUSEKEEPER_STAGE_RECOVERY_REQUIRED')
         projection,_=admission_projected_review(review,{name:ref for name in names})
@@ -1476,6 +1486,98 @@ def stage_pull_verify(plan,docker=engine.D):
         local={i['Id'] for i in images if repo in image_repos(i)}
         need(local==expected,'HOUSEKEEPER_STAGE_SLOT_DRIFT')
     emit('HOUSEKEEPER_STAGE_SLOT_VERIFIED',True)
+
+
+def product_stage_scope(base,role,host,config,key,ref,revision,docker=engine.D):
+    """Stable operator approval of one existing product track, not activation.
+
+    Bind the requested immutable image, exact existing container, all shared
+    repository consumers and host policy. The canonical slot planner separately
+    revalidates inventory and removal evidence immediately before mutation.
+    """
+    require_no_native_recovery(base,role,host)
+    need(engine.pending_release_admission(base) is None,'HOUSEKEEPER_ADMISSION_RECOVERY_REQUIRED')
+    need(key in engine.PRODUCT_STAGE_COMPONENTS,'HOUSEKEEPER_PRODUCT_STAGE_SCOPE')
+    expected_role,repo,name,service=engine.PRODUCT_STAGE_COMPONENTS[key]
+    need(role==expected_role and config['mode']=='enforce' and config['role']==role and config['host']==host
+         and repo in config['enabled'] and isinstance(ref,str) and re.fullmatch(re.escape(repo)+r'@sha256:[a-f0-9]{64}',ref)
+         and isinstance(revision,str) and re.fullmatch(r'[a-f0-9]{40}',revision),
+         'HOUSEKEEPER_PRODUCT_STAGE_SCOPE')
+    images,rows=snapshot(docker)
+    baseline=stage_consumers(images,rows,repo)
+    need(name in baseline,'HOUSEKEEPER_PRODUCT_STAGE_EXISTING_SERVICE_REQUIRED')
+    r=rows[name];state=r['State'];labels=r['Config'].get('Labels') or {}
+    project=labels.get('com.docker.compose.project');compose_hash=labels.get('com.docker.compose.config-hash')
+    need(state['Running'] and state.get('Health',{}).get('Status')=='healthy'
+         and not state.get('Restarting') and not state.get('OOMKilled')
+         and isinstance(project,str) and re.fullmatch(r'[a-z0-9][a-z0-9_-]*',project)
+         and labels.get('com.docker.compose.service')==service
+         and (key!='learning_runner' or project=='zoeskoul-learning')
+         and isinstance(compose_hash,str) and engine.HEX.fullmatch(compose_hash),
+         'HOUSEKEEPER_PRODUCT_STAGE_SERVICE_IDENTITY')
+    old=[im for im in images if im['Id']==r['Image']]
+    need(len(old)==1,'HOUSEKEEPER_PRODUCT_STAGE_BASELINE_IMAGE')
+    pins=[v for v in old[0].get('RepoDigests') or [] if re.fullmatch(re.escape(repo)+r'@sha256:[a-f0-9]{64}',v)]
+    need(len(pins)==1,'HOUSEKEEPER_PRODUCT_STAGE_BASELINE_IMAGE')
+    controller_candidate_ids(images,{ref},revision)
+    return {'schema':1,'role':role,'host':host,'component':key,'reference':ref,'revision':revision,
+            'config_sha256':engine.digest(config),'baseline':baseline,'current_reference':pins[0],
+            'compose_project':project,'compose_service':service,'compose_sha256':compose_hash}
+
+
+def product_stage_plan(base,role,host,config,key,ref,revision,docker=engine.D):
+    scope=product_stage_scope(base,role,host,config,key,ref,revision,docker)
+    repo=engine.repo_of(ref);name=engine.PRODUCT_STAGE_COMPONENTS[key][2]
+    docs=stage_reservations(base,role,host);existing=docs.get(key)
+    for other,d in docs.items():
+        if engine.repo_of(d['reference'])==repo:
+            need(other==key and d['reference']==ref and d['baseline']==scope['baseline']
+                 and stage_discard_intent(base,d) is None,'HOUSEKEEPER_PRODUCT_STAGE_RESERVATION_CONFLICT')
+    report=collect(base,role,host,dict(config,mode='audit'),docker)
+    need(not report['execution_blocked'],'HOUSEKEEPER_OPERATION_BLOCKED')
+    if existing and existing['schema']==2:
+        need(existing['config_sha256']==scope['config_sha256'],'HOUSEKEEPER_STAGE_CONFIG_DRIFT')
+        images,rows=snapshot(docker);stage_displacement_inventory(existing,images,rows)
+        projection=existing['family']['projection']
+    else:
+        projection=engine.release_slot_review(report['families'][repo],{name:ref})
+    need(not projection['blockers'] and len(projection['evict_before_pull'])<=1,
+         'HOUSEKEEPER_PRODUCT_STAGE_RECONCILE_FIRST')
+    need(product_stage_scope(base,role,host,config,key,ref,revision,docker)==scope,
+         'HOUSEKEEPER_PRODUCT_STAGE_APPROVAL_DRIFT')
+    prior_pairs=(existing['family']['review'] if existing and existing['schema']==2 else report['families'][repo])['track_pairs']
+    # The prior accepted release pair is stable across a displacement or pull.
+    # A different reviewed predecessor requires new operator approval.
+    approval={'scope':scope,'prior_pairs':prior_pairs,'evict_before_pull':projection['evict_before_pull']}
+    return {'scope':scope,'prior_pairs':prior_pairs,'scope_sha256':engine.digest(approval),'projection':projection,
+            'existing_reservation':existing['checksum'] if existing else None,
+            'activation_authorized':False,'mutation_authorized':False}
+
+
+def product_stage_pull(base,role,host,config,key,ref,revision,approved,docker=engine.D):
+    """Caller owns deployment.lock. No service restart or Compose mutation."""
+    review=product_stage_plan(base,role,host,config,key,ref,revision,docker)
+    scope=review['scope']
+    need(review['scope_sha256']==approved,'HOUSEKEEPER_PRODUCT_STAGE_APPROVAL_DRIFT')
+    # Reuse the durable routine-stage transaction, including displacement,
+    # shared consumers, non-force eviction and exact registry verification.
+    plan=stage_pull_guard(base,role,host,config,key,ref,docker,expected_projection=review['projection'])
+    need(product_stage_scope(base,role,host,config,key,ref,revision,docker)==scope,
+         'HOUSEKEEPER_PRODUCT_STAGE_APPROVAL_DRIFT')
+    images,_=snapshot(docker)
+    if ref not in controller_candidate_ids(images,{ref},revision):
+        need('stage_reservation' in plan,'HOUSEKEEPER_PRODUCT_STAGE_RESERVATION_REQUIRED')
+        engine.registry_digest_proof(docker,ref)
+        need(not disk_status(docker)['admission_block_recommended'],'HOUSEKEEPER_ADMISSION_DISK_PRESSURE')
+        subprocess.run(docker+['pull','--platform','linux/amd64',ref],check=True,stdin=subprocess.DEVNULL,timeout=1200)
+    need(product_stage_scope(base,role,host,config,key,ref,revision,docker)==scope,
+         'HOUSEKEEPER_PRODUCT_STAGE_APPROVAL_DRIFT')
+    stage_pull_verify(plan,docker)
+    images,_=snapshot(docker)
+    candidate=controller_candidate_ids(images,{ref},revision,complete=True)[ref]
+    return {'scope_sha256':approved,'reference':ref,'image_id':candidate,
+            'reservation':plan.get('stage_reservation',{}).get('receipt',{}).get('checksum'),
+            'activation_authorized':False,'status':'STAGED_NOT_ACTIVATED'}
 
 
 def verify_routine_stage_admission(base,role,host,config,prepared,docker=engine.D):
@@ -2076,7 +2178,7 @@ def reconcile(base,role,host,config,manifest,docker=engine.D):
 def main(argv=None):
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('action',choices=('plan','run','apply','enable','disable','cache','enable-cache','init-config',
-                                          'retirement-plan','retire-local','enrollment-plan','adopt-current','reconcile','admission-plan','admission-status','admission-restore','admission-finish','stage-status','stage-abandon','stage-discard-candidate','stage-native-rollback-review','stage-native-recovery-plan','stage-native-recovery-reserve','stage-native-recovery-cancel','stage-native-recovery-fence','stage-native-recovery-execute'))
+                                          'retirement-plan','retire-local','enrollment-plan','adopt-current','reconcile','admission-plan','admission-status','admission-restore','admission-finish','stage-status','stage-abandon','stage-discard-candidate','stage-native-rollback-review','stage-native-recovery-plan','stage-native-recovery-reserve','stage-native-recovery-cancel','stage-native-recovery-fence','stage-native-recovery-execute','product-stage-plan','product-stage-pull'))
     parser.add_argument('--role',choices=tuple(FAMILIES))
     parser.add_argument('--plan-sha')
     parser.add_argument('--reservation-id')
@@ -2087,10 +2189,19 @@ def main(argv=None):
     parser.add_argument('--native-recovery-plan-sha')
     parser.add_argument('--native-recovery-intent-sha')
     parser.add_argument('--targets-json',help='Admission-plan service to immutable registry reference map')
+    parser.add_argument('--product-component',choices=sorted(engine.PRODUCT_STAGE_COMPONENTS))
+    parser.add_argument('--candidate-reference')
+    parser.add_argument('--candidate-revision')
+    parser.add_argument('--product-scope-sha')
     parser.add_argument('--cache-enabled',action='store_true')
     parser.add_argument('--abandon-historical-resume',action='store_true')
     parser.add_argument('--accept-no-verified-local-rollback',action='store_true')
     args=parser.parse_args(argv)
+    product_action=args.action in ('product-stage-plan','product-stage-pull')
+    need(product_action==(args.product_component is not None)==(args.candidate_reference is not None)==(args.candidate_revision is not None)
+         and (args.action=='product-stage-pull')==(args.product_scope_sha is not None)
+         and (args.product_scope_sha is None or bool(engine.HEX.fullmatch(args.product_scope_sha))),
+         'HOUSEKEEPER_PRODUCT_STAGE_OPTION_SCOPE')
     need((args.action=='admission-plan')==(args.targets_json is not None),'HOUSEKEEPER_ADMISSION_OPTION_SCOPE')
     need((args.action in ('admission-restore','admission-finish'))==(isinstance(args.reservation_id,str) and bool(engine.HEX.fullmatch(args.reservation_id))) and (args.action=='admission-finish')==(args.direct_journal is not None),'HOUSEKEEPER_ADMISSION_RECOVERY_OPTION_SCOPE')
     need((args.action in ('stage-abandon','stage-discard-candidate','stage-native-rollback-review','stage-native-recovery-plan','stage-native-recovery-reserve'))==(args.stage_component is not None)==(args.stage_checksum is not None)
@@ -2145,6 +2256,15 @@ def main(argv=None):
         before=disk_status();emit('HOUSEKEEPER_DISK_BEFORE',before)
         if args.action not in ('run','plan','admission-status','admission-restore','admission-finish','stage-status'):
             need(engine.pending_release_admission(engine.BASE,recovery_read=active_native is not None) is None,'HOUSEKEEPER_ADMISSION_RECOVERY_REQUIRED')
+        if product_action:
+            if args.action=='product-stage-plan':
+                review=product_stage_plan(engine.BASE,role,host,config,args.product_component,args.candidate_reference,args.candidate_revision)
+                emit('HOUSEKEEPER_PRODUCT_STAGE_PLAN',review)
+                print('HOUSEKEEPER_PRODUCT_STAGE_SCOPE_SHA='+review['scope_sha256'],flush=True)
+            else:
+                result=product_stage_pull(engine.BASE,role,host,config,args.product_component,args.candidate_reference,args.candidate_revision,args.product_scope_sha)
+                emit('HOUSEKEEPER_PRODUCT_STAGE_RESULT',result)
+            return 0
         if args.action=='stage-status':
             docs=stage_reservations(engine.BASE,role,host)
             emit('HOUSEKEEPER_STAGE_RESERVATIONS',docs)
