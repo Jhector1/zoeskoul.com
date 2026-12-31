@@ -28,6 +28,12 @@ class Selection(unittest.TestCase):
             self.assertEqual(s.manual_candidates([path], graph, graph), {'zoemail','zoebuild'})
         self.assertEqual(s.manual_candidates(['apps/zoemail/src/worker.ts'],graph,graph),{'zoemail'})
         self.assertNotIn('zoemail',s.select(['apps/zoemail/src/worker.ts'],graph,graph))
+    def test_storage_closure_and_removal(self):
+        graph = {**self.graph,'apps/zoestorage':('storage',{'protocol'}),
+                 'packages/protocol':('protocol',{'core'}),'packages/core':('core',set())}
+        for name in ['apps/zoestorage/Dockerfile','packages/core/src/io.ts','packages/protocol/package.json']:
+            self.assertEqual(s.select([name],graph,{**graph,'apps/zoestorage':('storage',set())}),{'zoestorage'})
+        self.assertEqual(s.IMAGES['zoestorage'],('zoeskoul-zoestorage','apps/zoestorage/Dockerfile'))
     def test_runtime(self):
         self.assertEqual(self.choose('apps/runner/runtime/Dockerfile'), {'runtime'})
         self.assertEqual(self.choose('apps/runner/pty-runner.py'), {'runtime','runner'})

@@ -7,12 +7,13 @@ import subprocess
 import sys
 
 IMAGES = {
+    'zoestorage': ('zoeskoul-zoestorage', 'apps/zoestorage/Dockerfile'),
     'web': ('zoeskoul-web', 'apps/web/Dockerfile'),
     'accounts': ('zoeskoul-accounts', 'apps/accounts/Dockerfile'),
     'runner': ('zoeskoul-runner', 'apps/runner/Dockerfile'),
     'runtime': ('zoeskoul-runtime', 'apps/runner/runtime/Dockerfile'),
 }
-APP_IMAGES = {'web', 'accounts', 'runner'}
+APP_IMAGES = {'zoestorage', 'web', 'accounts', 'runner'}
 RUNTIME_INPUTS = {
     'apps/runner/runtime/Dockerfile', 'apps/runner/runtime/react-vite-v1/package.json',
     'apps/runner/runtime/react-vite-v1/pnpm-lock.yaml', 'apps/runner/pty-runner.py',
@@ -104,7 +105,7 @@ def main():
         if requested:
             chosen = set(IMAGES) if requested == 'all' else set(x.strip() for x in requested.split(','))
             if not chosen or not chosen <= IMAGES.keys():
-                ap.error('images must be all or comma-separated web,accounts,runner,runtime')
+                ap.error('images must be all or comma-separated web,accounts,runner,runtime,zoestorage')
         else:
             chosen = set(IMAGES) if a.legacy_web == 'true' else set(IMAGES) - {'web'}
     elif a.event == 'push':
