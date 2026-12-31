@@ -34,6 +34,7 @@ if(mode!==undefined&&mode!=='0'&&mode!=='1')throw Error('STORAGE_MAIL_CONFIGURAT
 const mailConfig=mode==='1'?readPrivateR2Configuration('mail'):undefined
 const mail=mailConfig&&mailAuthority(db,mailConfig.accountId+'/'+mailConfig.bucket,
   scope=>createCloudflareR2MailObjectStore(mailConfig,scope))
+if(mailConfig&&mailConfig.bucket===config.bucket&&mailConfig.accountId===config.accountId)throw Error('STORAGE_MAIL_CONFIGURATION')
 const publicationMode=process.env.ZOESTORAGE_PUBLICATION_ENABLED
 if(publicationMode!==undefined&&publicationMode!=='0'&&publicationMode!=='1')throw Error('STORAGE_PUBLICATION_CONFIGURATION')
 const publicationConfig=publicationMode==='1'?readPrivateR2Configuration('builder-publish'):undefined

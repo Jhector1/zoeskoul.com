@@ -18,5 +18,5 @@ JS
 cd "$out"
 CI=1 pnpm install --offline --filter @zoeskoul/zoestorage... --prod --ignore-scripts --frozen-lockfile
 cd apps/zoestorage
-node --import tsx -e 'Promise.all([import("./src/authority.ts"),import("./src/http.ts")])'
+node --import tsx -e 'Promise.all([import("./src/authority.ts"),import("./src/http.ts"),import("./src/objectAuthority.ts"),import("./src/retirementAuthority.ts")])'
 echo STORAGE_OFFLINE_IMPORT_PASS

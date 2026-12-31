@@ -10,7 +10,7 @@ COPY apps/zoestorage/ ./apps/zoestorage/
 RUN test -n "$SOURCE_REVISION" && corepack enable \
     && node -e 'if(process.versions.node.split(".")[0]!=="22")process.exit(1)' \
     && pnpm install --filter @zoeskoul/zoestorage... --prod --frozen-lockfile --ignore-scripts \
-    && cd apps/zoestorage && node --import tsx -e 'Promise.all([import("./src/authority.ts"),import("./src/http.ts")])'
+    && cd apps/zoestorage && node --import tsx -e 'Promise.all([import("./src/authority.ts"),import("./src/http.ts"),import("./src/objectAuthority.ts"),import("./src/retirementAuthority.ts")])'
 WORKDIR /app/apps/zoestorage
 ENV NODE_ENV=production
 USER node

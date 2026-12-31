@@ -12,6 +12,12 @@ services:
         target: /home/node/.zoeskoul/secrets/zoebuild-media-r2.json
         read_only: true
         bind: {create_host_path: false}
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8078/ready',{signal:AbortSignal.timeout(4500)}).then(r=>process.exit(r.status===204?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 6s
+      retries: 4
+      start_period: 10s
     init: true
     read_only: true
     tmpfs: ["/tmp:size=32m,mode=1777"]
