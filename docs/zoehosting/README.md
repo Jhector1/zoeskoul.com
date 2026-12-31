@@ -1,5 +1,7 @@
 # ZoeHosting V1 integration candidate
 
+V1I.1 adds the [durable admission foundation](authority-v1i1.md). The historical V1A–V1H evidence below is unchanged; full private cutover is still unqualified.
+
 This branch is for local review. Keep embedded mode and existing deployment controllers in place. The worker, Storage enrollment and rollout gates in [the runbook](operations.md) are open. There is no production authorization.
 
 The starting point was a clean feature/zoehosting-v1 and clean main at 65c030be59c40f4c63b11bd0d7a79243e05830af. No Hosting patch was present in the worktree. The HK3C3K backup object 2cd02fddbb0e6fccbea5e52374c4766cc0775218 is untouched. The external release manifest binds the final Git tree and commit, diff, history and checksums. See [acceptance](acceptance.md), [risk review](review.md) and [operations](operations.md).

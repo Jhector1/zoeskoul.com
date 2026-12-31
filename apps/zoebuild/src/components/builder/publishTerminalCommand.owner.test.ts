@@ -26,7 +26,7 @@ test("pending publication stays visible and can recover from the modebar without
 
 test("publication history presents the reserved public address rather than its internal hostname",()=>{
  const source=readFileSync(new URL("./PublishProjectButton.tsx",import.meta.url),"utf8");
- const server=readFileSync(new URL("../../lib/build/hostedFencedManagement.ts",import.meta.url),"utf8");
+ const server=readFileSync(new URL("../../../../zoehosting/src/publication/management.ts",import.meta.url),"utf8");
  // The consolidated history exposes the reserved public address only while
  // no active deployment exists. The active site link is already in the header.
  expect(source).toContain('!history?.active && history?.publicHostname ? <p className={styles.releaseMeta}>Reserved address: {history.publicHostname}</p> : null');

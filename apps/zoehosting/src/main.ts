@@ -4,6 +4,7 @@ import {pathToFileURL} from "node:url";
 import {platformPostgres} from "@zoeskoul/app-config/postgres-policy";
 import {prisma} from "@zoeskoul/db";
 import {api} from "./http/api";
+import {hostingAuthorityReady,withHostingAdmission} from "./authority/admission";
 import {secret} from "@zoeskoul/hosting-client/client";
 import {secret as storageSecret} from "@zoeskoul/storage-client/protocol";
 
@@ -39,19 +40,23 @@ async function main(){
   const service=require("./authority/service") as typeof import("./authority/service");
   const http=api(secret(),service);
   const abort=new AbortController();
-  let timer:ReturnType<typeof setTimeout>|undefined;
+  let timer:ReturnType<typeof setTimeout>|undefined,domainWork:Promise<void>|undefined;
+  const schedule=()=>{if(!abort.signal.aborted)timer=setTimeout(()=>{domainWork=poll()},30000)};
   const poll=async()=>{
    try{
     const provider=require("./domains/cloudflareCustomHostnameProvider") as typeof import("./domains/cloudflareCustomHostnameProvider");
     const {reconcilePendingDomain}=require("./domains/hostedCustomDomain") as typeof import("./domains/hostedCustomDomain");
     const config=provider.cloudflareCustomHostnameConfig(process.env);
-    await reconcilePendingDomain(prisma,provider.createCloudflareCustomHostnameProvider(config,fetch,abort.signal));
+    await withHostingAdmission(prisma,"private-api",async()=>{
+     abort.signal.throwIfAborted();
+     await reconcilePendingDomain(prisma,provider.createCloudflareCustomHostnameProvider(config,fetch,abort.signal));
+    });
    }catch{console.warn("HOSTING_DOMAIN_RECONCILIATION_UNAVAILABLE")}
-   finally{if(!abort.signal.aborted)timer=setTimeout(poll,30000)}
+   finally{schedule()}
   };
-  if(process.env.ZOEBUILD_CUSTOM_DOMAINS_ENABLED==="1")timer=setTimeout(poll,30000);
+  if(process.env.ZOEBUILD_CUSTOM_DOMAINS_ENABLED==="1")schedule();
   http.server.listen(8079,process.env.ZOEHOSTING_BIND==="private"?"0.0.0.0":"127.0.0.1");
-  close=()=>new Promise(resolve=>{http.server.once("close",resolve);abort.abort();clearTimeout(timer);http.drain()});
+  close=async()=>{abort.abort();clearTimeout(timer);await Promise.all([http.drain(),domainWork])};
  }else{
   if(process.env.ZOEHOSTING_BUILD_SECRET||process.env.ZOEBUILD_PUBLICATION_STORAGE_MODE!=="remote"||
      process.env.ZOEBUILD_RUNTIME_DEPENDENCY_EXPORT!=="1")throw Error("HOSTING_WORKER_SCOPE");
@@ -61,7 +66,10 @@ async function main(){
   const health=createServer(async(req,res)=>{
    if(req.method!=="GET"||!["/live","/ready"].includes(req.url??"")){res.writeHead(404).end();return}
    try{
-    if(req.url==="/ready")await prisma.buildRun.findFirst({select:{id:true}});
+    if(req.url==="/ready"){
+     if(!await hostingAuthorityReady(prisma,"private-worker")){res.writeHead(503).end();return}
+     await prisma.buildRun.findFirst({select:{id:true}});
+    }
     res.writeHead(204).end();
    }catch{res.writeHead(503).end()}
   });

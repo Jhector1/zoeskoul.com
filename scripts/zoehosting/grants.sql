@@ -33,4 +33,9 @@ GRANT SELECT ("buildProjectId",state) ON "BuildProductionRecordInsertReceipt" TO
 GRANT UPDATE ("updatedAt") ON "BuildProject" TO zoehosting_worker;
 GRANT SELECT ("buildProjectId","completedAt") ON "BuildMediaOriginalPurge" TO zoehosting_api,zoehosting_worker;
 GRANT SELECT ON "BuildMediaAsset","BuildMediaVariant" TO zoehosting_api;
+-- New roles are created after replay on a disposable database. No direct
+-- admission-table privileges or transition grants are needed.
+GRANT EXECUTE ON FUNCTION public.hosting_authority_ready(text),
+ public.hosting_authority_admit(text,uuid),public.hosting_authority_leave(text,uuid)
+ TO zoehosting_api,zoehosting_worker;
 COMMIT;

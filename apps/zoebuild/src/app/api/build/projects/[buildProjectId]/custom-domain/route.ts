@@ -7,6 +7,7 @@ import {checkV1Feature} from "@/lib/billing/v1FeatureAccess";
 import {loadCurrentBuildAccessSnapshot} from "@/lib/build/currentBuildAccess";
 import {productionHostedRequest,productionHostedScope} from "@/lib/build/hostedProductionPolicy";
 import {hosting,remoteHosting} from "@zoeskoul/hosting-client/client";
+import {withHostingAdmission} from "../../../../../../../../zoehosting/src/authority/admission";
 import {domainSettings,domainCommand} from "../../../../../../../../zoehosting/src/domains/commands";
 import {HostedCustomDomainError,readHostedCustomDomains} from "@/lib/build/hostedCustomDomain";
 
@@ -38,7 +39,7 @@ export async function GET(req:Request,ctx:{params:Promise<{buildProjectId:string
    const settings=await readHostedCustomDomains(prisma,owned);
    return reply({ok:true,customDomainUrl:preferredCustomDomainUrl(settings.domains,settings.primaryHostname,true)});
   }
-  return remoteHosting()?await hosting(owned,{op:"domains"},req.signal):await domainSettings(owned);
+  return remoteHosting()?await hosting(owned,{op:"domains"},req.signal):await withHostingAdmission(prisma,"embedded-web",()=>domainSettings(owned,req.signal));
  }catch(error){return failure(error);}
 }
 export async function POST(req:Request,ctx:{params:Promise<{buildProjectId:string}>}){
@@ -48,6 +49,6 @@ export async function POST(req:Request,ctx:{params:Promise<{buildProjectId:strin
  const raw=await req.text();if(raw.length>2048)return reply({ok:false,code:"CUSTOM_DOMAIN_INVALID"},400);
  let body:unknown;try{body=JSON.parse(raw);}catch{return reply({ok:false,code:"CUSTOM_DOMAIN_INVALID"},400);}
  const limited=await rateLimit(`zoebuild-custom-domain:${owned.ownerId}:${owned.projectId}`,{bucket:"zoebuild-custom-domain",limit:20,window:"1 h"});if(!limited.ok)return reply({ok:false,code:"BUILD_RATE_LIMITED"},429);
- try{return remoteHosting()?await hosting(owned,{op:"domain",body},req.signal):await domainCommand(owned,body);}
+ try{return remoteHosting()?await hosting(owned,{op:"domain",body},req.signal):await withHostingAdmission(prisma,"embedded-web",()=>domainCommand(owned,body,req.signal));}
  catch(error){return failure(error);}
 }

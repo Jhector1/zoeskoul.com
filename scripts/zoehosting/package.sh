@@ -31,7 +31,7 @@ test "$(git --git-dir="$verify/review.git" rev-parse HEAD)" = "$sha"
 git --git-dir="$verify/review.git" fsck --connectivity-only
 python3 - "$out" "$base" "$sha" "$tree" <<'PY'
 from pathlib import Path
-import gzip,hashlib,json,subprocess,sys,tarfile
+import gzip,hashlib,json,runpy,subprocess,sys,tarfile
 folder,base,sha,tree=sys.argv[1:]
 folder=Path(folder)
 archive=folder/'source.tar.gz'
@@ -48,7 +48,7 @@ def digest(path):
 files={p.name:{'bytes':p.stat().st_size,'sha256':digest(p)} for p in sorted(folder.iterdir())}
 manifest=dict(product='ZoeHosting V1',kind='local-source-review',branch='feature/zoehosting-v1',
               baseline=base,candidate=sha,tree=tree,tracked_files=len(names),artifacts=files,
-              canonical_migrations=220,migrations_sha256=digest(Path('docs/zoehosting/combined.sha256')),
+              canonical_migrations=runpy.run_path("packages/db/scripts/bootstrap-fresh-database.py")["EXPECTED_MIGRATION_COUNT"],migrations_sha256=digest(Path('docs/zoehosting/combined.sha256')),
               evidence=prefix+'docs/zoehosting/acceptance.md',ci_image=None,merged=False,production_activation='NOT_AUTHORIZED')
 (folder/'release.json').write_text(json.dumps(manifest,indent=2,sort_keys=True)+'\n')
 PY

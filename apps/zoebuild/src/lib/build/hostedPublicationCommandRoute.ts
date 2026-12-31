@@ -8,6 +8,7 @@ import {loadCurrentBuildAccessSnapshot} from "./currentBuildAccess";
 import {productionHostedSelection,productionHostedRequest,productionHostedScope} from "./hostedProductionPolicy";
 import {checkV1Feature} from "../billing/v1FeatureAccess";
 import {hosting,remoteHosting} from "@zoeskoul/hosting-client/client";
+import {withHostingAdmission} from "../../../../zoehosting/src/authority/admission";
 import {enqueueHostedPublication,preparePublication} from "./hostedPublicationCommand";
 const reply=(body:Record<string,unknown>,status:number)=>NextResponse.json(body,{status,headers:{"Cache-Control":"no-store"}});
 export async function handleHostedPublicationCommand(req:Request,projectId:string){
@@ -34,7 +35,7 @@ export async function handleHostedPublicationCommand(req:Request,projectId:strin
    const sourceVersion=await preparePublication(prisma,scope,access);
    return await hosting(scope,{op:"publish",sourceVersion},req.signal);
   }
-  const command=await enqueueHostedPublication(prisma,{ownerId:access.userId,projectId},access);
+  const command=await withHostingAdmission(prisma,"embedded-web",()=>enqueueHostedPublication(prisma,{ownerId:access.userId!,projectId},access));
   return reply({ok:true,state:command.status,command,browserAccess:false},command.status==="queued"||command.status==="running"?202:200);
  }catch(error){
   // Closed codes only. Never disclose source contents, DB errors or credentials.

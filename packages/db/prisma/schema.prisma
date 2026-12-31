@@ -4277,3 +4277,17 @@ model ZoeHostingNonce {
   expires DateTime @db.Timestamptz(6)
   @@index([expires])
 }
+
+model ZoeHostingAuthority {
+  id         Int    @id
+  mode       String
+  generation Int
+}
+
+model ZoeHostingAdmission {
+  ticket     String   @id @db.Uuid
+  generation Int
+  actor      String
+  lane       String
+  admittedAt DateTime @default(now()) @db.Timestamptz(6)
+}

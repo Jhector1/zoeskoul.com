@@ -23,7 +23,7 @@ gzip -dc source.tar.gz | git get-tar-commit-id
 | Storage and AI | Existing protocols, credential files, consumer roster and compatibility receipts | Verify protected key provenance, publication grants, exact retained reads and foreground lane availability. Do not replace AI for a Hosting-only change. |
 | Runner and runtime gateway | Compatible execution receipt, dependency stream, origin, admission and generation contracts | Exercise supported workloads, health, failure and restart. Retain unchanged services by exact container and image identity. |
 | Signer and renewal | Compatible old and new peers, protected independent credentials and valid grant coverage | Check current public traffic and renewal during control-plane interruption. Verify signer first, renewal second only when both are in scope. |
-| Hosting | New main image, private networks, restricted API/worker roles and source/worker credentials | First enrollment has no rollback digest. Require an independent fallback to the still-compatible embedded supervisor. No simultaneous supervisors. |
+| Hosting | New main image, private networks, restricted API/worker roles and source/worker credentials | First enrollment has no rollback digest. Require a reviewed, fenced authority transition; no automatic fallback. No simultaneous supervisors. See authority-v1i1.md. |
 | Build | Verified API proof, generation-worker private switch, source preparation compatibility | Switch the editor and generation worker as a reviewed drain. Deny new work on uncertainty. Verify unchanged session and ownership checks, HMR and history. |
 | Mail and other peers | Explicit declaration and no roster drift | Confirm original instance IDs and health throughout. Any new attachment requires review. |
 

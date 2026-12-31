@@ -1,4 +1,5 @@
 import {prisma} from "@zoeskoul/db";
+import {hostingAuthorityReady,withHostingAdmission} from "./admission";
 import type {HostingScope} from "@zoeskoul/hosting-core/identity";
 import type {Command} from "@zoeskoul/hosting-client/client";
 import {productionHostedScope} from "./hostedProductionPolicy";
@@ -12,6 +13,10 @@ export async function execute(scope:HostingScope,command:Command,signal:AbortSig
  const config=productionHostedScope(projectId,ownerId,process.env);
  if(!config||!await prisma.buildProject.findFirst({where:{id:projectId,status:{not:"archived"},
   stackId:"tanstack-start-v1",codeProject:{ownerId,archivedAt:null}},select:{id:true}}))return deny();
+ signal.throwIfAborted();
+ // History is read-only. Domain GET may reconcile provider state, so it is gated.
+ if(command.op==="history")return manage(config,{method:"GET",headers:new Headers()});
+ return withHostingAdmission(prisma,"private-api",async()=>{
  signal.throwIfAborted();
  // After durable admission the worker, independent of this socket, owns recovery.
  switch(command.op){
@@ -32,9 +37,10 @@ export async function execute(scope:HostingScope,command:Command,signal:AbortSig
   }
   case "domains":return domainSettings(scope,signal);
   case "domain":return domainCommand(scope,command.body,signal);
-  case "history":return manage(config,{method:"GET",headers:new Headers()});
   case "manage":return manage(config,{method:"POST",headers:new Headers(command.headers)});
+  default:throw Error("HOSTING_INVALID");
  }
+ });
 }
 export async function claim(id:string){
  // No cleanup privilege on other services' replay journals.
@@ -50,5 +56,5 @@ export async function ready(){
   AND has_table_privilege('"ZoeHostingNonce"','SELECT')
   AND has_table_privilege('"ZoeHostingNonce"','DELETE')
   AND NOT has_table_privilege('"User"','UPDATE') AS ok`;
- return row?.ok===true;
+ return row?.ok===true&&await hostingAuthorityReady(prisma,"private-api");
 }

@@ -23,6 +23,7 @@ function parse(body:string){
 }
 export function api(key:string,services:Services){
  let active=0,draining=false,checking=false;
+ let finishWork:(()=>void)|undefined,drainPromise:Promise<void>|undefined;
  const server=createServer({maxHeaderSize:4096,headersTimeout:5000,requestTimeout:10000},async(req,res)=>{
   res.setHeader("cache-control","no-store");
   const end=(status:number,code?:string)=>{
@@ -69,8 +70,16 @@ export function api(key:string,services:Services){
    res.end(await result.text());
    console.info(JSON.stringify({request:nonce,operation:v.command.op,status:result.status}));
   }catch{end(503,"HOSTING_UNCONFIRMED")}
-  finally{active--;clearTimeout(timer)}
+  finally{active--;clearTimeout(timer);if(active===0)finishWork?.()}
  });
  server.maxConnections=32;
- return {server,drain(){draining=true;server.close()}};
+ return {server,drain(){
+  if(drainPromise)return drainPromise;
+  draining=true;
+  // server.close alone does not wait for a handler whose client disconnected.
+  const work=active===0?Promise.resolve():new Promise<void>(resolve=>{finishWork=resolve});
+  const listener=new Promise<void>((resolve,reject)=>server.close(error=>error?reject(error):resolve()));
+  drainPromise=Promise.all([work,listener]).then(()=>{});
+  return drainPromise;
+ }};
 }

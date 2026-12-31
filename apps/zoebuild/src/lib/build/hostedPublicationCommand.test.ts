@@ -43,7 +43,7 @@ let archived:Record<string,any>[];
 let row:Record<string,any>|null,committed:Record<string,unknown>|null,prior:Record<string,unknown>|null,owned:boolean,version:number,generation:bigint,mutationBusy:boolean,unresolved:boolean;
 const matches=(where:Record<string,any>)=>!!row&&Object.entries(where).every(([k,v])=>k==="meta"?isDeepStrictEqual(row!.meta,v.equals):v&&typeof v==="object"&&"lt" in v?row![k] instanceof Date&&row![k]<v.lt:v&&typeof v==="object"&&"not" in v?row![k]!==v.not:v&&typeof v==="object"&&"in" in v?v.in.includes(row![k]):row![k]===v);
 const client={
- $queryRaw:async(parts:TemplateStringsArray,...args:unknown[])=>parts.join("?").includes('FROM "BuildResource"')?(unresolved?[{id:"copy-resource"}]:[]):parts.join("?").startsWith('UPDATE "BuildProject"')?[{id:args[0]}]:[{busy:mutationBusy}],
+ $queryRaw:async(parts:TemplateStringsArray,...args:unknown[])=>parts.join("?").includes("public.hosting_authority_")?[{ok:true}]:parts.join("?").includes('FROM "BuildResource"')?(unresolved?[{id:"copy-resource"}]:[]):parts.join("?").startsWith('UPDATE "BuildProject"')?[{id:args[0]}]:[{busy:mutationBusy}],
  $transaction:async(fn:(tx:unknown)=>Promise<unknown>)=>fn(client),
  buildProject:{findFirst:async({where}:any)=>owned&&where.codeProject.ownerId===s.ownerId&&(where.codeProject.currentVersion===undefined||where.codeProject.currentVersion===version)&&where.id===s.projectId?{id:s.projectId,hostedActivation:generation===0n?null:{generation}}:null},
  buildHostedPublicationOperation:{findFirst:async({where}:any)=>where.id?(committed?.id===where.id?committed:null):prior},

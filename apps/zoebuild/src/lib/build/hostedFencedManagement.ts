@@ -10,6 +10,7 @@ import { loadCurrentBuildAccessSnapshot } from "./currentBuildAccess";
 import { productionHostedSelection, productionHostedRequest, productionHostedScope } from "./hostedProductionPolicy";
 import {manage,parseFencedManagement} from "../../../../zoehosting/src/publication/management";
 import {hosting,remoteHosting} from "@zoeskoul/hosting-client/client";
+import {withHostingAdmission} from "../../../../zoehosting/src/authority/admission";
 export {parseFencedManagement};
 const fail=(code:string,status:number)=>NextResponse.json({ok:false,code},{status,headers:{"Cache-Control":"no-store"}});
 /** Only the canonical production hosting lane is exposed to the browser.
@@ -33,7 +34,7 @@ export async function manageHostedPublication(req:Request,ctx:{params:Promise<{b
    if(!parseFencedManagement(req.headers))return fail("BUILD_PUBLISH_INPUT_INVALID",400);
   const limited=await rateLimit(`zoebuild-fenced-management:${s.ownerId}:${projectId}`,{bucket:"zoebuild-fenced-management",limit:30,window:"1 h"});if(!limited.ok)return fail("BUILD_RATE_LIMITED",429);
   }
-  if(!remoteHosting())return await manage(s,req);
+  if(!remoteHosting())return req.method==="GET"?await manage(s,req):await withHostingAdmission(prisma,"embedded-web",()=>manage(s,req));
   const headers=Object.fromEntries(["release-action","release-target","fenced-generation","fenced-operation"]
    .map(key=>"x-zoebuild-"+key).filter(k=>req.headers.has(k)).map(k=>[k,req.headers.get(k)!]));
   return await hosting({ownerId:s.ownerId,projectId},req.method==="GET"?{op:"history"}:{op:"manage",headers},req.signal);

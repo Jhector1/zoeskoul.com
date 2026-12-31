@@ -19,6 +19,9 @@ test "$(sql -d postgres -c 'show data_directory')" = "$root/db"
 export ZOE_FRESH_POSTGRES_ADMIN_URL="postgresql://$PGUSER:$PGPASSWORD@$PGHOST:$PGPORT/postgres"
 python3 packages/db/scripts/bootstrap-fresh-database.py --new-database "$PGDATABASE" --expected-system-id "$(sql -d postgres -c 'select system_identifier from pg_control_system()')"
 sql -f scripts/zoehosting/grants.sql
+# Only this new isolated database; the operator cutover remains unimplemented.
+test "$(sql -c "SELECT public.hosting_authority_change(1,'embedded','closed')")" = 2
+test "$(sql -c "SELECT public.hosting_authority_change(2,'closed','private')")" = 3
 export DATABASE_URL="postgresql://$PGUSER:$PGPASSWORD@$PGHOST:$PGPORT/$PGDATABASE"
 (cd apps/zoehosting && node --import tsx probe.ts seed)
 export API_PASSWORD=$(openssl rand -hex 24)
