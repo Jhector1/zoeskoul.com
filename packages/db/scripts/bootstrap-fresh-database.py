@@ -230,9 +230,10 @@ MANIFEST = {
     '20270102000000_zoehosting_nonce/migration.sql': '8058e5ccd58018d629e4f50fb4eae11f58c2a7c4652535a89045dd4270f80961',
     '20270102010000_zoehosting_authority/migration.sql': 'e08160b730bae646f7b83a461e581731d50a4ff77922f6b6de11e8c344fcc59f',
     '20270102020000_zoehosting_command_scope/migration.sql': 'a295f121df384362e3052b6d2dd23b2fa3ecf65d265542d7018e079b7d3c44bd',
+    '20270102030000_zoehosting_database_binding_lock/migration.sql': 'fd9d32b196746a9d50a916b1af9d6093c029eed22c5d6292cd2d881e62a51d38',
     'migration_lock.toml': '99836963713b4f5b269ad49af0ed3d7b0b2e336115c2f92dc9ac683d139d0900',
 }
-EXPECTED_MIGRATION_COUNT=222
+EXPECTED_MIGRATION_COUNT=223
 FAILED='20260724045456_production_hardeing'
 NEXT='20260724050000_tutoring_production_hardening'
 FIX='20260724050100_fix_tutoring_document_index_order'

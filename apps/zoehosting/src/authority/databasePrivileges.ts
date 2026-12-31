@@ -25,6 +25,7 @@ export async function hostingDatabasePrivileges(db:Db,mode:HostingProcess):Promi
   EXISTS(SELECT FROM pg_catalog.pg_trigger t WHERE t.tgrelid='public."BuildRun"'::regclass
     AND t.tgname='BuildRun_zoehosting_command_scope' AND t.tgenabled IN ('O','A') AND NOT t.tgisinternal
     AND t.tgfoid='public.hosting_guard_command_write()'::regprocedure) AND
+  pg_catalog.has_function_privilege('public.hosting_lock_production_binding(uuid,text,text,integer,text,text,text,text,text,text)','EXECUTE')=(current_user='zoehosting_worker') AND
   pg_catalog.has_table_privilege('public."BuildRun"','SELECT') AND pg_catalog.has_table_privilege('public."BuildRun"','INSERT') AND
   pg_catalog.has_column_privilege('public."BuildRun"','status','UPDATE') AND
   NOT pg_catalog.has_any_column_privilege('public."BuildRun"','REFERENCES') AND

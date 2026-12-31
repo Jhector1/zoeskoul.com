@@ -1,6 +1,7 @@
 import {publicationKey} from "@zoeskoul/storage-core/keys";
 import {platformPostgres} from "@zoeskoul/app-config/postgres-policy";
 import "server-only";
+import {privateWorkerAdmissionTicket} from "../authority/admission";
 import {createHash} from "node:crypto";
 import {isDeepStrictEqual} from "node:util";
 import {initialProductionRuntimeFenceBinding,observeProductionRuntimeFence,type Prisma,type PrismaClient} from "@zoeskoul/db";
@@ -61,6 +62,16 @@ async function claimHostedRuntimeRun(client:PrismaClient,input:Readonly<{
   catch(error){if(error&&typeof error==="object"&&"code" in error&&error.code==="P2002")throw Error(duplicateMessage);throw error;}
 }
 type Input=Extract<PendingHostedPublication,{target:HostedPublicationTarget}> & Readonly<{ownerId:string}>;
+// Keep the embedded path unchanged. Only private publication work uses the
+// restricted lock, with the exact command and admission from this async task.
+function readPublicationBinding(client:PrismaClient,scope:ProductionDatabaseScope,fence:Parameters<typeof readOwnedProductionDatabaseBinding>[2],resourceId:string,input:Input,ref:TanstackPublishArtifactReference){
+ const ticket=privateWorkerAdmissionTicket();
+ if(!ticket){
+  if(process.env.ZOEHOSTING_PROCESS==="worker")throw Error("HOSTING_DATABASE_BINDING_ADMISSION_REQUIRED");
+  return readOwnedProductionDatabaseBinding(client,scope,fence,resourceId);
+ }
+ return readOwnedProductionDatabaseBinding(client,scope,fence,resourceId,{ticket,operationId:input.operationId,snapshotSha256:ref.snapshotSha256,expectedGeneration:input.expectedGeneration.toString()});
+}
 type PreparationDiagnostic="HOSTED_PREPARATION_IDENTITY_INVALID"|"HOSTED_PREPARATION_SCOPE_DENIED"|"HOSTED_PREPARATION_SOURCE_UNAVAILABLE"|"HOSTED_PREPARATION_SNAPSHOT_MISMATCH"|"HOSTED_PREPARATION_TRANSPORT_UNAVAILABLE"|"HOSTED_PREPARATION_PRIOR_RECEIPT_INVALID"|"HOSTED_PREPARATION_PRIOR_BINDING_INVALID";
 function need(value:unknown,diagnostic?:PreparationDiagnostic):asserts value{if(!value)throw Error(diagnostic??"HOSTED_PRODUCTION_DATABASE_PREPARATION_DENIED");}
 
@@ -115,7 +126,7 @@ export async function prepareOwnedHostedProductionDatabase(client:PrismaClient,i
  if(admin&&predecessor){
   need(predecessor.evidence.kind==="database");
   const scope:ProductionDatabaseScope={ownerId,projectId,sourceVersion:target.sourceVersion,environment:"production"};
-  const binding=await readOwnedProductionDatabaseBinding(client,scope,admin.fence,predecessor.evidence.binding.resourceId);
+  const binding=await readPublicationBinding(client,scope,admin.fence,predecessor.evidence.binding.resourceId,input,ref);
   need(isDeepStrictEqual(binding,predecessor.evidence.binding));
   const observed=await observeProductionRuntimeFence(admin.connect,admin.fence,{projectId,allocationId:binding.allocationId});
   need(observed.state==="suspended"&&observed.binding===initialProductionRuntimeFenceBinding(projectId,binding.allocationId)&&await checkScope(databaseRequired));
@@ -147,7 +158,7 @@ export async function prepareOwnedHostedProductionDatabase(client:PrismaClient,i
  if(admin&&predecessor){
   need(predecessor.evidence.kind==="database");
   const scope:ProductionDatabaseScope={ownerId,projectId,sourceVersion:target.sourceVersion,environment:"production"};
-  binding=await readOwnedProductionDatabaseBinding(client,scope,admin.fence,predecessor.evidence.binding.resourceId);
+  binding=await readPublicationBinding(client,scope,admin.fence,predecessor.evidence.binding.resourceId,input,ref);
   need(isDeepStrictEqual(binding,predecessor.evidence.binding)&&await authorize());
   // Exact initial suspension and SQL history are independently verified by
   // the existing database-local fence and ACL reconciliation primitive.
@@ -155,7 +166,7 @@ export async function prepareOwnedHostedProductionDatabase(client:PrismaClient,i
  }else if(admin&&input.expectedGeneration===0n){
   const scope:ProductionDatabaseScope={ownerId,projectId,sourceVersion:target.sourceVersion,environment:"production"};
   const ready=await ensureProductionDatabase({scope,journal:createStandaloneDatabaseJournal(client),connect:admin.connect,fence:admin.fence,authorize:async candidate=>candidate.ownerId===ownerId&&candidate.projectId===projectId&&candidate.sourceVersion===scope.sourceVersion&&await authorize()});
-  binding=await readOwnedProductionDatabaseBinding(client,scope,admin.fence,ready.resourceId);
+  binding=await readPublicationBinding(client,scope,admin.fence,ready.resourceId,input,ref);
   const fenceBinding=initialProductionRuntimeFenceBinding(projectId,binding.allocationId);
   const migration={scope,admin,database:binding.database,allocationId:binding.allocationId,fenceBinding,authorize};
   await applyProductionInitialMigration({...migration,baseline:[],target:history,files:request.files});
@@ -164,7 +175,7 @@ export async function prepareOwnedHostedProductionDatabase(client:PrismaClient,i
  }else if(admin){
   need(baseline&&prior&&typeof prior==="object"&&!Array.isArray(prior)&&prior.binding&&typeof prior.binding==="object"&&!Array.isArray(prior.binding)&&typeof prior.binding.resourceId==="string");
   const scope:ProductionDatabaseScope={ownerId,projectId,sourceVersion:target.sourceVersion,environment:"production"};
-  binding=await readOwnedProductionDatabaseBinding(client,scope,admin.fence,prior.binding.resourceId);
+  binding=await readPublicationBinding(client,scope,admin.fence,prior.binding.resourceId,input,ref);
   need(isDeepStrictEqual(binding,prior.binding)&&await authorize());
   const migration={scope,admin,database:binding.database,allocationId:binding.allocationId,fenceBinding:initialProductionRuntimeFenceBinding(projectId,binding.allocationId),authorize};
   if(!isDeepStrictEqual(baseline,history))await applyProductionOnlineMigration({...migration,baseline,target:history,files:request.files});
@@ -280,7 +291,7 @@ export async function dispatchPreparedHostedDatabaseRuntime(client:PrismaClient,
  const row=await client.buildRun.findFirst({where:preparation,select:{meta:true}});
  const m=row?.meta;
  need(m&&typeof m==="object"&&!Array.isArray(m)&&m.binding&&typeof m.binding==="object"&&!Array.isArray(m.binding)&&typeof m.binding.resourceId==="string");
- const binding=await readOwnedProductionDatabaseBinding(client,scope,admin.fence,m.binding.resourceId);
+ const binding=await readPublicationBinding(client,scope,admin.fence,m.binding.resourceId,input,ref);
  const preparedMeta={kind:PROVIDER,ownerId,operationId,deploymentId:target.deploymentId,snapshotSha256:ref.snapshotSha256,artifactHash:target.artifactHash,objectSha256:target.objectSha256,databaseRequired:true,history,binding,runtime:"not-admitted"};
  const prepared=async()=>await pending(true)&&!!await client.buildRun.findFirst({where:{...preparation,meta:{equals:preparedMeta}},select:{id:true}});
  need(await prepared());
@@ -292,7 +303,7 @@ export async function dispatchPreparedHostedDatabaseRuntime(client:PrismaClient,
  let revoked=false;
  const authorize=async()=>{
   if(revoked||!await prepared())return false;
-  const current=await readOwnedProductionDatabaseBinding(client,scope,admin.fence,binding.resourceId);
+  const current=await readPublicationBinding(client,scope,admin.fence,binding.resourceId,input,ref);
   if(current.allocationId!==binding.allocationId||current.database!==binding.database||current.clusterSystemId!==binding.clusterSystemId||current.resourceId!==binding.resourceId)return false;
   // Permit the same private candidate after its readiness receipt is saved,
   // while its exact publication is still pending. Public active deployments

@@ -1,8 +1,16 @@
+import {AsyncLocalStorage} from "node:async_hooks";
 import {randomUUID} from "node:crypto";
 import type {PrismaClient} from "@zoeskoul/db";
 
 type Database = Pick<PrismaClient,"$queryRaw">;
 export type HostingLane = "embedded-web"|"embedded-worker"|"private-api"|"private-worker";
+
+const admitted=new AsyncLocalStorage<{lane:HostingLane;ticket:string;active:boolean}>();
+// The database still verifies the exact live ticket. Detached callbacks cannot
+// reuse an admission after the wrapper exits, even if release is uncertain.
+export function privateWorkerAdmissionTicket():string|undefined{
+ const state=admitted.getStore();return state?.active&&state.lane==="private-worker"?state.ticket:undefined;
+}
 
 // Readiness is advisory only. Actual admission is serialized in PostgreSQL.
 export async function hostingAuthorityReady(db:Database,lane:HostingLane){
@@ -17,8 +25,10 @@ export async function withHostingAdmission<T>(db:Database,lane:HostingLane,work:
  const ticket=randomUUID();
  const rows=await db.$queryRaw<Array<{ok:boolean}>>`SELECT public.hosting_authority_admit(${lane}::text,${ticket}::uuid) AS ok`;
  if(rows.length!==1||rows[0].ok!==true)throw Error("HOSTING_AUTHORITY_CLOSED");
- try{return await work()}
+ const state={lane,ticket,active:true};
+ try{return await admitted.run(state,work)}
  finally{
+  state.active=false;
   const released=await db.$queryRaw<Array<{ok:boolean}>>`SELECT public.hosting_authority_leave(${lane}::text,${ticket}::uuid) AS ok`;
   if(released.length!==1||released[0].ok!==true)throw Error("HOSTING_AUTHORITY_RELEASE_UNCONFIRMED");
  }

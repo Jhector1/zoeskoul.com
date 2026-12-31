@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {withHostingAdmission,hostingAuthorityReady} from '../../apps/zoehosting/src/authority/admission.ts';
+import {withHostingAdmission,hostingAuthorityReady,privateWorkerAdmissionTicket} from '../../apps/zoehosting/src/authority/admission.ts';
 function fixture(responses){
  const calls=[];
  return {calls,db:{$queryRaw:async(parts,...args)=>{
@@ -82,4 +82,31 @@ test('real Hosting HTTP drain waits for work after client disconnect',async()=>{
    release();await drained;assert.equal(completed,true);
   }finally{abort.abort();release();await running.drain()}
  }finally{hooks.deregister()}
+});
+
+
+test('private worker ticket is task-local and revoked before release, including detached callbacks',async()=>{
+ const a=fixture([[{ok:true}],[{ok:true}]]),b=fixture([[{ok:true}],[{ok:true}]]);
+ let resume;const gate=new Promise(r=>{resume=r});let detached;
+ const first=withHostingAdmission(a.db,'private-worker',async()=>{
+  assert.equal(privateWorkerAdmissionTicket(),a.calls[0][2]);
+  detached=gate.then(()=>privateWorkerAdmissionTicket());
+  await withHostingAdmission(b.db,'private-api',async()=>assert.equal(privateWorkerAdmissionTicket(),undefined));
+  assert.equal(privateWorkerAdmissionTicket(),a.calls[0][2]);
+ });
+ assert.equal(privateWorkerAdmissionTicket(),undefined);await first;resume();
+ assert.equal(await detached,undefined);assert.equal(privateWorkerAdmissionTicket(),undefined);
+ const c=fixture([[{ok:true}],Error('uncertain release')]);let finish;const after=new Promise(r=>{finish=r});let escaped;
+ await assert.rejects(withHostingAdmission(c.db,'private-worker',async()=>{escaped=after.then(()=>privateWorkerAdmissionTicket());}));
+ finish();assert.equal(await escaped,undefined);
+});
+
+test('concurrent private worker admissions do not substitute tickets',async()=>{
+ const a=fixture([[{ok:true}],[{ok:true}]]),b=fixture([[{ok:true}],[{ok:true}]]);
+ let release;const barrier=new Promise(r=>{release=r});let entered=0;
+ const work=f=>withHostingAdmission(f.db,'private-worker',async()=>{
+  const ticket=privateWorkerAdmissionTicket();if(++entered===2)release();await barrier;
+  assert.equal(privateWorkerAdmissionTicket(),ticket);assert.equal(ticket,f.calls[0][2]);return ticket;
+ });
+ const tickets=await Promise.all([work(a),work(b)]);assert.notEqual(tickets[0],tickets[1]);
 });

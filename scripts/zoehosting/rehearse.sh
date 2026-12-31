@@ -50,5 +50,11 @@ PGPASSWORD="$owner_password" sql -c 'GRANT UPDATE (title) ON "CodeProject" TO zo
 PGPASSWORD="$owner_password" sql -c 'REVOKE UPDATE (title) ON "CodeProject" FROM zoehosting_worker'
 # Recheck the exact original ACL after revoking the injected column grant.
 (cd apps/zoehosting && env -i HOME="$HOME" PATH="$PATH" LANG=C DATABASE_URL="$worker_url" node --import tsx worker-probe.ts replay)
-unset owner_password worker_url
+# Exercise the canonical binding reader under real dedicated logins. Seed
+# only synthetic platform journal rows, not an application database.
+owner_url="postgresql://$PGUSER:$owner_password@$PGHOST:$PGPORT/$PGDATABASE"
+(cd apps/zoehosting && env -i HOME="$HOME" PATH="$PATH" LANG=C DATABASE_URL="$owner_url" node --import tsx database-binding-probe.ts seed)
+(cd apps/zoehosting && env -i HOME="$HOME" PATH="$PATH" LANG=C DATABASE_URL="$DATABASE_URL" node --import tsx database-binding-probe.ts api)
+(cd apps/zoehosting && env -i HOME="$HOME" PATH="$PATH" LANG=C DATABASE_URL="$worker_url" node --import tsx database-binding-probe.ts worker)
+unset owner_password owner_url worker_url
 printf 'HOSTING_RESTRICTED_JOURNAL_REHEARSAL=PASS\n'

@@ -40,4 +40,5 @@ GRANT SELECT ON "BuildMediaAsset","BuildMediaVariant" TO zoehosting_api;
 GRANT EXECUTE ON FUNCTION public.hosting_authority_ready(text),
  public.hosting_authority_admit(text,uuid),public.hosting_authority_leave(text,uuid)
  TO zoehosting_api,zoehosting_worker;
+GRANT EXECUTE ON FUNCTION public.hosting_lock_production_binding(uuid,text,text,integer,text,text,text,text,text,text) TO zoehosting_worker;
 COMMIT;

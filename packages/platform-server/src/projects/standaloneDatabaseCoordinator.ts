@@ -34,7 +34,9 @@ function requireThat(ok: unknown, code: string): asserts ok { if (!ok) throw new
  * before reading/inserting the allocation or vault refs. Database-side guards
  * protect the journal from cascade deletion and owner changes after commit. */
 type CommittedDatabaseSelection=Readonly<{operationId:string;deploymentId:string;generation:string;activationToken:string}>;
-async function lockedScope(tx: Prisma.TransactionClient, scope: DatabaseScope, fence: ClusterFence, retiring=false, committed?:CommittedDatabaseSelection) {
+// Only used for the private worker's non-secret production binding lookup.
+export type HostingProductionBindingAdmission=Readonly<{ticket:string;operationId:string;snapshotSha256:string;expectedGeneration:string}>;
+async function lockedScope(tx: Prisma.TransactionClient, scope: DatabaseScope, fence: ClusterFence, retiring=false, committed?:CommittedDatabaseSelection, hosting?:HostingProductionBindingAdmission & {resourceId:string}) {
   requireThat(/^[0-9]{1,20}$/.test(fence.applicationSystemId)&&/^[0-9]{1,20}$/.test(fence.platformSystemId)&&fence.applicationSystemId!==fence.platformSystemId&&fence.maintenanceDatabase==="postgres","APP_DATABASE_CLUSTER_FENCE_REQUIRED");
   requireThat(!retiring||isVerificationDatabaseScope(scope),"APP_DATABASE_SCOPE_INVALID");
   const [guard] = await tx.$queryRaw<Array<{ ok: boolean }>>`SELECT EXISTS(SELECT 1 FROM "_prisma_migrations" WHERE migration_name=${MIGRATION} AND finished_at IS NOT NULL AND rolled_back_at IS NULL) AND (SELECT system_identifier::text=${fence.platformSystemId} FROM pg_control_system()) AND NOT pg_is_in_recovery() AS ok`;
@@ -51,8 +53,14 @@ async function lockedScope(tx: Prisma.TransactionClient, scope: DatabaseScope, f
   // of the current editor revision. Lock and verify the exact active selection;
   // never admit a pending publication, rollback or unpublish.
   if(committed)requireThat(!retiring&&isProductionDatabaseScope(scope),"APP_DATABASE_SCOPE_INVALID");
+  if(hosting){
+    requireThat(!retiring&&!committed&&isProductionDatabaseScope(scope),"APP_DATABASE_SCOPE_INVALID");
+    const result=await tx.$queryRaw<Array<{ok:boolean}>>`SELECT public.hosting_lock_production_binding(${hosting.ticket}::uuid,${scope.ownerId}::text,${scope.projectId}::text,${scope.sourceVersion}::integer,${hosting.operationId}::text,${hosting.snapshotSha256}::text,${hosting.expectedGeneration}::text,${hosting.resourceId}::text,${fence.platformSystemId}::text,${fence.applicationSystemId}::text) AS ok`;
+    requireThat(result.length===1&&result[0]?.ok===true,"APP_DATABASE_SCOPE_STALE");
+  }else{
   const rows = committed ? await tx.$queryRaw<Array<{id:string}>>`SELECT b.id FROM "BuildProject" b JOIN "CodeProject" c ON c.id=b."codeProjectId" JOIN "BuildHostedActivation" a ON a."buildProjectId"=b.id JOIN "BuildHostedPublicationOperation" o ON o."buildProjectId"=b.id AND o.id=${committed.operationId} JOIN "BuildDeployment" d ON d."buildProjectId"=b.id AND d.id=a."deploymentId" WHERE b.id=${scope.projectId} AND c."ownerId"=${scope.ownerId} AND c.visibility='private' AND c."scopeKind"='personal' AND c."archivedAt" IS NULL AND b.status<>'archived' AND b."stackId"='tanstack-start-v1' AND a.generation::text=${committed.generation} AND a."deploymentId"=${committed.deploymentId} AND a."activationToken"=${committed.activationToken} AND o."requestedByOwnerId"=c."ownerId" AND o.action IN ('publish','rollback') AND o."completedAt" IS NOT NULL AND o."supersededBy" IS NULL AND o."expectedGeneration"+1=a.generation AND o."activationToken"=a."activationToken" AND o."targetDeploymentId"=d.id AND o."targetSourceVersion"=d."sourceVersion" AND d."sourceVersion"=${scope.sourceVersion} AND d.environment='production' AND d.status='ready' AND NOT EXISTS(SELECT 1 FROM "BuildHostedPublicationOperation" pending WHERE pending."buildProjectId"=b.id AND pending."completedAt" IS NULL AND pending."supersededBy" IS NULL) FOR UPDATE OF b,c,a` : retiring ? await tx.$queryRaw<Array<{id:string}>>`SELECT b.id FROM "BuildProject" b JOIN "CodeProject" c ON c.id=b."codeProjectId" WHERE b.id=${scope.projectId} AND c."ownerId"=${scope.ownerId} AND b."stackId"='tanstack-start-v1' FOR UPDATE OF b,c` : await tx.$queryRaw<Array<{ id: string }>>`SELECT b.id FROM "BuildProject" b JOIN "CodeProject" c ON c.id=b."codeProjectId" WHERE b.id=${scope.projectId} AND c."ownerId"=${scope.ownerId} AND c."currentVersion"=${scope.sourceVersion} AND c."archivedAt" IS NULL AND b.status<>'archived' AND b."stackId"='tanstack-start-v1' FOR UPDATE OF b,c`;
   requireThat(rows.length === 1, "APP_DATABASE_SCOPE_STALE");
+  }
   if(scopeEnvironment(scope)==="production"){
     const [saved]=await tx.$queryRaw<Array<{ok:boolean}>>`SELECT EXISTS(SELECT 1 FROM "BuildProject" b JOIN "CodeProjectRevision" v ON v."projectId"=b."codeProjectId" WHERE b.id=${scope.projectId} AND v.version=${scope.sourceVersion}) AS ok`;
     requireThat(saved?.ok===true,"APP_DATABASE_SCOPE_STALE");
@@ -123,10 +131,10 @@ export function createStandaloneDatabaseJournal(client: PrismaClient, masterKey?
 
 /** Read only the canonical production allocation binding. Reuse the journal's
  * locked scope and immutable entry validation; do not open either vault secret. */
-export async function readOwnedProductionDatabaseBinding(client:PrismaClient,scope:import("./standaloneDatabaseLifecycle").ProductionDatabaseScope,fence:ClusterFence,resourceId:string){
+export async function readOwnedProductionDatabaseBinding(client:PrismaClient,scope:import("./standaloneDatabaseLifecycle").ProductionDatabaseScope,fence:ClusterFence,resourceId:string,hosting?:HostingProductionBindingAdmission){
   requireThat(isProductionDatabaseScope(scope)&&typeof resourceId==="string"&&resourceId.length>0,"APP_DATABASE_SCOPE_INVALID");
   return client.$transaction(async tx=>{
-    await lockedScope(tx,scope,fence);
+    await lockedScope(tx,scope,fence,false,undefined,hosting?{...hosting,resourceId}:undefined);
     const rows=await tx.buildResource.findMany({where:allocationWhere(scope),select:{id:true,status:true,config:true,secretRef:true,providerRef:true}});
     requireThat(rows.length===1&&rows[0]?.id===resourceId,"APP_DATABASE_BINDING_UNAVAILABLE");
     const found=entry(rows[0]!,scope,fence);
