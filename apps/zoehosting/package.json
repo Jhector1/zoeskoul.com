@@ -1,0 +1,30 @@
+{
+  "name": "@zoeskoul/zoehosting",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "start": "node --import tsx src/main.ts",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@zoeskoul/hosting-core": "workspace:*",
+    "@zoeskoul/hosting-client": "workspace:*",
+    "@zoeskoul/db": "workspace:*",
+    "@zoeskoul/build-application": "workspace:*",
+    "@zoeskoul/build-preparation": "workspace:*",
+    "@zoeskoul/build-executor-contracts": "workspace:*",
+    "@zoeskoul/storage-client": "workspace:*",
+    "@zoeskoul/storage-core": "workspace:*",
+    "@zoeskoul/platform-server": "workspace:*",
+    "@zoeskoul/build-contracts": "workspace:*",
+    "@zoeskoul/app-config": "workspace:*",
+    "tsx": "^4.21.0",
+    "next": "16.1.1"
+  },
+  "devDependencies": {
+    "@types/node": "25.6.0",
+    "typescript": "6.0.2",
+    "vitest": "4.1.5"
+  }
+}
