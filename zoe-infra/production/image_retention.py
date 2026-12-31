@@ -301,8 +301,8 @@ def stage_reservations(base,role,host):
     for path in sorted(folder.glob('*.json')):
         key=path.stem;doc=safe_json(path)
         require(key in STAGE_KEYS and isinstance(doc,dict)
-                and set(doc)=={'schema','role','host','component','reference','baseline','targets','checksum'}
-                and doc['schema']==1 and doc['role']==role and doc['host']==host and doc['component']==key
+                and ((doc.get('schema')==1 and set(doc)=={'schema','role','host','component','reference','baseline','targets','checksum'})
+                     or (doc.get('schema')==2 and set(doc)=={'schema','role','host','component','reference','baseline','targets','checksum','config_sha256','family'})) and doc['role']==role and doc['host']==host and doc['component']==key
                 and doc['checksum']==digest({k:v for k,v in doc.items() if k!='checksum'}),
                 'RETENTION_STAGE_RECEIPT_INVALID')
         ref=doc['reference'];names=doc['targets'];baseline=doc['baseline']
@@ -313,6 +313,21 @@ def stage_reservations(base,role,host):
                         and set(b)=={'container_id','image_id'} and isinstance(b['container_id'],str) and HEX.fullmatch(b['container_id'])
                         and isinstance(b['image_id'],str) and ID.fullmatch(b['image_id']) for n,b in baseline.items()),
                 'RETENTION_STAGE_RECEIPT_SCOPE')
+        if doc['schema']==2:
+            family=doc['family'];repo=repo_of(ref)
+            require(isinstance(doc['config_sha256'],str) and HEX.fullmatch(doc['config_sha256'])
+                    and isinstance(family,dict) and set(family)=={'review','projection'},
+                    'RETENTION_STAGE_DISPLACEMENT_SCOPE')
+            review=family['review'];projection=family['projection']
+            require(isinstance(review,dict) and isinstance(projection,dict)
+                    and review.get('repository')==repo and projection.get('repository')==repo
+                    and projection.get('requested')==dict.fromkeys(names,ref)
+                    and release_slot_review(review,projection['requested'])==projection
+                    and not projection['blockers'] and len(projection['evict_before_pull'])==1
+                    and projection['evict_before_pull'][0]['image_id'] in review['rollback']
+                    and review['live_containers']=={n:b['container_id'] for n,b in baseline.items()}
+                    and all(review['track_pairs'][n][0]==baseline[n]['image_id'] for n in names),
+                    'RETENTION_STAGE_DISPLACEMENT_SCOPE')
         result[key]=doc
     return result
 

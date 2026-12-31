@@ -616,26 +616,114 @@ def archive_stage(base,doc,outcome):
     finally:os.close(fd)
 
 
-def abandon_stage(base,role,host,key,checksum,docker=engine.D):
+def abandon_stage(base,role,host,key,checksum,docker=engine.D, *, config=None):
     """Release only this extra staging pin, not native controller evidence.
 
-    No image deletion, rollback or activation; a partially replaced baseline
-    must be reconciled by the owning deployment controller.
+    No image deletion or activation. A displacement receipt restores the
+    exact prior image set only before a new candidate occupies the slot.
+    A partially replaced baseline requires owning-controller recovery.
     """
     doc=stage_reservations(base,role,host).get(key)
     need(doc is not None and doc['checksum']==checksum,'HOUSEKEEPER_STAGE_RECEIPT_DRIFT')
     images,rows=snapshot(docker)
     need(stage_consumers(images,rows,engine.repo_of(doc['reference']))==doc['baseline'],
          'HOUSEKEEPER_STAGE_BASELINE_DRIFT')
-    archive_stage(base,doc,'abandoned-before-replacement')
+    if doc['schema']==2:
+        need(config is not None,'HOUSEKEEPER_STAGE_CONFIG_REQUIRED')
+        restore_stage(base,doc,config,docker)
+    else:archive_stage(base,doc,'abandoned-before-replacement')
     emit('HOUSEKEEPER_STAGE_ABANDONED',checksum)
 
 
-def stage_pull_guard(base,role,host,config,key,ref,docker=engine.D):
-    """Durably reserve a free slot before a routine pull, under deployment.lock.
+def write_stage(base,doc):
+    folder=base/STAGE_DIRECTORY
+    if not folder.exists():
+        folder.mkdir(mode=0o700)
+        fd=os.open(base,os.O_DIRECTORY|os.O_NOFOLLOW)
+        try:os.fsync(fd)
+        finally:os.close(fd)
+    engine.safe_dir(folder);atomic_config(folder/(doc['component']+'.json'),doc)
 
-    No rollback displacement. Native multi-phase activation is not authorized
-    by this receipt. Exact retry is allowed only against unchanged consumers.
+
+def stage_displacement_inventory(doc,images,rows, *, pulled=False,restore=False):
+    repo=engine.repo_of(doc['reference']);family=doc['family']
+    need(stage_consumers(images,rows,repo)==doc['baseline'],'HOUSEKEEPER_STAGE_BASELINE_DRIFT')
+    # Reject a partially untagged rollback still present by ID outside the
+    # repository. Do not mistake a tag removal for a completed image eviction.
+    item=family['projection']['evict_before_pull'][0];retire=item['image_id']
+    matching=[im for im in images if im['Id']==retire]
+    need(not matching or (len(matching)==1 and repo in image_repos(matching[0])),
+         'HOUSEKEEPER_STAGE_DISPLACED_ALIAS_DRIFT')
+    admission_inventory({'families':{repo:family}},images,pulled=pulled,restore=restore)
+
+
+def stage_displacement_context(base,doc,config,docker):
+    role,host,key=doc['role'],doc['host'],doc['component']
+    need(config['mode']=='enforce' and engine.digest(config)==doc['config_sha256'],
+         'HOUSEKEEPER_STAGE_CONFIG_DRIFT')
+    need(stage_reservations(base,role,host).get(key)==doc,'HOUSEKEEPER_STAGE_RECEIPT_DRIFT')
+    need(engine.pending_release_admission(base) is None,'HOUSEKEEPER_ADMISSION_RECOVERY_REQUIRED')
+    need(not collect(base,role,host,dict(config,mode='audit'),docker)['execution_blocked'],
+         'HOUSEKEEPER_OPERATION_BLOCKED')
+    return snapshot(docker)
+
+
+def resume_stage_displacement(base,doc,config,docker):
+    """Replay the existing receipt; never infer a new pair after eviction."""
+    role,host=doc['role'],doc['host'];repo=engine.repo_of(doc['reference'])
+    family=doc['family'];projection=family['projection'];item=projection['evict_before_pull'][0]
+    images,rows=stage_displacement_context(base,doc,config,docker)
+    stage_displacement_inventory(doc,images,rows)
+    engine.registry_digest_proof(docker,doc['reference'])
+    if item['image_id'] in {im['Id'] for im in images}:
+        def refresh():
+            images,rows=stage_displacement_context(base,doc,config,docker)
+            stage_displacement_inventory(doc,images,rows)
+            report=collect(base,role,host,dict(config,mode='audit'),docker)
+            need(not report['execution_blocked'],'HOUSEKEEPER_OPERATION_BLOCKED')
+            p,r=admission_projected_review(report['families'][repo],projection['requested'])
+            need(p==projection,'HOUSEKEEPER_ADMISSION_PLAN_DRIFT')
+            return r
+        original,review=admission_projected_review(family['review'],projection['requested'])
+        need(original==projection,'HOUSEKEEPER_STAGE_RECEIPT_DRIFT')
+        # Shared engine verifies registry refs again, refreshes the live plan,
+        # and uses non-force removal only. Any refusal keeps the receipt.
+        need(engine.apply_platform_review(base,role,repo,review,refresh,docker)==[item['image_id']],
+             'HOUSEKEEPER_ADMISSION_EVICTION_REFUSED')
+    images,rows=stage_displacement_context(base,doc,config,docker)
+    stage_displacement_inventory(doc,images,rows)
+    need(item['image_id'] not in {im['Id'] for im in images},'HOUSEKEEPER_ADMISSION_SLOT_NOT_FREE')
+    if not any(doc['reference'] in (im.get('RepoDigests') or []) for im in images):
+        need(not disk_status(docker)['admission_block_recommended'],'HOUSEKEEPER_ADMISSION_DISK_PRESSURE')
+    plan={'families':{repo:projection},'stage_baseline':doc['baseline'],
+          'stage_reservation':{'base':str(base),'receipt':doc},'ready_without_eviction':False}
+    emit('HOUSEKEEPER_STAGE_SLOT_READY',{'component':doc['component'],'reference':doc['reference']})
+    return plan
+
+
+def restore_stage(base,doc,config,docker):
+    """Explicit pre-candidate restoration. Never evict a staged candidate."""
+    repo=engine.repo_of(doc['reference']);family=doc['family'];item=family['projection']['evict_before_pull'][0]
+    images,rows=stage_displacement_context(base,doc,config,docker)
+    stage_displacement_inventory(doc,images,rows,restore=True)
+    ref=item['registry_refs'][0];engine.registry_digest_proof(docker,ref)
+    if not any(im['Id']==item['image_id'] and ref in (im.get('RepoDigests') or []) for im in images):
+        need(not disk_status(docker)['admission_block_recommended'],'HOUSEKEEPER_ADMISSION_DISK_PRESSURE')
+        subprocess.run(docker+['pull','--platform','linux/amd64',ref],check=True,stdin=subprocess.DEVNULL,timeout=1200)
+    images,rows=stage_displacement_context(base,doc,config,docker)
+    stage_displacement_inventory(doc,images,rows,restore=True)
+    need(engine.resolve(images,ref)==item['image_id'],'HOUSEKEEPER_ADMISSION_RESTORE_IDENTITY')
+    need({r['image_id'] for r in family['review']['images']}=={im['Id'] for im in images if repo in image_repos(im)},
+         'HOUSEKEEPER_ADMISSION_RESTORE_INCOMPLETE')
+    archive_stage(base,doc,'restored-before-candidate')
+    emit('HOUSEKEEPER_STAGE_RESTORED',doc['checksum'])
+
+
+def stage_pull_guard(base,role,host,config,key,ref,docker=engine.D):
+    """Reserve the exact routine slots under deployment.lock before mutation.
+
+    A displaced rollback has a durable original plan and immutable digest.
+    Only the native activation controller may replace baseline workloads.
     """
     need(config['mode']=='enforce' and config['role']==role and config['host']==host,
          'HOUSEKEEPER_ADMISSION_ENFORCE_REQUIRED')
@@ -646,12 +734,36 @@ def stage_pull_guard(base,role,host,config,key,ref,docker=engine.D):
     baseline=stage_consumers(images,rows,repo)
     need(set(names)<=set(baseline),'HOUSEKEEPER_STAGE_BASELINE_DRIFT')
     existing=stage_reservations(base,role,host).get(key)
+    report=collect(base,role,host,dict(config,mode='audit'),docker)
+    need(not report['execution_blocked'],'HOUSEKEEPER_OPERATION_BLOCKED')
+    review=report['families'].get(repo,{})
+    for other,d in stage_reservations(base,role,host).items():
+        if engine.repo_of(d['reference'])!=repo:continue
+        handoff=engine.stage_pair_handoff(d,images,rows,review.get('track_pairs',{}))
+        if handoff:
+            archive_stage(base,d,'canonical-pair-handoff')
+            if other==key:existing=None
+        else:need(other==key,'HOUSEKEEPER_STAGE_RECOVERY_REQUIRED')
+    if existing:
+        need(existing['reference']==ref and existing['baseline']==baseline,'HOUSEKEEPER_STAGE_RECOVERY_REQUIRED')
+        if existing['schema']==2:return resume_stage_displacement(base,existing,config,docker)
     plan=admission_plan(base,role,host,config,{name:ref for name in names},docker)
     need(not plan['execution_blocked'],'HOUSEKEEPER_OPERATION_BLOCKED')
-    handoff=existing and engine.stage_pair_handoff(existing,images,rows,plan['baseline_track_pairs'][repo])
-    if existing and not handoff:
-        need(existing['reference']==ref and existing['baseline']==baseline,'HOUSEKEEPER_STAGE_RECOVERY_REQUIRED')
-    need(plan['ready_without_eviction'],'HOUSEKEEPER_STAGE_DURABLE_ADAPTER_REQUIRED')
+    if not plan['ready_without_eviction']:
+        need(existing is None,'HOUSEKEEPER_STAGE_RECOVERY_REQUIRED')
+        projection,_=admission_projected_review(review,{name:ref for name in names})
+        need(projection==plan['families'][repo] and len(projection['evict_before_pull'])==1,
+             'HOUSEKEEPER_STAGE_DURABLE_ADAPTER_REQUIRED')
+        doc={'schema':2,'role':role,'host':host,'component':key,'reference':ref,'baseline':baseline,'targets':names,
+             'config_sha256':engine.digest(config),'family':{'review':review,'projection':projection}}
+        doc['checksum']=engine.digest(doc)
+        stage_displacement_inventory(doc,images,rows)
+        for r in sorted({ref}|set(projection['evict_before_pull'][0]['registry_refs'])):engine.registry_digest_proof(docker,r)
+        need(collect(base,role,host,dict(config,mode='audit'),docker)==report,'HOUSEKEEPER_ADMISSION_PLAN_DRIFT')
+        images,rows=snapshot(docker);stage_displacement_inventory(doc,images,rows)
+        write_stage(base,doc)
+        emit('HOUSEKEEPER_STAGE_RESERVED',doc['checksum'])
+        return resume_stage_displacement(base,doc,config,docker)
     # Only require free disk for a real pull, not an already-local retry.
     if not any(ref in (im.get('RepoDigests') or []) for im in images):
         need(not disk_status(docker)['admission_block_recommended'],'HOUSEKEEPER_ADMISSION_DISK_PRESSURE')
@@ -662,19 +774,9 @@ def stage_pull_guard(base,role,host,config,key,ref,docker=engine.D):
     need(stage_consumers(fresh_images,fresh_rows,repo)==baseline,'HOUSEKEEPER_STAGE_BASELINE_DRIFT')
     doc={'schema':1,'role':role,'host':host,'component':key,'reference':ref,'baseline':baseline,'targets':names}
     doc['checksum']=engine.digest(doc)
-    if handoff:
-        need(engine.stage_pair_handoff(existing,fresh_images,fresh_rows,plan['baseline_track_pairs'][repo]),'HOUSEKEEPER_STAGE_BASELINE_DRIFT')
-        archive_stage(base,existing,'canonical-pair-handoff');existing=None
     if not stage_targets_current(doc,fresh_images,fresh_rows):
         if existing:need(existing==doc,'HOUSEKEEPER_STAGE_RECEIPT_DRIFT')
-        else:
-            folder=base/STAGE_DIRECTORY
-            if not folder.exists():
-                folder.mkdir(mode=0o700)
-                fd=os.open(base,os.O_DIRECTORY|os.O_NOFOLLOW)
-                try:os.fsync(fd)
-                finally:os.close(fd)
-            engine.safe_dir(folder);atomic_config(folder/(key+'.json'),doc)
+        else:write_stage(base,doc)
         plan['stage_reservation']={'base':str(base),'receipt':doc}
         emit('HOUSEKEEPER_STAGE_RESERVED',doc['checksum'])
     plan['stage_baseline']=baseline
@@ -689,6 +791,7 @@ def stage_pull_verify(plan,docker=engine.D):
         reservation=plan['stage_reservation'];doc=reservation['receipt']
         need(stage_reservations(Path(reservation['base']),doc['role'],doc['host']).get(doc['component'])==doc,
              'HOUSEKEEPER_STAGE_RECEIPT_DRIFT')
+        if doc['schema']==2:stage_displacement_inventory(doc,images,rows,pulled=True)
     for repo,p in plan['families'].items():
         need(stage_consumers(images,rows,repo)==plan['stage_baseline'],'HOUSEKEEPER_STAGE_BASELINE_DRIFT')
         slots=[[engine.resolve(images,i) if '@' in i else i for i in pair] for pair in p['track_slots'].values()]
@@ -1124,7 +1227,7 @@ def main(argv=None):
         if args.action=='stage-status':
             emit('HOUSEKEEPER_STAGE_RESERVATIONS',stage_reservations(engine.BASE,role,host));return 0
         if args.action=='stage-abandon':
-            abandon_stage(engine.BASE,role,host,args.stage_component,args.stage_checksum);return 0
+            abandon_stage(engine.BASE,role,host,args.stage_component,args.stage_checksum,config=config);return 0
         if args.action=='reconcile':return reconcile(engine.BASE,role,host,config,manifest)
         if args.action in ('admission-status','admission-restore','admission-finish'):
             doc=engine.pending_release_admission(engine.BASE)
@@ -1190,7 +1293,8 @@ def main(argv=None):
                         archive_stage(engine.BASE,doc,'canonical-pair-handoff')
                         emit('HOUSEKEEPER_STAGE_HANDOFF',doc['checksum'])
         if args.action=='run':
-            added=verified_auto_enrollment(role,config,report)
+            displacement_pending=any(d['schema']==2 for d in stage_reservations(engine.BASE,role,host).values())
+            added=set() if displacement_pending else verified_auto_enrollment(role,config,report)
             if added:
                 config['enabled']=sorted(set(config['enabled'])|added)
                 validate_config(config,manifest);atomic_config(CONFIG,config)

@@ -381,9 +381,10 @@ component and checksum, after reviewing the native controller's state:
 sudo /usr/bin/python3 -I -B /usr/local/lib/zoe-housekeeper/housekeeper.py stage-abandon --stage-component shared_web --stage-checksum <64-hex-checksum>
 ```
 
-This only archives the staging receipt after exact original family consumer
-identity verification. It does not remove an image, clear native stage or
-recovery journals, restore a rollback, or authorize another deployment. A
+For a schema-1 free-slot receipt, this only archives the staging receipt after
+exact original family consumer identity verification. For a schema-2
+rollback displacement receipt, see HK3C2B below. Neither case removes an
+image, clears native stage or recovery journals, or authorizes deployment. A
 partially replaced or changed baseline requires owning-controller recovery.
 If the native controller's accepted pair is not available (including Infra
 where independent Web acceptance is absent), the stage stays protected until
@@ -395,13 +396,48 @@ They remain explicitly audit-only until the ZoeAI deployment writer and
 first-release/pair evidence are qualified. No automatic enrollment or cleanup
 is authorized just by introducing a Compose file or discovering a container.
 
-**Remaining HK3C2 work:** free-slot staging does not yet displace an existing
-rollback; that still fails with `HOUSEKEEPER_STAGE_DURABLE_ADAPTER_REQUIRED`.
-Native routine/coordinated activation and rollback must gain a compatible
-multi-phase displacement/recovery adapter. Accounts/Payments corrective
+**Remaining HK3C2 work:** native routine/coordinated activation and rollback
+still require end-to-end qualification and recovery after candidate residency.
+Accounts/Payments corrective
 writers, Mail first and subsequent releases, ZoeAI first and subsequent
 releases, the older mutable-tag Web deployment script, independent runner
 scripts, and external Commerce deployment writers still need integration or
 explicit retirement. HK3D rootless customer/runtime and log maintenance are
 separate. Only newly packaged controllers include these changes; do not run
 older deployment/cleanup packages alongside active staging receipts.
+
+
+## HK3C2B — routine rollback displacement
+
+For a reconciled, enrolled rootful routine family, the existing stage guard
+can displace at most one verified previous rollback image. It must be unused
+by any running or stopped container, any other track, or an outstanding
+operation. The existing slot projection and canonical non-force eviction
+engine are the sole removal authority. No bulk retirement or implicit
+first-release adoption is authorized. Before mutation, verify the candidate
+and all displaced immutable registry references; persist the schema-2
+receipt with the original reviewed family, projected slots, exact consumers,
+configuration hash and checksum. Schema-1 free-slot receipts remain readable.
+
+An interruption before, during or after eviction leaves the receipt in place.
+Retry the exact original component and digest against unchanged consumers,
+configuration and inventory. When the rollback is already absent, replay the
+stored projection rather than infer a new current-only pair. The candidate
+and baseline current remain protected in both retention planners. Partial
+alias removal or inventory drift fails closed. Once pulled, verification
+requires the projected image IDs exactly, with the displaced ID absent.
+The native controller alone authorizes replacement, activation and health;
+receipt handoff still requires a verified current/immediate-predecessor pair.
+Automatic enrollment is deferred while a displacement receipt is unresolved
+so the timer cannot invalidate its configuration identity.
+
+The existing `stage-status` and `stage-abandon` commands also handle schema-2
+receipts. Explicit abandonment before a new candidate resides restores the
+exact displaced immutable digest and verifies its original Docker image ID
+and complete original family set. It does not recreate old mutable tags.
+If the candidate already occupies the slot, restoration is refused rather
+than pulling a third version or deleting the candidate. The owning controller
+must reconcile that stage; exact retry is allowed while the original baseline
+is unchanged. If the native baseline changed, recovery belongs to that
+controller, not this admission adapter. Never force-remove an image or a
+receipt to unblock another release. No production qualification is implied.

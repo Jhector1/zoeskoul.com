@@ -158,12 +158,122 @@ class HousekeeperTests(unittest.TestCase):
             self.images.append(im(IDS[4],repo))
             with self.assertRaisesRegex(RuntimeError,'HOUSEKEEPER_STAGE_SLOT_DRIFT'):hk.stage_pull_verify(plan)
 
-    def test_routine_stage_does_not_displace_rollback(self):
-        _,ref=self.routine_fixture(rollback=True)
-        with self.mocks(),patch.object(e,'registry_digest_proof') as proof,patch.object(e,'apply_platform_review') as remove:
-            with self.assertRaisesRegex(RuntimeError,'HOUSEKEEPER_STAGE_DURABLE_ADAPTER_REQUIRED'):
+    def stage_remove(self,base,role,repo,review,refresh,docker):
+        # Exercise the actual canonical revalidation engine; Docker I/O only
+        # is simulated. The receipt must predate even the remove intent.
+        doc=hk.stage_reservations(base,role,'fixture')['shared_web']
+        self.assertEqual(doc['schema'],2)
+        def remove(i):
+            self.assertEqual(i,IDS[1]);self.images[:]=[im for im in self.images if im['Id']!=i]
+        return e.execute_plan(review,refresh,remove,lambda event,i:None)
+
+    def test_stage_displaces_only_reviewed_rollback_and_exact_retry(self):
+        repo,ref=self.routine_fixture(rollback=True)
+        with self.mocks(),patch.object(e,'registry_digest_proof') as proof,patch.object(hk,'disk_status',return_value={'admission_block_recommended':False}),patch.object(e,'apply_platform_review',side_effect=self.stage_remove) as remove:
+            plan=hk.stage_pull_guard(self.base,'web','fixture',self.config,'shared_web',ref)
+            doc=plan['stage_reservation']['receipt']
+            self.assertEqual(hk.stage_reservations(self.base,'web','fixture')['shared_web'],doc)
+            self.assertEqual({im['Id'] for im in self.images},{IDS[0],IDS[2]})
+            self.assertIn(repo+'@'+IDS[1],[c.args[1] for c in proof.call_args_list])
+            self.assertEqual(hk.stage_pull_guard(self.base,'web','fixture',self.config,'shared_web',ref),plan)
+            self.images.append(im(IDS[3],repo))
+            hk.stage_pull_verify(plan)
+            self.assertEqual(hk.stage_pull_guard(self.base,'web','fixture',self.config,'shared_web',ref),plan)
+            self.assertEqual(remove.call_count,1)
+            with self.assertRaisesRegex(RuntimeError,'HOUSEKEEPER_STAGE_RECOVERY_REQUIRED'):
+                hk.stage_pull_guard(self.base,'web','fixture',self.config,'shared_web',repo+'@'+IDS[4])
+            with self.assertRaisesRegex(RuntimeError,'HOUSEKEEPER_ADMISSION_RESTORE_CANDIDATE_PRESENT'):
+                hk.abandon_stage(self.base,'web','fixture','shared_web',doc['checksum'],config=self.config)
+            self.assertEqual(hk.stage_reservations(self.base,'web','fixture')['shared_web'],doc)
+            # The native accepted pair, not observation of the new image,
+            # discharges this receipt. Simulate the new reviewed pair.
+            self.rows['zoeskoul-web']=row('zoeskoul-web',IDS[3],'4'*64,repo=repo)
+            self.config['pairs']['zoeskoul-web']={'current':ref,'rollback':repo+'@'+IDS[0]}
+            final=hk.stage_pull_guard(self.base,'web','fixture',self.config,'shared_web',ref)
+            self.assertNotIn('stage_reservation',final)
+            self.assertEqual(hk.stage_reservations(self.base,'web','fixture'),{})
+            self.assertEqual(len(list((self.base/hk.STAGE_DIRECTORY/'history').glob('*.json'))),1)
+
+    def test_stage_displacement_registry_refusal_and_failed_eviction(self):
+        repo,ref=self.routine_fixture(rollback=True)
+        with self.mocks(),patch.object(e,'registry_digest_proof',side_effect=RuntimeError('REGISTRY_OFFLINE')),patch.object(e,'apply_platform_review') as remove:
+            with self.assertRaisesRegex(RuntimeError,'REGISTRY_OFFLINE'):
                 hk.stage_pull_guard(self.base,'web','fixture',self.config,'shared_web',ref)
-            proof.assert_not_called();remove.assert_not_called();self.assertIsNone(e.pending_release_admission(self.base))
+            remove.assert_not_called();self.assertEqual(hk.stage_reservations(self.base,'web','fixture'),{})
+        with self.mocks(),patch.object(e,'registry_digest_proof'),patch.object(e,'apply_platform_review',return_value=[]) as remove:
+            with self.assertRaisesRegex(RuntimeError,'HOUSEKEEPER_ADMISSION_EVICTION_REFUSED'):
+                hk.stage_pull_guard(self.base,'web','fixture',self.config,'shared_web',ref)
+            self.assertEqual(remove.call_count,1)
+            self.assertIn('shared_web',hk.stage_reservations(self.base,'web','fixture'))
+            self.assertEqual({im['Id'] for im in self.images},{IDS[0],IDS[1],IDS[2]})
+        with self.mocks(),patch.object(e,'registry_digest_proof'),patch.object(hk,'disk_status',return_value={'admission_block_recommended':False}),patch.object(e,'apply_platform_review',side_effect=self.stage_remove):
+            hk.stage_pull_guard(self.base,'web','fixture',self.config,'shared_web',ref)
+            self.assertEqual({im['Id'] for im in self.images},{IDS[0],IDS[2]})
+
+    def test_stage_restore_before_candidate_exact_identity(self):
+        repo,ref=self.routine_fixture(rollback=True)
+        with self.mocks(),patch.object(e,'registry_digest_proof'),patch.object(hk,'disk_status',return_value={'admission_block_recommended':False}),patch.object(e,'apply_platform_review',side_effect=self.stage_remove):
+            doc=hk.stage_pull_guard(self.base,'web','fixture',self.config,'shared_web',ref)['stage_reservation']['receipt']
+            def pull(cmd,**kw):
+                self.assertEqual(cmd[-4:],['pull','--platform','linux/amd64',repo+'@'+IDS[1]])
+                self.images.append(im(IDS[1],repo))
+            with patch.object(hk.subprocess,'run',side_effect=pull) as run:
+                hk.abandon_stage(self.base,'web','fixture','shared_web',doc['checksum'],config=self.config)
+                self.assertEqual(run.call_count,1)
+            self.assertEqual(hk.stage_reservations(self.base,'web','fixture'),{})
+            self.assertEqual({im['Id'] for im in self.images},{IDS[0],IDS[1],IDS[2]})
+            self.assertTrue(hk.family_complete(hk.collect(self.base,'web','fixture',self.config)['families'][repo]))
+
+    def test_stage_displacement_config_inventory_and_alias_drift(self):
+        repo,ref=self.routine_fixture(rollback=True)
+        with self.mocks(),patch.object(e,'registry_digest_proof'),patch.object(hk,'disk_status',return_value={'admission_block_recommended':False}),patch.object(e,'apply_platform_review',side_effect=self.stage_remove) as remove:
+            doc=hk.stage_pull_guard(self.base,'web','fixture',self.config,'shared_web',ref)['stage_reservation']['receipt']
+            with self.assertRaisesRegex(RuntimeError,'HOUSEKEEPER_STAGE_CONFIG_DRIFT'):
+                hk.stage_pull_guard(self.base,'web','fixture',dict(self.config,cache_enabled=True),'shared_web',ref)
+            self.images.append(im(IDS[1],repo='example.invalid/foreign'))
+            with self.assertRaisesRegex(RuntimeError,'HOUSEKEEPER_STAGE_DISPLACED_ALIAS_DRIFT'):
+                hk.stage_pull_guard(self.base,'web','fixture',self.config,'shared_web',ref)
+            self.images.pop();self.images.append(im(IDS[4],repo))
+            with self.assertRaisesRegex(RuntimeError,'HOUSEKEEPER_ADMISSION_INVENTORY_DRIFT'):
+                hk.stage_pull_guard(self.base,'web','fixture',self.config,'shared_web',ref)
+            self.images.pop();self.rows['zoeskoul-social-challenge-scheduler']['Id']='e'*64
+            with self.assertRaisesRegex(RuntimeError,'HOUSEKEEPER_STAGE_RECOVERY_REQUIRED'):
+                hk.stage_pull_guard(self.base,'web','fixture',self.config,'shared_web',ref)
+            self.assertEqual(remove.call_count,1)
+            self.assertEqual(hk.stage_reservations(self.base,'web','fixture')['shared_web'],doc)
+
+    def test_stage_displacement_refuses_unreconciled_family(self):
+        repo,ref=self.routine_fixture(rollback=True);self.images.append(im(IDS[4],repo))
+        with self.mocks(),patch.object(e,'registry_digest_proof') as proof,patch.object(e,'apply_platform_review') as remove:
+            with self.assertRaisesRegex(RuntimeError,'HOUSEKEEPER_ADMISSION_RECONCILE_FIRST'):
+                hk.stage_pull_guard(self.base,'web','fixture',self.config,'shared_web',ref)
+            proof.assert_not_called();remove.assert_not_called();self.assertEqual(hk.stage_reservations(self.base,'web','fixture'),{})
+
+    def test_stage_preserves_rollback_required_by_another_track(self):
+        repo,ref=self.routine_fixture(rollback=True)
+        self.config['pairs']['zoeskoul-social-challenge-scheduler']['rollback']=repo+'@'+IDS[1]
+        with self.mocks(),patch.object(e,'registry_digest_proof'),patch.object(hk,'disk_status',return_value={'admission_block_recommended':False}),patch.object(e,'apply_platform_review') as remove:
+            plan=hk.stage_pull_guard(self.base,'web','fixture',self.config,'shared_web',ref)
+            self.assertEqual(plan['stage_reservation']['receipt']['schema'],1)
+            self.assertTrue(plan['ready_without_eviction']);remove.assert_not_called()
+            self.images.append(im(IDS[3],repo));hk.stage_pull_verify(plan)
+            self.assertIn(IDS[1],{im['Id'] for im in self.images})
+            self.assertEqual(plan['families'][repo]['track_slots']['zoeskoul-social-challenge-scheduler'],[IDS[2],IDS[1]])
+
+    def test_stage_failed_restore_preserves_receipt_and_exact_retry(self):
+        import subprocess
+        repo,ref=self.routine_fixture(rollback=True)
+        with self.mocks(),patch.object(e,'registry_digest_proof'),patch.object(hk,'disk_status',return_value={'admission_block_recommended':False}),patch.object(e,'apply_platform_review',side_effect=self.stage_remove):
+            doc=hk.stage_pull_guard(self.base,'web','fixture',self.config,'shared_web',ref)['stage_reservation']['receipt']
+            with patch.object(hk.subprocess,'run',side_effect=subprocess.CalledProcessError(1,['docker','pull'])):
+                with self.assertRaises(subprocess.CalledProcessError):
+                    hk.abandon_stage(self.base,'web','fixture','shared_web',doc['checksum'],config=self.config)
+            self.assertEqual(hk.stage_reservations(self.base,'web','fixture')['shared_web'],doc)
+            self.assertEqual({im['Id'] for im in self.images},{IDS[0],IDS[2]})
+            def pull(cmd,**kw):self.images.append(im(IDS[1],repo))
+            with patch.object(hk.subprocess,'run',side_effect=pull):
+                hk.abandon_stage(self.base,'web','fixture','shared_web',doc['checksum'],config=self.config)
+            self.assertEqual(hk.stage_reservations(self.base,'web','fixture'),{})
 
     def test_routine_stage_disk_and_registry_and_plan_drift(self):
         repo,ref=self.routine_fixture()
