@@ -1,8 +1,10 @@
 """Index actual storage references from the immutable integration tree."""
-import subprocess, re
+import subprocess, re, sys
 revision='a51a11155aa015449f1ac570275622f698d21d52'
+if len(sys.argv)>1:
+ revision=subprocess.check_output(['git','rev-parse','--verify',sys.argv[1]+'^{commit}'],text=True).strip()
 terms={
- 'transport':r'cloudflareR2|privateR2|R2_BUCKET|AWS4-HMAC|S3Client|presign|readRange|ObjectStore',
+ 'transport':r'zoestorage|storage-client|storage-core|cloudflarestorage|r2[.]json|cloudflareR2|privateR2|R2_BUCKET|AWS4-HMAC|S3Client|presign|readRange|ObjectStore',
  'objects':r'objectKey|objectSha256|mediaAsset|mediaVariant|privateObject|thumbnail|projectMedia|managedBinary|projectFileFolder|fileOrganization|mimeObject|fileObject',
  'delivery':r'payloadStorage|deliveryArtifact|sentArchive|cl[a]md|quarantine|attachment|mailPublication|storageUsed',
  'retention':r'multipart|originalPurge|trashRoot|trashedAt|reclamation|variantPin|storageBytes|nativeStorage|resourceCapacity|platformResource|storageMeasurement|retainedPayload',

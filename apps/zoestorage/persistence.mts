@@ -79,6 +79,21 @@ try{
  await Promise.allSettled([1,2].map(()=>original.putIfAbsent({...upload,key:pending})))
  assert.equal(puts,2)
  assert.deepEqual(await original.read(pending),bytes)
+ // A storage hold cannot stand in for a funded generation, and the
+ // underlying credit reservation remains owned by the billing transaction.
+ const generatedId='asset_'+'e'.repeat(32),generatedKey=buildMediaObjectKey(scope,generatedId,sha256)
+ const generated={...upload,key:generatedKey}
+ await admin.query(`INSERT INTO "BuildMediaAsset"(id,"buildProjectId","ownerId","objectKey",sha256,kind,origin,visibility,state,"mimeType","byteLength","updatedAt",width,height,"providerId","modelId")
+ VALUES ($1,'site','owner',$2,$3,'image','generated','private','pending',$4,$5,now(),2,2,'openai','fixture')`,[generatedId,generatedKey,sha256,mimeType,bytes.length])
+ await hold('media-original:synthetic-job',bytes.length)
+ await assert.rejects(original.putIfAbsent(generated))
+ await admin.query(`INSERT INTO "AiCreditReservation"(id,"userId","idempotencyKey",status,"maximumUnits","settledUnits","pricingVersionId","conversionVersionId","creditUnitsPerCredit","creditValueUsdNano","markupNumerator","markupDenominator")
+ VALUES ('synthetic-credit','owner','synthetic-job','reserved',100,0,'fixture','fixture',1,1,1,1)`)
+ await admin.query(`INSERT INTO "BuildMediaGenerationJob"(id,"ownerId","buildProjectId",kind,"providerId","modelId","requestSha256","assetId",state,funding,"creditReservationId","utcDay","dailySlot","updatedAt")
+ VALUES ('synthetic-job','owner','site','image','openai','fixture',repeat('d',64),$1,'dispatching','credit-metered','synthetic-credit','2026-10-01',2,now())`,[generatedId])
+ assert.equal(await original.putIfAbsent(generated),'created')
+ assert.deepEqual(await original.read(generatedKey),bytes)
+ assert.equal((await admin.query(`SELECT status FROM "AiCreditReservation" WHERE id='synthetic-credit'`)).rows[0].status,'reserved')
  const source='asset_'+'a'.repeat(32),digest=(await admin.query('SELECT sha256 FROM "BuildMediaAsset" WHERE id=$1',[source])).rows[0].sha256
  const identity=variantKey('owner','site',source,digest,'image-card-v1')
  await admin.query(`INSERT INTO "BuildMediaOptimizationAttempt"(identity,"ownerId","buildProjectId","sourceAssetId","sourceSha256","profileId","utcDay","dailySlot",state)

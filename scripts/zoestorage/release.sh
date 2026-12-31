@@ -9,7 +9,9 @@ test "$(git symbolic-ref HEAD)" = "$ref"
 test -z "$(git status --porcelain --untracked-files=all)"
 rev=$(git rev-parse HEAD)
 git merge-base --is-ancestor "$base" "$rev"
-test "$(git rev-list --count "$base..$rev")" = 4
+git merge-base --is-ancestor e46ff481b4591e6b6c4e67fd745c0f291f378172 "$rev"
+shasum -a 256 -c docs/zoestorage/migrations.sha256 >/dev/null
+test "$(find packages/db/prisma/migrations -name migration.sql | wc -l | tr -d ' ')" = "$(wc -l < docs/zoestorage/migrations.sha256 | tr -d ' ')"
 name=zoestorage-v1-candidate-$(git rev-parse --short=12 "$rev")
 out="$PWD/.cache/$name"
 mkdir -p .cache
@@ -36,7 +38,13 @@ git bundle verify "$out/changes.bundle"
  echo "Baseline $base"
  git log --reverse --format='%H %s' "$base..$rev"
 } > "$out/history.txt"
+git archive "$rev" docs/zoestorage | tar -xf - -C "$out"
+test "$(git rev-parse HEAD)" = "$rev"
+test -z "$(git status --porcelain --untracked-files=all)"
 cd "$out"
 shasum -a 256 source.tar.gz changes.bundle history.txt paths > SHA256SUMS
+find docs/zoestorage -type f | LC_ALL=C sort | while IFS= read -r f; do
+  shasum -a 256 "$f"
+done >> SHA256SUMS
 shasum -a 256 -c SHA256SUMS
 echo "$out"
