@@ -66,3 +66,24 @@ The raw trace includes `writeToVisible`, `overlapMs` and
 new total execution times include the explicit fixture delay, so do not compare
 them directly with the old blocking-checkpoint totals or with real inference.
 This change does not modify production orchestration, authorization or HMR.
+
+## V1.2E6 sustained foreground acceptance
+
+The existing private PostgreSQL suite now holds two synthetic background
+provider calls (application and research) at a four-slot provider limit and
+runs repeated pairs of Mail and live-edit requests before releasing either
+background call. Every request must complete exactly once; all foreground
+requests must complete while both background attempts are still running.
+The default is eight rounds, with 100 rounds for the extended run:
+
+```sh
+ZOEAI_LOAD_ROUNDS=100 ZOEAI_PREVIEW=1 sh scripts/zoeai/postgres.sh
+```
+
+The `foregroundSaturation` record reports separate first-progress and
+completion p50, p95, p99 and maximum values per foreground lane, measured
+from client submission. It includes actual HTTP, durable dispatch, encrypted
+frames and worker scheduling, but synthetic inference and fixture authority.
+The sample is not a production SLO or a real provider throughput test.
+Performance budgets should be reviewed across repeated runs rather than
+adding host-sensitive hard timing assertions to the functional suite.

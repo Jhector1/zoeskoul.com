@@ -13,7 +13,7 @@ import {mediaGenerationFingerprint} from '@zoeskoul/ai-core/zoeMediaGeneration'
 import {ZOE_OPENAI_IMAGE_MODEL,ZOE_GEMINI_VIDEO_MODEL} from '@zoeskoul/ai-core/mediaModels'
 import {client,remoteTransport} from '@zoeskoul/ai-client/client'
 import {digest,headers,type Scope,type TextDispatch} from '@zoeskoul/ai-client/protocol'
-import {AiJsonIncompleteResponseError} from '@zoeskoul/ai-json'
+import {AiJsonIncompleteResponseError,type AiJsonRequest} from '@zoeskoul/ai-json'
 import {gateway} from './http'
 import {Store} from './store'
 import {step,work,type Resolve} from './worker'
@@ -858,6 +858,87 @@ describe.skipIf(!host)('private PostgreSQL attempt protocol',()=>{
     const delta=Object.fromEntries(Object.keys(after.rows[0]).map(k=>[k,Number(after.rows[0][k])-Number(sqlBefore.rows[0][k])]))
     process.stdout.write(JSON.stringify({concurrency:{samples,mail,build,peak,clients,waiting,rss,delta}})+'\n')
   },30000)
+  it('keeps foreground work responsive during sustained background saturation',async()=>{
+    // The extended run is opt-in; the normal suite always exercises the same
+    // invariant. No provider network, real credentials or product data.
+    const rounds=Number(process.env.ZOEAI_LOAD_ROUNDS??8)
+    if(!Number.isInteger(rounds)||rounds<1||rounds>100)throw Error('ZOEAI_TEST_LOAD_ROUNDS')
+    const stop=new AbortController()
+    const deadline=AbortSignal.timeout(90000)
+    const build={...scope,capability:'application.generate' as const}
+    const research={...scope,capability:'research.web.search' as const}
+    const mail={...scope,capability:'email.design' as const}
+    const foreground=[{name:'mail',scope:mail},{name:'liveEdit',scope}]
+    const fixtures=[{d:job(),s:build},{d:job(),s:research}]
+    const held=new Set(fixtures.map(({d})=>d.id))
+    const dispatches=new Map<string,number>(),started=new Set<string>()
+    const samples:Record<string,{first:number[],complete:number[]}>={mail:{first:[],complete:[]},liveEdit:{first:[],complete:[]}}
+    let release!:()=>void
+    const barrier=new Promise<void>(done=>{release=done})
+    let released=false,active=0,peak=0
+    const adapter:Resolve=async(s,d,count)=>{
+      const base=await resolve(s,d,count)
+      if(!('generateJsonText' in base))throw Error('FIXTURE_TEXT_REQUIRED')
+      return {...base,async generateJsonText(r){
+        dispatches.set(d.id,(dispatches.get(d.id)??0)+1)
+        active++;peak=Math.max(peak,active)
+        try{
+          if(held.has(d.id)){started.add(d.id);await barrier}
+          return await base.generateJsonText(r)
+        }finally{active--}
+      }}
+    }
+    const run=(s:Scope,d:TextDispatch,r:AiJsonRequest=d.request)=>api(s).run(d,r,deadline)
+    vi.stubEnv('ZOEAI_OPENAI_PARALLEL','4')
+    const workers:Promise<void>[]=[]
+    let wakeQueue:(()=>Promise<void>)|undefined
+    let backgrounds:Promise<PromiseSettledResult<unknown>[]>|undefined
+    try{
+      wakeQueue=await store.listen('zoeai_queue')
+      for(const lane of ['application-generation','research','interactive','live-edit'] as const)
+        workers.push(work(store,lane,adapter,stop.signal))
+      backgrounds=Promise.allSettled(fixtures.map(({d,s})=>run(s,d)))
+      await vi.waitFor(()=>expect(started.size).toBe(2),{timeout:5000})
+      for(let i=0;i<rounds;i++){
+        const wave=await Promise.allSettled(foreground.map(async({name,scope:s})=>{
+          const d=job(),start=performance.now()
+          let first:number|undefined
+          const result=await run(s,d,{...d.request,onReasoningSummaryDelta:()=>{first??=performance.now()-start}})
+          const complete=performance.now()-start
+          expect(result.text).toBe(output.text)
+          expect(first).toBeDefined()
+          expect(released).toBe(false)
+          expect(active).toBeGreaterThanOrEqual(2)
+          expect(dispatches.get(d.id)).toBe(1)
+          expect((await api(s).status(d.id)).state).toBe('completed')
+          samples[name]!.first.push(first!)
+          samples[name]!.complete.push(complete)
+        }))
+        for(const result of wave)if(result.status==='rejected')throw result.reason
+      }
+      expect(peak).toBeLessThanOrEqual(4)
+      for(const {d,s} of fixtures)expect((await api(s).status(d.id)).state).toBe('running')
+      released=true;release()
+      expect((await backgrounds).map(r=>r.status)).toEqual(['fulfilled','fulfilled'])
+      expect(dispatches.size).toBe(2+rounds*2)
+      expect([...dispatches.values()].every(n=>n===1)).toBe(true)
+      const stats=(values:number[])=>{
+        const sorted=[...values].sort((a,b)=>a-b)
+        const q=(p:number)=>sorted[Math.ceil(p*sorted.length)-1]
+        return {n:sorted.length,p50:q(.5),p95:q(.95),p99:q(.99),max:sorted.at(-1)}
+      }
+      process.stdout.write(JSON.stringify({foregroundSaturation:{rounds,peak,dispatches:dispatches.size,
+        backgroundHeld:2,latencyMs:Object.fromEntries(Object.entries(samples).map(([name,v])=>[name,{first:stats(v.first),complete:stats(v.complete)}]))}})+'\n')
+    }finally{
+      // Release the fixture even on assertion failure so workers can drain.
+      released=true;release()
+      await backgrounds
+      stop.abort()
+      await Promise.all(workers)
+      await wakeQueue?.()
+      vi.unstubAllEnvs()
+    }
+  },120000)
   it('allows only one use of an agent continuation and checks current authority again',async()=>{
     const s={...scope,capability:'chat.respond' as const}
     const path='/v1/workflows'
