@@ -1,14 +1,14 @@
 import {createHash} from 'node:crypto'
-import {headers,routes,secret,type Peer,type Grant,type Verification} from './protocol'
-import {BUILD_MEDIA_LIMITS} from '@zoeskoul/build-contracts'
+import {headers,routes,inspectionRoute,secret,validInspection,type Peer,type Grant,type Verification,type OriginalInspection,type InspectionRequest} from './protocol'
+import {BUILD_MEDIA_LIMITS,buildMediaObjectKey,ZOEBUILD_TIMING} from '@zoeskoul/build-contracts'
 
 function fail():never{throw Error('STORAGE_UNAVAILABLE')}
-async function request(peer:Peer,input:unknown,signal?:AbortSignal){
+async function request(peer:Peer,input:unknown,signal?:AbortSignal,path:string=routes[peer]){
   const origin=process.env.ZOESTORAGE_INTERNAL_URL
   if(!origin||!/^http:\/\/(?:zoestorage|127\.0\.0\.1):[1-9]\d{0,4}$/.test(origin))fail()
   const body=JSON.stringify(input)
-  const timeout=AbortSignal.timeout(peer==='ai'?30_000:900_000)
-  const response=await fetch(origin+routes[peer],{method:'POST',headers:headers(peer,secret(peer),body),body,
+  const timeout=AbortSignal.timeout(path===inspectionRoute?ZOEBUILD_TIMING.storage.r2MaximumRequestMs+10_000:peer==='ai'?30_000:900_000)
+  const response=await fetch(origin+path,{method:'POST',headers:headers(peer,secret(peer),body,path),body,
     signal:signal?AbortSignal.any([timeout,signal]):timeout,redirect:'error',cache:'no-store'})
   if(!response.ok){await response.body?.cancel();fail()}
   return response
@@ -21,6 +21,9 @@ export async function readImage(grant:Grant,signal?:AbortSignal){
   const {byteLength,sha256}=grant.image
   if(!Number.isSafeInteger(byteLength)||byteLength<1||byteLength>BUILD_MEDIA_LIMITS.imageBytes)fail()
   const response=await request('ai',grant,signal)
+  return readExact(response,byteLength,sha256)
+}
+async function readExact(response:Response,byteLength:number,sha256:string){
   if(!response.body||response.headers.get('content-length')!==String(byteLength)){
     await response.body?.cancel()
     fail()
@@ -38,4 +41,40 @@ export async function readImage(grant:Grant,signal?:AbortSignal){
   }finally{await reader.cancel()}
   if(offset!==byteLength||createHash('sha256').update(out).digest('hex')!==sha256)fail()
   return out
+}
+
+// Construct an exact read-only adapter for the existing product inspector.
+// No arbitrary object key, write operation or local transport fallback.
+export function remoteOriginalInspection(input:OriginalInspection){
+  const snapshot={...input}
+  const key=buildMediaObjectKey({ownerId:snapshot.ownerId,buildProjectId:snapshot.buildProjectId},snapshot.assetId,snapshot.sha256)
+  type Identity={key:string;writeId:string;byteLength:number}
+  function same(id:Identity){
+    if(id.key!==key||id.writeId!==snapshot.writeId||id.byteLength!==snapshot.byteLength)fail()
+  }
+  async function inspect(v:InspectionRequest){
+    if(!validInspection(v))fail()
+    const response=await request('build',v,undefined,inspectionRoute)
+    if(response.headers.get('x-storage-digest')!==snapshot.sha256){await response.body?.cancel();fail()}
+    return response
+  }
+  return {
+    async committedIdentity(id:Identity&{uploadId:string}){
+      same(id)
+      if(id.uploadId!==snapshot.uploadId)fail()
+      const response=await inspect({...snapshot,operation:'identity'})
+      if(response.status!==204){await response.body?.cancel();fail()}
+      return 'matching' as const
+    },
+    async readRange(id:Identity&{start:number;end:number}){
+      same(id)
+      const {start,end}=id
+      const response=await inspect({...snapshot,operation:'range',start,end})
+      const hash=response.headers.get('x-storage-range-digest')
+      if(response.status!==200||response.headers.get('x-storage-range')!==`${start}-${end}`||!hash||!/^[0-9a-f]{64}$/.test(hash)){
+        await response.body?.cancel();fail()
+      }
+      return readExact(response,end-start+1,hash)
+    }
+  }
 }

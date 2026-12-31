@@ -4,7 +4,7 @@ import {buildMediaObjectKey} from '@zoeskoul/build-contracts'
 import {assertBuildMediaImageSignature,type BuildMediaPrivateObjectStore} from '@zoeskoul/storage-core/projectMediaStorage'
 import type {createCloudflareR2OriginalMultipartStore} from '@zoeskoul/storage-core/cloudflareR2ObjectStore'
 import {verifyOriginalMultipartObject} from '@zoeskoul/storage-core/verifyOriginalMultipartObject'
-import {checkGrant,type Grant,type Verification} from '@zoeskoul/storage-client/protocol'
+import {checkGrant,validInspection,type Grant,type Verification,type InspectionRequest} from '@zoeskoul/storage-client/protocol'
 
 type Ports={images:Pick<BuildMediaPrivateObjectStore,'read'>,
   originals:Pick<ReturnType<typeof createCloudflareR2OriginalMultipartStore>,'committedIdentity'|'readRange'>}
@@ -32,6 +32,31 @@ export function authority(db:Pool,ports:Ports,buildKey:string){
       assertBuildMediaImageSignature(bytes,i.mimeType)
       await check()
       return bytes
+    },
+    async inspect(v:InspectionRequest,signal:AbortSignal){
+      requireAccess(validInspection(v))
+      const key=buildMediaObjectKey({ownerId:v.ownerId,buildProjectId:v.buildProjectId},v.assetId,v.sha256)
+      const check=async()=>{
+        signal.throwIfAborted()
+        const row=await db.query(`SELECT 1 FROM "ZoeStorageOriginalInspection"
+          WHERE id=$1 AND "ownerId"=$2 AND "buildProjectId"=$3 AND "objectKey"=$4
+          AND sha256=$5 AND "byteLength"=$6 AND "writeId"=$7 AND "uploadId"=$8`,
+          [v.assetId,v.ownerId,v.buildProjectId,key,v.sha256,v.byteLength,v.writeId,v.uploadId])
+        requireAccess(row.rowCount===1)
+        signal.throwIfAborted()
+      }
+      const id={key,byteLength:v.byteLength,writeId:v.writeId,uploadId:v.uploadId}
+      await check()
+      if(v.operation==='identity'){
+        requireAccess(await ports.originals.committedIdentity(id)==='matching')
+        await check()
+        return {sha256:v.sha256,bytes:null,range:null,rangeDigest:null}
+      }
+      const bytes=await ports.originals.readRange({...id,start:v.start,end:v.end})
+      requireAccess(bytes instanceof Uint8Array&&bytes.byteLength===v.end-v.start+1)
+      const rangeDigest=createHash('sha256').update(bytes).digest('hex')
+      await check()
+      return {sha256:v.sha256,bytes,range:`${v.start}-${v.end}`,rangeDigest}
     },
     async verify(v:Verification,signal:AbortSignal){
       const key=buildMediaObjectKey({ownerId:v.ownerId,buildProjectId:v.buildProjectId},v.assetId,v.sha256)

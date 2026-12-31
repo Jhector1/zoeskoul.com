@@ -6,7 +6,7 @@ import {once} from 'node:events'
 import {resolve} from 'node:path'
 import {Pool} from 'pg'
 import {imageGrant,headers,secret,routes} from '@zoeskoul/storage-client/protocol'
-import {readImage,verifyOriginal} from '@zoeskoul/storage-client/client'
+import {readImage,verifyOriginal,remoteOriginalInspection} from '@zoeskoul/storage-client/client'
 import {gateway} from './src/http'
 import {authority} from './src/authority'
 
@@ -21,12 +21,13 @@ const v={...scope,assetId:'asset_'+'b'.repeat(32),writeId:'c'.repeat(32),sha256:
 if(process.send){
   const keys={ai:secret('ai'),build:secret('build')}
   await assert.rejects(db.query('SELECT * FROM "MailPrivateObject"'))
+  await assert.rejects(db.query('SELECT * FROM "BuildMediaAsset"'))
   await assert.rejects(db.query('UPDATE "PlatformResourceAccount" SET "usedUnits"=0 WHERE FALSE'))
   const service=authority(db,{
     images:{async read(){return png}},
     originals:{
       async committedIdentity(){return process.argv[2]==='missing'?'absent':'matching'},
-      async readRange(){
+      async readRange({start,end}){
         if(process.argv[2]==='timeout')throw new DOMException('Timeout','TimeoutError')
         if(process.argv[2]==='revoke'){
           process.send!('reading')
@@ -36,7 +37,7 @@ if(process.send){
           process.send!('reading')
           await new Promise(()=>{})
         }
-        return Buffer.from(process.argv[2]==='corrupt'?'corrupt':'fixture')
+        return Buffer.from(process.argv[2]==='corrupt'?'corrupt':'fixture').subarray(start,end+1)
       }
     }
   },keys.build)
@@ -117,5 +118,40 @@ if(process.send){
     assert.deepEqual((await db.query('SELECT state,"maximumUnits","settledUnits" FROM "PlatformResourceReservation"')).rows,
       [{state:'reserved',maximumUnits:'7',settledUnits:'0'}])
     console.log('RESTRICTED_ROLE_PROCESS_KILL_REPLAY_CORRUPTION_REVOCATION_PASS')
+    const input={...v,uploadId:'fixture'}
+    const identity={key:`project-media/owner/site/${v.assetId}/${v.sha256}`,writeId:v.writeId,uploadId:input.uploadId,byteLength:v.byteLength}
+    const remote=remoteOriginalInspection(input)
+    const range={...identity,start:1,end:3}
+    await assert.rejects(remote.readRange(range)) // completing is not inspection authority
+    await db.query('UPDATE "BuildMediaAsset" SET "displayName"=$2 WHERE id=$1',[v.assetId,'fixture.pdf'])
+    await db.query('UPDATE "BuildMediaMultipartUpload" SET phase=$2 WHERE "assetId"=$1',[v.assetId,'verified'])
+    try{
+      assert.equal(await remote.committedIdentity(identity),'matching')
+      assert.deepEqual(await remote.readRange(range),Buffer.from('ixt'))
+      await assert.rejects(remote.readRange({...range,end:7}))
+      await assert.rejects(remoteOriginalInspection({...input,uploadId:'foreign'}).readRange(range))
+      const other=remoteOriginalInspection({...input,ownerId:'other'})
+      await assert.rejects(other.readRange({...range,key:identity.key.replace('/owner/','/other/')}))
+      await assert.rejects(verifyOriginal(v)) // completing authority remains separate
+      await db.query('UPDATE "CodeProject" SET "archivedAt"=now() WHERE id=$1',['code'])
+      await assert.rejects(remote.readRange(range))
+      await db.query('UPDATE "CodeProject" SET "archivedAt"=NULL WHERE id=$1',['code'])
+      await stop()
+      const inspectionWorker=await boot('revoke')
+      const reading=once(inspectionWorker,'message',{signal:AbortSignal.timeout(15000)})
+      const pending=assert.rejects(remote.readRange(range))
+      assert.equal((await reading)[0],'reading')
+      await db.query('UPDATE "CodeProject" SET "archivedAt"=now() WHERE id=$1',['code'])
+      inspectionWorker.send('resume')
+      await pending
+      await stop()
+    }finally{
+      await db.query('UPDATE "CodeProject" SET "archivedAt"=NULL WHERE id=$1',['code'])
+      await db.query('UPDATE "BuildMediaMultipartUpload" SET phase=$2 WHERE "assetId"=$1',[v.assetId,'completing'])
+      await db.query('UPDATE "BuildMediaAsset" SET "displayName"=NULL WHERE id=$1',[v.assetId])
+    }
+    assert.deepEqual((await db.query('SELECT state,"maximumUnits","settledUnits" FROM "PlatformResourceReservation"')).rows,
+      [{state:'reserved',maximumUnits:'7',settledUnits:'0'}])
+    console.log('STORAGE_BUILD_ORIGINAL_INSPECTION_ACCEPTANCE=PASS')
   }finally{await stop();await db.end()}
 }

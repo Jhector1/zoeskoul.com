@@ -29,6 +29,7 @@ export const PROJECT_FILE_MAX_BYTES = ZOEBUILD_PROJECT_LIMITS.maxBinaryFileBytes
 /** Browser-safe original transport constants. The storage adapter can plan
  * wider parts above this envelope without imposing a commercial file limit. */
 export const PRIVATE_ORIGINAL_PART_BYTES=ZOEBUILD_MEDIA_LIMITS.originalPartBytes;
+export const PRIVATE_ORIGINAL_RANGE_BYTES=ZOEBUILD_MEDIA_LIMITS.originalRangeBytes;
 export const PRIVATE_ORIGINAL_MAX_PARTS=ZOEBUILD_MEDIA_LIMITS.originalMaxParts;
 export type ProjectFileMime = (typeof PROJECT_FILE_MIME_BY_EXTENSION)[keyof typeof PROJECT_FILE_MIME_BY_EXTENSION] | WebsiteLibraryFileMime;
 export const PROJECT_FILE_MIMES: readonly ProjectFileMime[] = Object.freeze([...new Set<ProjectFileMime>(Object.values(PROJECT_FILE_MIME_BY_EXTENSION))]);

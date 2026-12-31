@@ -1,5 +1,5 @@
 import "server-only";
-import {verifyOriginal} from "@zoeskoul/storage-client/client";
+import {verifyOriginal,remoteOriginalInspection} from "@zoeskoul/storage-client/client";
 import {createHash} from "node:crypto";
 import {inspectPrivateProjectFile,isWebsiteLibraryFileMime,PROJECT_FILE_MAX_BYTES,BuildMediaStorageError,assertBuildMediaImageSignature,BUILD_MEDIA_LIMITS,R2_ORIGINAL_RANGE_BYTES} from "@zoeskoul/build-application";
 import {createZoeBuildOriginalMultipartStore} from "./cloudflareR2MediaServer";
@@ -24,10 +24,14 @@ export function createOwnedOriginalMultipartService(){
  * Large supported originals use range-aware inspection; no account-sized buffer. */
 export async function promoteOwnedBoundedOriginalMultipart(scope:MultipartScope,assetId:string,check:()=>Promise<void>=async()=>{}){
  await check();
- const journal=createPrismaOriginalMultipartJournal(),store=createZoeBuildOriginalMultipartStore();
+ const journal=createPrismaOriginalMultipartJournal();
  const s=await journal.withLocked(scope,assetId,async tx=>tx.session);
  if((s.phase!=="verified"&&s.phase!=="ready")||!s.uploadId)throw new MediaHttpError(409,"BUILD_MEDIA_MULTIPART_CONFLICT");
  const identity={key:s.key,writeId:s.writeId,uploadId:s.uploadId,byteLength:s.byteLength};
+ // Metadata and the final source-linked promotion stay product-local. The
+ // immutable inspection bytes use the same authority as completion verification.
+ const store=process.env.ZOESTORAGE_INTERNAL_URL===undefined?createZoeBuildOriginalMultipartStore():
+  remoteOriginalInspection({...scope,assetId,writeId:s.writeId,uploadId:s.uploadId,sha256:s.sha256,byteLength:s.byteLength});
  if(isWebsiteLibraryFileMime(s.mimeType)&&(s.kind!=="file"||s.byteLength>PROJECT_FILE_MAX_BYTES))throw new BuildMediaStorageError("BUILD_PROJECT_FILE_INVALID");
  if(s.byteLength>BUILD_MEDIA_LIMITS.imageBytes){
   const read=async(start:number,end:number)=>{await check();return store.readRange({key:s.key,writeId:s.writeId,byteLength:s.byteLength,start,end});};

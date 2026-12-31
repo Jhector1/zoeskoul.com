@@ -1,11 +1,25 @@
 import {randomUUID,timingSafeEqual} from 'node:crypto'
 import {serviceProof,wireDigest} from '@zoeskoul/app-config/service-proof'
-import {BUILD_MEDIA_LIMITS} from '@zoeskoul/build-contracts'
+import {BUILD_MEDIA_LIMITS,PRIVATE_ORIGINAL_RANGE_BYTES} from '@zoeskoul/build-contracts'
 
 export type Scope={ownerId:string,buildProjectId:string,assetId:string}
 export type Image=Scope & {jobId:string,sha256:string,byteLength:number,mimeType:'image/png'|'image/webp'|'image/jpeg'}
 export type Grant={image:Image,expires:number,proof:string}
 export type Verification=Scope & {writeId:string,sha256:string,byteLength:number}
+export type OriginalInspection=Verification & {uploadId:string}
+export type InspectionRequest=OriginalInspection & ({operation:'identity'}|{operation:'range',start:number,end:number})
+export const inspectionRoute='/v1/original/inspect' as const
+export function validInspection(v:InspectionRequest){
+  if(!v||typeof v!=='object'||!['identity','range'].includes(v.operation)||
+     typeof v.ownerId!=='string'||typeof v.buildProjectId!=='string'||typeof v.assetId!=='string'||
+     typeof v.writeId!=='string'||typeof v.sha256!=='string'||
+     !Number.isSafeInteger(v.byteLength)||v.byteLength<1||!/^[0-9a-f]{32}$/.test(v.writeId)||
+     !/^[0-9a-f]{64}$/.test(v.sha256)||typeof v.uploadId!=='string'||!/^[\x21-\x7e]{1,2048}$/.test(v.uploadId))return false
+  const keys='assetId,buildProjectId,byteLength,operation,ownerId,sha256,uploadId,writeId'
+  if(Object.keys(v).sort().join(',')!==(v.operation==='identity'?keys:'assetId,buildProjectId,byteLength,end,operation,ownerId,sha256,start,uploadId,writeId'))return false
+  return v.operation==='identity'||Number.isSafeInteger(v.start)&&Number.isSafeInteger(v.end)&&
+    v.start>=0&&v.end>=v.start&&v.end<v.byteLength&&v.end-v.start+1<=PRIVATE_ORIGINAL_RANGE_BYTES
+}
 export const routes={build:'/v1/original/verify',ai:'/v1/image/read'} as const
 export type Peer=keyof typeof routes
 export function secret(peer:Peer,env=process.env){
@@ -33,10 +47,10 @@ export function checkGrant(g:Grant,key:string){
     Number.isSafeInteger(i.byteLength)&&i.byteLength>0&&i.byteLength<=BUILD_MEDIA_LIMITS.imageBytes&&
     ['image/png','image/jpeg','image/webp'].includes(i.mimeType)&&matches(g.proof,grantProof(i,expires,key))
 }
-export function proof(peer:Peer,key:string,body:string,time:string,nonce:string){
-  return sign(key,routes[peer],peer,body,time,nonce)
+export function proof(peer:Peer,key:string,body:string,time:string,nonce:string,path:string=routes[peer]){
+  return sign(key,path,peer,body,time,nonce)
 }
-export function headers(peer:Peer,key:string,body:string){
+export function headers(peer:Peer,key:string,body:string,path:string=routes[peer]){
   const time=String(Date.now()),nonce=randomUUID()
-  return {'content-type':'application/json','x-storage-time':time,'x-storage-nonce':nonce,'x-storage-proof':proof(peer,key,body,time,nonce)}
+  return {'content-type':'application/json','x-storage-time':time,'x-storage-nonce':nonce,'x-storage-proof':proof(peer,key,body,time,nonce,path)}
 }

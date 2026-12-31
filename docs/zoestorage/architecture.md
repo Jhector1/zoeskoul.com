@@ -102,3 +102,21 @@ activate the remote mode for applicable tenant consumers and remove their R2
 secret mounts (not the inventory lane). The existing deployment templates and
 operator gates remain unchanged until that reviewed cutover. No existing bucket,
 object key, journal ownership, capacity formula or migration changes here.
+
+### Original inspection delegation (V1F4A)
+
+The existing multipart completion and digest verification capability remains
+separate from the read-only `/v1/original/inspect` capability. When the
+existing Build storage delegation is configured, the product's bounded
+format inspector uses the exact remote HEAD identity and range-read port.
+The new view authorizes only verified pending originals with the original
+reservation, or nontrashed ready replays with the exact settled reservation;
+archived/deleting projects and foreign upload identities are excluded. Each
+request is signed for its route and checked before and after R2 I/O. Range
+size is bounded by the shared Build policy. The client verifies range length,
+identity and transfer digest; existing whole-object SHA-256 verification and
+format inspection remain required. A transport failure defers work, never
+falls back to direct R2 and does not settle or release storage accounting.
+Multipart writes, aborts, purge, thumbnails, publication and other media
+operations remain on their current reviewed local ports. This is not a
+complete Build credential cutover or a deployment authorization.

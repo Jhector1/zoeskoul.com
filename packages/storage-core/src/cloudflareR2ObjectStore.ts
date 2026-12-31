@@ -14,7 +14,7 @@ import { MAIL_PRIVATE_KEY, createMailObjectIdentity, type MailPrivateObjectKind,
 export { BuildMediaR2Error } from "./r2Errors";
 export type { MailPrivateObjectKind, MailPrivateObjectReference } from "./mailIdentity";
 import type { BuildMediaPrivateObjectStore } from "./projectMediaStorage";
-import { NATIVE_AV_MIME_BY_EXTENSION,WEBSITE_PASSIVE_ASSET_MIME_BY_EXTENSION,PROJECT_FILE_MIMES,PRIVATE_ORIGINAL_PART_BYTES,PRIVATE_ORIGINAL_MAX_PARTS,ZOEBUILD_PROJECT_LIMITS,ZOEBUILD_HOSTING_LIMITS,ZOEBUILD_TIMING } from "@zoeskoul/build-contracts";
+import { NATIVE_AV_MIME_BY_EXTENSION,WEBSITE_PASSIVE_ASSET_MIME_BY_EXTENSION,PROJECT_FILE_MIMES,PRIVATE_ORIGINAL_PART_BYTES,PRIVATE_ORIGINAL_RANGE_BYTES,PRIVATE_ORIGINAL_MAX_PARTS,ZOEBUILD_PROJECT_LIMITS,ZOEBUILD_HOSTING_LIMITS,ZOEBUILD_TIMING } from "@zoeskoul/build-contracts";
 
 export type BuildMediaR2Configuration = Readonly<{
   accountId: string;
@@ -27,7 +27,7 @@ const MIB = 1024 * 1024;
 // R2's documented effective maximum (5 TiB minus 5 GiB). Not a plan limit.
 export const R2_MULTIPART_OBJECT_MAX_BYTES = 5 * 1024 ** 4 - 5 * 1024 ** 3;
 const R2_PART_COUNT = PRIVATE_ORIGINAL_MAX_PARTS;
-export const R2_ORIGINAL_RANGE_BYTES = 16 * MIB;
+export const R2_ORIGINAL_RANGE_BYTES = PRIVATE_ORIGINAL_RANGE_BYTES;
 export type R2MultipartPlan = Readonly<{byteLength:number;partBytes:number;partCount:number}>;
 export type R2MultipartPart = Readonly<{partNumber:number;byteLength:number;etag:string}>;
 export type R2MultipartIdentity = Readonly<{key:string;writeId:string;uploadId:string;byteLength:number}>;
