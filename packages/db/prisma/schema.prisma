@@ -4290,4 +4290,15 @@ model ZoeHostingAdmission {
   actor      String
   lane       String
   admittedAt DateTime @default(now()) @db.Timestamptz(6)
+  commandId       String?
+  commandDigest   String?
+  delegationState String?
+}
+
+model ZoeHostingTransition {
+  digest     String   @id
+  action     String
+  generation Int
+  evidence   Json
+  recordedAt DateTime @default(now()) @db.Timestamptz(6)
 }

@@ -50,6 +50,7 @@ def canonical():
         '20270102010000_zoehosting_authority',
         '20270102020000_zoehosting_command_scope',
         '20270102030000_zoehosting_database_binding_lock',
+        '20270102040000_zoehosting_delegation',
     ],
             'Review post-V1 migration boundary')
     names = names[:203]

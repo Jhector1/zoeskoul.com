@@ -1,3 +1,4 @@
+import {databaseAuthority} from "../authority/admission";
 import "server-only";
 import {isDeepStrictEqual} from "node:util";
 import {deriveAppDatabaseNames,fenceIndependentVerificationDatabase,type Prisma,type PrismaClient} from "@zoeskoul/db";
@@ -80,7 +81,7 @@ export async function reconcileExpiredHostedPublicationDatabase(client:PrismaCli
     }
    });
    need(await authorize()&&isDeepStrictEqual(first,await list()));
-   await retireVerificationAllocation({client,scope,resourceId:allocation.id,admin,authorize:async candidate=>isDeepStrictEqual(candidate,scope)&&await authorize()});
+   await retireVerificationAllocation({client:databaseAuthority(client),scope,resourceId:allocation.id,admin,authorize:async candidate=>isDeepStrictEqual(candidate,scope)&&await authorize()});
   }finally{await owner.close();}
  }catch{/* Preserve any uncertain journal/physical state. Never replay DDL. */}
  return true;

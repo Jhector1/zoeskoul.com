@@ -1,3 +1,4 @@
+import {databaseAuthority} from "../authority/admission";
 import {resolveVerificationPolicy} from "../../../zoebuild/src/lib/build/operationVerificationPolicy";
 import "server-only";
 import {isDeepStrictEqual} from "node:util";
@@ -44,14 +45,14 @@ async function executeOwnedDatabaseBuild(client:PrismaClient,admitted:Admission,
  need(!await hasUnresolvedHostedPublicationAllocation(client,scope.projectId));
  const admin=configuredStandaloneDatabaseAdmin(process.env);
  await verifyStandaloneDatabaseAdmission(client,admin);need(await authorize());
- const allocation=await ensureVerificationDatabase({scope,authorize,journal:createStandaloneDatabaseJournal(client,undefined,{scope,...plan.copyPlan,publicationOperationId:scope.attemptId}),connect:admin.connect,fence:admin.fence});
+ const allocation=await ensureVerificationDatabase({scope,authorize,journal:createStandaloneDatabaseJournal(databaseAuthority(client),undefined,{scope,...plan.copyPlan,publicationOperationId:scope.attemptId}),connect:admin.connect,fence:admin.fence});
  need(allocation.state==="ready"&&allocation.resourceId&&await authorize());
  const actorKey=await requireRunnerActorKey(scope.ownerId);
  // Reuse the existing preview drain barrier only for the consistent source
  // copy. The editor can reconnect; no customer browser must close.
  const drain=await drainTrustedReactProjectPreviewsAtRunner({actorKey,buildProjectId:scope.projectId});
  need(drain.ok===true&&typeof drain.drainId==="string"&&drain.drainId.length>0);
- try{await prepareExistingDataVerificationCopy({client,scope,resourceId:allocation.resourceId,admin,plan:plan.copyPlan,authorize,env:process.env});}
+ try{await prepareExistingDataVerificationCopy({client,credentialClient:databaseAuthority(client),scope,resourceId:allocation.resourceId,admin,plan:plan.copyPlan,authorize,env:process.env});}
  finally{const released=await releaseTrustedReactProjectPreviewDrainAtRunner({actorKey,buildProjectId:scope.projectId,drainId:drain.drainId});need(released.ok===true);}
  need(await authorize());
  await verifyHostedPublicationCopiedMigration({client,scope,resourceId:allocation.resourceId,admin,plan:plan.copyPlan,publicationBindingSha256:plan.publicationBindingSha256,authorize,env:process.env});
@@ -73,7 +74,7 @@ async function executeOwnedDatabaseBuild(client:PrismaClient,admitted:Admission,
  need(meta&&typeof meta==="object"&&!Array.isArray(meta)&&meta.ownerId===scope.ownerId&&meta.resourceId===allocation.resourceId&&meta.snapshotSha256===scope.snapshotSha256&&meta.operationId===scope.attemptId&&meta.publicationBindingSha256===plan.publicationBindingSha256&&meta.readbackCount===0&&meta.readbackSha256===plan.plan.readbackSha256&&meta.browserSha256===plan.plan.browserSha256);
  const evidence=parseRuntimeEvidence(meta.evidence);
  need(evidence&&runtimeEvidenceMatchesPlan(evidence,plan.plan)&&evidence.artifactSha256===receipt.artifactSha256&&await authorize());
- await retireVerificationAllocation({client,scope,resourceId:allocation.resourceId,admin,authorize});
+ await retireVerificationAllocation({client:databaseAuthority(client),scope,resourceId:allocation.resourceId,admin,authorize});
  need(await authorize());
  return execution;
 }

@@ -1,3 +1,4 @@
+import {databaseAuthority,currentTask} from "../authority/admission";
 import {publicationKey} from "@zoeskoul/storage-core/keys";
 import {platformPostgres} from "@zoeskoul/app-config/postgres-policy";
 import "server-only";
@@ -77,7 +78,7 @@ function need(value:unknown,diagnostic?:PreparationDiagnostic):asserts value{if(
 
 function hostedPreparationScope(client:PrismaClient,input:Input,env:Readonly<Record<string,string|undefined>>){
  const {ownerId,projectId,operationId,expectedGeneration,action,target}=input;
- const identity=env.ZOEHOSTING_PROCESS==="worker"
+ const identity=currentTask()||env.ZOEHOSTING_PROCESS==="worker"
   ?{database:platformPostgres.database,port:platformPostgres.port,role:"zoehosting_worker"}
   :resolveAuthorityPlatformIdentity(env),systemId=env.ZOEBUILD_APP_DB_PLATFORM_SYSTEM_ID??"";
  need(env.NODE_ENV==="production"&&identity?.role&&identity.database==="zoeskoul"&&expectedGeneration>=0n&&action==="publish"&&[ownerId,projectId,operationId,target.deploymentId].every(x=>ID.test(x))&&Number.isSafeInteger(target.sourceVersion)&&target.sourceVersion>0&&[target.artifactHash,target.objectSha256].every(x=>SHA.test(x))&&/^\d{1,20}$/.test(systemId),"HOSTED_PREPARATION_IDENTITY_INVALID");
@@ -165,7 +166,7 @@ export async function prepareOwnedHostedProductionDatabase(client:PrismaClient,i
   await reconcileProductionMigrationHistory({scope,admin,database:binding.database,allocationId:binding.allocationId,fenceBinding:initialProductionRuntimeFenceBinding(projectId,binding.allocationId),authorize,history});
  }else if(admin&&input.expectedGeneration===0n){
   const scope:ProductionDatabaseScope={ownerId,projectId,sourceVersion:target.sourceVersion,environment:"production"};
-  const ready=await ensureProductionDatabase({scope,journal:createStandaloneDatabaseJournal(client),connect:admin.connect,fence:admin.fence,authorize:async candidate=>candidate.ownerId===ownerId&&candidate.projectId===projectId&&candidate.sourceVersion===scope.sourceVersion&&await authorize()});
+  const ready=await ensureProductionDatabase({scope,journal:createStandaloneDatabaseJournal(databaseAuthority(client)),connect:admin.connect,fence:admin.fence,authorize:async candidate=>candidate.ownerId===ownerId&&candidate.projectId===projectId&&candidate.sourceVersion===scope.sourceVersion&&await authorize()});
   binding=await readPublicationBinding(client,scope,admin.fence,ready.resourceId,input,ref);
   const fenceBinding=initialProductionRuntimeFenceBinding(projectId,binding.allocationId);
   const migration={scope,admin,database:binding.database,allocationId:binding.allocationId,fenceBinding,authorize};
@@ -311,7 +312,7 @@ export async function dispatchPreparedHostedDatabaseRuntime(client:PrismaClient,
   return !!await client.buildRun.findFirst({where:{...run,meta:{equals:meta}},select:{id:true}})||!!await client.buildRun.findFirst({where:{...run,status:"succeeded",completedAt:{not:null},meta:{equals:{...meta,receipt:{...receipt}}}},select:{id:true}});
  };
  try{
- const resolver=createStandaloneDatabaseCredentialResolver(client);
+ const resolver=createStandaloneDatabaseCredentialResolver(databaseAuthority(client));
  await resolver.withProductionRuntimeCredential({scope,fence:admin.fence,resourceId:binding.resourceId,allocationId:binding.allocationId,authorize:async(candidate,purpose)=>purpose==="runtime"&&candidate.ownerId===scope.ownerId&&candidate.projectId===scope.projectId&&candidate.sourceVersion===scope.sourceVersion&&"environment" in candidate&&candidate.environment==="production"&&await authorize()},async credential=>{
   need(credential.purpose==="runtime"&&credential.resourceId===binding.resourceId&&credential.allocationId===binding.allocationId&&credential.clusterSystemId===binding.clusterSystemId&&credential.database===binding.database&&credential.username===binding.database+"_r"&&/^[a-f0-9]{64}$/.test(credential.password)&&await authorize());
   const runtimeProof={scope,admin,database:binding.database,allocationId:binding.allocationId,fenceBinding:initialProductionRuntimeFenceBinding(projectId,binding.allocationId),history,authorize};

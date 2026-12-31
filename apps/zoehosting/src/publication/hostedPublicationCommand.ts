@@ -1,3 +1,5 @@
+import {currentTask} from "../authority/admission";
+import {checkSelection,delegateSelection} from "../authority/delegation";
 import {admissionConflict} from "./admissionConflict";
 import {withHostingAdmission} from "../authority/admission";
 import {hostingDatabasePrivileges} from "../authority/databasePrivileges";
@@ -311,18 +313,20 @@ export async function enqueueHostedPublication(client:PrismaClient,s:Scope,repai
 }
 /** The worker entrypoint owns execution. Only the CAS winner may build or
  * dispatch. An interrupted running command is never automatically replayed. */
-export async function advanceHostedPublication(client:PrismaClient,embeddedStore?:()=>BuildPublishBundleStore){
- need((process.env.ZOEHOSTING_PROCESS==="worker"||process.env.ZOEBUILD_GENERATION_WORKER_PROCESS==="1"));
+export async function advanceHostedPublication(client:PrismaClient,embeddedStore?:()=>BuildPublishBundleStore,delegate=false){
+ need((currentTask()||process.env.ZOEHOSTING_PROCESS==="worker"||process.env.ZOEBUILD_GENERATION_WORKER_PROCESS==="1"));
  if(!productionHostedConfig(process.env)||process.env.ZOEBUILD_RUNTIME_DEPENDENCY_EXPORT!=="1")return;
  const project={stackId:"tanstack-start-v1",status:{not:"archived" as const},codeProject:{archivedAt:null}};
  const include={buildProject:{select:{codeProject:{select:{ownerId:true}}}}} as const;
- const where={provider:PROVIDER,operation:"deploy" as const,buildProject:project};
+ const where={id:currentTask()?.commandId,provider:PROVIDER,operation:"deploy" as const,buildProject:project};
  // A stalled first publication must not block the next customer's queued work.
  const row=await client.buildRun.findFirst({where:{...where,status:"queued",completedAt:null},include,orderBy:[{createdAt:"asc"},{id:"asc"}]})
   ??await client.buildRun.findFirst({where:{...where,status:{in:["failed"]},summary:PUBLICATION_RETRY_PENDING_SUMMARY,updatedAt:{lt:new Date(Date.now()-2000)}},include,orderBy:[{updatedAt:"asc"},{id:"asc"}]})
   ??await client.buildRun.findFirst({where:{...where,status:{in:["failed"]},updatedAt:{lt:new Date(Date.now()-30_000)}},include,orderBy:[{updatedAt:"asc"},{id:"asc"}]})
   ??await client.buildRun.findFirst({where:{...where,status:{in:["running"]}},include,orderBy:[{updatedAt:"asc"},{id:"asc"}]});
  if(!row)return;
+ checkSelection(row);
+ if(delegate){await delegateSelection(client,row);return;}
  const s={projectId:row.buildProjectId,ownerId:row.buildProject.codeProject.ownerId};
  need(selected(s));
  const meta=decode(s,row);
@@ -523,7 +527,11 @@ export function startHostedPublicationSupervisor(client:PrismaClient,embeddedSto
  const tick=()=>{if(stopped)return;inFlight=(async()=>{
   if(!embeddedStore&&!await hostingDatabasePrivileges(client,"worker"))throw Error("HOSTING_DATABASE_PRIVILEGES");
   if(stopped)return;
-  await withHostingAdmission(client,embeddedStore?"embedded-worker":"private-worker",async()=>{if(!await advanceHostedManagement(client))await advanceHostedPublication(client,embeddedStore);});
+  if(embeddedStore){
+   await withHostingAdmission(client,"embedded-worker",async()=>{if(!await advanceHostedManagement(client))await advanceHostedPublication(client,embeddedStore);});
+  }else if(!await withHostingAdmission(client,"private-worker",()=>advanceHostedManagement(client,true))&&!stopped){
+   await withHostingAdmission(client,"private-worker",()=>advanceHostedPublication(client,undefined,true));
+  }
  })().catch(()=>{console.warn("HOSTED_PUBLICATION_COMMAND_UNAVAILABLE");}).finally(()=>{inFlight=undefined;if(!stopped)timer=setTimeout(tick,2000);});};
  tick();return {async stop(){stopped=true;if(timer)clearTimeout(timer);await inFlight;}};
 }

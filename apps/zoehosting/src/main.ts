@@ -16,7 +16,7 @@ registerHooks({resolve(specifier,context,next){
 async function main(){
  const mode=process.env.ZOEHOSTING_PROCESS;
  if(mode!=="api"&&mode!=="worker")throw Error("HOSTING_MODE");
- if(Object.keys(process.env).some(k=>/R2_|^AWS_|^OPENAI_|^STRIPE_|^ZOESTORAGE_(BUILD|AI)_SECRET|^AUTH_SECRET/.test(k)))
+ if(Object.keys(process.env).some(k=>/R2_|^AWS_|^RUNNER_|^OPENAI_|^STRIPE_|^ZOESTORAGE_(BUILD|AI)_SECRET|^AUTH_SECRET/.test(k)))
   throw Error("HOSTING_CREDENTIAL_SCOPE");
  const url=hostingDatabaseUrl(process.env,mode);
  if(process.env.ZOEHOSTING_BIND==="private"||mode==="worker"){
@@ -62,13 +62,16 @@ async function main(){
   if(process.env.ZOEHOSTING_BUILD_SECRET||process.env.ZOEBUILD_PUBLICATION_STORAGE_MODE!=="remote"||
      process.env.ZOEBUILD_RUNTIME_DEPENDENCY_EXPORT!=="1")throw Error("HOSTING_WORKER_SCOPE");
   storageSecret("hosting");
+  const {sendCommand}=require("./authority/delegation") as typeof import("./authority/delegation");
+  if(!await sendCommand())throw Error("HOSTING_AUTHORITY_UNAVAILABLE");
   const worker=require("./publication/hostedPublicationCommand") as typeof import("./publication/hostedPublicationCommand");
   const running=worker.startHostedPublicationSupervisor(prisma);
   const health=createServer(async(req,res)=>{
-   if(req.method!=="GET"||!["/live","/ready"].includes(req.url??"")){res.writeHead(404).end();return}
+   if(req.method!=="GET"||!["/live","/ready","/preflight"].includes(req.url??"")){res.writeHead(404).end();return}
    try{
-    if(req.url==="/ready"){
-     if(!await hostingDatabasePrivileges(prisma,"worker")||!await hostingAuthorityReady(prisma,"private-worker")){res.writeHead(503).end();return}
+    if(req.url!=="/live"){
+     if(!await hostingDatabasePrivileges(prisma,"worker")||req.url==="/ready"&&!await hostingAuthorityReady(prisma,"private-worker")){res.writeHead(503).end();return}
+     if(!await sendCommand())throw Error("HOSTING_AUTHORITY_UNAVAILABLE");
      await prisma.buildRun.findFirst({select:{id:true}});
     }
     res.writeHead(204).end();

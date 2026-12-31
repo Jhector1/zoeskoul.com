@@ -1,3 +1,5 @@
+import {currentTask} from "../authority/admission";
+import {checkSelection,delegateSelection} from "../authority/delegation";
 import {admissionConflict} from "./admissionConflict";
 import "server-only";
 import {createHash} from "node:crypto";
@@ -66,14 +68,16 @@ function executable(meta:HostedManagementMetadata){
 /** Only the worker holding the production control credential executes.
  * Running/failed commands are never blindly replayed. A persisted completed
  * operation can settle a crashed command without another provider mutation. */
-export async function advanceHostedManagement(client:PrismaClient):Promise<boolean>{
- need((process.env.ZOEHOSTING_PROCESS==="worker"||process.env.ZOEBUILD_GENERATION_WORKER_PROCESS==="1"));
+export async function advanceHostedManagement(client:PrismaClient,delegate=false):Promise<boolean>{
+ need((currentTask()||process.env.ZOEHOSTING_PROCESS==="worker"||process.env.ZOEBUILD_GENERATION_WORKER_PROCESS==="1"));
  if(!productionHostedConfig(process.env))return false;
  const include={buildProject:{select:{codeProject:{select:{ownerId:true}}}}} as const;
- const where={provider:HOSTED_MANAGEMENT_PROVIDER,operation:"deploy" as const,buildProject:{stackId:"tanstack-start-v1",status:{not:"archived" as const},codeProject:{archivedAt:null}}};
+ const where={id:currentTask()?.commandId,provider:HOSTED_MANAGEMENT_PROVIDER,operation:"deploy" as const,buildProject:{stackId:"tanstack-start-v1",status:{not:"archived" as const},codeProject:{archivedAt:null}}};
  const row=await client.buildRun.findFirst({where:{...where,status:"queued",completedAt:null},include,orderBy:[{updatedAt:"asc"},{id:"asc"}]})
   ??await client.buildRun.findFirst({where:{...where,status:"running"},include,orderBy:[{updatedAt:"asc"},{id:"asc"}]});
  if(!row)return false;
+ checkSelection(row);
+ if(delegate){return delegateSelection(client,row);}
  const s={ownerId:row.buildProject.codeProject.ownerId,projectId:row.buildProjectId};
  const meta=decodeHostedManagementMetadata(row.meta,s), input=hostedManagementInput(meta);
  need(row.id===commandWhere(s).id&&productionHostedScope(s.projectId,s.ownerId,process.env)&&executable(meta));

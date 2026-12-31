@@ -52,11 +52,14 @@ export async function claim(id:string){
   return await tx.$executeRaw`INSERT INTO "ZoeHostingNonce" VALUES (${id}::uuid,clock_timestamp()+interval '2 minutes') ON CONFLICT DO NOTHING`===1;
  });
 }
-export async function ready(){
+export async function preflight(){
  const [row]=await prisma.$queryRaw<Array<{ok:boolean}>>`SELECT current_user='zoehosting_api'
   AND has_table_privilege('"ZoeHostingNonce"','INSERT')
   AND has_table_privilege('"ZoeHostingNonce"','SELECT')
   AND has_table_privilege('"ZoeHostingNonce"','DELETE')
   AND NOT has_table_privilege('"User"','UPDATE') AS ok`;
- return row?.ok===true&&await hostingDatabasePrivileges(prisma,"api")&&await hostingAuthorityReady(prisma,"private-api");
+ return row?.ok===true&&await hostingDatabasePrivileges(prisma,"api");
+}
+export async function ready(){
+ return await preflight()&&await hostingAuthorityReady(prisma,"private-api");
 }

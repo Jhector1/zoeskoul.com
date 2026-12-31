@@ -1,3 +1,4 @@
+import {currentTask} from "../authority/admission";
 import {publicationKey} from "@zoeskoul/storage-core/keys";
 import "server-only";
 import {observeHostedRuntimeSubstage} from "./hostedPublicationFailureEvidence";
@@ -189,7 +190,7 @@ export async function recoverFailedFencedRelease(client:PrismaClient,s:{ownerId:
   let evidence=ready;
   let failedRuntime:RuntimeClaimRow|null=null;
   let runtimeKind:EvidenceKind|null=null;
-  if(!evidence&&renewDependencies&&(process.env.ZOEHOSTING_PROCESS==="worker"||process.env.ZOEBUILD_GENERATION_WORKER_PROCESS==="1")&&process.env.ZOEBUILD_RUNTIME_DEPENDENCY_EXPORT==="1"){
+  if(!evidence&&renewDependencies&&(currentTask()||process.env.ZOEHOSTING_PROCESS==="worker"||process.env.ZOEBUILD_GENERATION_WORKER_PROCESS==="1")&&process.env.ZOEBUILD_RUNTIME_DEPENDENCY_EXPORT==="1"){
     // A missing success receipt alone is NOT proof of absence of dispatch.
     // Inspect any existing claim before reading secondary evidence so a
     // foreign/running/malformed claim fails closed without extra work.

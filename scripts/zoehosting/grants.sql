@@ -22,7 +22,7 @@ GRANT UPDATE ("primaryCustomHostname","redirectCustomDomains","domainRedirects",
  ON "BuildProject" TO zoehosting_api;
 GRANT INSERT,UPDATE ON "BuildCustomDomain" TO zoehosting_api;
 GRANT INSERT,UPDATE ON "BuildHostedHostname","BuildDeployment","BuildHostedActivation",
- "BuildHostedPublicationOperation","BuildArtifact","BuildArtifactFile","BuildResource" TO zoehosting_worker;
+ "BuildHostedPublicationOperation","BuildArtifact","BuildArtifactFile" TO zoehosting_worker;
 GRANT SELECT ON "_prisma_migrations" TO zoehosting_worker;
 GRANT EXECUTE ON FUNCTION pg_catalog.pg_control_system() TO zoehosting_api,zoehosting_worker;
 -- Accounting is performed through platformResourceLedger. No grant creation,
@@ -41,4 +41,5 @@ GRANT EXECUTE ON FUNCTION public.hosting_authority_ready(text),
  public.hosting_authority_admit(text,uuid),public.hosting_authority_leave(text,uuid)
  TO zoehosting_api,zoehosting_worker;
 GRANT EXECUTE ON FUNCTION public.hosting_lock_production_binding(uuid,text,text,integer,text,text,text,text,text,text) TO zoehosting_worker;
+GRANT EXECUTE ON FUNCTION public.hosting_delegate(uuid,text,text,text) TO zoehosting_worker;
 COMMIT;

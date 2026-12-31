@@ -9,6 +9,7 @@ const admitted=new AsyncLocalStorage<{lane:HostingLane;ticket:string;active:bool
 // The database still verifies the exact live ticket. Detached callbacks cannot
 // reuse an admission after the wrapper exits, even if release is uncertain.
 export function privateWorkerAdmissionTicket():string|undefined{
+ const task=currentTask();if(task)return task.ticket;
  const state=admitted.getStore();return state?.active&&state.lane==="private-worker"?state.ticket:undefined;
 }
 
@@ -32,4 +33,23 @@ export async function withHostingAdmission<T>(db:Database,lane:HostingLane,work:
   const released=await db.$queryRaw<Array<{ok:boolean}>>`SELECT public.hosting_authority_leave(${lane}::text,${ticket}::uuid) AS ok`;
   if(released.length!==1||released[0].ok!==true)throw Error("HOSTING_AUTHORITY_RELEASE_UNCONFIRMED");
  }
+}
+
+type Task={worker:PrismaClient;authority:PrismaClient;ticket:string;commandId:string;digest:string;active:boolean};
+const delegated=new AsyncLocalStorage<Task>();
+export function currentTask(){
+ const task=delegated.getStore();
+ if(task&&!task.active)throw Error("HOSTING_DELEGATION_EXPIRED");
+ return task;
+}
+export function databaseAuthority(client:PrismaClient){
+ const task=currentTask();
+ if(!task)return client;
+ if(task.worker!==client)throw Error("HOSTING_DELEGATION_IDENTITY");
+ return task.authority;
+}
+export async function withDelegatedHostingTask<T>(input:Omit<Task,"active">,work:()=>Promise<T>){
+ if(currentTask()||admitted.getStore())throw Error("HOSTING_DELEGATION_NESTED");
+ const task={...input,active:true};
+ try{return await delegated.run(task,work)}finally{task.active=false}
 }

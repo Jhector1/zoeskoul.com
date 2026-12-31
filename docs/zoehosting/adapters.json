@@ -3,6 +3,7 @@
     "caller": "apps/zoebuild/src/app/api/build/projects/[buildProjectId]/custom-domain/route.ts",
     "targets": [
       "@zoeskoul/hosting-client/client",
+      "apps/zoehosting/src/authority/admission",
       "apps/zoehosting/src/domains/commands"
     ],
     "purpose": "Public Build adapter",
@@ -84,6 +85,7 @@
     "caller": "apps/zoebuild/src/lib/build/hostedFencedManagement.ts",
     "targets": [
       "@zoeskoul/hosting-client/client",
+      "apps/zoehosting/src/authority/admission",
       "apps/zoehosting/src/publication/management"
     ],
     "purpose": "Public Build adapter",
@@ -188,7 +190,8 @@
   {
     "caller": "apps/zoebuild/src/lib/build/hostedPublicationCommandRoute.ts",
     "targets": [
-      "@zoeskoul/hosting-client/client"
+      "@zoeskoul/hosting-client/client",
+      "apps/zoehosting/src/authority/admission"
     ],
     "purpose": "Public Build adapter",
     "retire": "Keep route. Remove embedded fallback after private cutover and rollback window"
@@ -312,6 +315,14 @@
     ],
     "purpose": "Compatibility import",
     "retire": "Migrate last consumer including renewal scripts and tests, then remove re-export"
+  },
+  {
+    "caller": "apps/zoehosting/src/authority/delegation.ts",
+    "targets": [
+      "apps/zoebuild/scripts/zoebuild-production-services.cjs"
+    ],
+    "purpose": "Build source, entitlement or execution adapter",
+    "retire": "Replace with a stable Build port and verify identical snapshot, access and Runner receipts"
   },
   {
     "caller": "apps/zoehosting/src/authority/hostedActivationSelection.ts",

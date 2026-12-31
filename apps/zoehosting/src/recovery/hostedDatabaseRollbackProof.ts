@@ -1,3 +1,4 @@
+import {databaseAuthority} from "../authority/admission";
 import "server-only";
 import {isDeepStrictEqual} from "node:util";
 import {initialProductionRuntimeFenceBinding,type PrismaClient} from "@zoeskoul/db";
@@ -40,7 +41,7 @@ export async function prepareHostedRollbackProof(client:PrismaClient,input:Input
  if(!await authorize())throw deny();
  await verifyStandaloneDatabaseAdmission(client,admin);
  const scope={ownerId,projectId,sourceVersion,environment:"production" as const};
- const binding=await readOwnedProductionDatabaseBinding(client,scope,admin.fence,retained.binding.resourceId);
+ const binding=await readOwnedProductionDatabaseBinding(databaseAuthority(client),scope,admin.fence,retained.binding.resourceId);
  if(!isDeepStrictEqual(binding,retained.binding)||!await authorize())throw deny();
  await verifyOpenProductionMigrationRuntime({scope,admin,database:binding.database,allocationId:binding.allocationId,fenceBinding:initialProductionRuntimeFenceBinding(projectId,binding.allocationId),history:latest.history,authorize});
  if(!await authorize())throw deny();

@@ -5,6 +5,7 @@ import type {HostingScope} from "@zoeskoul/hosting-core/identity";
 
 type Services={
  ready():Promise<boolean>;
+ preflight?():Promise<boolean>;
  claim(id:string):Promise<boolean>;
  execute(scope:HostingScope,command:Command,signal:AbortSignal):Promise<Response>;
 };
@@ -33,10 +34,10 @@ export function api(key:string,services:Services){
   };
   if(req.method==="GET"&&req.url==="/live")return end(204);
   if(draining)return end(503,"HOSTING_DRAINING");
-  if(req.method==="GET"&&req.url==="/ready"){
+  if(req.method==="GET"&&(req.url==="/ready"||req.url==="/preflight")){
    if(checking)return end(503);
    checking=true;
-   try{return end(await services.ready()?204:503)}catch{return end(503)}finally{checking=false}
+   try{return end(await (req.url==="/ready"?services.ready():services.preflight?.())?204:503)}catch{return end(503)}finally{checking=false}
   }
   if(req.method!=="POST"||req.url!==endpoint)return end(404);
   if(active>=8)return end(503,"HOSTING_BUSY");
