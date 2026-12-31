@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict'
 import {mkdtemp,mkdir,writeFile} from 'node:fs/promises'
 import {once} from 'node:events'
+import {setTimeout as delay} from 'node:timers/promises'
 import {randomBytes,randomUUID} from 'node:crypto'
 import {resolve} from 'node:path'
 import {Pool} from 'pg'
@@ -38,14 +39,19 @@ const action=(kind:string,extra={})=>JSON.stringify({kind,path:'',query:'',prefi
 const steps=[action('read',{path:home,limit:24000}),action('stage',{edits:[{path:home,content:updated,create:false}]}),
   action('stage',{edits:[{path:'src/routes/projects/atrium.tsx',content:'export const project="Atrium";',create:true}]}),
   action('propose',{summary:'Studio ready'})]
+// Both arms get the same explicit observation window during the third
+// synthetic model action. No product callback waits for the browser.
+const observationWindowMs=500
 let ordinal=0
 const fixture=async(s,d)=>{
   await authorizeProject(db,s)
   return {providerId:'openai',model:'fixture',capabilities:{text:true,image:false,audio:false,video:false},
     async generateJsonText(request){
       await request.onReasoningSummaryDelta?.('working')
-      const text=steps[ordinal++]
+      const step=ordinal++
+      const text=steps[step]
       assert(text)
+      if(step===2)await delay(observationWindowMs)
       return {text,metadata:{provider:'openai',temperature:0,model:'fixture',schemaName:'fixture'}}
     }}
 }
@@ -73,6 +79,8 @@ const vite=await createServer({root,configFile:false,server:{host:'127.0.0.1',po
 await vite.listen()
 const browser=await chromium.launch({executablePath:process.env.ZOEAI_CHROME||'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',headless:true})
 const page=await browser.newPage({viewport:{width:960,height:540}})
+let reportVisibility:((id:string,documentId:string)=>void)|undefined
+await page.exposeFunction('reportZoeHmrVisibility',(id:string,documentId:string)=>reportVisibility?.(id,documentId))
 const project=await loadAgent()
 const check=()=>authorizeProject(db,scope)
 const traces=[]
@@ -85,8 +93,33 @@ try{
   await page.getByText('Draft',{exact:true}).waitFor()
   const documentId=await page.evaluate(()=>window.documentIdentity)
   ordinal=0
-  let firstToken,firstWrite,visible,writeMs,finished=false
-  const start=performance.now()
+  let firstToken,firstWrite,visible,writeMs
+  let observedDocument:string|undefined,observedOrdinal:number|undefined
+  let screenshot:Promise<boolean>|undefined
+  const observationId=randomUUID()
+  let start=0
+  reportVisibility=(id,identity)=>{
+    if(id!==observationId||visible!==undefined)return
+    visible=performance.now()-start
+    observedDocument=identity
+    observedOrdinal=ordinal
+    if(remote&&traces.length===1)
+      screenshot=page.screenshot({path:out+'/during-generation.png'}).then(()=>true,()=>false)
+  }
+  // Install the observer before starting either arm. The Node-side receipt
+  // uses the same monotonic clock as firstWrite and total, with browser IPC
+  // overhead included. The document identity detects a reload masquerading as HMR.
+  await page.evaluate(({id,expected})=>{
+    const heading=document.querySelector('h1')
+    if(!heading)throw Error('Missing HMR heading')
+    const observer=new MutationObserver(()=>{
+      if(heading.textContent!==expected)return
+      observer.disconnect()
+      void window.reportZoeHmrVisibility(id,window.documentIdentity)
+    })
+    observer.observe(heading,{childList:true,characterData:true,subtree:true})
+  },{id:observationId,expected:'North Pier Studio'})
+  start=performance.now()
   const input={workspace:{version:2,language:'web',nodes:[
     {id:'src',kind:'folder',name:'src',parentId:null},{id:'routes',kind:'folder',name:'routes',parentId:'src'},
     {id:'index',kind:'file',name:'index.tsx',parentId:'routes',content:initial}].map(n=>({...n,createdAt:1,updatedAt:1}))},
@@ -99,7 +132,7 @@ try{
          {...request,onReasoningSummaryDelta:()=>{firstToken??=performance.now()-start}})
     },
     checkpoint:async state=>{
-      if(!state.stagedEdits.length||visible)return
+      if(!state.stagedEdits.length||firstWrite!==undefined)return
       const toolStart=performance.now()
       await check()
       const changes=validateDevelopmentSourceChanges([home],state.stagedEdits)
@@ -108,18 +141,21 @@ try{
       await writeFile(file,changes[0].content)
       writeMs=performance.now()-toolStart
       firstWrite=performance.now()-start
-      await page.getByText('North Pier Studio',{exact:true}).waitFor({timeout:5000})
-      visible=performance.now()-start
-      assert.equal(await page.evaluate(()=>window.documentIdentity),documentId)
-      assert(!finished&&ordinal<steps.length)
-      if(remote&&traces.length===1)await page.screenshot({path:out+'/during-generation.png'})
+      // Do not block or pace the agent using browser observation. The fixture
+      // model delay, not this callback, provides a controlled overlap window.
     }}
   const result=remote?await runZoeProjectAgent({...input,authority:{scope,check}}):(await project(input)).value
-  finished=true
   const total=performance.now()-start
-  assert(visible>firstWrite&&firstWrite>firstToken&&total>visible)
+  reportVisibility=undefined
+  assert(firstToken!==undefined&&firstWrite!==undefined&&visible!==undefined,'Missing progress, write or independent HMR observation before completion')
+  assert(visible>firstWrite&&firstWrite>firstToken&&total>visible,'HMR must arrive before completion without blocking generation')
+  assert.equal(observedDocument,documentId)
+  assert(observedOrdinal!==undefined&&observedOrdinal<steps.length,'HMR must arrive before the final model action')
+  assert.equal(await page.evaluate(()=>window.documentIdentity),documentId)
   assert.equal(JSON.parse(result.text).edits.length,2)
-  traces.push({remote,warmup:traces.length<2,firstToken,firstWrite,writeMs,visible,total})
+  if(screenshot)assert(await screenshot,'Warmup screenshot failed')
+  traces.push({remote,warmup:traces.length<2,firstToken,firstWrite,writeMs,visible,total,
+    writeToVisible:visible-firstWrite,overlapMs:total-visible,observationWindowMs})
  }
  console.log('HMR_PASS',JSON.stringify(traces))
  await writeFile(out+'/hmr.json',JSON.stringify(traces,null,2))

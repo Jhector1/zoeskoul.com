@@ -50,3 +50,19 @@ git archive HEAD package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.base.j
 )
 bash scripts/zoeai/process-smoke.sh "$d/apps/zoeai"
 ```
+
+## V1.2D1 browser measurement
+
+The browser fixture installs a DOM mutation observer before starting each arm.
+The product checkpoint writes the staged source and returns without awaiting
+Playwright visibility. Both arms have the same explicit 500 ms synthetic delay
+in the third model action to create an independent overlap window. The Node
+receipt of the DOM event includes browser IPC overhead and is not a pixel-paint
+measurement. The observer requires the original document identity and the first
+visible title before the final model action and before completion.
+
+The raw trace includes `writeToVisible`, `overlapMs` and
+`observationWindowMs`. Report the two arms separately, excluding warmups. The
+new total execution times include the explicit fixture delay, so do not compare
+them directly with the old blocking-checkpoint totals or with real inference.
+This change does not modify production orchestration, authorization or HMR.
