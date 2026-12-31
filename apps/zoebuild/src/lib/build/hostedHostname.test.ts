@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test, vi } from "vitest";
 vi.mock("server-only", () => ({}));
 const policy=vi.hoisted(()=>({scope:vi.fn((projectId:string,ownerId:string):{projectId:string;ownerId:string}|null=>({projectId,ownerId}))}));
-vi.mock("./hostedProductionPolicy",()=>({productionHostedScope:policy.scope}));
+vi.mock("../../../../zoehosting/src/authority/hostedProductionPolicy",()=>({productionHostedScope:policy.scope}));
 import type { PrismaClient } from "@zoeskoul/db";
 import { hostedTitleLabel, isValidReservation, reserveHostedHostname, HOSTED_DEV_DOMAIN } from "./hostedHostname";
 

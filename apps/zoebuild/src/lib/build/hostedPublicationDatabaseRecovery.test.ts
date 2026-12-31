@@ -11,7 +11,7 @@ vi.mock("server-only",()=>({}));
 vi.mock("@zoeskoul/db",async original=>({...await original<typeof import("@zoeskoul/db")>(),fenceIndependentVerificationDatabase:h.fence}));
 vi.mock("@zoeskoul/db/zoe-generation-ownership",()=>({acquireZoeGenerationOwnership:h.owner}));
 vi.mock("./standaloneSyntheticBrowserDebug",()=>({confirmRunnerQuiescent:h.runner}));
-vi.mock("./hostedPublicationCommand",()=>({readActiveHostedPublicationVerification:vi.fn()}));
+vi.mock("../../../../zoehosting/src/publication/hostedPublicationCommand",()=>({readActiveHostedPublicationVerification:vi.fn()}));
 vi.mock("@zoeskoul/platform-server/projects/standaloneDatabaseCoordinator",()=>({configuredStandaloneDatabaseAdmin:()=>({fence:{applicationSystemId:"123",platformSystemId:"456",maintenanceDatabase:"postgres"},connect:async(database:string,run:(session:{query:typeof h.query})=>Promise<unknown>)=>run({query:async(sql:string)=>h.query(database,sql)} as unknown as {query:typeof h.query})}),verifyStandaloneDatabaseAdmission:h.admit,retireVerificationAllocation:h.retire}));
 const scope={ownerId:"owner-fixture",projectId:"project-fixture",sourceVersion:2,attemptId:"12345678-1234-4123-8123-123456789abc",snapshotSha256:"a".repeat(64)};
 const secret="fixture-only-secret-".repeat(3),priorSecret=process.env.ZOEBUILD_PREVIEW_AUTHORITY_SHARED_SECRET;

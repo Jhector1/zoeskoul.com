@@ -2,7 +2,7 @@ import {readFileSync} from "node:fs";
 import {describe,expect,it} from "vitest";
 const root="../../app/[locale]/projects/[buildProjectId]/";
 const read=(p:string)=>readFileSync(new URL(p,import.meta.url),"utf8");
-const shell=read(root+"ProjectBuilderShell.tsx"),history=read(root+"ProjectRevisionHistory.tsx"),css=read(root+"ProjectRevisionHistory.module.css"),settings=read(root+"SiteSettingsWorkspacePanel.tsx"),composer=read("../../components/builder/ZoeBuildPromptComposer.tsx"),worker=read("./hostedPublicationCommand.ts");
+const shell=read(root+"ProjectBuilderShell.tsx"),history=read(root+"ProjectRevisionHistory.tsx"),css=read(root+"ProjectRevisionHistory.module.css"),settings=read(root+"SiteSettingsWorkspacePanel.tsx"),composer=read("../../components/builder/ZoeBuildPromptComposer.tsx"),worker=read("../../../../zoehosting/src/publication/hostedPublicationCommand.ts");
 describe("minimal V1 customer chat and revision chrome",()=>{
  it("keeps automatic verified apply and continuation on explicit admissions only",()=>{
   expect(shell).toContain('const defaultAutoApply=props.project.stackId === "tanstack-start-v1";');

@@ -278,7 +278,8 @@ async function main(){
           ensure(process.env.ZOEBUILD_HOSTED_RENEWAL_COORDINATED===undefined||process.env.ZOEBUILD_HOSTED_RENEWAL_COORDINATED==='0');
           hostedGrants=startHostedRuntimeGrantSupervisor(db);
         }
-        hostedPublications=load('src/lib/build/hostedPublicationCommand.ts').startHostedPublicationSupervisor(db);
+        ensure([undefined,'embedded','private'].includes(process.env.ZOEHOSTING_MODE));
+        if(process.env.ZOEHOSTING_MODE!=='private')hostedPublications=load('src/lib/build/hostedPublicationCommand.ts').startHostedPublicationSupervisor(db);
       }
     }catch(error){stopHeartbeat?.();await projectDeletions?.stop();await flyOrigins?.stop();await pagesOrigins?.stop();await hostedPublications?.stop();await hostedGrants?.stop();await worker?.stop();await db.$disconnect();throw error;}
     let closing=false;

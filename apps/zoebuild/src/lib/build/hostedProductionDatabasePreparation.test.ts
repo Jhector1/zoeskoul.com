@@ -9,10 +9,10 @@ vi.mock("@zoeskoul/build-preparation",async importOriginal=>({...await importOri
 vi.mock("@zoeskoul/platform-server/projects/standaloneDatabaseCoordinator",()=>({configuredStandaloneDatabaseAdmin:h.admin,verifyStandaloneDatabaseAdmission:h.preflight,ensureProductionDatabase:h.provision,readOwnedProductionDatabaseBinding:h.binding,createStandaloneDatabaseJournal:h.journal,createStandaloneDatabaseCredentialResolver:()=>({withProductionRuntimeCredential:h.credential})}));
 vi.mock("../billing/v1FeatureAccess",()=>({checkV1Feature:h.feature}));
 vi.mock("./readBuildProjects",()=>({createPrismaBuildProjectReader:()=>({getOwnedBuildProject:h.saved})}));
-vi.mock("./hostedPublicationExecutor",()=>({beginHostedPublication:h.begin}));
+vi.mock("../../../../zoehosting/src/publication/hostedPublicationExecutor",()=>({beginHostedPublication:h.begin}));
 vi.mock("./standaloneProductionInitialMigration",()=>({applyProductionInitialMigration:h.apply,applyProductionOnlineMigration:h.online}));
-vi.mock("./privatePublishControl",()=>({hostedPublishSelection:()=>null,invokeHostedFencedCommand:h.provider,invokeHostedPrivateRuntime:h.runtime,invokeHostedRuntimeAdmission:h.admit}));
-vi.mock("./hostedFencedPublication",()=>({executeOwnedFencedPublication:h.provider,recoverOwnedFencedPublication:h.provider}));
+vi.mock("../../../../zoehosting/src/runtime/privatePublishControl",()=>({hostedPublishSelection:()=>null,invokeHostedFencedCommand:h.provider,invokeHostedPrivateRuntime:h.runtime,invokeHostedRuntimeAdmission:h.admit}));
+vi.mock("../../../../zoehosting/src/publication/hostedFencedPublication",()=>({executeOwnedFencedPublication:h.provider,recoverOwnedFencedPublication:h.provider}));
 import * as migrationJournal from "./standaloneVerificationMigrationJournal";
 import {admitPreparedHostedProductionRuntime as admit,prepareOwnedHostedProductionDatabase as prepare,dispatchPreparedHostedPrivateRuntime as dispatch,dispatchPreparedHostedDatabaseRuntime as dispatchDatabase,type HostedDatabaseRuntimeDispatch} from "./hostedProductionDatabasePreparation";
 import {publishFencedRelease,fencedBundleKey} from "./hostedFencedRelease";

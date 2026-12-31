@@ -3,7 +3,7 @@ import {test,vi} from "vitest";
 import type {PrismaClient} from "@zoeskoul/db";
 vi.mock("server-only",()=>({}));
 const evidence=vi.hoisted(()=>vi.fn());
-vi.mock("./hostedRetainedReleaseAdmission",()=>({readHostedDatabasePreparationEvidence:evidence}));
+vi.mock("../../../../zoehosting/src/publication/hostedRetainedReleaseAdmission",()=>({readHostedDatabasePreparationEvidence:evidence}));
 import {readSupersessionPredecessor} from "./hostedPublicationSupersession";
 const s={ownerId:"owner-fixture",projectId:"project-fixture"},id="operation-one",next="operation-two";
 const previous={id,buildProjectId:s.projectId,requestedByOwnerId:s.ownerId,action:"publish",expectedGeneration:0n,completedAt:null,activationToken:null,supersededBy:null,targetSourceVersion:1,targetDeploymentId:"release-one",targetArtifactHash:"a".repeat(64),targetObjectSha256:"b".repeat(64)};

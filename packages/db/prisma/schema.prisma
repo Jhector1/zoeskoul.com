@@ -4271,3 +4271,9 @@ model ZoeStorageOrphanReview {
   eligibleAt DateTime @db.Timestamptz(6)
   revokedAt DateTime? @db.Timestamptz(6)
 }
+
+model ZoeHostingNonce {
+  nonce String @id @db.Uuid
+  expires DateTime @db.Timestamptz(6)
+  @@index([expires])
+}

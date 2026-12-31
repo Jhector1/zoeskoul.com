@@ -7,7 +7,8 @@ import {rateLimit} from "@zoeskoul/platform-server/security/ratelimit";
 import {loadCurrentBuildAccessSnapshot} from "./currentBuildAccess";
 import {productionHostedSelection,productionHostedRequest,productionHostedScope} from "./hostedProductionPolicy";
 import {checkV1Feature} from "../billing/v1FeatureAccess";
-import {enqueueHostedPublication} from "./hostedPublicationCommand";
+import {hosting,remoteHosting} from "@zoeskoul/hosting-client/client";
+import {enqueueHostedPublication,preparePublication} from "./hostedPublicationCommand";
 const reply=(body:Record<string,unknown>,status:number)=>NextResponse.json(body,{status,headers:{"Cache-Control":"no-store"}});
 export async function handleHostedPublicationCommand(req:Request,projectId:string){
  if(!enforceSameOriginPost(req)) {console.warn("[zoebuild publication admission]",{stage:"same-origin"});return reply({ok:false,code:"BUILD_FORBIDDEN"},403);}
@@ -28,6 +29,11 @@ export async function handleHostedPublicationCommand(req:Request,projectId:strin
   const limited=await rateLimit(`zoebuild-hosted-command:${access.userId}:${projectId}`,{bucket:"zoebuild-hosted-command",limit:12,window:"1 h"});
   if(!limited.ok)return reply({ok:false,code:"BUILD_RATE_LIMITED"},429);
   stage="enqueue";
+  if(remoteHosting()){
+   const scope={ownerId:access.userId,projectId};
+   const sourceVersion=await preparePublication(prisma,scope,access);
+   return await hosting(scope,{op:"publish",sourceVersion},req.signal);
+  }
   const command=await enqueueHostedPublication(prisma,{ownerId:access.userId,projectId},access);
   return reply({ok:true,state:command.status,command,browserAccess:false},command.status==="queued"||command.status==="running"?202:200);
  }catch(error){
