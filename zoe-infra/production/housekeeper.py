@@ -607,6 +607,10 @@ def archive_stage(base,doc,outcome):
     if not history.exists():history.mkdir(mode=0o700)
     engine.safe_dir(history)
     receipt={'reservation':doc,'outcome':outcome}
+    intent=engine.stage_discard_intent(base,doc)
+    if intent is not None:
+        need(outcome=='restored-after-candidate-discard','HOUSEKEEPER_STAGE_DISCARD_RECOVERY_REQUIRED')
+        receipt['discard']=intent
     destination=history/(engine.digest(receipt)+'.json')
     if destination.exists():need(engine.safe_json(destination)==receipt,'HOUSEKEEPER_STAGE_ARCHIVE_DRIFT')
     else:atomic_config(destination,receipt)
@@ -615,6 +619,8 @@ def archive_stage(base,doc,outcome):
     try:os.fsync(fd)
     finally:os.close(fd)
 
+
+stage_discard_intent = engine.stage_discard_intent
 
 def abandon_stage(base,role,host,key,checksum,docker=engine.D, *, config=None):
     """Release only this extra staging pin, not native controller evidence.
@@ -625,6 +631,7 @@ def abandon_stage(base,role,host,key,checksum,docker=engine.D, *, config=None):
     """
     doc=stage_reservations(base,role,host).get(key)
     need(doc is not None and doc['checksum']==checksum,'HOUSEKEEPER_STAGE_RECEIPT_DRIFT')
+    need(stage_discard_intent(base,doc) is None,'HOUSEKEEPER_STAGE_DISCARD_RECOVERY_REQUIRED')
     images,rows=snapshot(docker)
     need(stage_consumers(images,rows,engine.repo_of(doc['reference']))==doc['baseline'],
          'HOUSEKEEPER_STAGE_BASELINE_DRIFT')
@@ -646,7 +653,22 @@ def write_stage(base,doc):
         fd=os.open(base,os.O_DIRECTORY|os.O_NOFOLLOW)
         try:os.fsync(fd)
         finally:os.close(fd)
-    engine.safe_dir(folder);atomic_config(folder/(doc['component']+'.json'),doc)
+    engine.safe_dir(folder)
+    path=folder/(doc['component']+'.json')
+    # A completed discard intent is historical, not a permanent release pin.
+    # Clear an identical orphan only before a NEW receipt, after proving the
+    # original archive. Never clear an intent while its reservation is active.
+    if stage_discard_intent(base,doc) is not None:
+        need(not path.exists(),'HOUSEKEEPER_STAGE_DISCARD_RECOVERY_REQUIRED')
+        history=folder/'history';engine.safe_dir(history)
+        receipt={'reservation':doc,'outcome':'restored-after-candidate-discard','discard':stage_discard_intent(base,doc)}
+        need(engine.safe_json(history/(engine.digest(receipt)+'.json'))==receipt,
+             'HOUSEKEEPER_STAGE_DISCARD_ARCHIVE_REQUIRED')
+        marker=folder/'discard';(marker/(doc['checksum']+'.json')).unlink()
+        fd=os.open(marker,os.O_DIRECTORY|os.O_NOFOLLOW)
+        try:os.fsync(fd)
+        finally:os.close(fd)
+    atomic_config(path,doc)
 
 
 def stage_displacement_inventory(doc,images,rows, *, pulled=False,restore=False):
@@ -705,8 +727,9 @@ def resume_stage_displacement(base,doc,config,docker):
     return plan
 
 
-def restore_stage(base,doc,config,docker):
-    """Explicit pre-candidate restoration. Never evict a staged candidate."""
+def restore_stage(base,doc,config,docker, *, discard=None):
+    """Restore only with a free slot, optionally after exact discard proof."""
+    need(stage_discard_intent(base,doc)==discard,'HOUSEKEEPER_STAGE_DISCARD_RECOVERY_REQUIRED')
     repo=engine.repo_of(doc['reference']);family=doc['family'];item=family['projection']['evict_before_pull'][0]
     images,rows=stage_displacement_context(base,doc,config,docker)
     stage_displacement_inventory(doc,images,rows,restore=True)
@@ -719,8 +742,130 @@ def restore_stage(base,doc,config,docker):
     need(engine.resolve(images,ref)==item['image_id'],'HOUSEKEEPER_ADMISSION_RESTORE_IDENTITY')
     need({r['image_id'] for r in family['review']['images']}=={im['Id'] for im in images if repo in image_repos(im)},
          'HOUSEKEEPER_ADMISSION_RESTORE_INCOMPLETE')
-    archive_stage(base,doc,'restored-before-candidate')
+    need(stage_discard_intent(base,doc)==discard,'HOUSEKEEPER_STAGE_DISCARD_RECOVERY_REQUIRED')
+    if discard is not None:
+        need(not any(im['Id']==discard['candidate_id'] for im in images),'HOUSEKEEPER_STAGE_DISCARD_CANDIDATE_PRESENT')
+    archive_stage(base,doc,'restored-after-candidate-discard' if discard is not None else 'restored-before-candidate')
     emit('HOUSEKEEPER_STAGE_RESTORED',doc['checksum'])
+
+
+def discard_native_evidence(base,doc,images,rows,candidate,docker):
+    """Conservative pre-native boundary. No native journal is rewritten."""
+    role,host=doc['role'],doc['host']
+    routines=engine.read_routines(base,role,host)
+    def mentions(value):
+        if isinstance(value,str):return value in (candidate,doc['reference'])
+        if isinstance(value,dict):return any(mentions(v) for v in value.values())
+        if isinstance(value,list):return any(mentions(v) for v in value)
+        return False
+    # Even terminal native records are left to the owning controller. A
+    # matching prepared/staged document can still authorize native execution.
+    need(not any(mentions(p) or mentions(j) for _,p,j in routines),
+         'HOUSEKEEPER_STAGE_DISCARD_NATIVE_EVIDENCE')
+    for dirname in ('update-staging','update-prepared'):
+        folder=base/dirname
+        if not folder.exists() and not folder.is_symlink():continue
+        engine.safe_dir(folder)
+        for path in sorted(folder.glob('*.json')):
+            p=engine.safe_json(path)
+            need(engine.HEX.fullmatch(path.stem) and engine.digest(p)==path.stem
+                 and p['role']==role and p['host']==host and p['activation_authorized'] is False,
+                 'HOUSEKEEPER_PREPARED_SCOPE')
+            need(not mentions(p),'HOUSEKEEPER_STAGE_DISCARD_NATIVE_EVIDENCE')
+    pins,_=operation_protection(base,role,host,images,rows,routines,docker=docker)
+    need(candidate not in pins,'HOUSEKEEPER_STAGE_DISCARD_OTHER_PIN')
+    for key,other in stage_reservations(base,role,host).items():
+        if key==doc['component']:continue
+        need(not mentions(other) and candidate not in engine.reference_ids(other,images),
+             'HOUSEKEEPER_STAGE_DISCARD_OTHER_PIN')
+    need(all(r['Image']!=candidate for r in rows.values()),'HOUSEKEEPER_STAGE_DISCARD_CONTAINER_REFERENCE')
+    for name in doc['targets']:
+        state=rows[name]['State']
+        need(state['Running'] and not state.get('Restarting') and not state.get('OOMKilled')
+             and state.get('Health',{}).get('Status') in (None,'healthy'),
+             'HOUSEKEEPER_STAGE_DISCARD_BASELINE_HEALTH')
+    return pins
+
+
+def discard_stage_candidate(base,role,host,key,checksum,config,docker=engine.D):
+    """Explicit pre-native discard of a resident displaced-stage candidate.
+
+    Caller owns deployment.lock. Persist exact candidate ID before non-force
+    removal, then restore the original rollback using the existing adapter.
+    A crash leaves the original reservation and discard intent intact.
+    """
+    doc=stage_reservations(base,role,host).get(key)
+    need(doc is not None and doc['checksum']==checksum and doc['schema']==2,
+         'HOUSEKEEPER_STAGE_DISCARD_RECEIPT_REQUIRED')
+    repo=engine.repo_of(doc['reference']);family=doc['family']
+    original=family['review'];retire=family['projection']['evict_before_pull'][0]
+    intent=stage_discard_intent(base,doc)
+    images,rows=stage_displacement_context(base,doc,config,docker)
+    if intent is None:
+        candidate=engine.resolve(images,doc['reference'])
+        need(candidate not in {r['image_id'] for r in original['images']},
+             'HOUSEKEEPER_STAGE_DISCARD_NOT_NEW')
+    else:candidate=intent['candidate_id']
+    need(candidate not in {r['image_id'] for r in original['images']},
+         'HOUSEKEEPER_STAGE_DISCARD_NOT_NEW')
+
+    def review():
+        images,rows=stage_displacement_context(base,doc,config,docker)
+        stage_displacement_inventory(doc,images,rows,pulled=True)
+        matching=[im for im in images if im['Id']==candidate]
+        need(len(matching)==1 and engine.resolve(images,doc['reference'])==candidate,
+             'HOUSEKEEPER_STAGE_DISCARD_CANDIDATE_DRIFT')
+        im=matching[0]
+        # Digest-only pulled image; never remove an alias or partially
+        # untagged candidate by guesswork. Other tags need operator review.
+        need(set(im.get('RepoDigests') or [])=={doc['reference']}
+             and not (set(im.get('RepoTags') or [])-engine.DANGLING_REFS),
+             'HOUSEKEEPER_STAGE_DISCARD_ALIAS_DRIFT')
+        pins=discard_native_evidence(base,doc,images,rows,candidate,docker)
+        pairs={n:[i for i in pair if i!=retire['image_id']] for n,pair in original['track_pairs'].items()}
+        current={pair[0] for pair in pairs.values()};rollback={pair[1] for pair in pairs.values() if len(pair)==2}
+        result=engine.plan(repo,images,{r['Image'] for r in rows.values()},current,rollback,
+                           protected=pins|({r['image_id'] for r in original['images']}-{retire['image_id']}),
+                           accepted=True,track_pairs=pairs)
+        result.update(current=sorted(current),rollback=sorted(rollback),accepted_runs=original['accepted_runs'],
+                      missing_pairs=[],track_pairs=pairs,pair_sources=original['pair_sources'],
+                      live_containers={n:b['container_id'] for n,b in doc['baseline'].items()})
+        for r in result['images']:
+            source=next(i for i in images if i['Id']==r['image_id'])
+            r.update(registry_refs=registry_refs(source,repo),local_tags=[])
+        need([r['image_id'] for r in result['images'] if r['action']=='eligible-after-revalidation']==[candidate],
+             'HOUSEKEEPER_STAGE_DISCARD_PROTECTION')
+        return result
+
+    if any(im['Id']==candidate for im in images):
+        approved=review()
+        engine.registry_digest_proof(docker,retire['registry_refs'][0])
+        engine.registry_digest_proof(docker,doc['reference'])
+        need(review()==approved,'HOUSEKEEPER_STAGE_DISCARD_PLAN_DRIFT')
+        if intent is None:
+            folder=base/STAGE_DIRECTORY/'discard'
+            if not folder.exists():
+                folder.mkdir(mode=0o700)
+                fd=os.open(folder.parent,os.O_DIRECTORY|os.O_NOFOLLOW)
+                try:os.fsync(fd)
+                finally:os.close(fd)
+            engine.safe_dir(folder)
+            intent={'schema':1,'reservation':checksum,'candidate_id':candidate}
+            intent['checksum']=engine.digest(intent)
+            atomic_config(folder/(checksum+'.json'),intent)
+        def refresh():
+            need(stage_discard_intent(base,doc)==intent,'HOUSEKEEPER_STAGE_DISCARD_INTENT_INVALID')
+            return review()
+        need(engine.apply_platform_review(base,role,repo,approved,refresh,docker)==[candidate],
+             'HOUSEKEEPER_STAGE_DISCARD_EVICTION_REFUSED')
+    else:need(intent is not None,'HOUSEKEEPER_STAGE_DISCARD_INTENT_REQUIRED')
+    images,rows=stage_displacement_context(base,doc,config,docker)
+    need(stage_discard_intent(base,doc)==intent and not any(im['Id']==candidate for im in images),
+         'HOUSEKEEPER_STAGE_DISCARD_CANDIDATE_PRESENT')
+    discard_native_evidence(base,doc,images,rows,candidate,docker)
+    stage_displacement_inventory(doc,images,rows,restore=True)
+    restore_stage(base,doc,config,docker,discard=intent)
+    emit('HOUSEKEEPER_STAGE_DISCARD_RESTORED',checksum)
 
 
 def stage_pull_guard(base,role,host,config,key,ref,docker=engine.D):
@@ -743,6 +888,7 @@ def stage_pull_guard(base,role,host,config,key,ref,docker=engine.D):
     review=report['families'].get(repo,{})
     for other,d in stage_reservations(base,role,host).items():
         if engine.repo_of(d['reference'])!=repo:continue
+        need(stage_discard_intent(base,d) is None,'HOUSEKEEPER_STAGE_DISCARD_RECOVERY_REQUIRED')
         handoff=engine.stage_pair_handoff(d,images,rows,review.get('track_pairs',{}))
         if handoff:
             archive_stage(base,d,'canonical-pair-handoff')
@@ -851,6 +997,7 @@ def verify_routine_stage_admission(base,role,host,config,prepared,docker=engine.
              and doc['baseline']==baseline,'HOUSEKEEPER_STAGE_ACTIVATION_RESERVATION')
         need(not any(other!=key and engine.repo_of(d['reference'])==repo for other,d in receipts.items()),
              'HOUSEKEEPER_STAGE_RECOVERY_REQUIRED')
+        need(stage_discard_intent(base,doc) is None,'HOUSEKEEPER_STAGE_DISCARD_RECOVERY_REQUIRED')
         if doc['schema']==2:
             need(engine.digest(config)==doc['config_sha256'],'HOUSEKEEPER_STAGE_CONFIG_DRIFT')
             stage_displacement_inventory(doc,images,rows,pulled=True)
@@ -940,6 +1087,7 @@ def admission_prepare(base,role,host,config,revision,targets,baseline,docker=eng
         report=collect(base,role,host,dict(config,mode='audit'),docker)
         need(not report['execution_blocked'],'HOUSEKEEPER_OPERATION_BLOCKED')
         for d in relevant.values():
+            need(stage_discard_intent(base,d) is None,'HOUSEKEEPER_STAGE_DISCARD_RECOVERY_REQUIRED')
             pairs=report['families'].get(engine.repo_of(d['reference']),{}).get('track_pairs',{})
             need(engine.stage_pair_handoff(d,images,rows,pairs),'HOUSEKEEPER_STAGE_RECOVERY_REQUIRED')
         for d in relevant.values():archive_stage(base,d,'canonical-pair-handoff')
@@ -1226,7 +1374,7 @@ def reconcile(base,role,host,config,manifest,docker=engine.D):
 def main(argv=None):
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('action',choices=('plan','run','apply','enable','disable','cache','enable-cache','init-config',
-                                          'retirement-plan','retire-local','enrollment-plan','adopt-current','reconcile','admission-plan','admission-status','admission-restore','admission-finish','stage-status','stage-abandon'))
+                                          'retirement-plan','retire-local','enrollment-plan','adopt-current','reconcile','admission-plan','admission-status','admission-restore','admission-finish','stage-status','stage-abandon','stage-discard-candidate'))
     parser.add_argument('--role',choices=tuple(FAMILIES))
     parser.add_argument('--plan-sha')
     parser.add_argument('--reservation-id')
@@ -1240,7 +1388,7 @@ def main(argv=None):
     args=parser.parse_args(argv)
     need((args.action=='admission-plan')==(args.targets_json is not None),'HOUSEKEEPER_ADMISSION_OPTION_SCOPE')
     need((args.action in ('admission-restore','admission-finish'))==(isinstance(args.reservation_id,str) and bool(engine.HEX.fullmatch(args.reservation_id))) and (args.action=='admission-finish')==(args.direct_journal is not None),'HOUSEKEEPER_ADMISSION_RECOVERY_OPTION_SCOPE')
-    need((args.action=='stage-abandon')==(args.stage_component is not None)==(args.stage_checksum is not None)
+    need((args.action in ('stage-abandon','stage-discard-candidate'))==(args.stage_component is not None)==(args.stage_checksum is not None)
          and (args.stage_checksum is None or bool(engine.HEX.fullmatch(args.stage_checksum))),
          'HOUSEKEEPER_STAGE_OPTION_SCOPE')
     need(os.geteuid()==0,'HOUSEKEEPER_ROOT_REQUIRED')
@@ -1279,7 +1427,11 @@ def main(argv=None):
         if args.action not in ('run','plan','admission-status','admission-restore','admission-finish','stage-status'):
             need(engine.pending_release_admission(engine.BASE) is None,'HOUSEKEEPER_ADMISSION_RECOVERY_REQUIRED')
         if args.action=='stage-status':
-            emit('HOUSEKEEPER_STAGE_RESERVATIONS',stage_reservations(engine.BASE,role,host));return 0
+            docs=stage_reservations(engine.BASE,role,host)
+            emit('HOUSEKEEPER_STAGE_RESERVATIONS',docs)
+            emit('HOUSEKEEPER_STAGE_DISCARD_INTENTS',{key:i for key,doc in docs.items() if (i:=stage_discard_intent(engine.BASE,doc)) is not None});return 0
+        if args.action=='stage-discard-candidate':
+            discard_stage_candidate(engine.BASE,role,host,args.stage_component,args.stage_checksum,config);return 0
         if args.action=='stage-abandon':
             abandon_stage(engine.BASE,role,host,args.stage_component,args.stage_checksum,config=config);return 0
         if args.action=='reconcile':return reconcile(engine.BASE,role,host,config,manifest)
@@ -1343,7 +1495,7 @@ def main(argv=None):
                 images,rows=snapshot()
                 for doc in docs.values():
                     pairs=report['families'].get(engine.repo_of(doc['reference']),{}).get('track_pairs',{})
-                    if engine.stage_pair_handoff(doc,images,rows,pairs):
+                    if stage_discard_intent(engine.BASE,doc) is None and engine.stage_pair_handoff(doc,images,rows,pairs):
                         archive_stage(engine.BASE,doc,'canonical-pair-handoff')
                         emit('HOUSEKEEPER_STAGE_HANDOFF',doc['checksum'])
         if args.action=='run':

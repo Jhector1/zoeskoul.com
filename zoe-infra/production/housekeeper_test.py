@@ -357,6 +357,121 @@ class HousekeeperTests(unittest.TestCase):
                 hk.abandon_stage(self.base,'web','fixture','shared_web',doc['checksum'],config=self.config)
             self.assertEqual(hk.stage_reservations(self.base,'web','fixture'),{})
 
+    def discard_fixture(self):
+        repo,ref=self.routine_fixture(rollback=True)
+        stack=self.mocks();self.addCleanup(stack.close)
+        stack.enter_context(patch.object(hk,'disk_status',return_value={'admission_block_recommended':False}))
+        self.proof=stack.enter_context(patch.object(e,'registry_digest_proof'))
+        with patch.object(e,'apply_platform_review',side_effect=self.stage_remove):
+            plan=hk.stage_pull_guard(self.base,'web','fixture',self.config,'shared_web',ref)
+        self.images.append(im(IDS[3],repo));hk.stage_pull_verify(plan)
+        return repo,ref,plan['stage_reservation']['receipt']
+
+    def discard_remove(self,base,role,repo,review,refresh,docker):
+        doc=hk.stage_reservations(base,role,'fixture')['shared_web']
+        self.assertEqual(hk.stage_discard_intent(base,doc)['candidate_id'],IDS[3])
+        def remove(i):
+            self.assertEqual(i,IDS[3]);self.images[:]=[im for im in self.images if im['Id']!=i]
+        return e.execute_plan(review,refresh,remove,lambda event,i:None)
+
+    def discard_call(self,doc):
+        return hk.discard_stage_candidate(self.base,'web','fixture','shared_web',doc['checksum'],self.config)
+
+    def test_discard_resident_candidate_and_restore_exact_rollback(self):
+        repo,ref,doc=self.discard_fixture()
+        def pull(cmd,**kw):
+            self.assertNotIn(IDS[3],{i['Id'] for i in self.images})
+            self.assertEqual(cmd[-4:],['pull','--platform','linux/amd64',repo+'@'+IDS[1]])
+            self.images.append(im(IDS[1],repo))
+        with patch.object(e,'apply_platform_review',side_effect=self.discard_remove) as remove,patch.object(hk.subprocess,'run',side_effect=pull) as run:
+            self.discard_call(doc)
+            self.assertEqual(remove.call_count,1);self.assertEqual(run.call_count,1)
+        self.assertEqual(hk.stage_reservations(self.base,'web','fixture'),{})
+        self.assertEqual({i['Id'] for i in self.images},{IDS[0],IDS[1],IDS[2]})
+        self.assertTrue(hk.family_complete(hk.collect(self.base,'web','fixture',self.config)['families'][repo]))
+        archived=[e.safe_json(path) for path in (self.base/hk.STAGE_DIRECTORY/'history').glob('*.json')]
+        self.assertEqual(len(archived),1);self.assertEqual(archived[0]['outcome'],'restored-after-candidate-discard')
+        self.assertEqual(archived[0]['discard']['candidate_id'],IDS[3])
+        # The archived intent does not fence a NEW identical reservation.
+        with patch.object(e,'apply_platform_review',side_effect=self.stage_remove):
+            plan=hk.stage_pull_guard(self.base,'web','fixture',self.config,'shared_web',ref)
+        self.assertEqual(plan['stage_reservation']['receipt'],doc)
+        self.assertIsNone(hk.stage_discard_intent(self.base,doc))
+
+    def test_discard_intent_fences_and_failed_eviction_retries(self):
+        repo,ref,doc=self.discard_fixture()
+        with patch.object(e,'apply_platform_review',return_value=[]) as remove,patch.object(hk.subprocess,'run') as pull:
+            with self.assertRaisesRegex(RuntimeError,'HOUSEKEEPER_STAGE_DISCARD_EVICTION_REFUSED'):self.discard_call(doc)
+            pull.assert_not_called()
+        self.assertEqual(hk.stage_discard_intent(self.base,doc)['candidate_id'],IDS[3])
+        with self.assertRaisesRegex(RuntimeError,'HOUSEKEEPER_STAGE_DISCARD_RECOVERY_REQUIRED'):
+            hk.stage_pull_guard(self.base,'web','fixture',self.config,'shared_web',ref)
+        with self.assertRaisesRegex(RuntimeError,'HOUSEKEEPER_STAGE_DISCARD_RECOVERY_REQUIRED'):
+            hk.verify_routine_stage_admission(self.base,'web','fixture',self.config,self.prepared_stage(repo,ref))
+        with self.assertRaisesRegex(RuntimeError,'HOUSEKEEPER_STAGE_DISCARD_RECOVERY_REQUIRED'):
+            hk.abandon_stage(self.base,'web','fixture','shared_web',doc['checksum'],config=self.config)
+        # The native handoff calculation cannot unpin an explicit discard.
+        rows=dict(self.rows);rows['zoeskoul-web']=row('zoeskoul-web',IDS[3],repo=repo)
+        self.assertTrue(e.stage_pair_handoff(doc,self.images,rows,{'zoeskoul-web':[IDS[3],IDS[0]]}))
+        self.assertIn(IDS[3],e.stage_reservation_pins(self.base,'web','fixture',self.images,rows,pairs={'zoeskoul-web':[IDS[3],IDS[0]]})['shared_web'])
+        with patch.object(e,'apply_platform_review',side_effect=self.discard_remove),patch.object(hk.subprocess,'run',side_effect=lambda *a,**kw:self.images.append(im(IDS[1],repo))):
+            self.discard_call(doc)
+        self.assertEqual(hk.stage_reservations(self.base,'web','fixture'),{})
+
+    def test_discard_interrupted_after_removal_before_restore(self):
+        import subprocess
+        repo,ref,doc=self.discard_fixture()
+        with patch.object(e,'apply_platform_review',side_effect=self.discard_remove),patch.object(hk.subprocess,'run',side_effect=subprocess.CalledProcessError(1,['docker','pull'])):
+            with self.assertRaises(subprocess.CalledProcessError):self.discard_call(doc)
+        self.assertEqual({i['Id'] for i in self.images},{IDS[0],IDS[2]})
+        self.assertIsNotNone(hk.stage_discard_intent(self.base,doc))
+        with patch.object(e,'apply_platform_review') as remove,patch.object(hk.subprocess,'run',side_effect=lambda *a,**kw:self.images.append(im(IDS[1],repo))):
+            self.discard_call(doc);remove.assert_not_called()
+        self.assertEqual(hk.stage_reservations(self.base,'web','fixture'),{})
+
+    def test_discard_refuses_native_evidence_and_shared_pins(self):
+        repo,ref,doc=self.discard_fixture()
+        prepared=dict(self.prepared_stage(repo,ref),activation_authorized=False)
+        folder=self.base/'update-prepared';folder.mkdir(mode=0o700)
+        path=folder/(e.digest(prepared)+'.json');hk.atomic_config(path,prepared)
+        with patch.object(e,'apply_platform_review') as remove:
+            with self.assertRaisesRegex(RuntimeError,'HOUSEKEEPER_STAGE_DISCARD_NATIVE_EVIDENCE'):self.discard_call(doc)
+            path.unlink()
+            with patch.object(e,'read_routines',return_value=[('native',prepared,{'status':'rolled-back'})]):
+                with self.assertRaisesRegex(RuntimeError,'HOUSEKEEPER_STAGE_DISCARD_NATIVE_EVIDENCE'):self.discard_call(doc)
+            with patch.object(hk,'operation_protection',return_value=({IDS[3]},[])):
+                with self.assertRaisesRegex(RuntimeError,'HOUSEKEEPER_STAGE_DISCARD_OTHER_PIN'):self.discard_call(doc)
+            remove.assert_not_called()
+        self.assertIsNone(hk.stage_discard_intent(self.base,doc))
+
+    def test_discard_refuses_alias_registry_and_live_drift(self):
+        repo,ref,doc=self.discard_fixture()
+        candidate=next(i for i in self.images if i['Id']==IDS[3])
+        with patch.object(e,'apply_platform_review') as remove:
+            candidate['RepoTags']=[repo+':mutable']
+            with self.assertRaisesRegex(RuntimeError,'HOUSEKEEPER_STAGE_DISCARD_ALIAS_DRIFT'):self.discard_call(doc)
+            candidate['RepoTags']=[]
+            self.rows['zoeskoul-web']['State']['Health']['Status']='unhealthy'
+            with self.assertRaisesRegex(RuntimeError,'HOUSEKEEPER_STAGE_DISCARD_BASELINE_HEALTH'):self.discard_call(doc)
+            self.rows['zoeskoul-web']['State']['Health']['Status']='healthy'
+            self.rows['unknown']=row('unknown',IDS[3],'e'*64,running=False,repo=repo)
+            with self.assertRaisesRegex(RuntimeError,'HOUSEKEEPER_STAGE_BASELINE_DRIFT'):self.discard_call(doc)
+            del self.rows['unknown']
+            with patch.object(e,'registry_digest_proof',side_effect=RuntimeError('REGISTRY_OFFLINE')):
+                with self.assertRaisesRegex(RuntimeError,'REGISTRY_OFFLINE'):self.discard_call(doc)
+            remove.assert_not_called()
+        self.assertIsNone(hk.stage_discard_intent(self.base,doc))
+
+    def test_discard_partial_alias_removal_refuses_restore(self):
+        repo,ref,doc=self.discard_fixture()
+        with patch.object(e,'apply_platform_review',return_value=[]):
+            with self.assertRaisesRegex(RuntimeError,'HOUSEKEEPER_STAGE_DISCARD_EVICTION_REFUSED'):self.discard_call(doc)
+        candidate=next(i for i in self.images if i['Id']==IDS[3]);candidate['RepoDigests']=[]
+        with patch.object(e,'apply_platform_review') as remove,patch.object(hk.subprocess,'run') as pull:
+            with self.assertRaises(RuntimeError):self.discard_call(doc)
+            remove.assert_not_called();pull.assert_not_called()
+        self.assertEqual(hk.stage_discard_intent(self.base,doc)['candidate_id'],IDS[3])
+
     def test_routine_stage_disk_and_registry_and_plan_drift(self):
         repo,ref=self.routine_fixture()
         with self.mocks(),patch.object(hk,'disk_status',return_value={'admission_block_recommended':True}),patch.object(e,'registry_digest_proof') as proof:

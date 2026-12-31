@@ -353,10 +353,28 @@ def stage_pair_handoff(doc,images,rows,pairs):
     return True
 
 
+def stage_discard_intent(base,doc):
+    folder=base/STAGE_DIRECTORY/'discard'
+    if not folder.exists() and not folder.is_symlink():return None
+    safe_dir(folder);path=folder/(doc['checksum']+'.json')
+    if not path.exists() and not path.is_symlink():return None
+    intent=safe_json(path)
+    require(isinstance(intent,dict) and set(intent)=={'schema','reservation','candidate_id','checksum'}
+         and intent['schema']==1 and intent['reservation']==doc['checksum']
+         and isinstance(intent['candidate_id'],str) and ID.fullmatch(intent['candidate_id'])
+         and intent['checksum']==digest({k:v for k,v in intent.items() if k!='checksum'}),
+         'HOUSEKEEPER_STAGE_DISCARD_INTENT_INVALID')
+    return intent
+
+
 def stage_reservation_pins(base,role,host,images,rows,*,receipts=None,pairs=None):
     receipts=stage_reservations(base,role,host) if receipts is None else receipts
-    return {key:reference_ids([doc['reference'],{n:doc['baseline'][n] for n in doc['targets']}],images)
-            for key,doc in receipts.items() if not stage_pair_handoff(doc,images,rows,pairs or {})}
+    result={}
+    for key,doc in receipts.items():
+        intent=stage_discard_intent(base,doc)
+        if intent is None and stage_pair_handoff(doc,images,rows,pairs or {}):continue
+        result[key]=reference_ids([doc['reference'],{n:doc['baseline'][n] for n in doc['targets']},intent],images)
+    return result
 
 
 def completed_legacy_image_ids(folder,records,role,host,live):

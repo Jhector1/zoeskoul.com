@@ -472,3 +472,40 @@ reconciliation; this change does not authorize automatic candidate removal or
 post-candidate restoration. Remaining non-routine writers and first-release
 admission are outside this checkpoint. Do not mix old deployment packages
 with the new host adapter or install this checkpoint in production alone.
+
+## HK3C2D — explicit pre-native resident candidate discard
+
+For a schema-2 displacement reservation with a resident, digest-only new
+candidate, the operator may explicitly abandon the candidate and restore the
+original rollback. This is a narrow pre-native operation, not native rollback:
+all original container IDs and image IDs must still match; selected workloads
+must be healthy; no native staged, prepared or routine evidence may mention the
+candidate, including terminal records; no other operation, shared repository
+alias, tag or running/stopped container may hold it. The configuration and
+original reviewed family projection must still match. Both immutable registry
+manifests are checked before eviction. No container or native journal is removed.
+
+Under the shared deployment lock, an exact checksum-bound discard intent records
+the local candidate ID before non-force removal through the existing retention
+engine. The intent remains a pin even if the candidate loses its digest alias;
+ordinary staging, direct admission and fresh native activation are fenced until
+recovery is finished. Only after the exact candidate ID disappears does the
+existing restoration adapter pull and verify the displaced rollback. Failed
+removal or pull retains the receipt and intent. A partially untagged candidate
+requires review, not a guessed deletion. On success the archive contains the
+reservation and discard intent; an identical future reservation can proceed
+without treating the archived intent as an active pin.
+
+After host qualification, review `stage-status` for the exact component and
+checksum and, only for this pre-native case, explicitly invoke:
+
+```
+sudo /usr/bin/python3 -I -B /usr/local/lib/zoe-housekeeper/housekeeper.py stage-discard-candidate --stage-component shared_web --stage-checksum <64-hex-checksum>
+```
+
+Retry the same command after a failed discard or restore. Do not run the ordinary
+`stage-abandon` command during an active discard. The action refuses any native
+preparation, changed baseline, or terminal native rollback evidence involving
+that candidate. Post-native transaction reconciliation, including replacement
+container IDs and cross-host rollback proof, still belongs to the owning native
+controller and is not implemented by this checkpoint. Do not install alone.
