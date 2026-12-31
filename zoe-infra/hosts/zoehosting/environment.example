@@ -1,0 +1,18 @@
+# Shared identity settings, injected separately per process.
+ZOEBUILD_HOSTED_FENCED_PRODUCTION=1
+ZOEBUILD_HOSTED_PRODUCTION_HTTPS_READY=1
+ZOEBUILD_HOSTED_PRODUCTION_CONTROL_ORIGIN=https://build.example.com
+ZOEBUILD_HOSTED_PRODUCTION_PUBLIC_ORIGIN=https://example.site
+ZOEBUILD_APP_DB_PLATFORM_SYSTEM_ID=
+DATABASE_URL=
+ZOEBUILD_DEPENDENCY_APPROVAL_SECRET=
+# API and authenticated ZoeBuild routes only
+ZOEHOSTING_BUILD_SECRET=
+# Worker and ZoeStorage only
+ZOESTORAGE_HOSTING_SECRET=
+# API and worker, distinct retained-source read credential shared with Storage
+ZOESTORAGE_SOURCE_SECRET=
+ZOESTORAGE_INTERNAL_URL=http://zoestorage:8078
+# ZoeBuild routes and generation worker only, after coordinated drain
+ZOEHOSTING_MODE=private
+ZOEHOSTING_INTERNAL_URL=http://zoehosting:8079

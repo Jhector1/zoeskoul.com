@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       images:
-        description: "Optional explicit images: all or comma-separated web,accounts,runner,runtime,zoestorage"
+        description: "Optional explicit images: all or comma-separated web,accounts,runner,runtime,zoestorage,zoehosting"
         required: false
         default: ""
         type: string
@@ -154,6 +154,20 @@ jobs:
         with:
           name: zoestorage-${{ github.sha }}-${{ github.run_attempt }}
           path: zoestorage-candidate.json
+          if-no-files-found: error
+
+      - name: Verify isolated ZoeHosting candidate
+        if: matrix.image == 'zoehosting' && steps.publish.outcome == 'success'
+        env:
+          HOSTING_IMAGE: ghcr.io/${{ steps.owner.outputs.owner_lc }}/zoeskoul-zoehosting@${{ steps.publish.outputs.digest }}
+          NODE_BASE_DIGEST: ${{ needs.prepare-node-base.outputs.digest }}
+        run: python3 scripts/ci/storage-candidate.py smoke --hosting
+      - name: Attach verified ZoeHosting evidence
+        if: matrix.image == 'zoehosting'
+        uses: actions/upload-artifact@v4
+        with:
+          name: zoehosting-${{ github.sha }}-${{ github.run_attempt }}
+          path: zoehosting-candidate.json
           if-no-files-found: error
 
       - name: Verify isolated Accounts candidate

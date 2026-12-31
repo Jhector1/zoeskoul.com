@@ -1,0 +1,50 @@
+name: zoehosting
+x-runtime: &runtime
+  image: ${HOSTING_IMAGE:?reviewed immutable image required}
+  pull_policy: never
+  read_only: true
+  user: node
+  init: true
+  restart: unless-stopped
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  tmpfs: [/tmp:rw,nosuid,nodev,noexec,mode=1777]
+  stop_grace_period: 20s
+services:
+  zoehosting:
+    <<: *runtime
+    environment:
+      ZOEHOSTING_PROCESS: api
+      ZOEHOSTING_BIND: private
+    env_file: [/etc/zoehosting/api.env]
+    volumes:
+      - type: bind
+        source: /etc/zoehosting/zoebuild-custom-domain.json
+        target: /home/node/.zoeskoul/secrets/zoebuild-custom-domain.json
+        read_only: true
+        bind: {create_host_path: false}
+    networks: [control, db, storage, outbound]
+  zoehosting-worker:
+    <<: *runtime
+    environment:
+      ZOEHOSTING_PROCESS: worker
+      ZOEBUILD_PUBLICATION_STORAGE_MODE: remote
+      ZOEBUILD_RUNTIME_DEPENDENCY_EXPORT: "1"
+    env_file: [/etc/zoehosting/worker.env]
+    networks: [storage, db, outbound]
+    volumes:
+      - type: bind
+        source: /etc/zoehosting/control_key
+        target: /run/secrets/zoebuild_hosting_control_key
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: /etc/zoehosting/known_hosts
+        target: /run/secrets/zoebuild_hosting_known_hosts
+        read_only: true
+        bind: {create_host_path: false}
+networks:
+  control: {external: true, name: zoehosting-private}
+  storage: {external: true, name: "${STORAGE_NETWORK:?reviewed Storage network required}"}
+  db: {external: true, name: zoeskoul_db_private}
+  outbound: {}
