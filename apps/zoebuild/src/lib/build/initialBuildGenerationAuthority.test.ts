@@ -56,7 +56,7 @@ describe("GEN13B initial dispatch authority",()=>{
   expect(source).not.toContain("previous.length!==0||suppliedConversation.length!==0");
   expect(source).toContain("suppliedConversation.length > 6");
   expect(source).toContain("initialGeneration:{operationId:initialOperation,prompt,funding:");
-  expect(source.indexOf("claimZoeAgentExecution({client:")).toBeLessThan(source.indexOf("createZoeConversationTransport()"));
+  expect(source.indexOf("claimZoeAgentExecution({client:")).toBeLessThan(source.indexOf("createZoeConversationTransport({userId:access.userId!"));
  });
  it("uses the existing create route with fresh session authority and strict body shape",()=>{
   const source=readFileSync(new URL("../../app/api/build/projects/route.ts",import.meta.url),"utf8");

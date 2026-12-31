@@ -19,6 +19,6 @@ describe("standalone initial media and chat-only workspace",()=>{
     expect(shell).toContain("previewSourceVersion>0&&(props.project.stackId");
     const authority=source("./initialBuildGenerationAuthority.ts");
     expect(authority).toContain('...(handedOff?{applicationRequested:true as const}:{})');
-    expect(source("./zoeConversationTransport.ts")).toContain("createZoeBuildAiJsonTransport(candidate)");
+    expect(source("./zoeConversationTransport.ts")).toContain("createZoeBuildAiJsonTransport(candidate,scope,signal)");
   });
 });

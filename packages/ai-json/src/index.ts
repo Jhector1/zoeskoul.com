@@ -40,6 +40,8 @@ export type AiJsonMediaInput = Readonly<{
 }>;
 
 export type AiJsonRequest = Readonly<{
+  /** Server-owned cancellation, never part of the billable envelope. */
+  signal?: AbortSignal;
   system: string;
   user: string;
   schemaName: string;

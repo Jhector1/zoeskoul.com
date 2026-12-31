@@ -1,0 +1,89 @@
+import {randomUUID} from 'node:crypto'
+import {AiJsonIncompleteResponseError,AiJsonResponseRejectedError,AiJsonOpenAiStreamError,
+  AiJsonInputCountError,type AiJsonRequest,type AiJsonTransport,type AiJsonTextResult} from '@zoeskoul/ai-json'
+import {headers,peer,type Dispatch,type Frame,type Scope} from './protocol'
+
+export function client(scope:Scope,config=peer()){
+  async function call(path:string,data?:unknown,signal?:AbortSignal){
+    const body=data===undefined?'':JSON.stringify(data)
+    const response=await fetch(config.origin+path,{method:body?'POST':'GET',headers:headers(config.secret,path,scope,body),
+      body:body||undefined,signal:signal??AbortSignal.timeout(15000),redirect:'error',cache:'no-store'})
+    if(!response.ok){
+      await response.body?.cancel()
+      throw Error('ZOEAI_REQUEST_FAILED_'+response.status)
+    }
+    return response
+  }
+  async function *events(id:string,after=0,signal?:AbortSignal){
+    const response=await call('/v1/executions/'+encodeURIComponent(id)+'/events?after='+after,undefined,signal)
+    const reader=response.body!.pipeThrough(new TextDecoderStream()).getReader()
+    let buffer=''
+    try{
+      for(;;){
+        const {value,done}=await reader.read()
+        if(done)return
+        buffer+=value
+        if(buffer.length>8*1024*1024)throw Error('ZOEAI_FRAME_LIMIT')
+        let end:number
+        while((end=buffer.indexOf('\n'))>=0){
+          const line=buffer.slice(0,end)
+          buffer=buffer.slice(end+1)
+          if(!line)continue
+          const event=JSON.parse(line) as {cursor:number,frame:Frame}
+          if(event.cursor!==++after)throw Error('ZOEAI_CURSOR')
+          yield event
+        }
+      }
+    }finally{await reader.cancel().catch(()=>{})}
+  }
+  async function run(payload:Dispatch,request:AiJsonRequest,signal=AbortSignal.timeout(300000)):Promise<AiJsonTextResult>{
+    const path='/v1/executions/'+payload.id
+    const cancel=()=>{void call(path+'/cancel',{}).then(r=>r.body?.cancel()).catch(()=>{})}
+    signal.addEventListener('abort',cancel,{once:true})
+    try{
+      await (await call('/v1/executions',payload,signal)).json()
+      let cursor=0
+      for(let reconnect=0;reconnect<3;reconnect++){
+        try{
+          for await(const {cursor:next,frame} of events(payload.id,cursor,signal)){
+            cursor=next
+            switch(frame.kind){
+              case 'summary': try{request.onReasoningSummaryDelta?.(frame.delta)}catch{} break
+              case 'commentary': try{await request.onCommentaryMessage?.(frame.message)}catch{} break
+              case 'result': return frame.output
+              case 'incomplete': throw new AiJsonIncompleteResponseError(frame.receipt,frame.reason)
+              case 'rejected': throw new AiJsonResponseRejectedError(frame.receipt,frame.reason)
+              case 'interrupted': throw new AiJsonOpenAiStreamError(frame.code,frame.evidence)
+              case 'failed': throw Error(frame.code)
+              default: throw Error('ZOEAI_INVALID_FRAME')
+            }
+          }
+        }catch(error){
+          if(signal.aborted||!(error instanceof TypeError))throw error
+        }
+      }
+      throw Error('ZOEAI_OUTCOME_UNKNOWN')
+    }finally{signal.removeEventListener('abort',cancel)}
+  }
+  return {run,events,
+    models:async()=> (await call('/v1/models')).json(),
+    capabilities:async()=> (await call('/v1/capabilities')).json(),
+    status:async(id:string)=>(await call('/v1/executions/'+encodeURIComponent(id))).json(),
+    cancel:async(id:string)=>(await call('/v1/executions/'+encodeURIComponent(id)+'/cancel',{})).json(),
+    count:async(payload:Dispatch)=>{
+      const result=await (await call('/v1/count',payload,AbortSignal.timeout(55000))).json()
+      if(result.error)throw new AiJsonInputCountError(result.error.failure,result.error.retryable,result.error.status)
+      return result.tokens as number
+    }}
+}
+
+export function remoteTransport(provider:string,model:string,scope:Scope,operationKey?:string,signal?:AbortSignal):AiJsonTransport{
+  const payload=(request:AiJsonRequest):Dispatch=>({
+    provider,model,request,operationKey,id:request.clientRequestId??'zb-'+randomUUID(),
+    summary:!!request.onReasoningSummaryDelta,commentary:!!request.onCommentaryMessage
+  })
+  return {providerId:provider,model,capabilities:{text:true,image:provider==='openai',video:false,audio:false},
+    billingEndpointBaseUrl:provider==='openai'?'https://api.openai.com/v1':provider==='deepseek'?'https://api.deepseek.com':undefined,
+    ...(provider==='openai'?{countInputTokens:(r:AiJsonRequest)=>client(scope).count(payload(r))}:{}),
+    generateJsonText:(r)=>client(scope).run(payload(r),r,signal)}
+}

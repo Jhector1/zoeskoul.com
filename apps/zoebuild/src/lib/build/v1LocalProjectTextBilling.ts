@@ -8,7 +8,7 @@ import {readBuilderPaidAccess} from "@zoeskoul/platform-server/billing/platformB
 import {ZOEBUILD_OWNER_APPROVED_COMMERCIAL_TARGET} from "@zoeskoul/platform-server/ai-credits/math";
 import {ZOEBUILD_PUBLISHED_STANDARD_PRICE_REVIEWS,assertPublishedZoeBuildStandardPrice} from "./publishedModelPriceReviews";
 import {deriveZoeBuildAttemptReservation,type ZoeBuildVerifiedAttemptPolicy} from "./verifiedAiCreditReservationPolicy";
-import {inspectZoeProductionSecrets} from "./zoeProductionBillingGate";
+import {requireTextPeerOrCredential,assertZoeProductionResultWriter} from "./zoeProductionBillingGate";
 import {resolveFirstReviewedPaidEditModel,ZoeBuildPaidEditSelectionError} from "./firstReviewedPaidEditModelV12J16B";
 import type {GenerationFundingScope} from "./generationFundingIdentity";
 import {PROJECT_TEXT_CANDIDATE,projectTextBounds,type ProjectTextPurpose} from "./projectTextPolicyBounds";
@@ -78,7 +78,8 @@ export async function resolveLocalProjectTextPolicy(input:{userId:string;funding
     if(free){
       if((await readBuilderFreeMonth({client,userId:input.userId})).kind!=="active")return deny("AI_LOCAL_TEXT_FUNDING_REQUIRED");
     }else if(!await readBuilderPaidAccess({client,userId:input.userId,now:input.at}))return deny("AI_LOCAL_TEXT_FUNDING_REQUIRED");
-    inspectZoeProductionSecrets({providerId:"openai",providerKey:process.env.OPENAI_API_KEY,keys:{v1:process.env.ZOEBUILD_AI_RESULT_KEY_V1,v2:process.env.ZOEBUILD_AI_RESULT_KEY_V2,v3:process.env.ZOEBUILD_AI_RESULT_KEY_V3,activeKeyId:process.env.ZOEBUILD_AI_RESULT_ACTIVE_KEY_ID}});
+    requireTextPeerOrCredential("openai");
+    assertZoeProductionResultWriter({v1:process.env.ZOEBUILD_AI_RESULT_KEY_V1,v2:process.env.ZOEBUILD_AI_RESULT_KEY_V2,v3:process.env.ZOEBUILD_AI_RESULT_KEY_V3,activeKeyId:process.env.ZOEBUILD_AI_RESULT_ACTIVE_KEY_ID});
     return policy;
   }catch(error){if(error instanceof ZoeBuildPaidEditSelectionError)throw error;return deny("AI_LOCAL_TEXT_READINESS_REQUIRED");}
 }

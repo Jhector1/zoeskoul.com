@@ -1,17 +1,19 @@
+import type {Scope} from "@zoeskoul/ai-client/protocol";
+import {remoteTransport} from "@zoeskoul/ai-client/client";
 import {priceReviewedTextReceipt} from "./meteredAiJsonExecution";
 import {conversationRoute} from "./zoeProductionBillingGate";
 import {AiJsonIncompleteResponseError,AiJsonResponseRejectedError,assertAiJsonInputEnvelope,type AiJsonRequest,type AiJsonTextResult} from "@zoeskoul/ai-json";
 import "server-only";
 import {V1_FREE_FAST_MODEL} from "@/lib/billing/v1PlanCapabilityPolicy";
-import {requestZoePublicWebSearch} from "./zoePublicWebSearch";
+
 import {createZoeBuildAiJsonTransport} from "./createZoeBuildAiPlanner";
 
 /** Conversation and classification are platform-funded read-only operations.
  * The existing economy route is server-owned for every plan. Action services
  * independently authorize and meter source/media execution. */
-export function createZoeConversationTransport(){
+export function createZoeConversationTransport(scope:Scope,signal:AbortSignal){
   const {candidate,policy}=conversationRoute();
-  const transport=createZoeBuildAiJsonTransport(candidate);
+  const transport=createZoeBuildAiJsonTransport(candidate,scope,signal);
   if (!policy) return transport;
   return {...transport,async generateJsonText(input:AiJsonRequest) {
     if (input.media?.length) throw Error("AI_INPUT_UNPRICED_MEDIA");
@@ -47,9 +49,9 @@ export function createZoeConversationTransport(){
 // Public search remains inside the authorized free conversation operation.
 // Its separate provider request never receives project or conversation evidence.
 export function zoePublicWebSearchEnabled(){
-  return process.env.ZOEBUILD_LIVE_WEB_SEARCH==="1"&&Boolean(process.env.OPENAI_API_KEY?.trim());
+  return process.env.ZOEBUILD_LIVE_WEB_SEARCH==="1"&&Boolean(process.env.ZOEAI_INTERNAL_URL&&process.env.ZOEAI_BUILD_SECRET);
 }
-export async function searchZoeConversation(query:string,publicResearch=false){
+export async function searchZoeConversation(query:string,publicResearch:boolean,scope:Scope,signal:AbortSignal){
   if(!zoePublicWebSearchEnabled())throw Error("ZOE_WEB_SEARCH_UNAVAILABLE");
-  return requestZoePublicWebSearch(query,V1_FREE_FAST_MODEL.model,process.env.OPENAI_API_KEY!,fetch,publicResearch);
+  return (await remoteTransport("openai",V1_FREE_FAST_MODEL.model,scope,undefined,signal).generateJsonText({system:"",user:query,schemaName:publicResearch?"PublicResearch":"PublicSearch"})).text;
 }

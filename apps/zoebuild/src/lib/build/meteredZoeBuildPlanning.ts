@@ -112,7 +112,7 @@ export function createMeteredZoeBuildAttemptPlanner(input: Readonly<{
           });
           const transport = createZoeBuildAiJsonTransport({
             provider: candidate.provider, model: candidate.model,
-          });
+          },{userId:metering.userId,workspaceId:metering.userId,capability:"website.generate"});
           if (transport.providerId !== candidate.provider ||
               transport.model !== candidate.model) {
             throw new Error("BUILD_AI_METERING_TRANSPORT_MISMATCH");

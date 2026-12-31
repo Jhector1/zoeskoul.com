@@ -44,7 +44,7 @@ describe(
     );
 
     it(
-      "wires only the product-specific OpenAI credential",
+      "uses only the internal ZoeAI transport",
       () => {
         const source =
           readFileSync(
@@ -60,12 +60,12 @@ describe(
         expect(
           source,
         ).toContain(
-          "createOpenAiJsonTransport",
+          "remoteTransport",
         );
 
         expect(
           source,
-        ).toContain(
+        ).not.toContain(
           "process.env.OPENAI_API_KEY",
         );
 

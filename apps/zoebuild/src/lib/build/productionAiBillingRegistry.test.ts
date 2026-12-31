@@ -36,11 +36,11 @@ vi.mock("node:fs",async original=>{
     closeSync:(fd:number)=>{if(fd!==-2)fs.closeSync(fd);},
   };
 });
-vi.mock("./productionAiBillingRegistry",async importOriginal=>({
-  ...await importOriginal<typeof import("./productionAiBillingRegistry")>(),
+vi.mock("@zoeskoul/ai-core/productionAiBillingRegistry",async importOriginal=>({
+  ...await importOriginal<typeof import("@zoeskoul/ai-core/productionAiBillingRegistry")>(),
   readProductionAiBillingRegistry:mocked.read,
 }));
-import { parseProductionAiBillingRegistry, productionPriceVersionId } from "./productionAiBillingRegistry";
+import { parseProductionAiBillingRegistry, productionPriceVersionId } from "@zoeskoul/ai-core/productionAiBillingRegistry";
 import { resolveProductionZoeBuildBillingProfile } from "./reviewedAiBillingRegistry";
 import { deriveZoeBuildAttemptReservation } from "./verifiedAiCreditReservationPolicy";
 import { PROJECT_TEXT_CANDIDATE, boundReviewedProjectTextPolicy } from "./projectTextPolicyBounds";
@@ -142,7 +142,7 @@ describe("operator-routed billing",()=>{
     vi.stubEnv("NODE_ENV","production");
     const {prisma:client}=await import("@zoeskoul/db");
     const ledger=await vi.importActual<typeof import("@zoeskoul/platform-server/ai-credits/ledger")>("@zoeskoul/platform-server/ai-credits/ledger");
-    const actual=await vi.importActual<typeof import("./productionAiBillingRegistry")>("./productionAiBillingRegistry");
+    const actual=await vi.importActual<typeof import("@zoeskoul/ai-core/productionAiBillingRegistry")>("@zoeskoul/ai-core/productionAiBillingRegistry");
     const userId=JSON.parse(process.env.V22_FIXTURE!).tenantId;
     const {readBuilderPaidAccess}=await import("@zoeskoul/platform-server/billing/platformBuilderPaidAccess");
     expect(await readBuilderPaidAccess({client,userId})).toMatchObject({packageKey:"basic"});
@@ -230,7 +230,7 @@ describe("operator-routed billing",()=>{
     expect(resolveProductionTextOperation("paidEdit",{at:now}).policy.pricingVersionId).toBe(id);
   });
   it("applies a model emergency stop from the mounted directory without editing prices",async()=>{
-    const actual=await vi.importActual<typeof import("./productionAiBillingRegistry")>("./productionAiBillingRegistry");
+    const actual=await vi.importActual<typeof import("@zoeskoul/ai-core/productionAiBillingRegistry")>("@zoeskoul/ai-core/productionAiBillingRegistry");
     mocked.file=JSON.stringify(multi());
     mocked.marker="disabled-openai-gpt-6-luna";
     const registry=actual.readProductionAiBillingRegistry();

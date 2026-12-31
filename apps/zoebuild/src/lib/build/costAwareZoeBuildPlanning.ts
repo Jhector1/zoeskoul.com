@@ -1,4 +1,4 @@
-import {providerCredential} from "./zoeProductionBillingGate";
+import {requireTextPeerOrCredential} from "./zoeProductionBillingGate";
 import { V1_FREE_FAST_MODEL } from "../billing/v1PlanCapabilityPolicy";
 import {
   BuildAiPlanningError,
@@ -20,7 +20,7 @@ import type { ZoeBuildMeteredPlanningContext } from "./meteredZoeBuildPlanning";
 
 import {
   ZoeBuildAiConfigurationError,
-  createZoeBuildAiPlannerFromConfig,
+
   type ZoeBuildAiProviderId,
 } from "./createZoeBuildAiPlanner";
 
@@ -59,7 +59,7 @@ export type CostAwareBuildPlanResult =
   }>;
 
 function hasCredential(provider:BuildModelCandidate["provider"]):boolean {
-  return Boolean(providerCredential(provider)?.trim());
+  try {requireTextPeerOrCredential(provider);return true;}catch{return false;}
 }
 
 function mediaKinds(
@@ -179,10 +179,7 @@ function createCandidatePlanner(
       },
     };
   }
-  return createZoeBuildAiPlannerFromConfig({
-    provider: candidate.provider as ZoeBuildAiProviderId,
-    model: candidate.model,
-  });
+  throw new Error("BUILD_AI_CREDITS_METERING_REQUIRED");
 }
 
 export async function planCostAwareZoeBuildProject(

@@ -28,7 +28,8 @@
     "nodemailer": "11.4.1",
     "react": "19.2.3",
     "react-dom": "19.2.3",
-    "sanitize-html": "2.19.0"
+    "sanitize-html": "2.19.0",
+    "@zoeskoul/ai-client": "workspace:*"
   },
   "devDependencies": {
     "@playwright/test": "1.59.1",

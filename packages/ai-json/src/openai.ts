@@ -369,7 +369,7 @@ async function consumeOpenAiStream(
       if (summary.length < 12_000) {
         const delta = event.delta.slice(0, 12_000 - summary.length);
         summary += delta;
-        try{onDelta?.(delta);}catch{/* Presentation only. */}
+        try{await onDelta?.(delta);}catch{/* Presentation only. */}
       }
     } else if(event.type==="response.output_item.done"&&onCommentary&&typeof event.output_index==="number"&&
       Number.isSafeInteger(event.output_index)&&event.output_index>=0&&!emittedCommentary.has(event.output_index)){
@@ -668,6 +668,7 @@ export function createOpenAiJsonTransport(
             `${endpointBaseUrl}/responses`,
             {
               method: "POST",
+              ...(request.signal ? {signal:request.signal} : {}),
               headers: {
                 Authorization:
                   `Bearer ${apiKey}`,
