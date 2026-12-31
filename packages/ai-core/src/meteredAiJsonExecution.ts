@@ -182,50 +182,54 @@ export async function executeMeteredAiJsonRequest(
   const fingerprint=(request:AiJsonRequest)=>createHash("sha256")
     .update(JSON.stringify({provider,model,request})).digest("hex");
   let requestToDispatch=baseRequest;
-  let alternateKey:string|undefined;
+  let priorKey:string|undefined;
   if(input.agentStepOperationKey!==undefined){
     const operation=input.agentStepOperationKey;
     if(input.fundingScope==="free_chat" || !/^zb:edit:[A-Za-z0-9_-]{1,48}:[0-9a-f-]{36}:edit:step:(0|[1-9][0-9]{0,9})$/.test(operation) ||
        idempotencyKey!==generationReservationKey(userId,operation,input.fundingScope))
       throw new MeteredAiJsonError("AI_METERING_ROUTE_STEP_INVALID");
-    alternateKey=generationReservationKey(userId,operation,input.fundingScope==="free_generation"?undefined:"free_generation");
-    // Summary admission is per ordinal, not a mutation of the saved action
-    // schema. A fresh ordinal may request a public provider summary; a bound
-    // ordinal must retain its exact prior counted/hashed request on replay.
-    // Never use presentation opt-in to re-dispatch an existing reservation.
-    if(provider==="openai"&&/^(?:gpt-5|gpt-6|o[134])(?:[\w.-]|$)/i.test(model)&&input.onReasoningSummaryDelta){
-      const withSummary:AiJsonRequest={...baseRequest,requestReasoningSummary:true};
-      const rows=await input.client.aiCreditReservation.findMany({where:{idempotencyKey:{in:[idempotencyKey,alternateKey]}},
-        select:{userId:true,idempotencyKey:true,providerRequest:{select:{requestSha256:true}}},take:2});
-      if(rows.length>1||rows.some(row=>row.userId!==userId))throw new MeteredAiJsonError("AI_METERING_REPLAY_REVIEW_REQUIRED");
-      if(rows.length===0)requestToDispatch=withSummary;
-      else {
-        const recorded=rows[0]!.providerRequest?.requestSha256;
-        if(recorded===fingerprint(withSummary))requestToDispatch=withSummary;
-        else if(recorded!==fingerprint(baseRequest))throw new MeteredAiJsonError("AI_METERING_REPLAY_REVIEW_REQUIRED");
-      }
-    }
+    const alternateKey=generationReservationKey(userId,operation,input.fundingScope==="free_generation"?undefined:"free_generation");
+    // One lookup covers both funding lanes and the immutable presentation
+    // fingerprint. Recovery never needs a fresh provider count or wallet hold.
+    const rows=await input.client.aiCreditReservation.findMany({where:{idempotencyKey:{in:[idempotencyKey,alternateKey]}},
+      select:{userId:true,idempotencyKey:true,providerRequest:{select:{requestSha256:true}}},take:2});
+    if(rows.length>1||rows.some(row=>row.userId!==userId||![idempotencyKey,alternateKey].includes(row.idempotencyKey)))
+      throw new MeteredAiJsonError("AI_METERING_REPLAY_REVIEW_REQUIRED");
+    const summarySupported=provider==="openai"&&/^(?:gpt-5|gpt-6|o[134])(?:[\w.-]|$)/i.test(model);
+    const withSummary:AiJsonRequest={...baseRequest,requestReasoningSummary:true};
+    const prior=rows[0];
+    if(prior){
+      priorKey=prior.idempotencyKey;
+      const recorded=prior.providerRequest?.requestSha256;
+      if(summarySupported&&recorded===fingerprint(withSummary))requestToDispatch=withSummary;
+      else if(recorded!==fingerprint(baseRequest))throw new MeteredAiJsonError("AI_METERING_REPLAY_REVIEW_REQUIRED");
+    }else if(summarySupported&&input.onReasoningSummaryDelta)requestToDispatch=withSummary;
   }
   const requestSha256=fingerprint(requestToDispatch);
   async function restoreResult(key:string):Promise<AiCreditJournalResult|null> {
     if(!input.resultJournal)return null;
+    // Journal recovery can settle the original receipt, never a new charge.
+    // Current product authority is needed before recovery and before disclosure.
+    await input.beforeReserve?.();
+    input.checkTextAuthorization?.(new Date());
     let recovered:AiCreditJournalResult|null;
     try { recovered=await input.resultJournal.restore({userId,idempotencyKey:key,requestSha256}); }
     catch(error) {throw new MeteredAiJsonError("AI_METERING_REPLAY_REVIEW_REQUIRED",{cause:error});}
+    await input.beforeReserve?.();
+    input.checkTextAuthorization?.(new Date());
     if(recovered?.terminalFailure?.kind==="incomplete")throw new MeteredAiJsonError("AI_METERING_INCOMPLETE_SETTLED",{
       cause:new AiJsonIncompleteResponseError(recovered,recovered.terminalFailure.reason)});
     if(recovered?.terminalFailure?.kind==="rejected")throw new MeteredAiJsonError("AI_METERING_RESPONSE_REJECTED_SETTLED",{
       cause:new AiJsonResponseRejectedError(recovered,recovered.terminalFailure.reason)});
     return recovered;
   }
-  if(alternateKey!==undefined){
-    const alternate=await input.client.aiCreditReservation.findUnique({where:{idempotencyKey:alternateKey},select:{userId:true}});
-    if(alternate){
-      if(alternate.userId!==userId)throw new MeteredAiJsonError("AI_METERING_REPLAY_REVIEW_REQUIRED");
-      const recovered=await restoreResult(alternateKey);
-      if(recovered)return recovered;
-      throw new MeteredAiJsonError("AI_METERING_REPLAY_REVIEW_REQUIRED");
-    }
+  if(priorKey!==undefined){
+    // A known ordinal may only recover its original recorded financial result.
+    // The journal validates the historical receipt and confirmed settlement;
+    // missing or uncertain outcomes must not enter the new-admission path.
+    const recovered=await restoreResult(priorKey);
+    if(recovered)return recovered;
+    throw new MeteredAiJsonError(priorKey===idempotencyKey?"AI_METERING_ALREADY_RESERVED":"AI_METERING_REPLAY_REVIEW_REQUIRED");
   }
   // Validate matching, uniquely effective pricing and the full rate map BEFORE
   // acquiring credits or contacting the provider. Synthetic ZERO usage is used
