@@ -17,7 +17,7 @@ vi.mock("../sessions/sessionStore.js", () => ({getActiveSessionsForActor: mocks.
 vi.mock("./adminWorkspaceVolume.js", () => ({verifyAdminWorkspaceVolume: mocks.verifyAdminWorkspaceVolume}));
 vi.mock("./learningAdminSwitch.js", () => ({assertAdminLabSwitch: mocks.assertAdminLabSwitch}));
 vi.mock("./learningAdminGrant.js", () => ({adminLabConfiguration: mocks.adminLabConfiguration}));
-import {verifyAdminFilesystem} from "./adminFilesystemEvidence.js";
+import {verifyAdminFilesystem, learningVerifierSnapshot} from "./adminFilesystemEvidence.js";
 
 const session = {
   id:SESSION_ID, ownerKey:"actor",containerId:"student", labMode:"admin",
@@ -233,4 +233,23 @@ describe("admin filesystem grading via read-only shared tmpfs", () => {
       warn.mockRestore();
     }
   });
+});
+
+
+it("keeps a timed-out verifier allocation visible until its underlying Docker request settles", async () => {
+  vi.useFakeTimers();
+  let resolveCreate!: (value: typeof sidecar) => void;
+  try {
+    mocks.createContainer.mockImplementationOnce(() => new Promise(resolve => { resolveCreate = resolve; }));
+    const result = verifyAdminFilesystem(checked()).then(() => null, error => error);
+    for (let i = 0; i < 20 && !resolveCreate; i++) await Promise.resolve();
+    expect(resolveCreate).toBeDefined();
+    expect(learningVerifierSnapshot().verifierDockerPending).toBe(1);
+    await vi.advanceTimersByTimeAsync(5001);
+    expect(await result).toBeInstanceOf(Error);
+    expect(learningVerifierSnapshot()).toEqual({verifierDockerPending: 1, verifierDockerUncertain: true});
+    resolveCreate(sidecar);
+    await Promise.resolve();
+    expect(learningVerifierSnapshot()).toEqual({verifierDockerPending: 0, verifierDockerUncertain: true});
+  } finally { resolveCreate?.(sidecar); vi.useRealTimers(); }
 });

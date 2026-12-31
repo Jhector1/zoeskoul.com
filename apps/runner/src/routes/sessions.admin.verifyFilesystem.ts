@@ -1,4 +1,5 @@
 import type { RequestHandler } from "express";
+import { LEARNING_RELEASE_MAINTENANCE } from "../services/sessions/learningReleaseAdmission.js";
 import { AdminLabFilesystemExpectedSchema } from "@zoeskoul/code-contracts";
 import { getRequiredActorKey } from "../middleware/serviceAuth.js";
 import { isEligibleAdminLabLesson, ADMIN_COURSE_SLUG } from "../services/execution/learningAdminLessonPolicy.js";
@@ -25,7 +26,8 @@ export const verifyAdminFilesystemRoute: RequestHandler = async (req, res) => {
     });
     return res.status(200).json({ok: true, ...result});
   } catch (error) {
-    return res.status(error instanceof AdminFilesystemVerifierUnavailable ? 503 : 403)
+    return res.status(error instanceof AdminFilesystemVerifierUnavailable ||
+      (error instanceof Error && error.message === LEARNING_RELEASE_MAINTENANCE) ? 503 : 403)
       .json({ok: false, error: "Administrative filesystem verification is unavailable."});
   }
 };

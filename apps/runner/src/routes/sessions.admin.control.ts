@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { learningReleaseAdmission } from "../services/sessions/learningReleaseAdmission.js";
 import type { RequestHandler } from "express";
 import { adminLabConfiguration } from "../services/execution/learningAdminGrant.js";
 import { adminLabSwitchStatus, setAdminLabSwitch } from "../services/execution/learningAdminSwitch.js";
@@ -103,8 +104,11 @@ export const adminLabControlRoute: RequestHandler = async (req, res) => {
   }
   if (body.enabled) {
     try {
-      adminLabConfiguration();
-      return res.status(200).json({ ok: true, ...setAdminLabSwitch(true) });
+      const state = await learningReleaseAdmission.run(async () => {
+        adminLabConfiguration();
+        return setAdminLabSwitch(true);
+      });
+      return res.status(200).json({ ok: true, ...state });
     } catch {
       return res.status(503).json({ ok: false, error: "Admin labs are not configured." });
     }

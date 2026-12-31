@@ -208,13 +208,7 @@ def finish(hk, base, doc, journal, plan, approval, operator_file, docker):
     hk.admission_archive(base,doc,'replaced',str(journal))
 
 
-def compose_env():
-    env=dict(os.environ)
-    for k in ('DOCKER_HOST','DOCKER_CONTEXT','COMPOSE_FILE','COMPOSE_PROJECT_NAME','COMPOSE_ENV_FILES'):
-        env.pop(k,None)
-    env.update(COMPOSE_REMOVE_ORPHANS='false',COMPOSE_IGNORE_ORPHANS='true')
-    return env
-
+compose_env = ops.compose_env
 
 def compose_review(hk, reference, overlay, docker):
     """Render from the current live Compose labels, changing only image/pull policy."""

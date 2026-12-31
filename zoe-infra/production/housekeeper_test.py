@@ -103,9 +103,12 @@ class HousekeeperTests(unittest.TestCase):
                         self.assertEqual(b,base);self.assertEqual(refresh(),review)
                         self.assertIsNotNone(e.pending_release_admission(base));self.images.pop(1);return [IDS[1]]
                     with self.mocks(),patch.object(e,'registry_digest_proof'),patch.object(hk,'disk_status',return_value={'admission_block_recommended':False}),patch.object(e,'apply_platform_review',side_effect=remove) as evict,patch.object(hk.subprocess,'run',side_effect=pull) as download:
-                        doc,ids=hk.admission_prepare_and_pull(base,role,self.config['host'],self.config,'a'*40,targets,baseline)
+                        owner={'kind':'learning-release','plan_sha256':'d'*64} if role=='infra' else None
+                        if owner:
+                            self.rows[names[0][0]]['Config']['Labels']['com.docker.compose.config-hash']='c'*64
+                        doc,ids=hk.admission_prepare_and_pull(base,role,self.config['host'],self.config,'a'*40,targets,baseline,owner=owner)
                         self.assertEqual(ids,{ref:IDS[3]});self.assertEqual(e.pending_release_admission(base),doc)
-                        self.assertEqual(hk.admission_prepare_and_pull(base,role,self.config['host'],self.config,'a'*40,targets,baseline),(doc,ids))
+                        self.assertEqual(hk.admission_prepare_and_pull(base,role,self.config['host'],self.config,'a'*40,targets,baseline,owner=owner),(doc,ids))
                         evict.assert_called_once();download.assert_called_once()
                         self.assertEqual({i['Id'] for i in self.images},{IDS[0],IDS[3]})
 

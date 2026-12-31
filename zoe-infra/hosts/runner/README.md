@@ -97,3 +97,44 @@ Offline policy test (Node 22+, no Docker access):
 ```
 node --experimental-strip-types --test apps/runner/scripts/learning-release-admission.test.mjs
 ```
+
+### HK3C3J: routine Learning activation boundary
+
+The authenticated loopback-only health response now also includes
+`learningReleaseWork`: scheduled/in-flight cleanup, session teardown,
+underlying verifier Docker operations, verifier uncertainty, admin-lab switch
+and detached unified reservation configuration. Administrative filesystem
+verification and enabling admin labs use the same admission permit. A timed-out
+verifier can still have a live Docker request; its uncertainty is sticky for
+this process and blocks routine deployment. Never clear it by restarting.
+
+`production/deployment/learning_release.py` (under the ZoeBuild host tooling
+for historical reasons) is a host-local routine release library. Its caller
+must own the canonical deployment lock and verify CI provenance, source
+compatibility and the exact reviewed plan before activation. It supports only
+an existing single Learning Runner with the **HK3C3J** runtime proof and the
+already-mounted HK3C3I gate. It reserves the canonical release slots, pulls the
+approved rootful image, closes only the validated operator marker, and waits
+for zero sessions, permits, cleanups, teardowns and verifier activity.
+
+The read-only drain also independently checks the live mount identities,
+dedicated rootless Docker daemon, all containers (including stopped), all
+volumes, custom networks and workspace contents. Unknown resources, uncertain
+verifier operations, configured detached unified reservations, an enabled admin
+switch or unreachable evidence block restart. Only known empty metadata
+folders are permitted. No force-stop, reaper, prune or data removal is used to
+obtain a proof. The first transition to this protocol is NOT implemented here.
+
+Only the Runner service image/pull policy may change in the full rendered
+Learning Compose project. Judge0 API/worker/DB/Redis, gateway and Build Runner
+must retain their exact running identities. Build and Learning rootless daemon
+identities must differ. Before reopening, the exact candidate must be running,
+closed and idle with its approved persistent overlay. A durable open intent
+binds the candidate identity; a lost response can finish without recreating it
+or closing a gate after new sessions have started. Failures keep the release
+reservation; no blind rollback or manual marker reopening is supported.
+
+Operator CI/approval transport and the initial fence-aware migration remain
+separate prerequisites. Do not install or invoke this library on production
+from this source checkpoint. The dedicated daemon and retained service names
+must also be confirmed in staging; unsupported topologies fail closed.

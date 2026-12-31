@@ -16,13 +16,19 @@ const cleanupTimers = new Map<string, NodeJS.Timeout>();
 // Serializes final-owner removal for shared workspaces. Timer and sweep may
 // both fire, but they must never race to reclaim the same directory.
 const workspaceCleanupTasks = new Map<string, Promise<void>>();
+let cleanupActive = 0;
+export function learningWorkspaceCleanupSnapshot() {
+    return { cleanupActive, cleanupTimers: cleanupTimers.size, cleanupTasks: workspaceCleanupTasks.size };
+}
 const RETRY_BASE_MS = 5_000;
 const RETRY_MAX_MS = 5 * 60_000;
 
 export async function cleanupWorkspaceNow(workspaceDir: string) {
     // An incomplete deletion must propagate to the caller so previews can
     // quarantine their lease and sessions can retain retryable state.
-    await removeRunnerWorkspaceWithRecovery(workspaceDir);
+    cleanupActive += 1;
+    try { await removeRunnerWorkspaceWithRecovery(workspaceDir); }
+    finally { cleanupActive -= 1; }
 }
 
 /** Backward-compatible immediate cleanup for trusted callers. */
@@ -56,6 +62,12 @@ export async function runScheduledWorkspaceCleanupNow(
     sessionId: string,
     now = Date.now(),
 ): Promise<void> {
+    cleanupActive += 1;
+    try { await runScheduledWorkspaceCleanup(sessionId, now); }
+    finally { cleanupActive -= 1; }
+}
+
+async function runScheduledWorkspaceCleanup(sessionId: string, now: number): Promise<void> {
     cancelScheduledWorkspaceCleanup(sessionId);
     const initial = getSession(sessionId);
     if (!initial) return;

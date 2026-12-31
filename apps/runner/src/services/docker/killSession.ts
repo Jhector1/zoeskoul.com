@@ -22,6 +22,7 @@ function isTerminalState(state: string) {
 }
 
 const sessionTeardowns = new Map<string, Promise<void>>();
+export function learningSessionTeardownCount() { return sessionTeardowns.size; }
 
 /**
  * Finalize a session synchronously, then tear down its Docker container in the

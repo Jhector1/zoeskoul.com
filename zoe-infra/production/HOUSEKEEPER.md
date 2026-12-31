@@ -1059,3 +1059,24 @@ perform host marker transitions, replace containers, inspect rootless cleanup
 resources, or hand off staged release slots. See `hosts/runner/README.md` for
 the exact marker contract. Do not deploy this checkpoint to production on its
 own. No new database migration, image-retention engine or Judge0 change.
+
+### HK3C3J — Learning routine activation and drain evidence
+
+The Learning release owner (`learning-release`) now binds the exact plan
+checksum and exclusively owns the canonical direct admission finalization for
+`zoeskoul-learning-runner-1`. Generic direct admission/finalization and
+abandonment cannot bypass the owner. The native library in
+`hosts/zoebuild/production/deployment/learning_release.py` shares the existing
+admission reservation, exact digest pull, Compose overlay journal and two-slot
+retention; it does not introduce a second image retention engine. The separate
+pre-pull product staging interface remains staging-only and must be reconciled
+before this controller begins. The Compose environment protection is reused
+from `cutover_operations.compose_env` by both Payment and Learning.
+
+This is offline-tested, existing-protocol source implementation, not production
+qualification. The initial transition from a fence-unaware or HK3C3I-only
+Runner, operator CI provenance/approval transport, actual host Compose and
+rootless daemon observations, and live student acceptance remain outstanding.
+The old startup reaper is never used as a deployment drain. Neither automatic
+rollback after an uncertain replacement nor runtime/Judge0 image changes are
+included. See `hosts/runner/README.md` for the exact refusal conditions.

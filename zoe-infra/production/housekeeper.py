@@ -1657,7 +1657,14 @@ def admission_intent(role,host,config,revision,targets,baseline, *, owner=None):
     intent={'role':role,'host':host,'revision':revision,'targets':targets,'baseline':baseline,'config_sha256':engine.digest(config)}
     if any(t[:3]==['zoeskoul-payment','zoeskoul-payment','payment'] for t in targets):
         need(isinstance(owner,dict) and owner.get('kind')=='payment-release','HOUSEKEEPER_PAYMENT_ADMISSION_OWNER_REQUIRED')
-    if isinstance(owner,dict) and owner.get('kind')=='payment-release':
+    if 'zoeskoul-learning-runner-1' in names:
+        need(isinstance(owner,dict) and owner.get('kind')=='learning-release','HOUSEKEEPER_LEARNING_ADMISSION_OWNER_REQUIRED')
+    if isinstance(owner,dict) and owner.get('kind')=='learning-release':
+        need(role=='infra' and set(owner)=={'kind','plan_sha256'} and engine.HEX.fullmatch(owner['plan_sha256'])
+             and len(targets)==1 and targets[0][:3]==['zoeskoul-learning-runner-1','zoeskoul-learning','runner']
+             and targets[0][4]==PREFIX+'zoeskoul-runner','HOUSEKEEPER_LEARNING_ADMISSION_OWNER')
+        intent['owner']=owner
+    elif isinstance(owner,dict) and owner.get('kind')=='payment-release':
         need(role=='web' and set(owner)=={'kind','plan_sha256','system_id','platform_generation','merchant_generation'}
              and engine.HEX.fullmatch(owner['plan_sha256']) and re.fullmatch('[1-9][0-9]{8,19}',owner['system_id'])
              and all(type(owner[k]) is int and owner[k]>0 for k in ('platform_generation','merchant_generation'))
@@ -1908,14 +1915,17 @@ def accounts_direct_health(row,docker=engine.D):
                    stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=15,check=True)
 
 
-def verify_direct_admission(base,doc,journal,docker=engine.D, *, payment=False):
+def verify_direct_admission(base,doc,journal,docker=engine.D, *, payment=False, learning=False):
     """Verify exact replacement evidence without releasing any reservation."""
     need(engine.pending_release_admission(base)==doc,'HOUSEKEEPER_ADMISSION_RECEIPT_DRIFT')
     intent=doc['intent'];folder=journal.parent
     need(payment or not any(t[:3]==['zoeskoul-payment','zoeskoul-payment','payment'] for t in intent['targets']),
          'HOUSEKEEPER_PAYMENT_ADMISSION_OWNER_REQUIRED')
-    need((payment and intent.get('owner',{}).get('kind')=='payment-release') or
-         (not payment and 'owner' not in intent),'HOUSEKEEPER_ADMISSION_WRONG_CONTROLLER')
+    need(not (payment and learning) and ((payment and intent.get('owner',{}).get('kind')=='payment-release') or
+         (learning and intent.get('owner',{}).get('kind')=='learning-release') or
+         (not payment and not learning and 'owner' not in intent)), 'HOUSEKEEPER_ADMISSION_WRONG_CONTROLLER')
+    need(learning or not any(t[0]=='zoeskoul-learning-runner-1' for t in intent['targets']),
+         'HOUSEKEEPER_LEARNING_ADMISSION_OWNER_REQUIRED')
     need(folder.parent==base/'direct-rollouts' and re.fullmatch(r'fast-[a-f0-9]{9}-[a-zA-Z0-9_]+',folder.name)
          and folder.name.startswith('fast-'+intent['revision'][:9]+'-') and journal.name=='journal.json','HOUSEKEEPER_ADMISSION_JOURNAL_SCOPE')
     engine.safe_dir(folder.parent);engine.safe_dir(folder);j=engine.safe_json(journal)

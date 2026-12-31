@@ -38,6 +38,10 @@ import { proxyFetchBuildPreviewRoute } from "./routes/build.previews.proxyFetch.
 import { resolveBuildPreviewCapabilityRoute } from "./routes/build.previews.resolveCapability.js";
 import { cancelBuildPreviewRoute } from "./routes/build.previews.cancel.js";
 import { drainBuildProjectPreviewsRoute, releaseBuildProjectPreviewDrainRoute } from "./routes/build.previews.projectDrain.js";
+import { learningWorkspaceCleanupSnapshot } from "./services/workspace/cleanupWorkspace.js";
+import { learningSessionTeardownCount } from "./services/docker/killSession.js";
+import { learningVerifierSnapshot } from "./services/execution/adminFilesystemEvidence.js";
+import { adminLabSwitchStatus } from "./services/execution/learningAdminSwitch.js";
 import { learningReleaseAdmission } from "./services/sessions/learningReleaseAdmission.js";
 import { getSessionStats } from "./services/sessions/sessionStore.js";
 import { env } from "./lib/env.js";
@@ -164,7 +168,12 @@ app.get("/health", (req, res) => {
     req.header("x-actor-key") === "operator:learning-deployment-v1";
   if (learningOperator) res.setHeader("Cache-Control", "no-store");
   res.status(200).json({ ok: true, observedAt: Date.now(), stats,
-    ...(learningOperator ? {learningRelease: learningReleaseAdmission.snapshot(stats)} : {}),
+    ...(learningOperator ? {learningRelease: learningReleaseAdmission.snapshot(stats),
+      learningReleaseWork: {schema: 1, ...learningWorkspaceCleanupSnapshot(), ...learningVerifierSnapshot(),
+        sessionTeardowns: learningSessionTeardownCount(), adminEnabled: adminLabSwitchStatus().enabled,
+        // Detached durable reservations require their own restart qualification.
+        unifiedConfigured: process.env.ZOESKOUL_LEARNING_UNIFIED_RESERVATION_ROOT !== undefined ||
+          process.env.ZOESKOUL_LEARNING_UNIFIED_DETACHED_DEV === "true"}} : {}),
     ...(process.env.RUNNER_EXECUTION_POOL === "zoebuild" ? {zoebuildDeployment: zoebuildDeploymentSnapshot()} : {}),
   });
 });

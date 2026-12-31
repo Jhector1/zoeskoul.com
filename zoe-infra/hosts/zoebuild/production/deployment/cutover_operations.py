@@ -68,6 +68,14 @@ def verify_runtime_env(row,svc,mode,plan):
     actual=row.get('Config',{}).get('Env',[])
     need(all([v for v in actual if v.startswith(k+'=')]==[k+'='+value] for k,value in env.items()),'CUTOVER_RUNTIME_POLICY_DRIFT')
 
+def compose_env():
+    env=dict(os.environ)
+    for k in ('DOCKER_HOST','DOCKER_CONTEXT','COMPOSE_FILE','COMPOSE_PROJECT_NAME','COMPOSE_ENV_FILES'):
+        env.pop(k,None)
+    env.update(COMPOSE_REMOVE_ORPHANS='false',COMPOSE_IGNORE_ORPHANS='true')
+    return env
+
+
 def compose_command(c, svc):
     cmd=c.D+['compose','--project-name',svc['project'],'--project-directory',svc['working_directory']]
     for p in svc['compose_files']:cmd+=['-f',p]

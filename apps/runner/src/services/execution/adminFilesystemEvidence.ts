@@ -7,6 +7,7 @@ import { adminLabConfiguration } from "./learningAdminGrant.js";
 import { assertAdminLabSwitch } from "./learningAdminSwitch.js";
 import { verifyAdminWorkspaceVolume } from "./adminWorkspaceVolume.js";
 import { getActiveSessionsForActor } from "../sessions/sessionStore.js";
+import { learningReleaseAdmission } from "../sessions/learningReleaseAdmission.js";
 
 /** Trusted, read-only verifier: separate PID/mount namespace, never guest exec. */
 /** Internal-only, bounded diagnostic stages. Never include actor keys, paths, session IDs or Docker errors. */
@@ -105,13 +106,21 @@ def main():
 if __name__ == '__main__':
     main()`;
 
+// A timeout does not cancel the Docker request. Do not certify a routine
+// restart while a delayed request could still materialize a sidecar.
+let verifierDockerPending = 0;
+let verifierDockerUncertain = false;
+export function learningVerifierSnapshot() { return { verifierDockerPending, verifierDockerUncertain }; }
+
 async function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
+  verifierDockerPending += 1;
+  const observed = promise.finally(() => { verifierDockerPending -= 1; });
   let timer: ReturnType<typeof setTimeout> | null = null;
   try {
     return await Promise.race([
-      promise,
+      observed,
       new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new AdminFilesystemVerifierUnavailable()), timeoutMs);
+        timer = setTimeout(() => { verifierDockerUncertain = true; reject(new AdminFilesystemVerifierUnavailable()); }, timeoutMs);
       }),
     ]);
   } finally { if (timer) clearTimeout(timer); }
@@ -217,6 +226,7 @@ async function inspectWithSidecar(args: {
     }
     return {passed: parsed.failedPaths.length === 0, failedPaths: parsed.failedPaths as string[]};
   } catch (error) {
+    if (stage === "sidecar_create" || stage === "sidecar_start") verifierDockerUncertain = true;
     throw new AdminFilesystemVerifierUnavailable(
       error instanceof AdminFilesystemVerifierUnavailable && error.stage ? error.stage : stage,
     );
@@ -228,17 +238,18 @@ async function inspectWithSidecar(args: {
       await withTimeout(target.remove({force:true}), 5000);
     } catch {
       // Never award credit if the verification container could not be removed.
+      verifierDockerUncertain = true;
       console.error("RUNNER admin verifier teardown deferred to startup reaper");
       throw new AdminFilesystemVerifierUnavailable("sidecar_cleanup");
     }
   }
 }
 
-export async function verifyAdminFilesystem(args: {
-  actorKey: string;
-  topicSlug: string;
-  expected: AdminLabFilesystemExpected;
-}): Promise<{passed: boolean; failedPaths: string[]}> {
+type AdminFilesystemVerification = { actorKey: string; topicSlug: string; expected: AdminLabFilesystemExpected };
+export async function verifyAdminFilesystem(args: AdminFilesystemVerification): Promise<{passed: boolean; failedPaths: string[]}> {
+  return learningReleaseAdmission.run(() => verifyAdmittedAdminFilesystem(args));
+}
+async function verifyAdmittedAdminFilesystem(args: AdminFilesystemVerification): Promise<{passed: boolean; failedPaths: string[]}> {
   let stage: AdminFilesystemFailureStage = "feature_gate";
   try {
     const generation = assertAdminLabSwitch();
