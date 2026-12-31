@@ -1,0 +1,36 @@
+name: ZoeAI manual candidate validation
+on:
+  workflow_dispatch:
+    inputs:
+      node_digest:
+        description: Approved bare SHA-256 digest for the Node 22 base
+        required: true
+        type: string
+permissions:
+  contents: read
+  packages: read
+jobs:
+  validate:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify source and build without publication
+        env:
+          NODE_DIGEST: ${{ inputs.node_digest }}
+          REGISTRY_READ: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse origin/main)" = "$GITHUB_SHA"
+          test -z "$(git status --porcelain)"
+          [[ "$NODE_DIGEST" =~ ^[a-f0-9]{64}$ ]]
+          printf '%s' "$REGISTRY_READ" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          trap 'docker logout ghcr.io' EXIT
+          git archive HEAD | docker build -f apps/zoeai/Dockerfile \
+            --build-arg NODE_BASE_DIGEST="$NODE_DIGEST" --build-arg SOURCE_REVISION="$GITHUB_SHA" \
+            --iidfile "$RUNNER_TEMP/zoeai-id" -
+          cat "$RUNNER_TEMP/zoeai-id"
