@@ -9,3 +9,5 @@ GRANT EXECUTE ON FUNCTION public.mail_storage_claim(uuid,text),public.mail_stora
 
 GRANT SELECT ON "ZoeStorageOriginalWrite","ZoeStorageOriginalWritePart" TO zoestorage_runtime;
 GRANT INSERT ON "ZoeStorageOriginalDispatch" TO zoestorage_runtime;
+
+GRANT SELECT ON "ZoeStorageCatalogRead" TO zoestorage_runtime;

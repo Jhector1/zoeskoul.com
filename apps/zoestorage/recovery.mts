@@ -6,7 +6,7 @@ import {once} from 'node:events'
 import {resolve} from 'node:path'
 import {Pool} from 'pg'
 import {imageGrant,headers,secret,routes} from '@zoeskoul/storage-client/protocol'
-import {readImage,verifyOriginal,remoteOriginalInspection,remoteOriginalDelivery,completeOriginal,startOriginal,uploadOriginalPart} from '@zoeskoul/storage-client/client'
+import {readImage,readCatalogObject,verifyOriginal,remoteOriginalInspection,remoteOriginalDelivery,completeOriginal,startOriginal,uploadOriginalPart} from '@zoeskoul/storage-client/client'
 import {gateway} from './src/http'
 import {authority} from './src/authority'
 import {originalWrites} from './src/originalWrites'
@@ -26,6 +26,7 @@ if(process.send){
   await assert.rejects(db.query('UPDATE "PlatformResourceAccount" SET "usedUnits"=0 WHERE FALSE'))
   const service=authority(db,{
     images:{async read(){return png}},
+    variants:{async read(){return Buffer.from("v".repeat(24))}},
     originals:{
       async complete(){throw Error('unexpected completion of existing object')},
       async committedIdentity(){return process.argv[2]==='missing'?'absent':'matching'},
@@ -229,6 +230,30 @@ if(process.send){
       await db.query(`UPDATE "BuildMediaMultipartUpload" SET phase='completing',"uploadId"=$2 WHERE "assetId"=$1`,[v.assetId,'fixture'])
       await db.query('INSERT INTO "BuildMediaMultipartPart" ("assetId","partNumber","byteLength",sha256,etag) VALUES ($1,1,7,$2,$3) ON CONFLICT ("assetId","partNumber") DO UPDATE SET etag=excluded.etag',[v.assetId,v.sha256,'"'+'d'.repeat(32)+'"'])
       await db.query('UPDATE "BuildMediaAsset" SET "displayName"=NULL WHERE id=$1',[v.assetId])
+    }
+    // Exact ready catalog reads use the same restricted role and real HTTP.
+    await boot('ok')
+    const assetId='asset_'+'a'.repeat(32)
+    const originalKey='project-media/owner/site/'+assetId+'/'+sha(png)
+    const variantKey='project-media-variants/owner/site/'+assetId+'/'+sha(png)+'/image-thumb-v1/'+sha('v'.repeat(24))
+    const original={...scope,kind:'original' as const,key:originalKey}
+    const variant={...scope,kind:'variant' as const,key:variantKey}
+    try{
+      assert.deepEqual(await readCatalogObject(original),png)
+      assert.deepEqual(await readCatalogObject(variant),Buffer.from('v'.repeat(24)))
+      await assert.rejects(readCatalogObject({...variant,ownerId:'foreign'}))
+      await assert.rejects(readCatalogObject({...variant,kind:'original'}))
+      await assert.rejects(readCatalogObject({...original,key:'project-media/owner/site/'+v.assetId+'/'+v.sha256}))
+      await db.query('UPDATE "BuildMediaAsset" SET "trashedAt"=now() WHERE id=$1',[assetId])
+      assert.deepEqual(await readCatalogObject(original),png)
+      await db.query('UPDATE "CodeProject" SET "archivedAt"=now() WHERE id=$1',['code'])
+      await assert.rejects(readCatalogObject(original))
+      await assert.rejects(readCatalogObject(variant))
+      console.log('STORAGE_BUILD_CATALOG_READ_ACCEPTANCE=PASS')
+    }finally{
+      await db.query('UPDATE "CodeProject" SET "archivedAt"=NULL WHERE id=$1',['code'])
+      await db.query('UPDATE "BuildMediaAsset" SET "trashedAt"=NULL WHERE id=$1',[assetId])
+      await stop()
     }
     assert.deepEqual((await db.query('SELECT state,"maximumUnits","settledUnits" FROM "PlatformResourceReservation"')).rows,
       [{state:'reserved',maximumUnits:'7',settledUnits:'0'}])

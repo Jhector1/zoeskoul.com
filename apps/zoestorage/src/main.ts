@@ -1,7 +1,7 @@
 import {Pool} from 'pg'
 import {secret} from '@zoeskoul/storage-client/protocol'
 import {readPrivateR2Configuration} from '@zoeskoul/storage-core/cloudflareR2ServerConfig'
-import {createCloudflareR2PrivateObjectStore,createCloudflareR2OriginalMultipartStore,createCloudflareR2MailObjectStore} from '@zoeskoul/storage-core/cloudflareR2ObjectStore'
+import {createCloudflareR2PrivateObjectStore,createCloudflareR2VariantStore,createCloudflareR2OriginalMultipartStore,createCloudflareR2MailObjectStore} from '@zoeskoul/storage-core/cloudflareR2ObjectStore'
 import {authority} from './authority'
 import {gateway} from './http'
 import {mailAuthority} from './mailAuthority'
@@ -19,7 +19,7 @@ const config=readPrivateR2Configuration('builder-media')
 const db=new Pool({connectionString:url.href,max:10,connectionTimeoutMillis:3000,statement_timeout:5000})
 db.on('error',()=>console.error('STORAGE_DB_DISCONNECTED'))
 const originals=createCloudflareR2OriginalMultipartStore(config)
-const service=authority(db,{images:createCloudflareR2PrivateObjectStore(config),originals},keys.build)
+const service=authority(db,{images:createCloudflareR2PrivateObjectStore(config),variants:createCloudflareR2VariantStore(config),originals},keys.build)
 // Disabled until the separately reviewed tenant worker cutover. Never use
 // builder-media credentials for Mail, nor fall back on missing Mail config.
 const mode=process.env.ZOESTORAGE_MAIL_ENABLED

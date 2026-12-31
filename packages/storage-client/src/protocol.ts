@@ -1,6 +1,6 @@
 import {randomUUID,timingSafeEqual} from 'node:crypto'
 import {serviceProof,wireDigest} from '@zoeskoul/app-config/service-proof'
-import {BUILD_MEDIA_LIMITS,PRIVATE_ORIGINAL_RANGE_BYTES,PRIVATE_ORIGINAL_PART_BYTES,PRIVATE_ORIGINAL_MAX_PARTS} from '@zoeskoul/build-contracts'
+import {BUILD_MEDIA_LIMITS,BUILD_MEDIA_OPTIMIZATION_MAX_BYTES,buildMediaObjectKey,variantKey,buildMediaOptimizationProfile,PRIVATE_ORIGINAL_RANGE_BYTES,PRIVATE_ORIGINAL_PART_BYTES,PRIVATE_ORIGINAL_MAX_PARTS} from '@zoeskoul/build-contracts'
 
 export type Scope={ownerId:string,buildProjectId:string,assetId:string}
 export type Image=Scope & {jobId:string,sha256:string,byteLength:number,mimeType:'image/png'|'image/webp'|'image/jpeg'}
@@ -79,4 +79,27 @@ export function validOriginalPart(v:OriginalPart){
     Number.isSafeInteger(partBytes)&&partBytes>=1&&partBytes<=PRIVATE_ORIGINAL_PART_BYTES&&
     typeof partDigest==='string'&&/^[a-f0-9]{64}$/.test(partDigest)&&
     v.byteLength<=PRIVATE_ORIGINAL_PART_BYTES*PRIVATE_ORIGINAL_MAX_PARTS
+}
+
+export const catalogReadRoute='/v1/catalog/read' as const
+export type CatalogRead={kind:'original'|'variant';ownerId:string;buildProjectId:string;key:string}
+export function catalogReadLimit(kind:CatalogRead['kind']){
+  return kind==='variant'?BUILD_MEDIA_OPTIMIZATION_MAX_BYTES:BUILD_MEDIA_LIMITS.imageBytes
+}
+export function catalogReadIdentity(v:CatalogRead){
+  if(!v||typeof v!=='object'||Object.keys(v).sort().join(',')!=='buildProjectId,key,kind,ownerId'||
+    !['original','variant'].includes(v.kind)||typeof v.key!=='string'||v.key.length>640)throw Error('STORAGE_CATALOG_INVALID')
+  const [prefix,owner,project,assetId,sourceSha256,profileId,variantSha256,...extra]=v.key.split('/')
+  const scope={ownerId:v.ownerId,buildProjectId:v.buildProjectId}
+  // Also validates all scope/asset/source identity fields using the canonical contract.
+  const original=buildMediaObjectKey(scope,assetId,sourceSha256)
+  if(owner!==v.ownerId||project!==v.buildProjectId||extra.length)throw Error('STORAGE_CATALOG_INVALID')
+  if(v.kind==='original'){
+    if(v.key!==original)throw Error('STORAGE_CATALOG_INVALID')
+    return {assetId,sourceSha256,profileId:'',sha256:sourceSha256}
+  }
+  buildMediaOptimizationProfile(profileId)
+  if(prefix!=='project-media-variants'||typeof variantSha256!=='string'||!/^[a-f0-9]{64}$/.test(variantSha256)||
+     v.key!==variantKey(owner,project,assetId,sourceSha256,profileId)+'/'+variantSha256)throw Error('STORAGE_CATALOG_INVALID')
+  return {assetId,sourceSha256,profileId,sha256:variantSha256}
 }

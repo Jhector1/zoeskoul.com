@@ -4,7 +4,7 @@ INSERT INTO "BuildMediaAsset"(id,"buildProjectId","ownerId","objectKey",sha256,k
  SELECT 'asset_'||repeat('a',32),'site','owner','project-media/owner/site/asset_'||repeat('a',32)||'/'||hash,hash,'image','uploaded','private','ready','image/png',length(bytes),now(),2,2
  FROM (SELECT raw AS bytes,encode(sha256(raw),'hex') AS hash FROM (SELECT decode('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGP8z8DAwMDAxMDAwMDAAAANHQEDasKb6QAAAABJRU5ErkJggg==','base64') raw) x) y;
 INSERT INTO "BuildMediaVariant"(identity,"sourceAssetId","ownerId","buildProjectId","sourceSha256","profileId","providerId","objectKey",sha256,"mimeType","byteLength",width,height,"hasAudio")
- SELECT ident,id,'owner','site',sha256,'image-thumb-v1','fixture',ident||'/'||repeat('e',64),repeat('e',64),'image/webp',24,2,2,false
+ SELECT ident,id,'owner','site',sha256,'image-thumb-v1','fixture',ident||'/'||encode(sha256(convert_to(repeat('v',24),'UTF8')),'hex'),encode(sha256(convert_to(repeat('v',24),'UTF8')),'hex'),'image/webp',24,2,2,false
  FROM (SELECT id,sha256,'project-media-variants/owner/site/'||id||'/'||sha256||'/image-thumb-v1' ident FROM "BuildMediaAsset" WHERE id='asset_'||repeat('a',32)) x;
 INSERT INTO "BuildMediaAsset"(id,"buildProjectId","ownerId","objectKey",sha256,kind,origin,visibility,state,"mimeType","byteLength","updatedAt")
  SELECT 'asset_'||repeat('b',32),'site','owner','project-media/owner/site/asset_'||repeat('b',32)||'/'||hash,hash,'file','uploaded','private','pending','application/pdf',7,now()

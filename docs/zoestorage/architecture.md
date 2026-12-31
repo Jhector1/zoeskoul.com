@@ -175,3 +175,24 @@ existing 128-object fail-closed inventory limit is unchanged and canonical.
 The plan-only overlay now removes the inventory credential mount too; rollback
 credential files remain protected on the host. No activation or deletion path
 is introduced by this change.
+
+### Ready catalog read delegation
+
+The Build private buffered-original and immutable-variant readers use the same
+signed `/v1/catalog/read` route when `ZOESTORAGE_INTERNAL_URL` is present.
+The service reconstructs the canonical key, resolves the exact ready catalog
+identity with current owner/project authorization, verifies bounded byte length
+and digest, and repeats authorization before returning bytes. The client also
+checks the content digest and the existing product verifies its expected row
+and format. The route grants no write, list or deletion capability. Preview,
+editor thumbnails derived from catalog media, download/archive, document,
+placement, replacement, SEO and Shopify catalog-read callers share this port.
+Retained Trash exact-ID reads remain supported; pending, purging, unsettled
+multipart or retiring objects are not eligible. Reads share the existing
+background concurrency limit. Temporary transport failures preserve the existing
+read-only recovery classification. No remote failure falls back to direct R2.
+
+Pending original/variant persistence and reconciliation, pinned historical
+managed-revision byte access, project screenshot thumbnail storage, publication
+bundles and destructive reclamation retain their existing reviewed boundaries.
+The absent-URL local compatibility path remains until deployment cutover.

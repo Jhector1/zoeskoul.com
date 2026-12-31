@@ -6,7 +6,7 @@ import {loadHydratedManagedBinaryRevision} from "./managedBinaryCommit";
 import {readManagedBinaryR2Object} from "./managedBinaryR2Read";
 import {createPrismaBuildMediaCatalog,requireWritableMediaProject} from "./prismaBuildMediaCatalog";
 import {createPrismaBuildMediaVariantCatalog} from "./prismaBuildMediaVariantCatalog";
-import {createZoeBuildPrivateR2ObjectStore,createZoeBuildPrivateR2VariantStore} from "./cloudflareR2MediaServer";
+import {createZoeBuildCatalogReadStore} from "./catalogReadStore";
 import {requirePrivateMediaReadBudget} from "./privateBuildMediaHttp";
 import {prepareManagedNativeImageReplacement,readManagedImageReplacementBindings} from "./managedBinaryNativePlacement";
 import {replacementMediaKind} from "./managedImageReplacementCommand";
@@ -38,7 +38,7 @@ export async function prepareOwnedManagedImageReplacement(input:Readonly<{scope:
  const before=await loadHydratedManagedBinaryRevision({scope,sourceVersion:baseVersion,port,readObject:key=>readForManagedReplacement(()=>readManagedBinaryR2Object(key))});
  if(!before)return fail("MANAGED_REPLACEMENT_PROMOTION_BASE_CHANGED");
  const workspace=parseBuildWorkspaceMutation(before);
- const bound=createPrismaBuildMediaCatalog(),store=createZoeBuildPrivateR2ObjectStore(),variants=createPrismaBuildMediaVariantCatalog(),variantStore=createZoeBuildPrivateR2VariantStore();
+ const bound=createPrismaBuildMediaCatalog(),store=createZoeBuildCatalogReadStore(scope),variants=createPrismaBuildMediaVariantCatalog(),variantStore=createZoeBuildCatalogReadStore(scope,"variant");
  const selected:Parameters<typeof prepareManagedNativeImageReplacement>[0]["variants"][number][]=[];
  const kind=replacementMediaKind(replacement.mimeType);
  if(!kind)return fail("MANAGED_REPLACEMENT_LINKS_INVALID");

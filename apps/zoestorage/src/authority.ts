@@ -1,17 +1,45 @@
 import {createHash} from 'node:crypto'
+import {BuildMediaR2Error} from '@zoeskoul/storage-core/r2Errors'
 import type {Pool} from 'pg'
 import {buildMediaObjectKey} from '@zoeskoul/build-contracts'
 import {assertBuildMediaImageSignature,type BuildMediaPrivateObjectStore} from '@zoeskoul/storage-core/projectMediaStorage'
 import type {createCloudflareR2OriginalMultipartStore} from '@zoeskoul/storage-core/cloudflareR2ObjectStore'
 import {planR2Multipart,r2MultipartPartBytes,type R2MultipartPart} from '@zoeskoul/storage-core/cloudflareR2ObjectStore'
 import {verifyOriginalMultipartObject,reconcileOriginalMultipartCommit} from '@zoeskoul/storage-core/verifyOriginalMultipartObject'
-import {checkGrant,validInspection,type Grant,type Verification,type InspectionRequest,type OriginalInspection} from '@zoeskoul/storage-client/protocol'
+import {checkGrant,validInspection,catalogReadIdentity,catalogReadLimit,type CatalogRead,type Grant,type Verification,type InspectionRequest,type OriginalInspection} from '@zoeskoul/storage-client/protocol'
 
-type Ports={images:Pick<BuildMediaPrivateObjectStore,'read'>,
+type Ports={images:Pick<BuildMediaPrivateObjectStore,'read'>,variants?:Pick<BuildMediaPrivateObjectStore,'read'>,
   originals:Pick<ReturnType<typeof createCloudflareR2OriginalMultipartStore>,'committedIdentity'|'readRange'>&Partial<Pick<ReturnType<typeof createCloudflareR2OriginalMultipartStore>,'complete'>>}
 function requireAccess(ok:unknown):asserts ok{if(!ok)throw Error('STORAGE_REFUSED')}
+export class CatalogReadUnavailable extends Error {}
 export function authority(db:Pool,ports:Ports,buildKey:string){
   return {
+    async catalogRead(v:CatalogRead,signal:AbortSignal){
+      const id=catalogReadIdentity(v)
+      const store=v.kind==='variant'?ports.variants:ports.images
+      requireAccess(store)
+      const check=async()=>{
+        signal.throwIfAborted()
+        const row=await db.query(`SELECT "byteLength"::text AS bytes FROM "ZoeStorageCatalogRead"
+          WHERE kind=$1 AND "ownerId"=$2 AND "buildProjectId"=$3 AND "assetId"=$4
+          AND "sourceSha256"=$5 AND "profileId"=$6 AND "objectKey"=$7 AND sha256=$8`,
+          [v.kind,v.ownerId,v.buildProjectId,id.assetId,id.sourceSha256,id.profileId,v.key,id.sha256]).catch(()=>{throw new CatalogReadUnavailable()})
+        requireAccess(row.rowCount===1)
+        const length=Number(row.rows[0].bytes)
+        requireAccess(Number.isSafeInteger(length)&&length>0&&length<=catalogReadLimit(v.kind))
+        signal.throwIfAborted()
+        return length
+      }
+      const length=await check()
+      const bytes=await store.read(v.key).catch(error=>{
+        if(error instanceof BuildMediaR2Error&&(error.code==='BUILD_MEDIA_R2_NETWORK_UNAVAILABLE'||
+           error.code==='BUILD_MEDIA_R2_READ_FAILED'&&error.status!==null&&[408,429,500,502,503,504].includes(error.status)))throw new CatalogReadUnavailable()
+        throw error
+      })
+      requireAccess(bytes instanceof Uint8Array&&bytes.length===length&&createHash('sha256').update(bytes).digest('hex')===id.sha256)
+      requireAccess(await check()===length)
+      return {bytes,sha256:id.sha256}
+    },
     async image(grant:Grant,signal?:AbortSignal){
       const i=grant.image
       const key=buildMediaObjectKey({ownerId:i.ownerId,buildProjectId:i.buildProjectId},i.assetId,i.sha256)

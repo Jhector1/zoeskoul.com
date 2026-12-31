@@ -1,13 +1,13 @@
 import {createServer} from 'node:http'
 import type {Pool} from 'pg'
-import {routes,inspectionRoute,deliveryRoute,completionRoute,originalStartRoute,originalPartRoute,originalPartFrameMax,originalWriteMetadataMax,proof,matches,type Peer} from '@zoeskoul/storage-client/protocol'
-import type {authority} from './authority'
+import {routes,catalogReadRoute,inspectionRoute,deliveryRoute,completionRoute,originalStartRoute,originalPartRoute,originalPartFrameMax,originalWriteMetadataMax,proof,matches,type Peer} from '@zoeskoul/storage-client/protocol'
+import {CatalogReadUnavailable,type authority} from './authority'
 import type {mailAuthority} from './mailAuthority'
 import type {originalWrites} from './originalWrites'
 import {mailRoutes,mailGrantHeader,validMailGrant} from '@zoeskoul/storage-client/mail'
 import {MAIL_PAYLOAD_LIMITS,MAIL_INVENTORY_RESPONSE_MAX} from '@zoeskoul/storage-core/mailIdentity'
 
-export function gateway(db:Pool,keys:Record<Peer,string>,service:Omit<ReturnType<typeof authority>,'inspect'|'complete'>&Partial<Pick<ReturnType<typeof authority>,'inspect'|'complete'>>,mail?:ReturnType<typeof mailAuthority>,writes?:ReturnType<typeof originalWrites>){
+export function gateway(db:Pool,keys:Record<Peer,string>,service:Omit<ReturnType<typeof authority>,'inspect'|'complete'|'catalogRead'>&Partial<Pick<ReturnType<typeof authority>,'inspect'|'complete'|'catalogRead'>>,mail?:ReturnType<typeof mailAuthority>,writes?:ReturnType<typeof originalWrites>){
   // Retain the existing eight data handlers, reserving two for short AI reads
   // when long multipart verification is saturated. One separate readiness
   // probe fits alongside the eight data handlers and maintenance in the pool.
@@ -21,12 +21,13 @@ export function gateway(db:Pool,keys:Record<Peer,string>,service:Omit<ReturnType
     if(req.method==='GET'&&req.url==='/health')return end(204)
     if(draining)return end(503)
     const ready=req.method==='GET'&&req.url==='/ready'
+    const catalogRead=req.url===catalogReadRoute&&!!service.catalogRead
     const inspection=req.url===inspectionRoute&&!!service.inspect
     const delivery=req.url===deliveryRoute&&!!service.inspect
     const completion=req.url===completionRoute&&!!service.complete
     const start=req.url===originalStartRoute&&!!writes
     const part=req.url===originalPartRoute&&!!writes
-    const peer=req.url===routes.build||inspection||delivery||completion||start||part?'build':req.url===routes.ai?'ai':null
+    const peer=req.url===routes.build||catalogRead||inspection||delivery||completion||start||part?'build':req.url===routes.ai?'ai':null
     const operation=mail&&(req.url===mailRoutes.read?'read':req.url===mailRoutes.put?'put':req.url===mailRoutes.inventory?'inventory':req.url===mailRoutes.audit?'audit':null)
     const background=peer==='build'||!!operation
     if(!ready&&(req.method!=='POST'||(!peer&&!operation)||req.headers['content-type']!==(operation||part?'application/octet-stream':'application/json')))return end(404)
@@ -55,6 +56,7 @@ export function gateway(db:Pool,keys:Record<Peer,string>,service:Omit<ReturnType
     try{
       if(ready){
         await db.query('SELECT 1 FROM "ZoeStorageMultipart","ZoeStorageImage","ZoeAiFundedMedia","ZoeStorageNonce" LIMIT 0')
+        if(service.catalogRead)await db.query('SELECT 1 FROM "ZoeStorageCatalogRead" LIMIT 0')
         if(service.inspect)await db.query('SELECT 1 FROM "ZoeStorageOriginalInspection","ZoeStorageOriginalDelivery" LIMIT 0')
         if(service.complete)await db.query('SELECT 1 FROM "ZoeStorageCompletionPart" LIMIT 0')
         const access=await db.query(`SELECT 1 WHERE current_user='zoestorage_runtime'
@@ -133,11 +135,19 @@ export function gateway(db:Pool,keys:Record<Peer,string>,service:Omit<ReturnType
         metadata=frame.subarray(4,4+n);partBytes=frame.subarray(4+n)
       }
       const body=new TextDecoder('utf-8',{fatal:true}).decode(metadata)
-      if(Math.abs(Date.now()-Number(time))>30_000||!matches(req.headers['x-storage-proof'],proof(peer,keys[peer],body,time,nonce,inspection?inspectionRoute:delivery?deliveryRoute:completion?completionRoute:start?originalStartRoute:part?originalPartRoute:routes[peer])))return end(403)
+      if(Math.abs(Date.now()-Number(time))>30_000||!matches(req.headers['x-storage-proof'],proof(peer,keys[peer],body,time,nonce,catalogRead?catalogReadRoute:inspection?inspectionRoute:delivery?deliveryRoute:completion?completionRoute:start?originalStartRoute:part?originalPartRoute:routes[peer])))return end(403)
       const claim=await db.query(`INSERT INTO "ZoeStorageNonce" VALUES ($1,clock_timestamp()+interval '2 minutes')
         ON CONFLICT DO NOTHING`,[nonce])
       if(!claim.rowCount)return end(403)
       abort.signal.throwIfAborted()
+      if(catalogRead&&service.catalogRead){
+        const result=await service.catalogRead(JSON.parse(body),abort.signal)
+        abort.signal.throwIfAborted()
+        res.setHeader('x-storage-digest',result.sha256)
+        res.setHeader('content-type','application/octet-stream')
+        res.setHeader('content-length',result.bytes.length)
+        return res.end(result.bytes)
+      }
       if(start&&writes){
         const result=await writes.start(JSON.parse(body),abort.signal)
         abort.signal.throwIfAborted()
@@ -180,9 +190,9 @@ export function gateway(db:Pool,keys:Record<Peer,string>,service:Omit<ReturnType
       res.setHeader('content-type','application/octet-stream')
       res.setHeader('content-length',bytes.length)
       res.end(bytes)
-    }catch{
+    }catch(error){
       if(!res.destroyed){
-        if(!res.headersSent)end(ready?503:403)
+        if(!res.headersSent)end(ready||(catalogRead&&error instanceof CatalogReadUnavailable)?503:403)
         else res.destroy()
       }
     }finally{workDone=true;release()}

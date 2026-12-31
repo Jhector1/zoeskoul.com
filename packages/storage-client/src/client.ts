@@ -1,15 +1,26 @@
 import {createHash} from 'node:crypto'
-import {headers,routes,inspectionRoute,deliveryRoute,completionRoute,secret,validInspection,originalStartRoute,originalPartRoute,originalWriteMetadataMax,validOriginalStart,validOriginalPart,type OriginalStart,type OriginalPart,type Peer,type Grant,type Verification,type OriginalInspection,type InspectionRequest} from './protocol'
+import {BuildMediaR2Error} from '@zoeskoul/storage-core/r2Errors'
+import {headers,routes,catalogReadRoute,catalogReadIdentity,catalogReadLimit,type CatalogRead,inspectionRoute,deliveryRoute,completionRoute,secret,validInspection,originalStartRoute,originalPartRoute,originalWriteMetadataMax,validOriginalStart,validOriginalPart,type OriginalStart,type OriginalPart,type Peer,type Grant,type Verification,type OriginalInspection,type InspectionRequest} from './protocol'
 import {BUILD_MEDIA_LIMITS,buildMediaObjectKey,ZOEBUILD_TIMING} from '@zoeskoul/build-contracts'
 
 function fail():never{throw Error('STORAGE_UNAVAILABLE')}
 async function request(peer:Peer,input:unknown,signal?:AbortSignal,path:string=routes[peer]){
   const origin=storageOrigin()
   const body=JSON.stringify(input)
-  const timeout=AbortSignal.timeout((path===inspectionRoute||path===deliveryRoute)?ZOEBUILD_TIMING.storage.r2MaximumRequestMs+10_000:peer==='ai'?30_000:900_000)
-  const response=await fetch(origin+path,{method:'POST',headers:headers(peer,secret(peer),body,path),body,
-    signal:signal?AbortSignal.any([timeout,signal]):timeout,redirect:'error',cache:'no-store'})
-  if(!response.ok){await response.body?.cancel();fail()}
+  const timeout=AbortSignal.timeout((path===inspectionRoute||path===deliveryRoute||path===catalogReadRoute)?ZOEBUILD_TIMING.storage.r2MaximumRequestMs+10_000:peer==='ai'?30_000:900_000)
+  const signed=headers(peer,secret(peer),body,path)
+  const response=await fetch(origin+path,{method:'POST',headers:signed,body,
+    signal:signal?AbortSignal.any([timeout,signal]):timeout,redirect:'error',cache:'no-store'}).catch(error=>{
+      // Preserve existing product read-recovery classification only for the
+      // new read-only route. Never reinterpret an uncertain write as retryable.
+      if(path===catalogReadRoute&&!signal?.aborted)throw new BuildMediaR2Error('BUILD_MEDIA_R2_NETWORK_UNAVAILABLE')
+      throw error
+    })
+  if(!response.ok){
+    await response.body?.cancel()
+    if(path===catalogReadRoute&&[408,429,500,502,503,504].includes(response.status))throw new BuildMediaR2Error('BUILD_MEDIA_R2_READ_FAILED',response.status)
+    fail()
+  }
   return response
 }
 export async function verifyOriginal(input:Verification){
@@ -113,4 +124,13 @@ export async function uploadOriginalPart(input:OriginalPart,bytes:Uint8Array){
   if(response.status!==204||response.headers.get('x-storage-digest')!==input.partDigest||
     !etag||!/^"[0-9a-f]{32}"$/.test(etag)){await response.body?.cancel();fail()}
   return {partNumber:input.partNumber,byteLength:input.partBytes,etag}
+}
+
+export async function readCatalogObject(input:CatalogRead,signal?:AbortSignal){
+  const identity=catalogReadIdentity(input)
+  const response=await request('build',input,signal,catalogReadRoute)
+  const raw=response.headers.get('content-length'),length=Number(raw)
+  if(response.status!==200||!raw||!/^\d+$/.test(raw)||!Number.isSafeInteger(length)||length<1||length>catalogReadLimit(input.kind)||
+     response.headers.get('x-storage-digest')!==identity.sha256){await response.body?.cancel();fail()}
+  return readExact(response,length,identity.sha256)
 }
