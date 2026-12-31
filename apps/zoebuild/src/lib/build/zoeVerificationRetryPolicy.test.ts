@@ -1,5 +1,5 @@
 import {describe,it,expect} from "vitest";
-import {unchangedCompatibilityRejection,canRetryVerificationOnly,prepareStandaloneVerificationRecovery,verificationRetryCheckpointCurrent,verificationRetryDraftDigest,recoverableGatewayCheckpoint} from "./zoeVerificationRetryPolicy";
+import {unchangedCompatibilityRejection,canRetryVerificationOnly,prepareStandaloneVerificationRecovery,verificationRetryCheckpointCurrent,verificationRetryDraftDigest,recoverableGatewayCheckpoint,recoverableGatewayStartCheckpoint} from "./zoeVerificationRetryPolicy";
 import {readStandaloneDraftVerificationPlan} from "./standaloneDraftVerificationPlan";
 import type {ZoeAgentCheckpointState} from "./zoeAgentCheckpointState";
 const ordinary:ZoeAgentCheckpointState={phase:"verification-pending",nextStep:14,stagedEdits:[{path:"src/styles.css",content:".row { display: grid; }",create:false}],fullyReadPaths:["src/styles.css"],inspected:[["src/styles.css",[{start:0,end:23}]]],observations:[{action:"candidate-build-rejected",arguments:{draftSha256:"a".repeat(64)},response:{reason:"ISOLATED_COMPILER_ERRORS"}}],responseCorrections:0,proposalSummary:"Align the table",mediaReuse:true,mediaGeneration:true,publicProgress:true};
@@ -59,3 +59,14 @@ describe("acknowledged remote checkpoint recovery",()=>{
    expect(recoverableGatewayCheckpoint(state,"proposal-ready",14)).toBe(false);
  });
 });
+
+ it("retains only an unchanged ordinary working checkpoint after loss of an initial gateway response",()=>{
+  const working:ZoeAgentCheckpointState={...ordinary,phase:"working"};
+  expect(recoverableGatewayStartCheckpoint(working,structuredClone(working))).toBe(true);
+  for(const changed of [{...working,nextStep:15},{...working,stagedEdits:[]},{...working,observations:[]}])
+   expect(recoverableGatewayStartCheckpoint(changed,working)).toBe(false);
+  for(const excluded of [ordinary,{...working,phase:"proposal-ready" as const},{...working,sourceScope:"standalone-draft" as const},
+    {...working,pendingImage:{} as NonNullable<ZoeAgentCheckpointState["pendingImage"]>},
+    {...working,observations:[{action:"shopify_content_approval",arguments:{},response:{}}]}])
+   expect(recoverableGatewayStartCheckpoint(excluded,excluded)).toBe(false);
+ });

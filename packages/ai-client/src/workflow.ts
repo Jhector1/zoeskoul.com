@@ -21,7 +21,9 @@ export function responseProof(secret:string,nonce:string,body:string){
 export class WorkflowUnavailable extends Error{
   // True only when a successful project checkpoint callback was the last
   // local operation and its continuation response was lost. Not a retry grant.
-  constructor(readonly checkpointReplyLost=false){super('ZOEAI_WORKFLOW_UNAVAILABLE')}
+  // A lost initial project response precedes every local callback. Only the
+  // product can decide whether an existing durable checkpoint may be resumed.
+  constructor(readonly checkpointReplyLost=false,readonly startReplyLost=false){super('ZOEAI_WORKFLOW_UNAVAILABLE')}
 }
 export async function runWorkflow(authority:Authority,flow:Workflow,input:object,
     config=peer()):Promise<Exclude<Reply,{kind:'domain'|'call'|'failed'|'abandoned'}>>{
@@ -68,9 +70,9 @@ export async function runWorkflow(authority:Authority,flow:Workflow,input:object
       const body=JSON.stringify(request)
       const timeout=AbortSignal.timeout(60000)
       const requestSignal=signal?AbortSignal.any([signal,timeout]):timeout
-      const unavailable=(lost=false)=>{
+      const unavailable=(lost=false,startLost=lost)=>{
         signal?.throwIfAborted()
-        return new WorkflowUnavailable(lost&&checkpointAcknowledged)
+        return new WorkflowUnavailable(lost&&checkpointAcknowledged,startLost&&flow==='project'&&'flow' in request)
       }
       const {res,nonce}=await send(body,requestSignal).catch(()=>{throw unavailable(true)})
       if(!res.ok){
@@ -78,7 +80,7 @@ export async function runWorkflow(authority:Authority,flow:Workflow,input:object
         // outage or expired turn can be recovered at a proven checkpoint.
         // Authorization refusals, rate limits and malformed responses cannot.
         await res.body?.cancel().catch(()=>{})
-        throw unavailable(res.status===404||res.status===408||res.status===503)
+        throw unavailable(res.status===404||res.status===408||res.status===503,res.status===503)
       }
       const raw=await res.text().catch(()=>{throw unavailable(true)}),mac=res.headers.get('x-ai-response')??''
       if(!/^[a-f0-9]{64}$/.test(mac)||

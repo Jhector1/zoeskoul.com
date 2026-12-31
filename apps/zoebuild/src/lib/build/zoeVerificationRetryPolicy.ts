@@ -1,3 +1,4 @@
+import {isDeepStrictEqual} from "node:util";
 import {candidateCommitPolicyDigest} from "./zoeVerifiedCandidateEvidence";
 import {createHash} from "node:crypto";
 import type {ZoeAgentCheckpointState} from "./zoeAgentCheckpointState";
@@ -17,6 +18,14 @@ export function verificationRetryCheckpointCurrent(state:ZoeAgentCheckpointState
 export function recoverableGatewayCheckpoint(state:ZoeAgentCheckpointState,phase:ZoeAgentCheckpointState["phase"]|undefined,ordinal:number){
  return state.phase===phase&&state.nextStep===ordinal&&!state.pendingImage&&
    (state.phase==="working"||readyProposal(state)&&typeof state.proposalSummary==="string");
+}
+/** An initial remote response was lost before any product callback. Only
+ * resume the exact already-restored ordinary working checkpoint; no fresh
+ * task, approval, media, verification or standalone recovery is inferred. */
+export function recoverableGatewayStartCheckpoint(state:ZoeAgentCheckpointState,expected:ZoeAgentCheckpointState){
+ return state.sourceScope===undefined&&state.phase==="working"&&!state.shopifyApproval&&!state.shopifyMediaApproval&&
+   state.observations.at(-1)?.action!=="shopify_content_approval"&&
+   recoverableGatewayCheckpoint(state,"working",expected.nextStep)&&isDeepStrictEqual(state,expected);
 }
 /** Pure candidate conversion; the checkpoint store owns all authorization and
  * CAS. This does not attest compilation or grant any tool/AI execution. */

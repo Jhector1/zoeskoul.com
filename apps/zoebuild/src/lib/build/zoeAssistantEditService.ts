@@ -6,7 +6,7 @@ import {billingDenial,billingFailureReason,generationDenial} from "./zoeBillingD
 import {prepareCompatibleProject} from "@zoeskoul/build-preparation";
 import {verificationFailure} from "./verificationFailure";
 import {checkV1DatabaseAuthoring} from "@/lib/billing/v1DatabaseAuthoringAccess";
-import {canRetryVerificationOnly,recoverableGatewayCheckpoint,verificationRetryCheckpointCurrent,verificationRetryDraftDigest} from "./zoeVerificationRetryPolicy";
+import {canRetryVerificationOnly,recoverableGatewayCheckpoint,recoverableGatewayStartCheckpoint,verificationRetryCheckpointCurrent,verificationRetryDraftDigest} from "./zoeVerificationRetryPolicy";
 import "server-only";
 import {readZoeSavedRepairScope,savedRepairAllowsEdits} from "./zoeSavedRepairScope";
 import {readZoeRepairProvenance,matchesSavedRepairProvenance} from "./zoeSavedRepairScope";
@@ -552,26 +552,30 @@ export async function executeZoeEdit(req: Request, ctx: { params: Promise<{build
         return true;
       };
       let failedInputCountOrdinal:number|undefined;
-      const deferInterruptedCheckpoint=async(error:unknown):Promise<ZoeGenerationPause|null>=>{
+      const deferInterruptedCheckpoint=async(error:unknown,continueSlice:boolean):Promise<ZoeGenerationPause|null>=>{
         // The client only supplies this evidence after the checkpoint callback
         // returned successfully and before it invoked another product tool.
         // Reconstruct the saved ordinal, never the lost JavaScript continuation.
         const gatewayLost=error instanceof WorkflowUnavailable&&error.checkpointReplyLost&&(durablePhase==="working"||durablePhase==="proposal-ready");
-        const ordinal=gatewayLost?durableNextStep:recoverableMeteredInputCount(error)?failedInputCountOrdinal:undefined;
+        // A new remote slice may lose its first response before any callback.
+        // Only an already restored normal working checkpoint can be retained.
+        const startCheckpoint=error instanceof WorkflowUnavailable&&error.startReplyLost&&continueSlice&&!standaloneDraft&&!verificationOnly?restored?.state:undefined;
+        const ordinal=startCheckpoint?startCheckpoint.nextStep:gatewayLost?durableNextStep:recoverableMeteredInputCount(error)?failedInputCountOrdinal:undefined;
         if(ordinal===undefined||!backgroundAuthorized||!execution||!checkpointStore||!binding||
           !canRecover())return null;
         await recheckFundingAuthority();
         const current=await checkpointStore.read();
         if(!current||current.funding!==funding||
-          !recoverableGatewayCheckpoint(current.state,gatewayLost?durablePhase:"working",ordinal))return null;
+          !(startCheckpoint?recoverableGatewayStartCheckpoint(current.state,startCheckpoint):
+            recoverableGatewayCheckpoint(current.state,gatewayLost?durablePhase:"working",ordinal)))return null;
         // Keep the same sealed grant and checkpoint. The existing supervisor
         // owns reconstruction, epoch fencing, the retry limit and funding checks.
         // Neither a failed provider call nor an uncertain tool outcome is replayed here.
         recoveryPending=true;
-        console.warn("[ZOE-GENERATION-SUPERVISOR] checkpoint recovery deferred",{requestId,nextStep:current.state.nextStep,reason:gatewayLost?"gateway-continuation-lost":"model-input-count",phase:current.state.phase,
-          ...(!gatewayLost?{diagnostic:diagnoseZoeEditFailure(error,"agent_inspection")}:{})});
+        console.warn("[ZOE-GENERATION-SUPERVISOR] checkpoint recovery deferred",{requestId,nextStep:current.state.nextStep,reason:startCheckpoint?"gateway-start-lost":gatewayLost?"gateway-continuation-lost":"model-input-count",phase:current.state.phase,
+          ...(!gatewayLost&&!startCheckpoint?{diagnostic:diagnoseZoeEditFailure(error,"agent_inspection")}:{})});
         return {nextStep:current.state.nextStep,stagedFiles:current.state.stagedEdits.length,madeProgress:false,
-          message:gatewayLost?(current.state.phase==="proposal-ready"?"The AI response was interrupted after saving the completed proposal. The saved proposal will be recovered within its existing authorization without another model call.":
+          message:gatewayLost||startCheckpoint?(current.state.phase==="proposal-ready"?"The AI response was interrupted after saving the completed proposal. The saved proposal will be recovered within its existing authorization without another model call.":
             "Temporary AI service interruption. The saved task will resume from its retained checkpoint within its existing authorization."):
             "Temporary model input check interruption. The saved task will retry automatically within its existing authorization."};
       };
@@ -1254,7 +1258,7 @@ export async function executeZoeEdit(req: Request, ctx: { params: Promise<{build
             ? {ok:true,clarification:outcome.clarification}
             : {ok:true,proposal:outcome.proposal};
         } catch(error) {
-          const deferred=await deferInterruptedCheckpoint(error);
+          const deferred=await deferInterruptedCheckpoint(error,continueSlice);
           if(deferred)return {ok:true,paused:deferred};
           const paused=normalPause(error);
           if(paused)return {ok:true,paused};
