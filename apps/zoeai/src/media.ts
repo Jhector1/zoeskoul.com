@@ -1,3 +1,4 @@
+import {readImage} from '@zoeskoul/storage-client/client'
 import {createHash} from 'node:crypto'
 import {setTimeout as delay} from 'node:timers/promises'
 import type {Pool} from 'pg'
@@ -50,9 +51,20 @@ export async function mediaExecution(db:Pool,scope:Scope,d:MediaDispatch):Promis
       :videoGenerationFingerprint(parseVideoGenerationInput(data),model)
     if(fingerprint!==job.requestSha256||!!media.reference!==!!media.input.referenceAssetId)throw new Refused()
     if(media.reference){
-      const {mimeType,data}=media.reference
-      if(typeof data!=='string'||!['image/png','image/jpeg','image/webp'].includes(mimeType))throw new Refused()
-      const bytes=Buffer.from(data,'base64')
+      const {mimeType}=media.reference
+      if(!['image/png','image/jpeg','image/webp'].includes(mimeType))throw new Refused()
+      let bytes:Buffer
+      if('grant' in media.reference){
+        const grant=media.reference.grant
+        const i=grant?.image
+        if(!i||i.ownerId!==scope.userId||i.buildProjectId!==scope.projectId||i.jobId!==media.jobId||
+          i.mimeType!==mimeType||i.assetId!==media.input.referenceAssetId)throw new Refused()
+        bytes=await readImage(grant)
+        await binding()
+      }else{
+        if(typeof media.reference.data!=='string')throw new Refused()
+        bytes=Buffer.from(media.reference.data,'base64')
+      }
       const owned=await db.query(`SELECT 1 FROM "ZoeAiPrivateImage"
         WHERE id=$1 AND "ownerId"=$2 AND "buildProjectId"=$3 AND "mimeType"=$4 AND "byteLength"=$5 AND sha256=$6`,
         [media.input.referenceAssetId,scope.userId,scope.projectId,mimeType,bytes.length,createHash('sha256').update(bytes).digest('hex')])

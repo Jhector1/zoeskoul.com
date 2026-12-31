@@ -938,6 +938,9 @@ importers:
 
   packages/ai-client:
     dependencies:
+      '@zoeskoul/storage-client':
+        specifier: 'workspace:*'
+        version: link:../storage-client
       '@zoeskoul/app-config':
         specifier: 'workspace:*'
         version: link:../app-config

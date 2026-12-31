@@ -1,4 +1,5 @@
 import "server-only";
+import {verifyOriginal} from "@zoeskoul/storage-client/client";
 import {createHash} from "node:crypto";
 import {inspectPrivateProjectFile,isWebsiteLibraryFileMime,PROJECT_FILE_MAX_BYTES,BuildMediaStorageError,assertBuildMediaImageSignature,BUILD_MEDIA_LIMITS,R2_ORIGINAL_RANGE_BYTES} from "@zoeskoul/build-application";
 import {createZoeBuildOriginalMultipartStore} from "./cloudflareR2MediaServer";
@@ -14,7 +15,9 @@ import {inspectWebsiteLibraryFile} from "./inspectWebsiteLibraryFile";
 
 /** Internal composition only. No HTTP/browser feature activation in this patch. */
 export function createOwnedOriginalMultipartService(){
- return createDurableOriginalMultipart(createPrismaOriginalMultipartJournal(),createZoeBuildOriginalMultipartStore());
+ return createDurableOriginalMultipart(createPrismaOriginalMultipartJournal(),createZoeBuildOriginalMultipartStore(),
+   process.env.ZOESTORAGE_INTERNAL_URL===undefined?undefined:(scope,assetId,id)=>
+    verifyOriginal({...scope,assetId,writeId:id.writeId,sha256:id.key.split("/").at(-1)!,byteLength:id.byteLength}));
 }
 
 /** Reuse existing bounded format inspectors for small verified multipart objects.

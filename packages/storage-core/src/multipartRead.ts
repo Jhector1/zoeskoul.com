@@ -54,4 +54,3 @@ export async function readVerifiedMultipartPrefix(id:R2MultipartIdentity,parts:r
  for await(const chunk of reader.stream(0,bytes.length-1)){bytes.set(chunk,offset);offset+=chunk.length;}
  if(offset!==bytes.length)throw invalid();return bytes;
 }
-

@@ -1,5 +1,7 @@
 import "server-only";
-import {ingestPrivateBuildMediaImage,readPrivateBuildMediaImage} from "@zoeskoul/build-application";
+import {generationImageReference} from "./generationImageReference";
+import type {Grant} from "@zoeskoul/storage-client/protocol";
+import {ingestPrivateBuildMediaImage} from "@zoeskoul/build-application";
 import {createCreditMeteredImageJobPort} from "@/lib/build/zoeMediaJobStore";
 import {enforceSameOriginPost} from "@zoeskoul/platform-server/http";
 import {createZoeBuildPrivateR2ObjectStore} from "@/lib/build/cloudflareR2MediaServer";
@@ -23,22 +25,16 @@ export async function generateZoeProjectImage(req:Request,projectId:string,readI
     if(agent&&agent.userId!==userId)throw new MediaGenerationError("BUILD_FORBIDDEN",403);
     const {fundingScope,adminSupportByUserId,customerSupportActor}=await authorizeLocalCreditMediaStart(authorized,"image");
     const input=parseMediaGenerationInput(await readInput());
-    const provider=createZoeOpenAiImageProvider({...scope,jobId:input.requestId,referenceAssetId:input.referenceAssetId});
+
     const store=createZoeBuildPrivateR2ObjectStore();
-    let reference:ZoeMediaReference|undefined;
+    let reference:ZoeMediaReference|undefined,grant:Grant|undefined;
     if(input.referenceAssetId){
       await requirePrivateMediaReadBudget(userId,scope.buildProjectId);
-      const image=await readPrivateBuildMediaImage({actorUserId:userId,buildProjectId:scope.buildProjectId,
-        ownership:bound.ownership,assetId:input.referenceAssetId,catalog:bound.catalog,store});
-      const mime=image?.asset.mimeType;
-      if(!image || (mime!=="image/png"&&mime!=="image/jpeg"&&mime!=="image/webp"))
-        throw new MediaGenerationError("MEDIA_REFERENCE_INVALID",400);
-      if(image.asset.origin==="uploaded"){
-        const {hasSettledUploadedImage}=await import("./zoeUploadedImage");
-        if(!await hasSettledUploadedImage(userId,scope.buildProjectId,input.referenceAssetId))throw new MediaGenerationError("MEDIA_REFERENCE_INVALID",409);
-      }
-      reference={mimeType:mime,bytes:image.bytes};
+      const access={actorUserId:userId,buildProjectId:scope.buildProjectId,
+        ownership:bound.ownership,assetId:input.referenceAssetId,catalog:bound.catalog,store};
+      ({reference,grant}=await generationImageReference(access,input.requestId,"image"));
     }
+    const provider=createZoeOpenAiImageProvider({...scope,jobId:input.requestId,referenceAssetId:input.referenceAssetId,...(grant?{grant}:{})});
     const port=createCreditMeteredImageJobPort({...scope,modelId:provider.model,request:input,fundingScope,...(adminSupportByUserId?{adminSupportByUserId}:{}),...(customerSupportActor?{customerSupportActor}:{})});
     const job=await runMediaImageGeneration({...port,
       claim:async()=>{await agent?.checkExecution();return port.claim();},

@@ -1,3 +1,5 @@
+import {serviceProof,wireDigest} from '@zoeskoul/app-config/service-proof'
+import type {Grant} from '@zoeskoul/storage-client/protocol'
 import {createHash, randomUUID} from 'node:crypto'
 import type {AiJsonRequest, AiJsonTextResult, AiJsonOpenAiStreamError, AiJsonIncompleteResponseError, AiJsonResponseRejectedError} from '@zoeskoul/ai-json'
 
@@ -29,7 +31,7 @@ export type Scope = {
 import type {ZoeImageGenerationRequest,ZoeVideoGenerationRequest,ZoeMediaProviderResult,ZoeMediaReference} from './zoeMediaGenerationProvider'
 export type MediaCommand =
   | {jobId:string,providerJobId:string,action:'poll'}
-  | {jobId:string,action:'start',input:(Omit<ZoeImageGenerationRequest,'reference'>|Omit<ZoeVideoGenerationRequest,'reference'>)&{referenceAssetId?:string},reference?:{mimeType:ZoeMediaReference['mimeType'],data:string}}
+  | {jobId:string,action:'start',input:(Omit<ZoeImageGenerationRequest,'reference'>|Omit<ZoeVideoGenerationRequest,'reference'>)&{referenceAssetId?:string},reference?:{mimeType:ZoeMediaReference['mimeType']} & ({data:string}|{grant:Grant})}
 export type MediaDispatch = {id:string,provider:string,model:string,media:MediaCommand}
 export type TextDispatch = {
   id:string
@@ -58,7 +60,6 @@ export function isTerminalFrame(frame:Frame){
   return !['summary','commentary','download','bytes'].includes(frame.kind)
 }
 export function digest(data:unknown){return createHash('sha256').update(JSON.stringify(data)).digest('hex')}
-import {serviceProof,wireDigest} from '@zoeskoul/app-config/service-proof'
 export {wireDigest}
 export function proof(secret:string,method:string,path:string,scope:string,body:string,time:string,nonce:string){
   return serviceProof('zoeai-v1',secret,method,path,scope,body,time,nonce)

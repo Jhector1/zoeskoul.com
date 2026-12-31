@@ -4,7 +4,7 @@ import {ZOEBUILD_MEDIA_LIMITS} from '@zoeskoul/build-contracts'
 import type {ZoeImageGenerationRequest,ZoeVideoGenerationRequest,ZoeMediaGenerationProvider,ZoeMediaProviderResult} from './zoeMediaGenerationProvider'
 import {ZOE_GEMINI_VIDEO_MODEL,ZOE_OPENAI_IMAGE_MODEL} from './mediaModels'
 
-type Binding={ownerId:string,buildProjectId:string,jobId:string,referenceAssetId?:string}
+type Binding={grant?:import("@zoeskoul/storage-client/protocol").Grant,ownerId:string,buildProjectId:string,jobId:string,referenceAssetId?:string}
 export function mediaConfigured(kind:'video'|'image',env:Readonly<Record<string,string|undefined>>=process.env){
   try{
     peer(env)
@@ -46,7 +46,7 @@ function provider<T extends ZoeVideoGenerationRequest|ZoeImageGenerationRequest>
     if(request.kind!==kind)throw Error('ZOEAI_MEDIA_KIND')
     const {reference,...params}=request as ZoeImageGenerationRequest|ZoeVideoGenerationRequest
     return execute({action:'start',jobId,input:{...params,referenceAssetId},
-      ...(reference?{reference:{mimeType:reference.mimeType,data:Buffer.from(reference.bytes).toString('base64')}}:{})},signal)
+      ...(binding.grant?{reference:{mimeType:binding.grant.image.mimeType,grant:binding.grant}}:reference?{reference:{mimeType:reference.mimeType,data:Buffer.from(reference.bytes).toString('base64')}}:{})},signal)
   },...(video?{poll:(providerJobId:string,signal?:AbortSignal,onCompleted?:()=>Promise<void>,leaseId?:string)=>
     execute({action:'poll',jobId,providerJobId},signal,onCompleted,leaseId)}:{})}
 }
