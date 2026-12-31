@@ -1,6 +1,6 @@
 import type {Prisma,PrismaClient} from "@zoeskoul/db";
 import {growth,type Context} from "../mail/policy";
-import type {mailObjects} from "@zoeskoul/storage-core/mail";
+import type {MailObjectPersistencePort,MailPayloadKind} from "@zoeskoul/storage-core/mailIdentity";
 
 type Tx=Prisma.TransactionClient;
 function need(value:unknown,code:string):asserts value{if(!value)throw Error(code)}
@@ -35,8 +35,8 @@ export async function retainedObjectUsage(tx: Tx, tenantId: string) {
 // RLS and the caller's product authorizer are rechecked before replacing SQL bytes.
 export async function persistMailObject(
   client:PrismaClient, lock:(tx:Tx,tenantId:string)=>Promise<unknown>,
-  tenantId:string,kind:"message"|"form-upload"|"media"|"campaign-artifact",
-  {namespace,port}:ReturnType<typeof mailObjects>,
+  tenantId:string,kind:MailPayloadKind,
+  {namespace,port}:MailObjectPersistencePort,
   load:(tx:Tx)=>Promise<{bytes:Uint8Array,ctx:Context}|null>,
   attach:(tx:Tx,objectKey:string,bytes:Uint8Array<ArrayBuffer>)=>Promise<void>,
 ) {

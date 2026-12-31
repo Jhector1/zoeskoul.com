@@ -8,6 +8,11 @@
  * reclamation port supports only native original-object deletion.
  * Media and publish artifacts use separate fixed private key policies.
  */
+import { BuildMediaR2Error, refuse } from "./r2Errors";
+import { hex, sha256 } from "./objectDigest";
+import { MAIL_PRIVATE_KEY, createMailObjectIdentity, type MailPrivateObjectKind, type MailPrivateObjectReference } from "./mailIdentity";
+export { BuildMediaR2Error } from "./r2Errors";
+export type { MailPrivateObjectKind, MailPrivateObjectReference } from "./mailIdentity";
 import type { BuildMediaPrivateObjectStore } from "./projectMediaStorage";
 import { NATIVE_AV_MIME_BY_EXTENSION,WEBSITE_PASSIVE_ASSET_MIME_BY_EXTENSION,PROJECT_FILE_MIMES,PRIVATE_ORIGINAL_PART_BYTES,PRIVATE_ORIGINAL_MAX_PARTS,ZOEBUILD_PROJECT_LIMITS,ZOEBUILD_HOSTING_LIMITS,ZOEBUILD_TIMING } from "@zoeskoul/build-contracts";
 
@@ -17,17 +22,6 @@ export type BuildMediaR2Configuration = Readonly<{
   accessKeyId: string;
   secretAccessKey: string;
 }>;
-
-export class BuildMediaR2Error extends Error {
-  readonly code: string;
-  readonly status: number | null;
-  constructor(code: string, status: number | null = null) {
-    super(code);
-    this.code = code;
-    this.status = status;
-    this.name = "BuildMediaR2Error";
-  }
-}
 
 const MIB = 1024 * 1024;
 // R2's documented effective maximum (5 TiB minus 5 GiB). Not a plan limit.
@@ -63,13 +57,6 @@ const SECRET_KEY = /^[A-Za-z0-9+\/=_-]{16,256}$/;
 const IMAGE_MIME = new Set(["image/png", "image/jpeg", "image/webp", "image/avif"]);
 const encoder = new TextEncoder();
 
-function refuse(code: string): never { throw new BuildMediaR2Error(code); }
-function hex(bytes: Uint8Array): string {
-  return Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("");
-}
-async function sha256(data: Uint8Array): Promise<string> {
-  return hex(new Uint8Array(await crypto.subtle.digest("SHA-256", Uint8Array.from(data))));
-}
 async function hmac(key: Uint8Array, value: string): Promise<Uint8Array> {
   const cryptoKey = await crypto.subtle.importKey("raw", Uint8Array.from(key), {name: "HMAC", hash: "SHA-256"}, false, ["sign"]);
   return new Uint8Array(await crypto.subtle.sign("HMAC", cryptoKey, encoder.encode(value)));
@@ -183,47 +170,13 @@ export function createCloudflareR2OriginalMultipartStore(rawConfig:BuildMediaR2C
  * Callers must reserve the exact reference durably before writing, and must
  * establish tenant membership again before reading any persisted reference.
  */
-export type MailPrivateObjectKind = "message" | "attachment" | "form-upload" | "campaign-artifact" | "media" | "export";
-export type MailPrivateObjectReference = Readonly<{
-  version: 1;
-  objectKey: string;
-  sha256: string;
-  byteLength: number;
-}>;
-const MAIL_PRIVATE_KEY = /^mail-private\/v1\/[0-9a-f]{64}\/(?:message|attachment|form-upload|campaign-artifact|media|export)\/[0-9a-f]{64}$/;
 const MAIL_PRIVATE_BUCKET = /^zoemail-r2(?:-[a-z0-9]+(?:-[a-z0-9]+)*)?$/;
-const MAIL_PRIVATE_KINDS = new Set<MailPrivateObjectKind>(["message", "attachment", "form-upload", "campaign-artifact", "media", "export"]);
-const DIGEST = /^[0-9a-f]{64}$/;
 export function createCloudflareR2MailObjectStore(rawConfig: BuildMediaR2Configuration,
     scope: Readonly<{tenantId: string; kind: MailPrivateObjectKind; maxBytes: number}>, options: R2Options = {}) {
   if (!rawConfig || !MAIL_PRIVATE_BUCKET.test(rawConfig.bucket)) refuse("MAIL_R2_BUCKET_INVALID");
-  if (!scope || typeof scope.tenantId !== "string" || !scope.tenantId || scope.tenantId.length > 256 ||
-      scope.tenantId !== scope.tenantId.trim() || /[\u0000-\u001f\u007f]/.test(scope.tenantId) ||
-      !MAIL_PRIVATE_KINDS.has(scope.kind) || !Number.isSafeInteger(scope.maxBytes) || scope.maxBytes < 1 ||
-      scope.maxBytes > 0x7fffffff) refuse("MAIL_R2_SCOPE_INVALID");
-  const {tenantId, kind, maxBytes} = scope;
+  const {prefix, size, referenceFor, validatedReference} = createMailObjectIdentity(scope);
+  const {kind, maxBytes} = scope;
   const {store, listMail} = createPrivateStore(rawConfig, options, MAIL_PRIVATE_KEY, maxBytes, new Set(["application/octet-stream"]));
-  // Do not embed customer email addresses or other identifiers in remote keys.
-  const prefix = async () => `mail-private/v1/${await sha256(encoder.encode(tenantId))}/${kind}/`;
-  function size(bytes: Uint8Array) {
-    if (!(bytes instanceof Uint8Array) || bytes.byteLength < 1 || bytes.byteLength > maxBytes)
-      refuse("MAIL_R2_SIZE_INVALID");
-  }
-  async function referenceFor(bytes: Uint8Array): Promise<MailPrivateObjectReference> {
-    size(bytes);
-    const snapshot = Uint8Array.from(bytes);
-    const digest = await sha256(snapshot);
-    return Object.freeze({version: 1, objectKey: (await prefix()) + digest, sha256: digest, byteLength: snapshot.byteLength});
-  }
-  async function validatedReference(input: MailPrivateObjectReference): Promise<MailPrivateObjectReference> {
-    // Snapshot before the first await; no caller-controlled mutation during I/O.
-    const ref = {...input};
-    if (ref.version !== 1 || typeof ref.sha256 !== "string" || !DIGEST.test(ref.sha256) ||
-        typeof ref.objectKey !== "string" || !MAIL_PRIVATE_KEY.test(ref.objectKey) ||
-        !Number.isSafeInteger(ref.byteLength) || ref.byteLength < 1 || ref.byteLength > maxBytes ||
-        ref.objectKey !== (await prefix()) + ref.sha256) refuse("MAIL_R2_REFERENCE_INVALID");
-    return ref;
-  }
   async function checkedRead(ref: MailPrivateObjectReference): Promise<Uint8Array> {
     const bytes = await store.read(ref.objectKey);
     if (!bytes) refuse("MAIL_R2_OBJECT_MISSING");

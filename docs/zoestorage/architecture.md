@@ -41,3 +41,22 @@ Physical identity is the scoped bucket plus immutable key. Multiple logical
 references include revision manifests, pinned variants and Mail foreign keys.
 A matching digest is never a cross-tenant capability. Adoption receipts are
 audit evidence only and cannot authorize a read, release a hold or drive purge.
+
+## Mail delegation boundary (V1F2)
+
+The credential-free Mail identity and payload limits now live in
+`storage-core/mailIdentity`. The local R2 adapter uses the same identity;
+`persistMailObject` accepts an immutable write port, not a concrete R2 adapter.
+The existing tenant lock, SQL staging, reference reservation, verified upload
+and final attach transaction are unchanged. This is an extraction, not remote
+Mail cutover. The local Mail inventory remains intentionally separate.
+
+Remote Mail must preserve the production per-tenant login/RLS boundary. A
+single shared Mail signing key for every tenant is not sufficient. Authorize
+exact operation, tenant, kind, namespace, object key, length and digest using
+a tenant-bound credential or a short-lived capability issued under the
+current tenant SQL login. Recheck enabled tenant and exact journal state on
+the service, deny unverified normal reads, and do not grant the storage
+runtime broad Mail table access. Preserve pending bytes and the exact reserved
+reference on uncertain uploads; never fall back silently after remote refusal.
+Any wider authority or migration must be reviewed and tested before cutover.

@@ -8,8 +8,9 @@ import { endpoint, hostname } from "./network";
 import {mailProviderEnabled,mailActionEnabled} from "./runtimePolicy";
 import { open, type Account } from "./vault";
 import { contactEmail } from "@zoeskoul/platform-server/mail/contracts";
+import { MAIL_PAYLOAD_LIMITS } from "@zoeskoul/storage-core/mailIdentity";
 
-export const MAX_SOURCE = 4 * 1024 * 1024;
+export const MAX_SOURCE = MAIL_PAYLOAD_LIMITS.message;
 export type Box = Account & { secret: string | null; provider: string; saveSent: boolean };
 export function need(value: unknown, code = "INVALID_REQUEST"): asserts value {
   if (!value) throw Error(code);

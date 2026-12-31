@@ -1,23 +1,24 @@
 // Server-owned byte persistence. The existing SQL rows are the durable staging
 // source; a journal entry precedes remote I/O. Never clear the only copy.
 import {mailObjects,type MailPrivateObjectReference} from "@zoeskoul/storage-core/mail";
+import {MAIL_PAYLOAD_LIMITS,type MailPayloadKind} from "@zoeskoul/storage-core/mailIdentity";
 import {persistMailObject} from "@zoeskoul/platform-server/storage/mail";
 export {retainedObjectUsage} from "@zoeskoul/platform-server/storage/mail";
 import { allowance, permit, projectAuthority, syncContext } from "@zoeskoul/platform-server/mail/policy";
 import { attestMailWorker } from "./runtime";
 import { db, lock, type Tx } from "./store";
-import { digest, MAX_SOURCE, need } from "./provider";
+import { digest, need } from "./provider";
 
-export const FORM_UPLOAD_BYTES = 500000;
-export const mediaLimit = 1_000_000;
-export const deliveryLimit = 2_000_000;
-export type Kind = "message" | "form-upload" | "media" | "campaign-artifact";
+export const FORM_UPLOAD_BYTES = MAIL_PAYLOAD_LIMITS["form-upload"];
+export const mediaLimit = MAIL_PAYLOAD_LIMITS.media;
+export const deliveryLimit = MAIL_PAYLOAD_LIMITS["campaign-artifact"];
+export type Kind = MailPayloadKind;
 type DeliveryKey = { deliveryId: string; attempt: number };
 type Pointer = { bytes: Uint8Array | null; ref: (MailPrivateObjectReference & { namespace: string }) | null };
 type Target = ({ kind: "campaign-artifact" } & DeliveryKey) | { kind: "message"; boxId: string; id: string } | { kind: "form-upload"; eventId: string } | { kind: "submission"; actionId: string };
 export function storage(tenantId: string, kind: Kind) {
   // Distinct Mail credentials. Never fall back to the IDE account or bucket.
-  return mailObjects({tenantId,kind,maxBytes:({message:MAX_SOURCE,"form-upload":FORM_UPLOAD_BYTES,media:mediaLimit,"campaign-artifact":deliveryLimit})[kind]});
+  return mailObjects({tenantId,kind,maxBytes:MAIL_PAYLOAD_LIMITS[kind]});
 }
 export async function payloadPointer(tx: Tx, tenantId: string, kind: Kind,
   bytes: Uint8Array | null, objectKey: string | null): Promise<Pointer> {
