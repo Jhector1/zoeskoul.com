@@ -2,9 +2,11 @@ import type { RequestHandler } from "express";
 import { interactiveRunReqSchema } from "@zoeskoul/code-contracts";
 import { startDockerSession } from "../services/docker/startDockerSession.js";
 import { getRequiredActorKey } from "../middleware/serviceAuth.js";
+import { LEARNING_RELEASE_MAINTENANCE } from "../services/sessions/learningReleaseAdmission.js";
 import { inspectLearningLabRequest } from "../services/execution/learningLabMode.js";
 
 export function statusForError(message: string) {
+  if (message === LEARNING_RELEASE_MAINTENANCE) return 503;
   if (message === "Unauthorized") return 401;
   if (message === "Administrative learning labs are disabled.") return 403;
   if (message === "Administrative learning lab isolation is not configured.") return 503;

@@ -38,6 +38,7 @@ import { proxyFetchBuildPreviewRoute } from "./routes/build.previews.proxyFetch.
 import { resolveBuildPreviewCapabilityRoute } from "./routes/build.previews.resolveCapability.js";
 import { cancelBuildPreviewRoute } from "./routes/build.previews.cancel.js";
 import { drainBuildProjectPreviewsRoute, releaseBuildProjectPreviewDrainRoute } from "./routes/build.previews.projectDrain.js";
+import { learningReleaseAdmission } from "./services/sessions/learningReleaseAdmission.js";
 import { getSessionStats } from "./services/sessions/sessionStore.js";
 import { env } from "./lib/env.js";
 import {
@@ -156,8 +157,14 @@ app.use("/build/previews",(req,res,next)=>{
 });
 
 // Authenticated healthcheck for Caddy/smoke tests.
-app.get("/health", (_req, res) => {
-  res.status(200).json({ ok: true, observedAt: Date.now(), stats: getSessionStats(),
+app.get("/health", (req, res) => {
+  const stats = getSessionStats();
+  const learningOperator = process.env.RUNNER_EXECUTION_POOL === "zoeskoul-learning" &&
+    ["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(req.socket.remoteAddress ?? "") &&
+    req.header("x-actor-key") === "operator:learning-deployment-v1";
+  if (learningOperator) res.setHeader("Cache-Control", "no-store");
+  res.status(200).json({ ok: true, observedAt: Date.now(), stats,
+    ...(learningOperator ? {learningRelease: learningReleaseAdmission.snapshot(stats)} : {}),
     ...(process.env.RUNNER_EXECUTION_POOL === "zoebuild" ? {zoebuildDeployment: zoebuildDeploymentSnapshot()} : {}),
   });
 });

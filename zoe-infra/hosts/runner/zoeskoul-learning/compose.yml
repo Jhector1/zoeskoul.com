@@ -9,6 +9,13 @@ services:
     - .env
     environment:
       JUDGE0_URL: http://judge0:2358
+    volumes:
+    - type: bind
+      source: /etc/zoe-housekeeper/learning-runner-admission
+      target: /run/learning-release-admission
+      read_only: true
+      bind:
+        create_host_path: false
     depends_on:
       judge0:
         condition: service_healthy

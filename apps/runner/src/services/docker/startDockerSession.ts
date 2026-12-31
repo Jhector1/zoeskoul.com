@@ -31,6 +31,7 @@ import { resolveAdminSessionTimeoutPolicy } from "../execution/adminSessionTimeo
 import { consumeStartToken } from "../sessions/startRateLimit.js";
 import { resolveOwnedShellSession } from "../sessions/ownedShellSession.js";
 import { LearningCapacityRecovery, LearningStartQueue, learningSessionTakeoverEnabled } from "../sessions/learningSessionTakeover.js";
+import { learningReleaseAdmission } from "../sessions/learningReleaseAdmission.js";
 import { learningWindowOwnership } from "../sessions/learningWindowOwnership.js";
 import { confirmDockerResourceAbsent } from "../execution/adminRevocationVerification.js";
 import {
@@ -258,7 +259,8 @@ function normalizeRequest(req: InteractiveRunReq): NormalizedRequest {
 const learningStartQueue = new LearningStartQueue();
 const learningCapacityRecovery = new LearningCapacityRecovery();
 function coordinateLearningStart<T>(owner: string, task: () => Promise<T>): Promise<T> {
-  return learningSessionTakeoverEnabled(process.env) ? learningStartQueue.run(owner, task) : task();
+  return learningReleaseAdmission.run(() =>
+    learningSessionTakeoverEnabled(process.env) ? learningStartQueue.run(owner, task) : task());
 }
 
 async function retireDetachedLearningShell(session: SessionRecord) {

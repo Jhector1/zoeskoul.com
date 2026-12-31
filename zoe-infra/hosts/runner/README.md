@@ -55,3 +55,45 @@ cd /opt/zoeskoul/zoe-infra/hosts/runner
 ```
 
 No automatic deployment or systemd changes are performed by the patch installer.
+
+## Learning routine-release admission (HK3C3I)
+
+The Learning Runner now requires a root-owned operator marker in production
+(`NODE_ENV=production`, `RUNNER_EXECUTION_POOL=zoeskoul-learning`). The Learning
+Compose service alone mounts `/etc/zoe-housekeeper/learning-runner-admission`
+read-only at `/run/learning-release-admission`. The directory must be owned by
+UID 0, mode 0755; its empty `open` file must be owned by UID 0, mode 0644,
+with one link. A missing file in a valid directory is deliberate closure;
+missing or invalid directory, invalid file or inaccessible state denies starts
+but is not evidence of deliberate closure. Neither a request nor a forwarded
+header may change the marker. Do not mount it in student executors.
+
+For an **unmanaged development host only**, provision the new directory and
+marker before the existing development deployment. Do not overwrite an existing
+marker, change its ownership to a learner, or reopen a deliberately closed
+fence. A first installation on a managed production host requires a separately
+qualified transition: the old running image does not implement this fence, and
+its Compose configuration does not include the mount. Do not install or open
+this marker on production using the development deployment instructions.
+
+Normal and signed-admin starts, including the per-owner start queue and
+mutating IDE ownership claims, share one admission boundary. Closure does not
+cancel, reclaim or time out an already-admitted session. Existing input,
+streaming, heartbeat and cancellation remain available; Judge0 is independent.
+Admission exceptions for new standard/admin starts return HTTP 503.
+
+The existing authenticated `/health` route additionally exposes
+`learningRelease` only to the actual loopback socket with actor
+`operator:learning-deployment-v1` (normal service authentication still applies).
+It includes explicit marker state, queued/in-flight starts, active session
+count, pending session slots and retained session records. `sessionRegistryIdle`
+is true only for deliberate closure with all those counts zero. This is not
+an authorization to restart: the native release controller must additionally
+prove exact mounted configuration, rootless execution resources, outstanding
+cleanup, operator state, retained services, revision and image admission.
+
+Offline policy test (Node 22+, no Docker access):
+
+```
+node --experimental-strip-types --test apps/runner/scripts/learning-release-admission.test.mjs
+```

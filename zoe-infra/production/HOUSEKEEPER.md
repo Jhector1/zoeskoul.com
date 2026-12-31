@@ -1046,3 +1046,16 @@ not permission for blind rollback. Actual CI API output, Compose execution,
 operator login/transport, external worker continuity and Stripe delivery must
 be proven in rehearsal before installation. Do not enable the legacy mutation
 paths or deploy the new migration based on offline fixture success.
+
+### HK3C3I — Learning Runner start-fence prerequisite
+
+The existing Learning image-staging path is unchanged. The next native
+Learning image replacement needs a durable workload fence, not a point-in-time
+zero-session observation. HK3C3I adds a read-only operator marker and counts
+work before entry into the existing serialized start queue. It also exposes
+an authenticated loopback-only session-registry observation. This deliberately
+does not qualify the initial transition from an old fence-unaware Runner,
+perform host marker transitions, replace containers, inspect rootless cleanup
+resources, or hand off staged release slots. See `hosts/runner/README.md` for
+the exact marker contract. Do not deploy this checkpoint to production on its
+own. No new database migration, image-retention engine or Judge0 change.

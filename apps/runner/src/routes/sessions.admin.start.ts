@@ -3,6 +3,7 @@ import { getRequiredActorKey } from "../middleware/serviceAuth.js";
 import { AdminGrantError, verifyAdminGrant } from "../services/execution/learningAdminGrant.js";
 import { startDockerAdminSession } from "../services/docker/startDockerSession.js";
 import { validLearningWindow } from "../services/sessions/learningWindowOwnership.js";
+import { LEARNING_RELEASE_MAINTENANCE } from "../services/sessions/learningReleaseAdmission.js";
 import { statusForError } from "./sessions.start.js";
 
 /** Operator/trusted-backend endpoint. The public web PTY API never calls it. */
@@ -22,7 +23,8 @@ export const startAdminSessionRoute: RequestHandler = async (req, res) => {
     const out = await startDockerAdminSession(ownerKeyOrReject(actorKey), grant, body.windowId);
     return res.status(out.ok ? 200 : statusForError(out.error)).json(out);
   } catch (error) {
-    const status = error instanceof AdminGrantError ? error.status : 500;
+    const status = error instanceof AdminGrantError ? error.status :
+      error instanceof Error && error.message === LEARNING_RELEASE_MAINTENANCE ? 503 : 500;
     return res.status(status).json({ ok: false,
       error: error instanceof Error ? error.message : "Unable to start admin lab." });
   }
