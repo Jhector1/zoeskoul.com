@@ -115,7 +115,7 @@ describe('checkpoint recovery evidence',()=>{
     const raw=JSON.stringify(value),nonce=new Headers(init.headers).get('x-ai-nonce')!
     return new Response(raw,{headers:{'x-ai-response':valid?responseProof(config.secret,nonce,raw):'0'.repeat(64)}})
   }
-  it.each(['network','404','503','body'] as const)('identifies a lost checkpoint response (%s) without replaying the checkpoint',async kind=>{
+  it.each(['network','404','408','503','body'] as const)('identifies a lost checkpoint response (%s) without replaying the checkpoint',async kind=>{
     const checkpoint=vi.fn(async()=>{}),generate=vi.fn(),requests:unknown[]=[]
     vi.stubGlobal('fetch',async(_url:string,init:RequestInit)=>{
       const body=JSON.parse(String(init.body));requests.push(body)
@@ -130,7 +130,7 @@ describe('checkpoint recovery evidence',()=>{
     expect(checkpoint).toHaveBeenCalledTimes(1);expect(generate).not.toHaveBeenCalled()
     expect(requests).toHaveLength(3);expect(requests[2]).toEqual({key:'saved',abandon:true})
   })
-  it.each(['403','429','bad-proof','checkpoint-fault','later-tool','initial-loss','signed-failure'] as const)('does not authorize checkpoint reconstruction for %s',async kind=>{
+  it.each(['403','429','bad-proof','checkpoint-fault','later-tool','later-tool-408','initial-loss','signed-failure'] as const)('does not authorize checkpoint reconstruction for %s',async kind=>{
     const checkpoint=vi.fn(async()=>{if(kind==='checkpoint-fault')throw Error('write failed')})
     const generate=vi.fn(async()=>({text:'paid result'}))
     let calls=0
@@ -139,7 +139,8 @@ describe('checkpoint recovery evidence',()=>{
       calls++
       if(kind==='initial-loss')throw new TypeError('closed')
       if(calls===1)return respond(init,{kind:'call',operation:'checkpoint',key:'saved',args:[{nextStep:1}]})
-      if(kind==='later-tool'&&calls===2)return respond(init,{kind:'call',operation:'generate',key:'paid',args:[]})
+      if((kind==='later-tool'||kind==='later-tool-408')&&calls===2)return respond(init,{kind:'call',operation:'generate',key:'paid',args:[]})
+      if(kind==='later-tool-408'&&calls===3)return new Response('{}',{status:408})
       if(kind==='403'||kind==='429')return new Response('{}',{status:Number(kind)})
       if(kind==='bad-proof')return respond(init,{kind:'done',value:{}},false)
       if(kind==='signed-failure')return respond(init,{kind:'failed'})
@@ -148,7 +149,7 @@ describe('checkpoint recovery evidence',()=>{
     await expect(runWorkflow({scope:projectScope,check:async()=>{}},'project',{checkpoint,generate},config))
       .rejects.toMatchObject({message:'ZOEAI_WORKFLOW_UNAVAILABLE',checkpointReplyLost:false})
     expect(checkpoint).toHaveBeenCalledTimes(kind==='initial-loss'?0:1)
-    expect(generate).toHaveBeenCalledTimes(kind==='later-tool'?1:0)
+    expect(generate).toHaveBeenCalledTimes(kind==='later-tool'||kind==='later-tool-408'?1:0)
   })
   it('preserves explicit abort instead of deferring checkpoint reconstruction',async()=>{
     const controller=new AbortController(),checkpoint=vi.fn(async()=>{}),generate=vi.fn()

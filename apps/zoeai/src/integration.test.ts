@@ -1,4 +1,5 @@
 import {runWorkflow} from '@zoeskoul/ai-client/workflow'
+import type {ZoeAgentCheckpointState} from '../../zoebuild/src/lib/build/zoeAgentCheckpointState'
 import {it,expect,describe,afterAll,beforeAll,vi} from 'vitest'
 import {Pool} from 'pg'
 import {spawn} from 'node:child_process'
@@ -25,6 +26,9 @@ const key=randomBytes(32)
 const request={user:'private customer text',system:'private instructions',schemaName:'test'}
 const output={text:'{"ok":true}',metadata:{provider:'openai',temperature:0,model:'fixture',schemaName:'test'}}
 const job=():TextDispatch=>({id:'zb-'+randomUUID(),provider:'openai',model:'fixture',request,summary:true,commentary:true})
+const projectFixture=()=> ({workspace:{version:2,language:'web',nodes:[{id:'home',kind:'file',name:'index.tsx',parentId:null,content:'export const value=1;',createdAt:1,updatedAt:1}]},conversation:[],userRequest:'Create the landing page',system:'Build',
+      project:{title:'Fixture',stackId:'react-v1',sourceVersion:2,activePath:null},maxSteps:2})
+const projectStep=(step:number)=>({text:JSON.stringify(step===0?{kind:'read',path:'index.tsx',query:'',prefix:'',offset:0,limit:24000,summary:'',edits:[]}:{kind:'propose',path:'',query:'',prefix:'',offset:0,limit:0,summary:'Ready',edits:[{path:'landing.html',create:true,content:'<h1>Welcome</h1>'}]})})
 const metadata={providerId:'openai',model:'fixture',capabilities:{text:true as const,image:false,audio:false,video:false}}
 const resolve:Resolve=async()=>({...metadata,async generateJsonText(input){
   await input.onReasoningSummaryDelta?.('progress')
@@ -246,35 +250,87 @@ describe.skipIf(!host)('private PostgreSQL attempt protocol',()=>{
       expect(provider).toHaveBeenCalledOnce()
     }finally{vi.unstubAllGlobals();vi.unstubAllEnvs()}
   },15000)
-  it('starts and drains independent gateway and worker processes against the migrated database',async()=>{
-    async function reserve(){
+  // Reuse the real entry point and the private socket fixture for all process tests.
+  async function reservePort(){
     const probe=createServer().listen(0,'127.0.0.1')
     await once(probe,'listening')
-    const a=probe.address()
-    if(!a||typeof a==='string')throw Error()
-    return {port:a.port,probe}
-    }
-    const [a,b]=await Promise.all([reserve(),reserve()])
-    await Promise.all([a,b].map(({probe})=>new Promise<void>(done=>probe.close(()=>done()))))
-    const start=(role:string)=>spawn(process.execPath,['--import','tsx','src/main.ts'],{
-      env:{PATH:process.env.PATH,NODE_ENV:'test',ZOEAI_ROLE:role,ZOEAI_LANES:'verification',
-        ZOEAI_DATABASE_URL:'postgresql://zoeai_test@localhost/postgres?host='+encodeURIComponent(host!),
-        ZOEAI_BUILD_SECRET:secret,ZOEAI_DATA_KEY:key.toString('hex'),ZOEAI_PORT:String(role==='worker'?b.port:a.port)},
-      stdio:['ignore','ignore','inherit']})
-    const children=[start('gateway'),start('worker')]
+    const address=probe.address()
+    if(!address||typeof address==='string')throw Error('fixture address')
+    return {port:address.port,probe}
+  }
+  const releasePort=({probe}:Awaited<ReturnType<typeof reservePort>>)=>new Promise<void>(done=>probe.close(()=>done()))
+  const startService=(role:'gateway'|'worker',port:number)=>spawn(process.execPath,['--import','tsx','src/main.ts'],{
+    env:{PATH:process.env.PATH,NODE_ENV:'test',ZOEAI_ROLE:role,ZOEAI_LANES:'verification',
+      ZOEAI_DATABASE_URL:'postgresql://zoeai_test@localhost/postgres?host='+encodeURIComponent(host!),
+      ZOEAI_BUILD_SECRET:secret,ZOEAI_DATA_KEY:key.toString('hex'),ZOEAI_PORT:String(port)},
+    stdio:['ignore','ignore','inherit']})
+  async function stopService(child:ReturnType<typeof startService>,signal:'SIGTERM'|'SIGKILL'){
+    if(child.exitCode!==null||child.signalCode!==null)return [child.exitCode,child.signalCode]
+    const exit=once(child,'exit')
+    child.kill(signal)
+    return await exit
+  }
+  const waitReady=(endpoint:string)=>vi.waitFor(async()=>expect((await fetch(endpoint+'/health/ready',{signal:AbortSignal.timeout(1000)})).status).toBe(200),{timeout:15000})
+  it('starts and drains independent gateway and worker processes against the migrated database',async()=>{
+    const [a,b]=await Promise.all([reservePort(),reservePort()])
+    await Promise.all([a,b].map(releasePort))
+    const children=[startService('gateway',a.port),startService('worker',b.port)]
     try{
-      await vi.waitFor(async()=>expect((await fetch('http://127.0.0.1:'+a.port+'/health/ready')).status).toBe(200),{timeout:15000})
-      await vi.waitFor(async()=>expect((await fetch('http://127.0.0.1:'+b.port+'/health/ready')).status).toBe(200),{timeout:10000})
+      await Promise.all([a,b].map(({port})=>waitReady('http://127.0.0.1:'+port)))
     }finally{
-      const results=await Promise.all(children.map(async child=>{
-        if(child.exitCode!==null)return child.exitCode
-        const exit=once(child,'exit')
-        child.kill('SIGTERM')
-        return (await exit)[0]
-      }))
-      expect(results).toEqual([0,0])
+      const results=await Promise.all(children.map(child=>stopService(child,'SIGTERM')))
+      expect(results.map(result=>result[0])).toEqual([0,0])
     }
-  },30000)
+  },40000)
+  it.each(['working','proposal-ready','model-outcome'] as const)('replaces the gateway process at the %s boundary without replaying a callback',async boundary=>{
+    const id=randomUUID(),actor='restart-'+id,projectId='project-'+id,codeId='code-'+id,epoch=randomUUID(),sessionHash=randomBytes(32).toString('hex')
+    await db.query('INSERT INTO "CodeProject" VALUES ($1,2,$2,NULL)',[codeId,actor])
+    await db.query(`INSERT INTO "BuildProject" VALUES ($1,$2,'draft')`,[projectId,codeId])
+    await db.query('INSERT INTO "ZoeBuildGenerationAccountAuthority" VALUES ($1,$2)',[actor,epoch])
+    await db.query('INSERT INTO "ZoeBuildGenerationSessionAuthority" VALUES ($1,$2,$3,NULL)',[actor,epoch,sessionHash])
+    const s:Scope={userId:actor,workspaceId:actor,projectId,revision:2,sessionHash,expiresAt:Date.now()+180000,capability:'website.edit'}
+    const authority={scope:s,check:()=>authorizeProject(db,s)}
+    const reservation=await reservePort()
+    await releasePort(reservation)
+    const config={secret,origin:'http://127.0.0.1:'+reservation.port}
+    let child=startService('gateway',reservation.port),restarted=false
+    const replace=async()=>{
+      expect(restarted).toBe(false)
+      restarted=true
+      expect((await stopService(child,'SIGKILL'))[1]).toBe('SIGKILL')
+      child=startService('gateway',reservation.port)
+      await waitReady(config.origin)
+    }
+    let saved:ZoeAgentCheckpointState|undefined
+    const steps:number[]=[]
+    // Only the gateway is killed. This fixture retains the product callback's
+    // snapshot; encrypted product persistence and financial settlement are
+    // tested separately. No external provider or production credentials exist.
+    const checkpoint=vi.fn(async(state:ZoeAgentCheckpointState)=>{
+      saved=structuredClone(state)
+      if(!restarted&&state.nextStep>0&&state.phase===boundary)await replace()
+    })
+    const generate=vi.fn(async(_request:unknown,step:number)=>{
+      steps.push(step)
+      if(boundary==='model-outcome'&&!restarted)await replace()
+      return projectStep(step)
+    })
+    const data={...projectFixture(),checkpoint,generate}
+    try{
+      await waitReady(config.origin)
+      await expect(runWorkflow(authority,'project',data,config)).rejects.toMatchObject({message:'ZOEAI_WORKFLOW_UNAVAILABLE',checkpointReplyLost:boundary!=='model-outcome'})
+      expect(restarted).toBe(true)
+      expect(saved?.phase).toBe(boundary==='proposal-ready'?'proposal-ready':'working')
+      expect(saved?.nextStep).toBe(boundary==='proposal-ready'?2:boundary==='working'?1:0)
+      expect(steps).toEqual(boundary==='proposal-ready'?[0,1]:[0])
+      if(boundary==='model-outcome')return // Requires product/ledger reconciliation; never retry automatically here.
+      const result=await runWorkflow(authority,'project',{...data,restoreCheckpoint:saved,resumeCheckpoint:true},config)
+      expect(result).toMatchObject({kind:'done'})
+      if(result.kind!=='done')throw Error('Expected recovered proposal')
+      expect(JSON.parse((result.value as {text:string}).text)).toMatchObject({summary:'Ready',edits:[{path:'landing.html'}]})
+      expect(steps).toEqual([0,1])
+    }finally{await stopService(child,'SIGKILL')}
+  },90000)
   it('propagates cancellation to a running provider and never redispatches it',async()=>{
     const d=job()
     await store.submit(scope,d)
@@ -477,10 +533,8 @@ describe.skipIf(!host)('private PostgreSQL attempt protocol',()=>{
   it('executes the bundled project loop and Mail prompt over authenticated turns, preserving domain exceptions',async()=>{
     const config={secret,origin}
     const authority={scope:{...scope,revision:2},check:async()=>{}}
-    const data={workspace:{version:2,language:'web',nodes:[{id:'home',kind:'file',name:'index.tsx',parentId:null,content:'export const value=1;',createdAt:1,updatedAt:1}]},conversation:[],userRequest:'Create the landing page',system:'Build',
-      project:{title:'Fixture',stackId:'react-v1',sourceVersion:2,activePath:null},maxSteps:2}
-    const generation=vi.fn(async(_r:unknown,step:number)=>({text:JSON.stringify(step===0?{kind:'read',path:'index.tsx',query:'',prefix:'',offset:0,limit:24000,summary:'',edits:[]}:{kind:'propose',path:'',query:'',prefix:'',offset:0,limit:0,summary:'Ready',
-      edits:[{path:'landing.html',create:true,content:'<h1>Welcome</h1>'}]})}))
+    const data=projectFixture()
+    const generation=vi.fn(async(_r:unknown,step:number)=>projectStep(step))
     const result=await runWorkflow(authority,'project',{...data,generate:generation},config)
     expect(result.kind).toBe('done')
     expect(generation).toHaveBeenCalledTimes(2)

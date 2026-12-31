@@ -75,10 +75,10 @@ export async function runWorkflow(authority:Authority,flow:Workflow,input:object
       const {res,nonce}=await send(body,requestSignal).catch(()=>{throw unavailable(true)})
       if(!res.ok){
         // A restarted gateway may no longer own this continuation. A service
-        // outage is also recoverable at a proven checkpoint, but a refusal,
-        // rate limit or malformed response must not grant reconstruction.
+        // outage or expired turn can be recovered at a proven checkpoint.
+        // Authorization refusals, rate limits and malformed responses cannot.
         await res.body?.cancel().catch(()=>{})
-        throw unavailable(res.status===404||res.status===503)
+        throw unavailable(res.status===404||res.status===408||res.status===503)
       }
       const raw=await res.text().catch(()=>{throw unavailable(true)}),mac=res.headers.get('x-ai-response')??''
       if(!/^[a-f0-9]{64}$/.test(mac)||
