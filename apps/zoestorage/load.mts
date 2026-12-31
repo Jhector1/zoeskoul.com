@@ -1,10 +1,11 @@
 // Synthetic private-loopback workload. Requires a stopped/restarted rehearsal
-// fixture on 58438 and its synthetic PG credentials. No provider adapter.
+// fixture on 58436 and its synthetic PG credentials. No provider adapter.
 import assert from 'node:assert/strict'
 import {once} from 'node:events'
 import {createHash,randomUUID} from 'node:crypto'
 import {resolve} from 'node:path'
 import {Pool} from 'pg'
+import {originalWrites} from './src/originalWrites'
 import {gateway} from './src/http'
 import {uploadOriginalPart,readImage} from '@zoeskoul/storage-client/client'
 import {headers,publicationReadRoute,imageGrant} from '@zoeskoul/storage-client/protocol'
@@ -13,11 +14,17 @@ import {createMailObjectIdentity,MAIL_PAYLOAD_LIMITS} from '@zoeskoul/storage-co
 import {publicationKey} from '@zoeskoul/storage-core/keys'
 const root=process.env.STORAGE_FIXTURE_ROOT!
 assert(root?.startsWith(resolve('.cache')+'/rehearse.')&&/\/rehearse\.[a-zA-Z0-9]{8}$/.test(root))
-const db=new Pool({host:'127.0.0.1',port:58438,user:'storage_test',database:'storage_retire',max:10})
+const db=new Pool({host:'127.0.0.1',port:58436,user:'storage_test',database:'storage_retire',max:10})
 assert.equal((await db.query('SHOW data_directory')).rows[0].data_directory,root+'/db')
 const checkpoint=process.argv[2]==='checkpoint'
-const fence=checkpoint?async(_:unknown,_k:string,_a:string,f:()=>Promise<unknown>)=>f():
-  (await import('./src/retirementAuthority')).dispatched
+// Synthetic journal row. Run both versions' real validation, dispatch,
+ // PostgreSQL round trips and acknowledgement logic on the same workload.
+const journal={async query(sql:string,params:unknown[]){
+  const marker='FROM "ZoeStorageOriginalWritePart"'
+  assert(sql.includes(marker))
+  const fixture='(VALUES ($1::text,$2::text,$3::text,$4::text,$5::text,$6::bigint,$7::text,$8::text,$9::int,$10::int,$11::text,NULL::text)) AS fixture(id,"ownerId","buildProjectId","objectKey",sha256,"byteLength","writeId","uploadId","partNumber","partBytes","partDigest",etag)'
+  return db.query(sql.replace(marker,'FROM '+fixture),params)
+}} as unknown as Pool
 let busy=0,peak=0,queued=0
 db.on('acquire',()=>{peak=Math.max(peak,++busy);queued=Math.max(queued,db.waitingCount)})
 db.on('release',()=>busy--)
@@ -35,6 +42,9 @@ let saturated:ReturnType<typeof Promise.withResolvers<void>>,images=0
 let barrier:ReturnType<typeof Promise.withResolvers<void>>|undefined,waiting=0,streams=0
 async function work(){
   await db.query('SELECT 1')
+  await pause()
+}
+async function pause(){
   if(barrier){
     const gate=barrier
     if(++waiting===6)saturated.resolve()
@@ -47,15 +57,14 @@ const api=gateway(db,keys,{
 },{
   async inventory(){await work();return list},
   async put(_token:string,receive:any){await work();assert.equal(sha(await receive(ref)),ref.sha256);return {sha256:ref.sha256,result:'created'}}
-} as never,{
-  async part(v:any,b:Buffer){
-    await work()
-    return fence(db,'project-media/owner/site/'+v.assetId+'/'+v.sha256,'part',async()=>{
-      assert.equal(sha(b),partDigest)
-      return {etag:'"'+digest.slice(0,32)+'"',sha256:partDigest}
-    })
-  }
-} as never,undefined,{
+} as never,originalWrites(journal,{
+  async putPart(_id,n,b){
+    await pause()
+    assert.equal(sha(Buffer.from(b)),partDigest)
+    return {etag:'"'+digest.slice(0,32)+'"',byteLength:b.length,partNumber:n}
+  },
+  async begin(){throw Error('unused')},async recoverStartedUpload(){throw Error('unused')}
+}),undefined,{
   async read(_v:unknown,signal:AbortSignal){
     await work()
     return {sha256:digest,bytes:(async function*(){

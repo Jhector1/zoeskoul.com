@@ -17,7 +17,7 @@ const key=buildMediaObjectKey({ownerId:v.ownerId,buildProjectId:v.buildProjectId
 const id={key,writeId:v.writeId,byteLength:bytes.length,uploadId:'fixture-upload'}
 const part={...v,uploadId:id.uploadId,partNumber:1,partBytes:bytes.length,partDigest:hash(bytes)}
 const etag='"'+'d'.repeat(32)+'"'
-function fixture(){
+function fixture(refuse?:'dispatch'|'ack'){
   let phase='starting',dispatched=false,created=false,enabled=true,recorded:string|null=null,begins=0,parts=0,revokeOnPart=false
   const nonces=new Set<string>()
   const exact=[v.assetId,v.ownerId,v.buildProjectId,key,v.sha256,v.byteLength,v.writeId]
@@ -31,8 +31,11 @@ function fixture(){
       dispatched=true;return {rowCount:1}
     }
     if(sql.includes('FROM "ZoeStorageOriginalWritePart"')){
-      const ok=authorized&&phase==='uploading'&&JSON.stringify(params.slice(7))===JSON.stringify([id.uploadId,1,bytes.length,hash(bytes)])
-      return {rowCount:ok?1:0,rows:ok?[{etag:recorded}]:[]}
+      const ok=authorized&&phase==='uploading'&&JSON.stringify(params.slice(7,11))===JSON.stringify([id.uploadId,1,bytes.length,hash(bytes)])
+      expect(params).toHaveLength(12)
+      expect(params[11]).toMatch(/^[a-f0-9-]{36}$/)
+      expect(sql).toMatch(/zoestorage_(dispatch|ack)/)
+      return {rowCount:ok?1:0,rows:ok?[{etag:recorded,allowed:!refuse||!sql.includes('zoestorage_'+refuse)}]:[]}
     }
     if(sql.includes('FROM "ZoeStorageOriginalWrite"')){
       const ok=authorized&&phase==='starting';return {rowCount:ok?1:0,rows:ok?[{mimeType:'application/pdf'}]:[]}
@@ -85,6 +88,16 @@ it('authenticates exact part bytes and claims, rejects tampered frames and repla
     expect(f.counts()).toEqual([0,2]);f.revokeDuringPart()
     await expect(uploadOriginalPart(part,bytes)).rejects.toThrow();expect(f.counts()).toEqual([0,3])
   }finally{vi.unstubAllEnvs();await api.drain()}
+})
+it('rejects retirement before provider dispatch and lost acknowledgements after it',async()=>{
+  for(const point of ['dispatch','ack'] as const){
+    const f=fixture(point);f.upload()
+    const api=await serve(f)
+    try{
+      await expect(uploadOriginalPart(part,bytes)).rejects.toThrow()
+      expect(f.counts()).toEqual([0,point==='dispatch'?0:1])
+    }finally{vi.unstubAllEnvs();await api.drain()}
+  }
 })
 it('uses an existing exact recorded receipt without an R2 write',async()=>{
   const f=fixture();f.upload();f.record();const api=await serve(f)

@@ -23,7 +23,7 @@ type Multipart=ReturnType<typeof createCloudflareR2OriginalMultipartStore>
 export function fencedMultipart(db:Pool,p:Multipart):Multipart{
   return {...p,
     begin:i=>dispatched(db,i.key,'begin',()=>p.begin(i)),
-    putPart:(i,n,b)=>dispatched(db,i.key,'part',()=>p.putPart(i,n,b)),
+    // Part dispatch is atomic with originalWrites' journal projection.
     complete:(i,parts)=>dispatched(db,i.key,'complete',()=>p.complete(i,parts))}
 }
 type Ports={

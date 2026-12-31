@@ -1,4 +1,4 @@
-import {createHash} from 'node:crypto'
+import {createHash,randomUUID} from 'node:crypto'
 import type {Pool} from 'pg'
 import {buildMediaObjectKey} from '@zoeskoul/build-contracts'
 import {planR2Multipart,r2MultipartPartBytes,type createCloudflareR2OriginalMultipartStore} from '@zoeskoul/storage-core/cloudflareR2ObjectStore'
@@ -54,19 +54,26 @@ export function originalWrites(db:Pool,port:Port){
       requireAccess(r2MultipartPartBytes(planR2Multipart(v.byteLength),v.partNumber)===v.partBytes)
       const id={...identity(v),uploadId:v.uploadId}
       const params=[v.assetId,v.ownerId,v.buildProjectId,id.key,v.sha256,v.byteLength,v.writeId,v.uploadId,v.partNumber,v.partBytes,v.partDigest]
-      const load=async()=>{
-        signal.throwIfAborted()
-        const r=await db.query<{etag:string|null}>(`SELECT etag FROM "ZoeStorageOriginalWritePart" WHERE ${predicate}
-          AND "uploadId"=$8 AND "partNumber"=$9 AND "partBytes"=$10 AND "partDigest"=$11`,params)
-        requireAccess(r.rowCount===1)
+      // Piggyback the fence on the two mandatory journal reads. Each
+      // autocommit statement finishes before or after provider I/O. Never
+      // dispatch for a missing row, a retired key or an existing receipt.
+      const ticket=randomUUID()
+      const load=async(acknowledge:boolean)=>{
+        if(!acknowledge)signal.throwIfAborted()
+        const evidence=acknowledge?'public.zoestorage_ack($4,$12)':
+          "CASE WHEN etag IS NULL THEN public.zoestorage_dispatch($4,'part',$12) ELSE true END"
+        const r=await db.query<{etag:string|null;allowed:boolean}>(`SELECT etag, ${evidence} AS allowed
+          FROM "ZoeStorageOriginalWritePart" WHERE ${predicate}
+          AND "uploadId"=$8 AND "partNumber"=$9 AND "partBytes"=$10 AND "partDigest"=$11`,[...params,ticket])
+        requireAccess(r.rowCount===1&&r.rows[0]?.allowed===true)
         signal.throwIfAborted()
         return r.rows[0]!.etag
       }
-      const old=await load()
+      const old=await load(false)
       if(old!==null){requireAccess(/^"[0-9a-f]{32}"$/.test(old));return {etag:old,sha256:v.partDigest}}
       const receipt=await port.putPart(id,v.partNumber,bytes)
       requireAccess(receipt.partNumber===v.partNumber&&receipt.byteLength===v.partBytes&&/^"[0-9a-f]{32}"$/.test(receipt.etag))
-      const current=await load()
+      const current=await load(true)
       requireAccess(current===null||current===receipt.etag)
       return {etag:receipt.etag,sha256:v.partDigest}
     }

@@ -13,6 +13,12 @@ beforeEach(()=>{
   vi.stubEnv('ZOESTORAGE_INTERNAL_URL','http://127.0.0.1:8078');
 });
 afterEach(()=>{vi.unstubAllEnvs();vi.unstubAllGlobals()});
+it('refuses an incomplete rollout before reading local credentials',()=>{
+  vi.stubEnv('ZOEMAIL_STORAGE_MODE',undefined);
+  expect(()=>storage('tenant-a','message')).toThrow('MAIL_STORAGE_CONFIGURATION');
+  expect(()=>inventoryStorage('tenant-a')).toThrow('MAIL_STORAGE_CONFIGURATION');
+  expect(local).not.toHaveBeenCalled();
+});
 it('uses tenant database grants and exact bytes without constructing a local R2 port',async()=>{
   query.mockResolvedValue([{token}]);
   const {port}=storage('tenant-a','message');

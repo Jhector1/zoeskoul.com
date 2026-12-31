@@ -10,8 +10,13 @@ async function issue(tenantId:string,namespace:string,kind:MailPayloadKind,opera
       ${tenantId},${ref.objectKey},${namespace},${kind},${ref.sha256},${ref.byteLength}::integer,${operation})::text AS token`;
   return row?.token;
 }
-export function storage(tenantId:string,kind:MailPayloadKind){
+function storageMode(){
   const mode=process.env.ZOEMAIL_STORAGE_MODE;
+  if(mode===undefined&&process.env.ZOESTORAGE_INTERNAL_URL!==undefined)throw Error("MAIL_STORAGE_CONFIGURATION");
+  return mode;
+}
+export function storage(tenantId:string,kind:MailPayloadKind){
+  const mode=storageMode();
   if(mode===undefined||mode==="local")return mailObjects({tenantId,kind,maxBytes:MAIL_PAYLOAD_LIMITS[kind]});
   if(mode!=="remote")throw Error("MAIL_STORAGE_CONFIGURATION");
   const namespace=process.env.ZOEMAIL_STORAGE_NAMESPACE;
@@ -19,7 +24,7 @@ export function storage(tenantId:string,kind:MailPayloadKind){
   return remoteMailObjects(tenantId,kind,namespace,(operation,ref)=>issue(tenantId,namespace,kind,operation,ref));
 }
 export function inventoryStorage(tenantId:string){
-  const mode=process.env.ZOEMAIL_STORAGE_MODE;
+  const mode=storageMode();
   if(mode===undefined||mode==="local"){
     const {namespace,port}=mailObjects({tenantId,kind:"message",maxBytes:MAIL_PAYLOAD_LIMITS.message});
     return {namespace,inventory:()=>port.inventory(),async verify(kind:MailPayloadKind,ref:MailPrivateObjectReference){
