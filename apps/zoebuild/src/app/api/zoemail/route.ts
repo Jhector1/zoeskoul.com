@@ -37,7 +37,7 @@ export async function POST(req:Request){
  if(!owned)throw Error();return owned;
  };
  const project=await check();
- const transport=createRequiredZoeBuildAssistantTransport({transport:createZoeBuildAiJsonTransport(await resolveProjectAssistantTextModel(userId),{userId,workspaceId:userId,projectId,capability:plan?"email.propose":"email.design"},req.signal),userId,operationId:"zm:"+createHash("sha256").update(JSON.stringify([userId,projectId,plan===true,requestId])).digest("hex"),purpose:"edit",beforeReserve:async()=>{await check();}});
+ const transport=createRequiredZoeBuildAssistantTransport({transport:createZoeBuildAiJsonTransport(await resolveProjectAssistantTextModel(userId),{userId,workspaceId:userId,projectId,epoch:session.epoch,expiresAt:session.expiresAt,capability:plan?"email.propose":"email.design"},req.signal),userId,operationId:"zm:"+createHash("sha256").update(JSON.stringify([userId,projectId,plan===true,requestId])).digest("hex"),purpose:"edit",beforeReserve:async()=>{await check();}});
  const draft=await draftMail(input,project.title,transport);
  await check();
  return Response.json(draft,{headers:{"Cache-Control":"no-store"}});

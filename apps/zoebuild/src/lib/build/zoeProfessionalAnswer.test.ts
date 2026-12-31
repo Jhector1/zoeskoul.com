@@ -33,7 +33,7 @@ describe("E17L.5 professional answer architecture",()=>{
   it("requires canonical owner and entitlement gates on the second operation",()=>{
     const route=source("./zoeAssistantAnswerService.ts");
     for(const fragment of ["getBuildProjectCommand(","enforceSameOriginPost(req)","await executionFence()",
-      "createZoeConversationTransport({userId:access.userId!", "ZOE_CHAT_MESSAGE_MAX_UTF8_BYTES"])
+      "createZoeConversationTransport(aiProjectScope(req,", "ZOE_CHAT_MESSAGE_MAX_UTF8_BYTES"])
       expect(route).toContain(fragment);
     expect(route).not.toContain("directProviderCall");
     expect(route).not.toContain("createRequiredZoeBuildAssistantTransport");

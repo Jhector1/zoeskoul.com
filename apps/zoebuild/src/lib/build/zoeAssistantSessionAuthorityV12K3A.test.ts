@@ -55,7 +55,7 @@ describe("V12K3A session-authority distinction",()=>{
       expect(code).toContain("rateLimit(");
       if(routeName==="answer"){
         expect(code).not.toContain("requireZoeAiBillingOperationId(");
-        expect(code).toContain("createZoeConversationTransport({userId:access.userId!");
+        expect(code).toContain("createZoeConversationTransport(aiProjectScope(req,");
         expect(code).toContain("await checkAuthority()");
         expect(code).not.toContain("requireAiCreditReservation(");
       }else expect(code).toContain("requireZoeAiBillingOperationId(");

@@ -1,6 +1,7 @@
 import type {Pool} from 'pg'
 import {assertAiJsonInputEnvelope,boundedAiJsonOutputTokens,type AiJsonTransport} from '@zoeskoul/ai-json'
 import {capabilities,digest,type Scope,type Dispatch} from '@zoeskoul/ai-client/protocol'
+import {localProjectTextScope,deriveLocalProjectTextPolicy} from '@zoeskoul/ai-core/localPolicy'
 import {createProvider} from '@zoeskoul/ai-core/providers'
 import {PROJECT_TEXT_CANDIDATE,boundReviewedProjectTextPolicy} from '@zoeskoul/ai-core/projectTextPolicyBounds'
 import {readProductionAiBillingRegistry,type TextOperation} from '@zoeskoul/ai-core/productionAiBillingRegistry'
@@ -17,6 +18,9 @@ function selection(operation:TextOperation|'search',agent:boolean){
     return {candidate:PROJECT_TEXT_CANDIDATE,policy:null}
   }
   if(operation==='conversation')return conversationRoute()
+  if(localProjectTextScope('service',{NODE_ENV:process.env.NODE_ENV,DATABASE_URL:process.env.ZOEAI_DATABASE_URL})){
+    return {candidate:PROJECT_TEXT_CANDIDATE,policy:deriveLocalProjectTextPolicy(PROJECT_TEXT_CANDIDATE,new Date(),agent?'agent_step':'short_text')}
+  }
   const publication=readProductionAiBillingRegistry()
   const candidate=operationCandidate(publication,operation)
   const reviewed=validateProductionZoeBuildBillingRegistry(publication,candidate,new Date())
@@ -61,7 +65,13 @@ export function resolver(pool:Pool):Resolve{
     if(!r||Object.keys(r).some(k=>!['system','user','schemaName','responseJsonSchema','maxOutputTokens',
         'serviceTier','clientRequestId','requestReasoningSummary'].includes(k)))throw new Refused(400)
     if(scope.projectId){
-      const owner=await pool.query('SELECT 1 FROM "ZoeAiAuthorizedProject" WHERE id=$1 AND "ownerId"=$2',[scope.projectId,scope.userId])
+      if(typeof scope.expiresAt!=='number'||!Number.isSafeInteger(scope.expiresAt)||scope.expiresAt<=Date.now())throw new Refused()
+      const mail=capabilities[scope.capability].product==='zoemail'
+      if(mail?!scope.epoch:!scope.sessionHash||!Number.isSafeInteger(scope.revision))throw new Refused()
+      const owner=await pool.query(`SELECT 1 FROM "ZoeAiAuthorizedProject" p JOIN "ZoeAiActiveGrant" a
+        ON a."userId"=p."ownerId" WHERE p.id=$1 AND p."ownerId"=$2 AND
+        (CASE WHEN $3 THEN a.epoch::text=$4 ELSE a."sessionHash"=$5 AND p."currentVersion"=$6 END) LIMIT 1`,
+        [scope.projectId,scope.userId,mail,scope.epoch,scope.sessionHash,scope.revision])
       if(!owner.rowCount)throw new Refused()
     }
     if(scope.capability==='email.propose'&&r.schemaName!=='ZoeMailProposalV1'||

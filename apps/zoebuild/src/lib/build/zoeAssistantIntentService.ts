@@ -1,3 +1,4 @@
+import {aiProjectScope} from "./aiProjectScope";
 import {billingDenial,billingFailureReason,generationDenial} from "./zoeBillingDiagnostic";
 import {retryZoeReadOnlyIntent,isRecoverableIntentCategory} from "./zoeReadOnlyIntentRecovery";
 import {isSimpleFrontendRequest,hasFrontendOnlyBase} from "@/lib/build/zoeFrontendRecoveryPolicy";
@@ -359,7 +360,7 @@ export async function executeZoeIntent(req: Request, ctx: {params: Promise<{buil
       managedPostgresqlDraft:standaloneDraftAvailable?"supported-private-source-draft; subscription authorization checked before execution":"unavailable",existingStandaloneApplication,databaseAuthoringAllowed:await checkV1DatabaseAuthoring(access).then(v=>!v).catch(()=>false)};
     const databaseProposalAvailable=Boolean(mediaScope&&existingStandaloneApplication&&aiEditAllowed&&capabilityEvidence.databaseAuthoringAllowed);
     phase="transport_setup";
-    const transport=createZoeConversationTransport({userId:access.userId!,workspaceId:access.userId!,projectId:buildProjectId,capability:"chat.respond"},req.signal);
+    const transport=createZoeConversationTransport(aiProjectScope(req,access.userId!,buildProjectId,project.sourceVersion,"chat.respond"),req.signal);
     const creditMedia = true;
     const imageReadiness = await creditMediaIntentReadiness({access,userId},"image").catch(()=>"access-unavailable" as const);
     const imageEnabled=imageReadiness==="available";

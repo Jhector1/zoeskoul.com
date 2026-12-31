@@ -37,6 +37,8 @@ export function client(scope:Scope,config=peer()){
     }finally{await reader.cancel().catch(()=>{})}
   }
   async function run(payload:Dispatch,request:AiJsonRequest,signal=AbortSignal.timeout(300000)):Promise<AiJsonTextResult>{
+    signal=AbortSignal.any([signal,AbortSignal.timeout(300000)])
+    signal.throwIfAborted()
     const path='/v1/executions/'+payload.id
     const cancel=()=>{void call(path+'/cancel',{}).then(r=>r.body?.cancel()).catch(()=>{})}
     signal.addEventListener('abort',cancel,{once:true})
@@ -78,12 +80,13 @@ export function client(scope:Scope,config=peer()){
 }
 
 export function remoteTransport(provider:string,model:string,scope:Scope,operationKey?:string,signal?:AbortSignal):AiJsonTransport{
+  const api=client(scope)
   const payload=(request:AiJsonRequest):Dispatch=>({
     provider,model,request,operationKey,id:request.clientRequestId??'zb-'+randomUUID(),
     summary:!!request.onReasoningSummaryDelta,commentary:!!request.onCommentaryMessage
   })
   return {providerId:provider,model,capabilities:{text:true,image:provider==='openai',video:false,audio:false},
     billingEndpointBaseUrl:provider==='openai'?'https://api.openai.com/v1':provider==='deepseek'?'https://api.deepseek.com':undefined,
-    ...(provider==='openai'?{countInputTokens:(r:AiJsonRequest)=>client(scope).count(payload(r))}:{}),
-    generateJsonText:(r)=>client(scope).run(payload(r),r,signal)}
+    ...(provider==='openai'?{countInputTokens:(r:AiJsonRequest)=>api.count(payload(r))}:{}),
+    generateJsonText:(r)=>api.run(payload(r),r,signal)}
 }

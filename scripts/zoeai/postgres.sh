@@ -9,7 +9,9 @@ initdb -U "$PGUSER" -D "$root/data" -A trust --no-locale -E UTF8 >"$root/init.lo
 pg_ctl -D "$root/data" -l "$root/log" -o "-h '' -k $root" -w start
 trap 'pg_ctl -D "$root/data" -m fast -w stop' EXIT
 psql -X -v ON_ERROR_STOP=1 <<'SQL'
-CREATE TABLE "CodeProject"(id text PRIMARY KEY,"ownerId" text,"archivedAt" timestamp);
+CREATE TABLE "ZoeBuildGenerationAccountAuthority"("userId" text PRIMARY KEY,epoch uuid);
+CREATE TABLE "ZoeBuildGenerationSessionAuthority"("userId" text,epoch uuid,"sessionHash" text,"revokedAt" timestamp);
+CREATE TABLE "CodeProject"(id text PRIMARY KEY,"currentVersion" int,"ownerId" text,"archivedAt" timestamp);
 CREATE TABLE "BuildProject"(id text PRIMARY KEY,"codeProjectId" text,status text);
 CREATE TABLE "AiCreditReservation"(id text PRIMARY KEY,"userId" text,"pricingVersionId" text,"idempotencyKey" text,status text);
 CREATE TABLE "AiCreditProviderRequest"("clientRequestId" text PRIMARY KEY,"requestSha256" text,provider text,model text,"reservationId" text,"providerResponseId" text,"createdAt" timestamp DEFAULT now());

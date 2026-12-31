@@ -1,5 +1,7 @@
 import {it,expect,describe,afterAll,beforeAll,vi} from 'vitest'
 import {Pool} from 'pg'
+import {spawn} from 'node:child_process'
+import {createServer} from 'node:net'
 import {randomBytes,randomUUID} from 'node:crypto'
 import {once} from 'node:events'
 import {readFileSync} from 'node:fs'
@@ -52,7 +54,7 @@ describe.skipIf(!host)('private PostgreSQL attempt protocol',()=>{
     expect((await fetch(origin+path,{headers:h})).status).toBe(403)
     expect((await fetch(origin+path,{headers:headers('x',path,scope,'')})).status).toBe(403)
     await expect(api({...scope,workspaceId:'other'}).models()).rejects.toThrow('403')
-    expect((await fetch(origin+'/v1/executions',{method:'POST',headers:h,body:'x'.repeat(17000)})).status).toBe(413)
+    expect((await fetch(origin+'/v1/executions',{method:'POST',headers:headers(secret,'/v1/executions',scope,'x'.repeat(17000)),body:'x'.repeat(17000)})).status).toBe(413)
   })
   it('requires exact reserved request and active ownership, independently of the product signer',async()=>{
     const d=job()
@@ -67,6 +69,70 @@ describe.skipIf(!host)('private PostgreSQL attempt protocol',()=>{
     await expect(checkBinding(db,scope,{...d,request:{...d.request,user:'changed'}})).rejects.toThrow()
     await db.query(`UPDATE "AiCreditReservation" SET status='settled' WHERE id='r'`)
     await expect(checkBinding(db,scope,d)).rejects.toThrow()
+  })
+  it('checks the durable Accounts epoch and current revision on every resolution',async()=>{
+    const auth={...scope,capability:'chat.respond' as const,sessionHash:'f'.repeat(64),revision:2,expiresAt:Date.now()+60000}
+    const d={...job(),model:'gpt-6-luna',request:{...request,schemaName:'ZoeProfessionalAnswerV1'}}
+    const epoch=randomUUID()
+    await db.query(`INSERT INTO "CodeProject" VALUES ('code',2,'owner',NULL);
+      INSERT INTO "BuildProject" VALUES ('first','code','draft')`)
+    await db.query(`INSERT INTO "ZoeBuildGenerationAccountAuthority" VALUES ('owner',$1)`,[epoch])
+    await db.query(`INSERT INTO "ZoeBuildGenerationSessionAuthority" VALUES ('owner',$1,$2,NULL)`,[epoch,auth.sessionHash])
+    vi.stubEnv('OPENAI_API_KEY','fixture-only')
+    vi.stubEnv('ZOEBUILD_CONVERSATION_ROUTE','')
+    try{
+      const resolve=resolver(db)
+      expect((await resolve(auth,d,false)).model).toBe(d.model)
+      for(const denied of [{revision:1},{expiresAt:0},{projectId:'other'},{userId:'other'},{sessionHash:'other'}])
+        await expect(resolve({...auth,...denied},d,false)).rejects.toThrow()
+      await db.query('UPDATE "ZoeBuildGenerationAccountAuthority" SET epoch=$1',[randomUUID()])
+      await expect(resolve(auth,d,false)).rejects.toThrow()
+    }finally{vi.unstubAllEnvs()}
+  })
+  it('starts and drains independent gateway and worker processes against the migrated database',async()=>{
+    async function reserve(){
+    const probe=createServer().listen(0,'127.0.0.1')
+    await once(probe,'listening')
+    const a=probe.address()
+    if(!a||typeof a==='string')throw Error()
+    return {port:a.port,probe}
+    }
+    const [a,b]=await Promise.all([reserve(),reserve()])
+    await Promise.all([a,b].map(({probe})=>new Promise<void>(done=>probe.close(()=>done()))))
+    const start=(role:string)=>spawn(process.execPath,['--import','tsx','src/main.ts'],{
+      env:{PATH:process.env.PATH,NODE_ENV:'test',ZOEAI_ROLE:role,ZOEAI_LANES:'verification',
+        ZOEAI_DATABASE_URL:'postgresql://zoeai_test@localhost/postgres?host='+encodeURIComponent(host!),
+        ZOEAI_BUILD_SECRET:secret,ZOEAI_DATA_KEY:key.toString('hex'),ZOEAI_PORT:String(role==='worker'?b.port:a.port)},
+      stdio:['ignore','ignore','inherit']})
+    const children=[start('gateway'),start('worker')]
+    try{
+      await vi.waitFor(async()=>expect((await fetch('http://127.0.0.1:'+a.port+'/health/ready')).status).toBe(200),{timeout:15000})
+      await vi.waitFor(async()=>expect((await fetch('http://127.0.0.1:'+b.port+'/health/ready')).status).toBe(200),{timeout:10000})
+    }finally{
+      const results=await Promise.all(children.map(async child=>{
+        if(child.exitCode!==null)return child.exitCode
+        const exit=once(child,'exit')
+        child.kill('SIGTERM')
+        return (await exit)[0]
+      }))
+      expect(results).toEqual([0,0])
+    }
+  },30000)
+  it('propagates cancellation to a running provider and never redispatches it',async()=>{
+    const d=job()
+    await store.submit(scope,d)
+    const invoked=vi.fn()
+    const run=step(store,'live-edit',async()=>({...metadata,async generateJsonText(r){
+      invoked()
+      await once(r.signal!,'abort')
+      throw Error('cancelled')
+    }}))
+    await vi.waitFor(()=>expect(invoked).toHaveBeenCalledOnce())
+    await api().cancel(d.id)
+    await run
+    expect((await api().status(d.id)).state).toBe('cancelled')
+    await store.submit(scope,d)
+    expect(await store.claim('live-edit')).toBeUndefined()
   })
   it('delivers ordered frames, resumes, rejects cross-tenant reads and runs exactly once',async()=>{
     const d=job()
@@ -129,13 +195,17 @@ describe.skipIf(!host)('private PostgreSQL attempt protocol',()=>{
     }finally{vi.unstubAllEnvs()}
   })
   it('measures pooled HTTP, submission and first durable stream event with a fake adapter',async()=>{
-    const http:number[]=[],submit:number[]=[],relay:number[]=[]
+    const http:number[]=[],submit:number[]=[],relay:number[]=[],admit:number[]=[]
     for(let i=0;i<60;i++){
       const d=job()
       const start=performance.now()
       await api().models()
       const sent=performance.now()
-      await store.submit(scope,d)
+      const path='/v1/executions'
+      const body=JSON.stringify({...d,request:{...request,user:'a'.repeat(4096)}})
+      const admitted=await fetch(origin+path,{method:'POST',headers:headers(secret,path,scope,body),body})
+      const {gatewayMs}=await admitted.json()
+      if(i>=10)admit.push(gatewayMs)
       const queued=performance.now()
       await store.claim('live-edit')
       const receiving=api().events(d.id)
@@ -147,6 +217,6 @@ describe.skipIf(!host)('private PostgreSQL attempt protocol',()=>{
       if(i>=10){http.push(sent-start);submit.push(queued-sent);relay.push(performance.now()-first)}
     }
     const p95=(a:number[])=>a.sort((a,b)=>a-b)[47]
-    console.log('synthetic p95 ms',{http:p95(http),submit:p95(submit),relay:p95(relay)})
+    process.stdout.write(JSON.stringify({p95ms:{http:p95(http),gateway:p95(admit),submit:p95(submit),relay:p95(relay)}})+'\n')
   },30000)
 })

@@ -12,6 +12,7 @@
     }
   },
   "include": [
-    "src/**/*.ts"
+    "src/**/*.ts",
+    "../platform-server/src/types/server-only.d.ts"
   ]
 }

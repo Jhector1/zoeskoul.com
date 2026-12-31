@@ -1,3 +1,4 @@
+import {aiProjectScope} from "./aiProjectScope";
 import {checkV1DatabaseAuthoring} from "@/lib/billing/v1DatabaseAuthoringAccess";
 import {createZoeConversationTransport,searchZoeConversation,zoePublicWebSearchEnabled} from "./zoeConversationTransport";
 import {publicWebSearchDecision,ZoeWebSearchFailure} from "./zoePublicWebSearch";
@@ -97,7 +98,7 @@ export async function executeZoeAnswer(req:Request,ctx:{params:Promise<{buildPro
       if(!platform?.ok)return result(requestId,{ok:false,code:"BUILD_WEB_SEARCH_RATE_LIMITED",message:"Live web search is temporarily limited. Please retry shortly."},429);
       await checkAuthority();
       let answer:string;
-      try{answer=await measureZoeAssistantPhase("answer_transport",()=>trackActivity("web-search",async()=>{await checkAuthority();return searchZoeConversation(search.query,publicResearch,{userId:access.userId!,workspaceId:access.userId!,projectId:buildProjectId,capability:"research.web.search"},req.signal);}),{requestId});}
+      try{answer=await measureZoeAssistantPhase("answer_transport",()=>trackActivity("web-search",async()=>{await checkAuthority();return searchZoeConversation(search.query,publicResearch,aiProjectScope(req,access.userId!,buildProjectId,project.sourceVersion,"research.web.search"),req.signal);}),{requestId});}
       catch(error){
         // Bounded diagnostics: never include the question, raw provider body,
         // account information, provider credentials or request headers.
@@ -128,7 +129,7 @@ export async function executeZoeAnswer(req:Request,ctx:{params:Promise<{buildPro
         return new Response(encodeZoeAnswerEvents(formatProjectFileReadStatus(projectFileEvidence.files)+next),{headers:{"Content-Type":"text/event-stream; charset=utf-8","Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff","X-Request-Id":requestId}});
       }
     }
-    const transport=createZoeConversationTransport({userId:access.userId!,workspaceId:access.userId!,projectId:buildProjectId,capability:"chat.respond"},req.signal);
+    const transport=createZoeConversationTransport(aiProjectScope(req,access.userId!,buildProjectId,project.sourceVersion,"chat.respond"),req.signal);
     // Ordinary answers need text and paths, not original media. Explicit file
     // evidence above continues to use its authorized, byte-verifying reader.
     const {readOwnedEditorReferenceWorkspace}=await import("./prismaManagedBinaryRead");

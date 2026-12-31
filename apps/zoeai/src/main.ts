@@ -1,3 +1,4 @@
+import {createServer} from "node:http"
 import {Pool} from 'pg'
 import {lanes} from '@zoeskoul/ai-client/protocol'
 import {ZOE_EDIT_REQUEST_MAX_BYTES} from '@zoeskoul/ai-core/zoeSourceEditLimits'
@@ -9,7 +10,7 @@ import {models,resolver} from './registry'
 const {ZOEAI_DATABASE_URL:connectionString,ZOEAI_DATA_KEY:key,ZOEAI_BUILD_SECRET:secret,ZOEAI_ROLE:role}=process.env
 if(!connectionString||!key||!/^[a-f0-9]{64}$/.test(key)||key===secret||
    (role!=='gateway'&&role!=='worker'))throw Error('ZOEAI_CONFIGURATION_REQUIRED')
-const pool=new Pool({connectionString,max:limit('POOL',12,64),connectionTimeoutMillis:3000,statement_timeout:8000})
+const pool=new Pool({connectionString,application_name:'zoeai-'+role,max:limit('POOL',12,64),connectionTimeoutMillis:3000,statement_timeout:8000})
 pool.on('error',()=>console.error('ZOEAI_DATABASE_UNAVAILABLE'))
 const store=new Store(pool,Buffer.from(key,'hex'))
 const stop=new AbortController()
@@ -20,11 +21,19 @@ if(role==='worker'&&(!assigned.length||assigned.length!==enabled.length))throw E
 const ready=async()=>{
   await pool.query('SELECT id FROM "ZoeAiAttempt" LIMIT 0')
   await pool.query('SELECT "clientRequestId" FROM "ZoeAiBoundRequest" LIMIT 0')
+  await pool.query('SELECT 1 FROM "ZoeAiAuthorizedProject","ZoeAiActiveGrant" LIMIT 0')
   return !stop.signal.aborted
 }
 await ready()
-const server=role==='gateway'?gateway({store,resolve,models,secret:secret??'',ready,maxBytes:2*ZOE_EDIT_REQUEST_MAX_BYTES+4096}):undefined
-server?.listen(limit('PORT',8080,65535),process.env.ZOEAI_BIND??'127.0.0.1')
+const server=role==='gateway'?gateway({store,resolve,models,secret:secret??'',ready,maxBytes:2*ZOE_EDIT_REQUEST_MAX_BYTES+4096})
+  :createServer(async(req,res)=>{
+    if(req.method!=='GET'||!['/health/live','/health/ready'].includes(req.url!)){
+      res.writeHead(404).end()
+      return
+    }
+    const ok=req.url==='/health/live'||await ready().catch(()=>false)
+    res.writeHead(ok?200:503,{'content-type':'application/json'}).end(JSON.stringify({ok,lanes:assigned}))
+  })
 const workers=role==='worker'?assigned.map(lane=>work(store,lane,resolve,stop.signal)):[]
 const cleanup=setInterval(()=>void store.maintain().catch(()=>console.error('ZOEAI_CLEANUP_FAILED')),30000)
 async function drain(){
@@ -37,3 +46,4 @@ async function drain(){
 }
 process.once('SIGTERM',()=>void drain())
 process.once('SIGINT',()=>void drain())
+server.listen(limit('PORT',8080,65535),role==='worker'?'127.0.0.1':process.env.ZOEAI_BIND??'127.0.0.1')

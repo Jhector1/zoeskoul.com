@@ -20,10 +20,15 @@ CREATE INDEX "ZoeAiNonce_expires_idx" ON "ZoeAiNonce"(expires);
 
 -- Read-only projections for a dedicated role. No project files, account credentials or wallet writes.
 CREATE VIEW "ZoeAiAuthorizedProject" AS
-  SELECT b.id,c."ownerId" FROM "BuildProject" b
+  SELECT b.id,c."ownerId",c."currentVersion" FROM "BuildProject" b
     JOIN "CodeProject" c ON c.id=b."codeProjectId" WHERE c."archivedAt" IS NULL AND b.status <> 'archived';
 CREATE VIEW "ZoeAiBoundRequest" AS
   SELECT p."clientRequestId",p."requestSha256",p.provider,p.model,r."pricingVersionId",r."userId",r."idempotencyKey"
   FROM "AiCreditProviderRequest" p JOIN "AiCreditReservation" r ON r.id=p."reservationId"
   WHERE r.status='reserved' AND p."providerResponseId" IS NULL
     AND p."createdAt">CURRENT_TIMESTAMP - interval '5 minutes';
+
+CREATE VIEW "ZoeAiActiveGrant" AS
+  SELECT a."userId",a.epoch,s."sessionHash" FROM "ZoeBuildGenerationAccountAuthority" a
+  LEFT JOIN "ZoeBuildGenerationSessionAuthority" s
+    ON s."userId"=a."userId" AND s.epoch=a.epoch AND s."revokedAt" IS NULL;
