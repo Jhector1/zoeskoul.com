@@ -122,8 +122,11 @@ function MailApp({projectId,endpoint="/api/mail",proposal,onProposalConsumed}:Ma
     });
     if (version !== generation.current) throw Error("Session changed.");
     if (res.status === 401 || res.status === 403) {
-      const unavailable = res.status === 403 && !projectId &&
-        (await res.json().catch(() => null))?.error === "MAIL_WORKSPACE_REQUIRED";
+      const denial = res.status === 403 ? await res.json().catch(() => null) : null;
+      const unavailable = res.status === 403 && !projectId && denial?.error === "MAIL_WORKSPACE_REQUIRED";
+      // An action-level permission denial is not an authentication failure.
+      if(res.status===403 && !unavailable && action!=="list")
+        throw Error(errors[denial?.error]??"You don’t have permission for this action.");
       if (version !== generation.current) throw Error("Session changed.");
       setNeedsWorkspace(unavailable);
       generation.current++;
@@ -167,6 +170,7 @@ function MailApp({projectId,endpoint="/api/mail",proposal,onProposalConsumed}:Ma
       if (n === serial.current) {
         setNeedsWorkspace(false);
         setData(next);
+        if(!projectId && next.projects) selectProject(previous=>next.projects!.some(p=>p.id===previous)?previous:next.projects![0]?.id??"");
         setOfferEnrollment(false);
         setLogin(false);
         select((prev) =>
@@ -533,7 +537,7 @@ function MailApp({projectId,endpoint="/api/mail",proposal,onProposalConsumed}:Ma
         </header>
         {section ? (
           <Workspace key={section} section={section} call={call} boxes={active} compose={setCompose} fixedProjectId={projectId} proposal={proposal} onProposalConsumed={onProposalConsumed}
-            selectedProject={selectedProject} onProjectSelected={(id)=>{selectProject(id);setReviewDraft(undefined);}}
+            projects={data.projects??[]} moreProjects={data.moreProjects} capabilities={data.capabilities} selectedProject={selectedProject} onProjectSelected={(id)=>{selectProject(id);setReviewDraft(undefined);}}
             initialDraft={reviewDraft && reviewDraft.projectId===(projectId??selectedProject)?reviewDraft.design:undefined}
             onDraftConsumed={()=>setReviewDraft(undefined)}
             onDesignReview={(design)=>{setReviewDraft({projectId:projectId??selectedProject,design});open("Email Studio");}}/>

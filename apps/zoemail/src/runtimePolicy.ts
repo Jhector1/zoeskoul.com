@@ -14,8 +14,12 @@ const formsActions=new Set(["form.save","form.list","form.disable","inquiry.file
 const studioActions=new Set(["design.media","design.list","design.get","design.preview","design.save"]);
 const marketingActions=new Set(["sender.add","sender.list","sender.check","audience.create","subscribers.import","subscribers.list",
   "subscribers.export","subscribers.unsubscribe","subscribers.block"]);
-const campaignActions=new Set(["campaign.create","campaign.list","campaign.analytics","campaign.validate",
-  "campaign.approve","campaign.schedule","campaign.pause","campaign.resume","campaign.cancel"]);
+const campaignReadAndStopActions=new Set(["campaign.list","campaign.analytics","campaign.pause","campaign.cancel"]);
+const campaignPreparationActions=new Set(["campaign.create","campaign.validate"]);
+const campaignDispatchActions=new Set(["campaign.approve","campaign.schedule","campaign.resume"]);
+function campaignPreparationEnabled(env:Env) {
+  return productionMarketingEnabled(env) && mailManualStudioEnabled(env) && env.ZOEMAIL_CAMPAIGNS_ENABLED==="1";
+}
 export function productionMailboxEnabled(env:Env=process.env) {
   return mailProductionRuntimeConfigured(env) && env.ZOEMAIL_RETENTION_ONLY!=="1" &&
     env.ZOEMAIL_MAILBOX_ENABLED==="1" && env.ZOEMAIL_CLAMD_SOCKET==="/run/zoemail/clamd.sock";
@@ -41,9 +45,11 @@ export function mailActionEnabled(action:unknown,env:Env=process.env) {
   if(mailProductionRuntimeConfigured(env)){
     if(env.ZOEMAIL_RETENTION_ONLY==="1")return false;
     if(action==="list" || stagingStudioActionEnabled(action,env) || stagingFormActionEnabled(action,env))return true;
+    if(action==="administration")return productionMarketingEnabled(env);
     if(marketingActions.has(action))return productionMarketingEnabled(env);
-    if(campaignActions.has(action))return productionMarketingEnabled(env) && mailManualStudioEnabled(env) &&
-      env.ZOEMAIL_CAMPAIGNS_ENABLED==="1" && productionDeliveryConfigured(env);
+    if(campaignReadAndStopActions.has(action))return productionMarketingEnabled(env);
+    if(campaignPreparationActions.has(action))return campaignPreparationEnabled(env);
+    if(campaignDispatchActions.has(action))return campaignPreparationEnabled(env) && productionDeliveryConfigured(env);
     return productionMailboxEnabled(env) && (mailboxActions.has(action) ||
       (action==="send" && env.ZOEMAIL_SEND_ENABLED==="1" && env.ZOEMAIL_SENT_ARCHIVE==="1"));
   }

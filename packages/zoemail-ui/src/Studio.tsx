@@ -6,7 +6,7 @@ import { MessageFrame } from "./MessageFrame";
 import { download, type Tools } from "./Workspace";
 import {mailDesignStarter} from "@zoeskoul/platform-server/mail/sdk";
 type Fields = Pick<Saved, "subject" | "source" | "preheader">;
-export function Studio({ projectId, call, busy, run, embedded, initialDraft, onDraftConsumed }: Tools & {embedded?:boolean;initialDraft?:Design;onDraftConsumed?:()=>void}) {
+export function Studio({ projectId, call, busy, run, capabilities, embedded, initialDraft, onDraftConsumed }: Tools & {embedded?:boolean;initialDraft?:Design;onDraftConsumed?:()=>void}) {
   const [doc, set] = useState<Fields>(()=>initialDraft?{subject:initialDraft.subject,preheader:initialDraft.preheader,source:initialDraft.source}:{...mailDesignStarter});
   useEffect(()=>{if(initialDraft)onDraftConsumed?.();},[]);
   const [saved, commit] = useState<Saved>(),
@@ -115,6 +115,15 @@ export function Studio({ projectId, call, busy, run, embedded, initialDraft, onD
       editor.current = null;
     };
   }, [visual]);
+  const [previewError,setPreviewError]=useState("");
+  useEffect(()=>{
+    let active=true;
+    const timer=setTimeout(()=>{
+      void call<Design>("design.preview",body()).then(result=>{if(active){show(result);setPreviewError("");}})
+        .catch(()=>{if(active)setPreviewError("Preview could not be rendered. Review your design or retry Preview.");});
+    },650);
+    return()=>{active=false;clearTimeout(timer);};
+  },[projectId,doc.subject,doc.preheader,doc.source]);
   const latest =
     preview &&
     preview.source === doc.source &&
@@ -124,7 +133,7 @@ export function Studio({ projectId, call, busy, run, embedded, initialDraft, onD
       : undefined;
   return (
     <>
-      <h2>Email Studio</h2>
+      <div className="studio-title"><h2>Design your email</h2><p>Build, preview and save a responsive email before sending.</p></div>
       <p>
         {saved ? "Revision " + saved.revision : "New design"} · {requiresReview ? "Review draft · save explicitly" : dirty ? "Unsaved changes" : "Ready"}
       </p>
@@ -137,7 +146,7 @@ export function Studio({ projectId, call, busy, run, embedded, initialDraft, onD
           Preheader
           <input value={doc.preheader} onChange={(e) => update({ preheader: e.target.value })} />
         </label>
-        {!embedded && <label>
+        {!embedded && (!capabilities || capabilities.ai) && <label>
           Ask Zoé to draft or revise
           <textarea
             value={prompt}
@@ -147,7 +156,7 @@ export function Studio({ projectId, call, busy, run, embedded, initialDraft, onD
         </label>}
         {embedded && <p>Ask Zoé in your project chat to prepare an MJML draft; review it under AI proposals.</p>}
         <div className="tools">
-          {!embedded && <button
+          {!embedded && (!capabilities || capabilities.ai) && <button
             disabled={!prompt.trim()}
             onClick={() =>
               run(async () => {
@@ -205,7 +214,7 @@ export function Studio({ projectId, call, busy, run, embedded, initialDraft, onD
           </select>
         )}
         {mediaNotice && <p role="status">{mediaNotice}</p>}
-        <details>
+        {(!capabilities || capabilities.publication) && <details>
           <summary>Publish a Builder image</summary>
           <label>Choose the original PNG or JPEG from this project (up to 2 MB)
             <input type="file" accept="image/png,image/jpeg" onChange={event => {
@@ -237,7 +246,7 @@ export function Studio({ projectId, call, busy, run, embedded, initialDraft, onD
               setReview(undefined);
             })}>Publish this copy publicly</button>
           </>}
-        </details>
+        </details>}
         {assets.map((a) => (
           <button
             key={a.id}
@@ -276,7 +285,7 @@ export function Studio({ projectId, call, busy, run, embedded, initialDraft, onD
           <button onClick={() => run(() => save(true), "New design created.")}>Duplicate</button>
         </div>
         {!visual && (
-          <label>
+          <details className="studio-source"><summary>Advanced · MJML source</summary><label>
             MJML source
             <textarea
               aria-label="MJML source"
@@ -284,7 +293,7 @@ export function Studio({ projectId, call, busy, run, embedded, initialDraft, onD
               rows={9}
               onChange={(e) => update({ source: e.target.value })}
             />
-          </label>
+          </label></details>
         )}
       </fieldset>
       {visual && (
@@ -308,6 +317,7 @@ export function Studio({ projectId, call, busy, run, embedded, initialDraft, onD
           </button>
         ))}
       </div>
+      {previewError && <p role="status">{previewError}</p>}
       {latest && (
         <>
           <MessageFrame published html={latest.html} width={mobile ? "390px" : "100%"} />
@@ -319,7 +329,7 @@ export function Studio({ projectId, call, busy, run, embedded, initialDraft, onD
           <button onClick={() => download(new Blob([latest.html], { type: "text/html" }), "email.html")}>
             Export HTML
           </button>
-          {saved && saved.hash === latest.hash && !dirty && (
+          {(!capabilities || capabilities.testSend) && saved && saved.hash === latest.hash && !dirty && (
             <div className="tools">
               <input
                 type="email"

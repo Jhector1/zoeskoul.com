@@ -1,8 +1,8 @@
 "use client";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { Campaign, CampaignData as Data, Analytics } from "./types";
 import type { Tools } from "./Workspace";
-export function Campaigns({ call, projectId, run, busy }: Tools) {
+export function Campaigns({ call, projectId, run, busy, capabilities }: Tools) {
   const [data, set] = useState<Data>(),
     [stats, show] = useState<Record<string, Analytics>>({}),
     [edit, copy] = useState<Campaign>();
@@ -10,6 +10,7 @@ export function Campaigns({ call, projectId, run, busy }: Tools) {
     set(await call<Data>("campaign.list", { projectId }));
     show({});
   };
+  useEffect(()=>{let active=true;queueMicrotask(()=>{if(active)void run(load);});return()=>{active=false;};},[projectId]);
   const act = (c: Campaign, op: string) => {
     if (
       ["approve", "schedule", "cancel"].includes(op) &&
@@ -41,12 +42,13 @@ export function Campaigns({ call, projectId, run, busy }: Tools) {
   return (
     <>
       <h2>Campaigns and delivery</h2>
+      {capabilities && !capabilities.campaignDispatch && <p>Delivery is not enabled. Existing campaigns and reports remain available.</p>}
       <button className="primary" disabled={busy} onClick={() => run(load)}>
         Load campaigns and choices
       </button>
       {data && (
         <>
-          <form
+          {(!capabilities || capabilities.campaignDraft) && <form
             key={edit?.id ?? "new"}
             onSubmit={(e) => {
               e.preventDefault();
@@ -109,7 +111,8 @@ export function Campaigns({ call, projectId, run, busy }: Tools) {
               </label>
               <button className="primary">{edit ? "Create revised draft" : "Create draft"}</button>
             </fieldset>
-          </form>
+          </form>}
+          {capabilities && !capabilities.campaignDraft && <p>Campaign creation requires Studio access, a verified sender and a sending allocation.</p>}
           <p>
             Include {"{{unsubscribe}}"} in the email. A revised draft requires its own approval. Cancel any
             earlier schedule separately.
@@ -143,8 +146,8 @@ export function Campaigns({ call, projectId, run, busy }: Tools) {
                   {c.artifact.slice(0, 12)}
                 </p>
                 <div className="tools">
-                  <button onClick={() => copy(c)}>Revise</button>
-                  {[...(actions[c.status] ?? []), "analytics"].map((op) => (
+                  {(!capabilities || capabilities.campaignDraft) && <button onClick={() => copy(c)}>Revise</button>}
+                  {[...(actions[c.status] ?? []), "analytics"].filter(op=>!capabilities || ["pause","cancel","analytics"].includes(op) || (op==="validate"?capabilities.campaignDraft:capabilities.campaignDispatch)).map((op) => (
                     <button disabled={busy} key={op} onClick={() => act(c, op)}>
                       {op}
                     </button>

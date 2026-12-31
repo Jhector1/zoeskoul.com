@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useState } from "react";
-import type { Box, Call } from "./types";
+import type { Box, Call, ProjectChoice, WorkspaceCapabilities } from "./types";
 import type { Composition } from "./dialogs";
 import type { History, Campaign, Design } from "./types";
 
@@ -22,23 +22,24 @@ export type Tools = {
   call: Call;
   projectId: string;
   busy: boolean;
+  capabilities?: WorkspaceCapabilities;
   run: <T>(task: () => Promise<T>, success?: string) => Promise<T | undefined>;
 };
 export function Workspace({
   section,
   boxes,
   call,
-  compose, fixedProjectId, proposal, onProposalConsumed, selectedProject, onProjectSelected, initialDraft, onDraftConsumed, onDesignReview,
+  compose, fixedProjectId, proposal, onProposalConsumed, projects, moreProjects, capabilities, selectedProject, onProjectSelected, initialDraft, onDraftConsumed, onDesignReview,
 }: {
   section: Section;
   boxes: Box[];
   call: Call;
   compose: (c: Composition) => void;
   fixedProjectId?:string; proposal?:string; onProposalConsumed?:()=>void;
+  projects:ProjectChoice[];moreProjects?:boolean;capabilities?:WorkspaceCapabilities;
   selectedProject:string;onProjectSelected:(projectId:string)=>void;initialDraft?:Design;onDraftConsumed:()=>void;onDesignReview:(design:Design)=>void;
 }) {
-  const [project, set] = useState(selectedProject),
-    [message, show] = useState(""),
+  const [message, show] = useState(""),
     [busy, working] = useState(false);
   const run: Tools["run"] = async (task, success = "") => {
     working(true);
@@ -55,39 +56,28 @@ export function Workspace({
     }
   };
   const projectId=fixedProjectId??selectedProject;
-  const tools = { call, projectId, busy, run };
+  const tools = { call, projectId, busy, run, capabilities };
+  const capability={Campaigns:"campaigns",Website:"forms","Email Studio":"studio",Subscribers:"subscribers",Domains:"domains",Assistant:"ai",Administration:"administration"} as const;
+  const available=!capabilities || (section==="Assistant" && !!fixedProjectId) || capabilities[capability[section]];
+  const title=projects.find(p=>p.id===projectId)?.title;
   return (
     <div className="settings modules">
-      {section === "Administration" ? (
-        <Administration {...tools} />
-      ) : fixedProjectId ? <p>Current website · authorized business resources</p> : (
-        <form
-          className="tools"
-          onSubmit={(e) => {
-            e.preventDefault();
-            show("");
-            onProjectSelected(project.trim());
-          }}
-        >
-          <input
-            aria-label="Project ID"
-            placeholder="ZoeBuild project ID"
-            required
-            maxLength={128}
-            value={project}
-            onChange={(e) => set(e.target.value)}
-          />
-          <button className="primary" disabled={busy}>
-            Open project
-          </button>
-        </form>
-      )}
+      <div className="workspace-heading">
+        <div><h1>{section}</h1><p>{fixedProjectId?"Current website · authorized business resources":"Your business workspace"}</p></div>
+        {section!=="Administration" && !fixedProjectId && <label className="project-picker">
+          Website project
+          <select aria-label="Website project" value={selectedProject} disabled={busy || !projects.length} onChange={e=>{show("");onProjectSelected(e.target.value);}}>
+            {!projects.length && <option value="">No connected websites</option>}
+            {projects.map(p=><option key={p.id} value={p.id}>{p.title}</option>)}
+          </select>
+        </label>}
+      </div>
+      {moreProjects && !fixedProjectId && <p>Showing the first 500 connected websites.</p>}
       <p role="status">{busy ? "Working…" : message}</p>
-      {projectId && (
-        <section key={projectId + section}>
-          <h3>
-            {projectId} / {section}
-          </h3>
+      {!available ? <div className="workspace-empty"><h2>Not enabled yet</h2><p>This capability requires business permission and runtime configuration. Other workspace tools remain available.</p></div>
+      : section==="Administration" ? <Administration {...tools}/>
+      : !projectId ? <div className="workspace-empty"><h2>Connect a website</h2><p>Open an owned website in ZoeBuild and connect its Mail workspace. Connected websites appear here automatically.</p></div>
+      : <section key={projectId + section} aria-label={title??section}>
           {section === "Assistant" && <Assistant {...tools} boxes={boxes} embedded={!!fixedProjectId} initialProposal={proposal} onProposalConsumed={onProposalConsumed} onDesignReview={onDesignReview} />}
           {section === "Campaigns" && <Campaigns {...tools} />}
           {section === "Subscribers" && <Marketing {...tools} />}
@@ -95,7 +85,7 @@ export function Workspace({
           {section === "Email Studio" && <Studio {...tools} embedded={!!fixedProjectId} initialDraft={initialDraft} onDraftConsumed={onDraftConsumed} />}
           {section === "Website" && <Site {...tools} boxes={boxes} compose={compose} />}
         </section>
-      )}
+      }
     </div>
   );
 }

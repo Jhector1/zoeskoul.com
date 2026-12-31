@@ -151,6 +151,14 @@ DO $$ BEGIN
     OR NOT public.mail_enroll_project('tenant-a','owner-a','11111111-1111-4111-8111-111111111111','build-enroll')
     THEN RAISE EXCEPTION 'Owner project enrollment failure'; END IF;
 END $$;
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT FROM public.mail_project_catalog('tenant-a','owner-a','11111111-1111-4111-8111-111111111111') WHERE id='build-enroll' AND title='Enrollment')
+    OR EXISTS (SELECT FROM public.mail_project_catalog('tenant-b','owner-b','22222222-2222-4222-8222-222222222222'))
+    OR EXISTS (SELECT FROM public.mail_project_catalog('tenant-a','owner-a','22222222-2222-4222-8222-222222222222'))
+    OR EXISTS (SELECT FROM public.mail_project_catalog('tenant-a','owner-b','22222222-2222-4222-8222-222222222222'))
+    OR has_table_privilege('"MailProject"','SELECT') OR has_table_privilege('"CodeProject"','SELECT')
+    THEN RAISE EXCEPTION 'Project catalog scope failure'; END IF;
+END $$;
 RESET SESSION AUTHORIZATION;
 DO $$ BEGIN
   IF NOT EXISTS (SELECT FROM "MailProject" WHERE "tenantId"='tenant-a' AND "projectId"='build-enroll')

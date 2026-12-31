@@ -15,7 +15,7 @@ it.skipIf(!process.env.ZOEMAIL_SSO_FIXTURE)(
       "postgresql://mail_a@localhost:55439/zoe_fresh_mail_test?host=" + dir,
     );
     expect(process.env.ZOESKOUL_BUILD_HANDOFF_REDIS_URL?.startsWith("redis://127.0.0.1:55440/")).toBe(true);
-    const { chromium } = await import("@playwright/test");
+    const { chromium, expect: browserExpect } = await import("@playwright/test");
     const browser = await chromium.launch({ executablePath: process.env.ZOEMAIL_CHROMIUM });
     try {
       const config = { website: "http://localhost:3000", accounts: "http://127.0.0.1:3005" };
@@ -82,8 +82,8 @@ it.skipIf(!process.env.ZOEMAIL_SSO_FIXTURE)(
       await page.reload();
       await button("Connect your first mailbox").waitFor();
       await button("Email Studio").click();
-      await page.getByLabel("Project ID").fill("build-a");
-      await button("Open project").click();
+      await browserExpect(page.getByLabel("Website project")).toHaveValue("build-a");
+      await browserExpect(page.getByLabel("Website project").locator("option:checked")).toHaveText("A");
       await page.getByText("No approved published project images yet.", {exact:true}).waitFor({timeout:45000});
       const previewRequest = page.waitForResponse(r=>r.url()===origin+"/api/mail" &&
         r.request().postDataJSON().action==="design.preview",{timeout:45000});
@@ -107,6 +107,7 @@ it.skipIf(!process.env.ZOEMAIL_SSO_FIXTURE)(
       await editable.fill("Juniper Studio", { timeout: 6000 });
       await page.getByLabel("Preheader", { exact: true }).click();
       await button("Edit MJML").click();
+      await page.getByText("Advanced · MJML source", {exact:true}).click();
       expect(await page.getByLabel("MJML source").inputValue()).toContain("Juniper Studio");
       await button("Save revision").click();
       await page.getByText("Saved.", { exact: true }).waitFor({ timeout: 10000 });
