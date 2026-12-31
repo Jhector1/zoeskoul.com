@@ -478,6 +478,69 @@ describe.skipIf(!host)('private PostgreSQL attempt protocol',()=>{
       await api().cancel(b.id)
     }finally{vi.unstubAllEnvs()}
   })
+  it('protects foreground provider capacity across background lanes and cancelling attempts',async()=>{
+    const build={...scope,capability:'application.generate' as const}
+    const research={...scope,capability:'research.web.search' as const}
+    const mail={...scope,capability:'email.design' as const}
+    const a=job(),b=job(),c=job(),d=job(),e=job(),f=job(),g={...job(),provider:'deepseek'}
+    const fixtures=[{d:a,s:build},{d:b,s:research},{d:c,s:build},{d:d,s:mail},{d:e,s:scope},{d:f,s:mail},{d:g,s:research}]
+    vi.stubEnv('ZOEAI_OPENAI_PARALLEL','4')
+    try{
+      await store.submit(build,a)
+      await store.submit(research,b)
+      // Different background lanes share a single provider ceiling.
+      expect((await store.claim('application-generation'))?.dispatch.id).toBe(a.id)
+      expect((await store.claim('research'))?.dispatch.id).toBe(b.id)
+      await store.submit(build,c)
+      expect(await store.claim('application-generation')).toBeUndefined()
+      expect((await store.status(a.id,build,true)).state).toBe('cancelling')
+      expect(await store.claim('application-generation')).toBeUndefined()
+      // Other providers are independent; Mail and live edit can both start
+      // without waiting for either background call to return.
+      await store.submit(research,g)
+      expect((await store.claim('research'))?.dispatch.id).toBe(g.id)
+      await store.submit(mail,d)
+      await store.submit(scope,e)
+      const foreground=await Promise.all([store.claim('interactive'),store.claim('live-edit')])
+      // The provider try-lock can make a simultaneous claim defer once.
+      expect((foreground[0]??await store.claim('interactive'))?.dispatch.id).toBe(d.id)
+      expect((foreground[1]??await store.claim('live-edit'))?.dispatch.id).toBe(e.id)
+      await store.submit(mail,f)
+      expect(await store.claim('interactive')).toBeUndefined()
+      expect(await store.claim('application-generation')).toBeUndefined()
+      await store.append(a.id,{kind:'failed',code:'FIXTURE_CANCELLED'})
+      expect((await store.claim('application-generation'))?.dispatch.id).toBe(c.id)
+      expect(await store.claim('interactive')).toBeUndefined()
+      await store.append(d.id,{kind:'result',output})
+      expect((await store.claim('interactive'))?.dispatch.id).toBe(f.id)
+    }finally{
+      for(const {d,s} of fixtures){
+        const status=await store.status(d.id,s,true).catch(()=>undefined)
+        if(status?.state==='cancelling')await store.append(d.id,{kind:'failed',code:'FIXTURE_CLEANUP'})
+      }
+      vi.unstubAllEnvs()
+    }
+  })
+  it.each([1,2,3])('preserves a background slot at provider capacity %i',async(total)=>{
+    const build={...scope,capability:'application.generate' as const}
+    const mail={...scope,capability:'email.design' as const}
+    const jobs=Array.from({length:total},()=>job()),interactive=job()
+    vi.stubEnv('ZOEAI_OPENAI_PARALLEL',String(total))
+    try{
+      for(const d of jobs)await store.submit(build,d)
+      let claimed=0
+      for(let i=0;i<total;i++)if(await store.claim('application-generation'))claimed++
+      expect(claimed).toBe(total===1?1:total-1)
+      await store.submit(mail,interactive)
+      expect((await store.claim('interactive'))?.dispatch.id).toBe(total===1?undefined:interactive.id)
+    }finally{
+      for(const [d,s] of [...jobs.map(d=>[d,build] as const),[interactive,mail] as const]){
+        const status=await store.status(d.id,s,true).catch(()=>undefined)
+        if(status?.state==='cancelling')await store.append(d.id,{kind:'failed',code:'FIXTURE_CLEANUP'})
+      }
+      vi.unstubAllEnvs()
+    }
+  })
   it('wakes only affected waiting lanes when a terminal frame releases capacity',async()=>{
     const running=job(),sameLane={...job(),provider:'deepseek'},mailJob=job(),unrelated={...job(),provider:'deepseek'}
     const mail={...scope,capability:'email.design' as const},research={...scope,capability:'research.web.search' as const}

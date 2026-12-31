@@ -18,6 +18,15 @@ export function policy(lane:Lane){
 }
 export function providerLimit(provider:string){return limit(provider.toUpperCase()+'_PARALLEL',8,512)}
 
+const latencySensitiveLanes:readonly Lane[]=['interactive','live-edit']
+function providerCapacity(provider:string){
+  const total=providerLimit(provider)
+  // Keep shared headroom for foreground work while preserving at least one
+  // background slot. A single-slot provider cannot offer isolation.
+  const reserved=Math.min(2,Math.floor(total/2))
+  return {total,background:total-reserved}
+}
+
 type Job={scope:Scope,dispatch:Dispatch}
 type Row={id:string,scope:string,fingerprint:string,payload:string,state:string,cursor:number,deadline:Date,created:Date,started:Date}
 export class Store {
@@ -134,10 +143,15 @@ export class Store {
       for(const candidate of choices.rows){
         const locked=await db.query('SELECT pg_try_advisory_xact_lock(hashtext($1)) AS ok',['zoeai:provider:'+candidate.provider])
         if(!locked.rows[0].ok)continue
+        const {total,background}=providerCapacity(candidate.provider)
+        // One aggregate under the existing provider lock enforces both the
+        // global cap and the shared background ceiling, across all lanes.
+        // Cancelling attempts occupy capacity until a terminal commit.
         const result=await db.query<Row>(`UPDATE "ZoeAiAttempt" SET state='running',started=now()
           WHERE id=$1 AND state='pending' AND deadline>now() AND
-          (SELECT count(*) FROM "ZoeAiAttempt" WHERE provider=$2 AND state IN ('running','cancelling'))<$3 RETURNING *`,
-          [candidate.id,candidate.provider,providerLimit(candidate.provider)])
+          (SELECT count(*)<$3 AND ($4::boolean OR count(*) FILTER (WHERE NOT (lane=ANY($5::text[])))<$6)
+           FROM "ZoeAiAttempt" WHERE provider=$2 AND state IN ('running','cancelling')) RETURNING *`,
+          [candidate.id,candidate.provider,total,latencySensitiveLanes.includes(lane),latencySensitiveLanes,background])
         if(result.rowCount)return result.rows[0]
       }
     })
