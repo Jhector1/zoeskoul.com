@@ -1,3 +1,5 @@
+> Historical context from the earlier extraction. See the [current implementation report](implementation.md), [security review](security.md) and [release and recovery runbook](release-recovery.md) for this candidate.
+
 # Local evidence
 
 Intel macOS, Node 23.11.0, pnpm 10.33.0, Python 3.14.6, Homebrew PostgreSQL 18.3 and standalone Compose 2.38.2. Tests ran under a normal user. The baseline is 65c030be59c40f4c63b11bd0d7a79243e05830af. Results are accumulated across the feature commits. Affected suites were rerun after fixes. The release manifest and history identify the final source. No full production build was run.

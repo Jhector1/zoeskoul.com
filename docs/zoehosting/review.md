@@ -1,3 +1,5 @@
+> Historical context from the earlier extraction. See the [current implementation report](implementation.md), [security review](security.md) and [release and recovery runbook](release-recovery.md) for this candidate.
+
 # Second review and threat model
 
 ## Trust boundaries

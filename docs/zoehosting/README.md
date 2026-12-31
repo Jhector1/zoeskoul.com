@@ -1,3 +1,5 @@
+> Historical context from the earlier extraction. See the [current implementation report](implementation.md), [security review](security.md) and [release and recovery runbook](release-recovery.md) for this candidate.
+
 # ZoeHosting V1 integration candidate
 
 V1I.1 adds the [durable admission foundation](authority-v1i1.md). The historical V1A–V1H evidence below is unchanged; full private cutover is still unqualified.

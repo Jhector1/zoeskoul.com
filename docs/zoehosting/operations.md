@@ -1,3 +1,5 @@
+> Historical context from the earlier extraction. See the [current implementation report](implementation.md), [security review](security.md) and [release and recovery runbook](release-recovery.md) for this candidate.
+
 # Operator handoff
 
 **Hold production.** The current branch is a source review candidate. No registry digest or operator approval is supplied. Keep the current data plane, private mode disabled, customer reclamation disabled, and all rollback material preserved.
