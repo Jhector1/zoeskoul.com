@@ -1,5 +1,7 @@
 # ZoeStorage operator guide
 
+**Current transition procedure** is in cutover.md. The earlier phased instructions below describe individual capabilities and historical review steps. Never combine separate phased activations with the coordinated transition.
+
 This candidate is isolated for review. Production remains unchanged. No production
 migration, image build, external object inspection or traffic switch is approved.
 

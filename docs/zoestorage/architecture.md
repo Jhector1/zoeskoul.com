@@ -1,5 +1,17 @@
 # ZoeStorage V1 extraction
 
+## Current implementation
+
+This document records the extraction in chronological order. Later sections and the current contracts take precedence over early rollout notes. For the consumer map see security.md and consumers.tsv. For the operator decision see acceptance.md, qualification.md and cutover.md. Historical performance.md, evidence.txt, skips.tsv and inventory.tsv describe the early extraction only.
+
+ZoeStorage hosts the private HTTP gateway, integrity checks, authorization projections and persistent object lifecycle. Shared storage-core supplies the canonical R2 adapter, namespace builders and existing policies. Shared storage-client carries typed, scoped requests. There is no general object URL API. The existing product schema remains the catalog. Accounts authenticates, Payments controls money and credits, Build controls project state and source, Mail controls delivery and retention decisions, and AI orchestrates provider calls. Workers, HMR, temporary files, source-head compare-and-swap and ledger transactions keep their previous local boundaries. The future Hosting contract is in hosting.md.
+
+V1F6 uses additive views for pending originals, reserved optimization attempts, exact funded jobs, retained manifests, pins and known measurement keys. A unique buffered identity claims the first output digest. A retry can prove exact bytes by readback. No migration moves customer objects. Remote HTTP occurs outside existing catalog and accounting transactions.
+
+V1F7 serializes the dispatch decision per key. The committed dispatch stays visible across process death. A confirmed mutation can be followed by an authorized retirement. The retirement entry prevents any subsequent writer for the same physical key. Multipart parts use the pre- and post-provider authorization queries to dispatch and acknowledge, preserving separate commits. A failed postcondition leaves the journal for explicit review. The original purge, cancellation, historical adoption, accounting and project deletion protocols remain authoritative. Retirement is disabled by default.
+
+V1G extends the existing host controller. A drained journal and independent review bind an operator action to the same plan. Service deployment uses immutable local images, protected credentials and private networking. The legacy mode is an exclusive rollback configuration. All accepted production changes still require owner authorization and verified main provenance.
+
 ## Provenance and source decisions
 
 The clean local main tree at a51a11155aa015449f1ac570275622f698d21d52 merges

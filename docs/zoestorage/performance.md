@@ -1,5 +1,7 @@
 # Local performance observations
 
+Historical extraction measurements. For the completed candidate, use qualification.md and measurements/.
+
 Node 23.11.0, PG18 on loopback and synthetic bytes on the same macOS host.
 These are component measurements. The catalog is a 100,000-row temporary
 table with indexes on id and (folder,id), a 41-row page and 100 folders.
