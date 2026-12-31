@@ -1,5 +1,5 @@
 import { readBoundedRequestBody } from "@zoeskoul/platform-server/server/readBoundedRequestBody";
-import { ZOEBUILD_MEDIA_LIMITS } from "@zoeskoul/build-application";
+import { ZOEBUILD_MEDIA_LIMITS } from "@zoeskoul/build-contracts";
 import { Buffer } from "node:buffer";
 import { ZoeMediaProviderError, type ZoeImageGenerationRequest,
   type ZoeMediaGenerationProvider, type ZoeMediaProviderResult,

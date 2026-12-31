@@ -1,3 +1,4 @@
+import {intentExamples} from "./projectPrompts.fixture";
 import {describe,expect,it} from "vitest";
 import {readFileSync} from "node:fs";
 import {parseZoeSemanticIntent} from "./zoeSemanticIntent";
@@ -6,11 +7,11 @@ const intentRoute = readFileSync(new URL("./zoeAssistantIntentService.ts",import
 
 describe("Zoé exploratory conversation dispatch",()=>{
   it("teaches the semantic classifier exploratory versus committed work",()=>{
-    expect(intentRoute).toContain("First decide conversationMode independently of action");
-    expect(intentRoute).toContain("Politeness, phrasing as a question, domain, and wording do not decide intent");
+    expect(intentExamples).toContain("First decide conversationMode independently of action");
+    expect(intentExamples).toContain("Politeness, phrasing as a question, domain, and wording do not decide intent");
     expect(intentRoute).not.toContain("For a store with no specified provider");
-    expect(intentRoute).toContain("Do NOT launch the source-editing or inspection workflow");
-    expect(intentRoute).toContain("not a keyword or punctuation rule");
+    expect(intentExamples).toContain("Do NOT launch the source-editing or inspection workflow");
+    expect(intentExamples).toContain("not a keyword or punctuation rule");
     // The schema and parser must receive the same capability decisions.
     expect(intentRoute).toContain("responseJsonSchema: zoeSemanticIntentSchema(mediaEnabled,videoEnabled,videoPlacementEnabled,imageReferencePlacementEnabled,imageEnabled,creditMedia,agentImageGenerationAvailable,standaloneDraftAvailable,Boolean(mediaScope),databaseProposalAvailable,project.stackId===\"tanstack-start-v1\")");
     expect(intentRoute).toContain("parseZoeSemanticIntent(parseAiJsonText<unknown>(output.text),mediaEnabled,imageReferences,videoEnabled,videoPlacementEnabled,videoEvidence.map(v=>v.id),imageReferencePlacementEnabled,imageEnabled,creditMedia,agentImageGenerationAvailable,standaloneDraftAvailable,Boolean(mediaScope),databaseProposalAvailable,project.stackId===\"tanstack-start-v1\")");

@@ -1,6 +1,4 @@
-import { getIdeProductWorkspaceConfig } from "@zoeskoul/learner-workspace/lib/ide/ideProductConfig";
-
-const ZOEBUILD_WORKSPACE = getIdeProductWorkspaceConfig("zoebuild").multiFile;
+import { ZOEBUILD_PROJECT_LIMITS as ZOEBUILD_WORKSPACE } from "@zoeskoul/build-contracts";
 /** Shared resource policy for saved source and exact source receipts. */
 export const ZOE_BUILD_SOURCE_MAX_FILES = ZOEBUILD_WORKSPACE.maxFiles;
 export const ZOE_BUILD_SOURCE_MAX_BYTES = ZOEBUILD_WORKSPACE.maxWorkspaceBytes;

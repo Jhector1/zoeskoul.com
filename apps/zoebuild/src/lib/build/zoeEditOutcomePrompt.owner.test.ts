@@ -1,7 +1,10 @@
-import { readFileSync } from "node:fs";
+import {pageEditPrompt} from "@zoeskoul/ai-core/projectPrompts";
 import { describe, expect, it } from "vitest";
 
-const source = readFileSync(new URL("./zoeAssistantEditService.ts", import.meta.url), "utf8");
+const source = pageEditPrompt({
+  ZOE_CAPABILITY_CONVERSATION_POLICY:"",ZOE_NATURAL_CONVERSATION_POLICY:"",
+  reactPage:false,pagePath:null,targetPageSource:null,pageAlreadyExists:false,isReactProject:true,
+});
 describe("E17F grounded edit quality and contrast", () => {
   it("keeps requested outcome and location distinct from edited source filenames", () => {
     expect(source).toContain("A footer link is not the same as a page section");

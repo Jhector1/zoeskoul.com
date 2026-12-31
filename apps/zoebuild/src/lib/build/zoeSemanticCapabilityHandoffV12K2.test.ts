@@ -1,3 +1,4 @@
+import {intentExamples, answerExample} from "./projectPrompts.fixture";
 import {readFileSync} from "node:fs";
 import {describeZoeActionReceipt} from "./zoeConversationV2";
 import {describe,expect,it} from "vitest";
@@ -7,7 +8,7 @@ describe("V12K2 model-led provider decision and grounded project evidence",()=>{
     const intent=read("./zoeAssistantIntentService.ts");
     const shell=read("../../app/[locale]/projects/[buildProjectId]/ProjectBuilderShell.tsx");
     expect(intent).toContain("providerDirectory:zoeProviderDirectoryEvidence()");
-    expect(intent).toContain("User-named services, exclusions and prior project decisions outrank defaults");
+    expect(intentExamples).toContain("User-named services, exclusions and prior project decisions outrank defaults");
     expect(intent).toContain("resolveZoeSelectedProvider(intent.provider)");
     expect(shell).not.toContain("resolveZoeAssistantServiceIntent(`open");
     // V2 moved user-visible receipt text into the shared, typed action helper.
@@ -30,7 +31,7 @@ describe("V12K2 model-led provider decision and grounded project evidence",()=>{
     expect(evidence).toContain("setupFor(provider.id,section)");
     const answer=read("./zoeAssistantAnswerService.ts");
     expect(answer).toContain("providerDirectory:zoeProviderDirectoryEvidence()");
-    expect(answer).toContain("never claim a directory entry means an account is connected");
+    expect(answerExample).toContain("never claim a directory entry means an account is connected");
   });
   it("keeps existing metering, owners and source version checks",()=>{
     const intent=read("./zoeAssistantIntentService.ts");

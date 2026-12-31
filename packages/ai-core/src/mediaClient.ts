@@ -1,6 +1,6 @@
 import {client} from '@zoeskoul/ai-client/client'
 import {peer,type MediaCommand} from '@zoeskoul/ai-client/protocol'
-import {ZOEBUILD_MEDIA_LIMITS} from '@zoeskoul/build-application'
+import {ZOEBUILD_MEDIA_LIMITS} from '@zoeskoul/build-contracts'
 import type {ZoeImageGenerationRequest,ZoeVideoGenerationRequest,ZoeMediaGenerationProvider,ZoeMediaProviderResult} from './zoeMediaGenerationProvider'
 import {ZOE_GEMINI_VIDEO_MODEL,ZOE_OPENAI_IMAGE_MODEL} from './mediaModels'
 

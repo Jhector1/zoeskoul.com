@@ -1,4 +1,4 @@
-import { ZOEBUILD_MEDIA_LIMITS } from "@zoeskoul/build-application";
+import { ZOEBUILD_MEDIA_LIMITS } from "@zoeskoul/build-contracts";
 /** Durable video lifecycle. The server-owned port is the only authority for
  * claims, provider IDs, poll leases and immutable asset commits. No browser
  * or model-supplied provider job ID is accepted by this module. */

@@ -1,3 +1,4 @@
+import {intentExamples} from "./projectPrompts.fixture";
 import {readFileSync} from "node:fs";
 import {describe,expect,it} from "vitest";
 const classifier=readFileSync(new URL("./zoeAssistantIntentService.ts",import.meta.url),"utf8");
@@ -20,6 +21,6 @@ describe("database proposal orchestration ownership",()=>{
  });
  it("offers proposals only for saved, authorized database projects",()=>{
   expect(classifier).toContain("Boolean(mediaScope&&existingStandaloneApplication&&aiEditAllowed&&capabilityEvidence.databaseAuthoringAllowed)");
-  expect(classifier).toContain("Never route a data-only record mutation to a source edit");
+  expect(intentExamples).toContain("Never route a data-only record mutation to a source edit");
  });
 });

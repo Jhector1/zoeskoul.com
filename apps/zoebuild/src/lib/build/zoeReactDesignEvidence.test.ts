@@ -1,3 +1,4 @@
+import {pageEditExample} from "./projectPrompts.fixture";
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import type { WorkspaceStateV2 } from "@zoeskoul/learner-workspace/ide/types";
@@ -102,7 +103,7 @@ describe("Zoé React design-grounded page context", () => {
     expect(source).toContain("selectZoeReactDesignEvidence(project.workspace, targetPageSource ?? project.activePath ?? \"src/App.tsx\")");
     expect(source).toContain("files: staticPageContext, editPlan: reactEditPlan, designEvidence: reactDesignEvidence");
     expect(source).toContain("const reactEditPlan = reactPage ? planZoeReactPageEdit(");
-    expect(source).toContain("The server wires route dispatch and existing source entry, NOT the visible header link");
+    expect(pageEditExample).toContain("The server wires route dispatch and existing source entry, NOT the visible header link");
     expect(source).toContain("validateZoeEdits(project.workspace, reactProposed ?? proposed)");
     expect(source).toContain("requireZoeAiBillingOperationId");
   });

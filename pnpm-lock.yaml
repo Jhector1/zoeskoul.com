@@ -942,9 +942,9 @@ importers:
       '@zoeskoul/build-ai':
         specifier: 'workspace:*'
         version: link:../build-ai
-      '@zoeskoul/build-application':
+      '@zoeskoul/build-contracts':
         specifier: 'workspace:*'
-        version: link:../build-application
+        version: link:../build-contracts
       '@zoeskoul/build-routing':
         specifier: 'workspace:*'
         version: link:../build-routing

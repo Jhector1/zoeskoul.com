@@ -13,7 +13,7 @@
     "@zoeskoul/db": "workspace:*",
     "@zoeskoul/build-routing": "workspace:*",
     "@zoeskoul/build-ai": "workspace:*",
-    "@zoeskoul/build-application": "workspace:*",
+    "@zoeskoul/build-contracts": "workspace:*",
     "@zoeskoul/learner-workspace": "workspace:*"
   },
   "devDependencies": {
