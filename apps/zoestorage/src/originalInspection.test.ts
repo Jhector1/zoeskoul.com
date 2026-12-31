@@ -5,7 +5,7 @@ import type {Pool} from 'pg'
 import {it,expect,vi} from 'vitest'
 import {buildMediaObjectKey,PRIVATE_ORIGINAL_RANGE_BYTES} from '@zoeskoul/build-contracts'
 import {headers,inspectionRoute,routes} from '@zoeskoul/storage-client/protocol'
-import {remoteOriginalInspection} from '@zoeskoul/storage-client/client'
+import {remoteOriginalInspection,completeOriginal} from '@zoeskoul/storage-client/client'
 import {authority} from './authority'
 import {gateway} from './http'
 
@@ -66,4 +66,33 @@ it('rejects wrong range digest and a mismatched response range without returning
       await expect(remote.readRange({...identity,start:0,end:1})).rejects.toThrow()
     }
   }finally{vi.unstubAllGlobals();vi.unstubAllEnvs()}
+})
+
+it('completes only recorded receipts, recovers a lost response, and verifies before success',async()=>{
+  let committed=false,enabled=true,corrupt=false,calls=0,receipt='"'+'d'.repeat(32)+'"'
+  const db={async query(sql:string,params?:unknown[]){
+    if(sql.includes('FROM "ZoeStorageCompletionPart"')){
+      const valid=enabled&&params?.[0]===input.assetId&&params?.[1]===input.ownerId&&params?.[7]===input.uploadId
+      if(sql.includes('ORDER BY'))return {rows:valid?[{partNumber:1,partBytes:bytes.length,etag:receipt}]:[]}
+      return {rowCount:valid?1:0}
+    }
+    return {rowCount:1}
+  }} as unknown as Pool
+  const service=authority(db,{images:{async read(){return bytes}},originals:{
+    async committedIdentity(){return committed?'matching':'absent'},
+    async complete(id,parts){calls++;expect(id).toEqual(identity);expect(parts).toEqual([{partNumber:1,byteLength:bytes.length,etag:receipt}]);committed=true;throw Error('lost response')},
+    async readRange({start,end}){return (corrupt?Buffer.from('corrupt'):bytes).subarray(start,end+1)}
+  }},keys.build)
+  const api=gateway(db,keys,service)
+  api.server.listen(0,'127.0.0.1');await once(api.server,'listening')
+  vi.stubEnv('ZOESTORAGE_INTERNAL_URL','http://127.0.0.1:'+(api.server.address() as AddressInfo).port)
+  vi.stubEnv('ZOESTORAGE_BUILD_SECRET',keys.build);vi.stubEnv('ZOESTORAGE_AI_SECRET',keys.ai)
+  try{
+    await expect(completeOriginal({...input,uploadId:'foreign'})).rejects.toThrow()
+    receipt='invalid';await expect(completeOriginal(input)).rejects.toThrow();expect(calls).toBe(0)
+    receipt='"'+'d'.repeat(32)+'"'
+    await completeOriginal(input);await completeOriginal(input);expect(calls).toBe(1)
+    corrupt=true;await expect(completeOriginal(input)).rejects.toThrow();expect(calls).toBe(1)
+    corrupt=false;enabled=false;await expect(completeOriginal(input)).rejects.toThrow();expect(calls).toBe(1)
+  }finally{vi.unstubAllEnvs();await api.drain()}
 })

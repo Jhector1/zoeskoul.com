@@ -1,7 +1,24 @@
 
 import {createHash} from "node:crypto";
-import {planR2Multipart,R2_ORIGINAL_RANGE_BYTES,type R2MultipartIdentity} from "./cloudflareR2ObjectStore";
+import {planR2Multipart,R2_ORIGINAL_RANGE_BYTES,type R2MultipartIdentity,type R2MultipartPart} from "./cloudflareR2ObjectStore";
 import type {createCloudflareR2OriginalMultipartStore} from "./cloudflareR2ObjectStore";
+
+import {MediaHttpError} from "./error";
+
+/** Both local and delegated completion use the same uncertain-response reconciliation. */
+export async function reconcileOriginalMultipartCommit(store:Pick<ReturnType<typeof createCloudflareR2OriginalMultipartStore>,"committedIdentity"|"complete">,id:R2MultipartIdentity,parts:readonly R2MultipartPart[],check:()=>Promise<void>){
+ await check();
+ let remote=await store.committedIdentity(id);
+ if(remote==="absent"){
+  await check();
+  try{await store.complete(id,parts);}catch(error){
+   if(await store.committedIdentity(id)!=="matching")throw error;
+  }
+  remote=await store.committedIdentity(id);
+ }
+ if(remote!=="matching")throw new MediaHttpError(503,"BUILD_MEDIA_MULTIPART_RECONCILIATION_REQUIRED");
+ await check();
+}
 
 type ReadPort=Pick<ReturnType<typeof createCloudflareR2OriginalMultipartStore>,"committedIdentity"|"readRange">;
 /** The caller must already own a durable reservation and exact original-object

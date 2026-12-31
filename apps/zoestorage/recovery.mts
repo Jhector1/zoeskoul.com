@@ -6,7 +6,7 @@ import {once} from 'node:events'
 import {resolve} from 'node:path'
 import {Pool} from 'pg'
 import {imageGrant,headers,secret,routes} from '@zoeskoul/storage-client/protocol'
-import {readImage,verifyOriginal,remoteOriginalInspection} from '@zoeskoul/storage-client/client'
+import {readImage,verifyOriginal,remoteOriginalInspection,completeOriginal} from '@zoeskoul/storage-client/client'
 import {gateway} from './src/http'
 import {authority} from './src/authority'
 
@@ -26,6 +26,7 @@ if(process.send){
   const service=authority(db,{
     images:{async read(){return png}},
     originals:{
+      async complete(){throw Error('unexpected completion of existing object')},
       async committedIdentity(){return process.argv[2]==='missing'?'absent':'matching'},
       async readRange({start,end}){
         if(process.argv[2]==='timeout')throw new DOMException('Timeout','TimeoutError')
@@ -124,6 +125,13 @@ if(process.send){
     const range={...identity,start:1,end:3}
     await assert.rejects(remote.readRange(range)) // completing is not inspection authority
     await db.query('UPDATE "BuildMediaAsset" SET "displayName"=$2 WHERE id=$1',[v.assetId,'fixture.pdf'])
+    await completeOriginal(input) // existing matching object, exact journal receipts
+    await assert.rejects(completeOriginal({...input,uploadId:'foreign'}))
+    await db.query('UPDATE "BuildMediaMultipartPart" SET etag=NULL WHERE "assetId"=$1',[v.assetId])
+    try{await assert.rejects(completeOriginal(input))}finally{
+      await db.query('UPDATE "BuildMediaMultipartPart" SET etag=$2 WHERE "assetId"=$1',[v.assetId,'"'+'d'.repeat(32)+'"'])
+    }
+    console.log('STORAGE_BUILD_ORIGINAL_COMPLETION_ACCEPTANCE=PASS')
     await db.query('UPDATE "BuildMediaMultipartUpload" SET phase=$2 WHERE "assetId"=$1',[v.assetId,'verified'])
     try{
       assert.equal(await remote.committedIdentity(identity),'matching')

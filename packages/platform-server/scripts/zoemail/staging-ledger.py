@@ -36,6 +36,7 @@ def canonical():
         '20270101000000_zoestorage_v1',
         '20270101010000_zoestorage_mail_grants',
         '20270101020000_zoestorage_original_inspection',
+        '20270101030000_zoestorage_original_completion',
     ],
             'Review post-V1 migration boundary')
     names = names[:203]

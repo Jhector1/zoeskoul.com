@@ -3,11 +3,12 @@ import type {Pool} from 'pg'
 import {buildMediaObjectKey} from '@zoeskoul/build-contracts'
 import {assertBuildMediaImageSignature,type BuildMediaPrivateObjectStore} from '@zoeskoul/storage-core/projectMediaStorage'
 import type {createCloudflareR2OriginalMultipartStore} from '@zoeskoul/storage-core/cloudflareR2ObjectStore'
-import {verifyOriginalMultipartObject} from '@zoeskoul/storage-core/verifyOriginalMultipartObject'
-import {checkGrant,validInspection,type Grant,type Verification,type InspectionRequest} from '@zoeskoul/storage-client/protocol'
+import {planR2Multipart,r2MultipartPartBytes,type R2MultipartPart} from '@zoeskoul/storage-core/cloudflareR2ObjectStore'
+import {verifyOriginalMultipartObject,reconcileOriginalMultipartCommit} from '@zoeskoul/storage-core/verifyOriginalMultipartObject'
+import {checkGrant,validInspection,type Grant,type Verification,type InspectionRequest,type OriginalInspection} from '@zoeskoul/storage-client/protocol'
 
 type Ports={images:Pick<BuildMediaPrivateObjectStore,'read'>,
-  originals:Pick<ReturnType<typeof createCloudflareR2OriginalMultipartStore>,'committedIdentity'|'readRange'>}
+  originals:Pick<ReturnType<typeof createCloudflareR2OriginalMultipartStore>,'committedIdentity'|'readRange'>&Partial<Pick<ReturnType<typeof createCloudflareR2OriginalMultipartStore>,'complete'>>}
 function requireAccess(ok:unknown):asserts ok{if(!ok)throw Error('STORAGE_REFUSED')}
 export function authority(db:Pool,ports:Ports,buildKey:string){
   return {
@@ -57,6 +58,38 @@ export function authority(db:Pool,ports:Ports,buildKey:string){
       const rangeDigest=createHash('sha256').update(bytes).digest('hex')
       await check()
       return {sha256:v.sha256,bytes,range:`${v.start}-${v.end}`,rangeDigest}
+    },
+    async complete(v:OriginalInspection,signal:AbortSignal){
+      requireAccess(validInspection({...v,operation:'identity'})&&ports.originals.complete)
+      const key=buildMediaObjectKey({ownerId:v.ownerId,buildProjectId:v.buildProjectId},v.assetId,v.sha256)
+      const id={key,writeId:v.writeId,uploadId:v.uploadId,byteLength:v.byteLength}
+      const plan=planR2Multipart(v.byteLength)
+      const params=[v.assetId,v.ownerId,v.buildProjectId,key,v.sha256,v.byteLength,v.writeId,v.uploadId]
+      const predicate='id=$1 AND "ownerId"=$2 AND "buildProjectId"=$3 AND "objectKey"=$4 AND sha256=$5 AND "byteLength"=$6 AND "writeId"=$7 AND "uploadId"=$8'
+      const load=async()=>{
+        signal.throwIfAborted()
+        const result=await db.query(`SELECT "partNumber","partBytes",etag FROM "ZoeStorageCompletionPart"
+          WHERE ${predicate} ORDER BY "partNumber" LIMIT $9`,[...params,plan.partCount+1])
+        requireAccess(result.rows.length===plan.partCount)
+        const parts:R2MultipartPart[]=result.rows.map((row,i)=>{
+          requireAccess(row.partNumber===i+1&&row.partBytes===r2MultipartPartBytes(plan,i+1)&&typeof row.etag==='string'&&/^"[0-9a-f]{32}"$/.test(row.etag))
+          return {partNumber:row.partNumber,byteLength:row.partBytes,etag:row.etag}
+        })
+        signal.throwIfAborted()
+        return parts
+      }
+      const parts=await load(),snapshot=JSON.stringify(parts)
+      const check=async()=>{
+        signal.throwIfAborted()
+        const row=await db.query(`SELECT 1 FROM "ZoeStorageCompletionPart" WHERE ${predicate} AND "partNumber"=1 LIMIT 1`,params)
+        requireAccess(row.rowCount===1)
+        signal.throwIfAborted()
+      }
+      const store={...ports.originals,complete:ports.originals.complete}
+      await reconcileOriginalMultipartCommit(store,id,parts,check)
+      const verified=await verifyOriginalMultipartObject(store,id,check)
+      requireAccess(JSON.stringify(await load())===snapshot)
+      return verified
     },
     async verify(v:Verification,signal:AbortSignal){
       const key=buildMediaObjectKey({ownerId:v.ownerId,buildProjectId:v.buildProjectId},v.assetId,v.sha256)

@@ -120,3 +120,16 @@ falls back to direct R2 and does not settle or release storage accounting.
 Multipart writes, aborts, purge, thumbnails, publication and other media
 operations remain on their current reviewed local ports. This is not a
 complete Build credential cutover or a deployment authorization.
+
+### Original multipart completion delegation
+
+With `ZOESTORAGE_INTERNAL_URL` configured, completion now submits only the
+immutable upload identity to the private service. The service derives ordered
+part receipts from a restricted completing-phase view; it never accepts a
+caller-supplied receipt list. The shared reconciliation algorithm checks for
+an existing matching commit, reconciles an uncertain completion response, and
+verifies the complete SHA-256 in bounded ranges. Authorization is checked
+throughout and the receipt list is rechecked before success. Product-local
+journal promotion and quota settlement remain unchanged. Begin, part writes,
+cancellation and reclamation still use the existing local ports. A failed
+remote completion does not retry via the local port or release a reservation.

@@ -2,7 +2,7 @@ import {createHash,randomBytes} from "node:crypto";
 import {isWebsiteLibraryFileMime,PROJECT_FILE_MAX_BYTES,buildMediaObjectKey,projectFileMimeForName} from "@zoeskoul/build-contracts";
 import {planR2Multipart,r2MultipartPartBytes,type R2MultipartIdentity,type R2MultipartPart} from "./cloudflareR2ObjectStore";
 import {isProjectAssetNameForMime,isProjectFolderId} from "./projectFileOrganizationContract";
-import {verifyOriginalMultipartObject} from "./verifyOriginalMultipartObject";
+import {verifyOriginalMultipartObject,reconcileOriginalMultipartCommit} from "./verifyOriginalMultipartObject";
 import type {createCloudflareR2OriginalMultipartStore} from "./cloudflareR2ObjectStore";
 import {MediaHttpError} from "./error";
 
@@ -65,7 +65,8 @@ function publicState(s:MultipartSession,parts:readonly MultipartPart[]) {
  * No route may expose this until bounded inspection, cancellation/recovery and
  * streaming delivery are wired. Never release a hold on an uncertain response. */
 export function createDurableOriginalMultipart(journal:MultipartJournal,store:Store,
- verify?:(scope:MultipartScope,assetId:string,id:R2MultipartIdentity)=>Promise<void>) {
+ verify?:(scope:MultipartScope,assetId:string,id:R2MultipartIdentity)=>Promise<void>,
+ finishRemote?:(scope:MultipartScope,assetId:string,id:R2MultipartIdentity)=>Promise<void>) {
  const locked=<T>(scope:MultipartScope,assetId:string,run:(tx:MultipartLocked)=>Promise<T>)=>{
   if(!validAssetId(assetId))throw invalid();return journal.withLocked(scope,assetId,run);
  };
@@ -154,19 +155,12 @@ export function createDurableOriginalMultipart(journal:MultipartJournal,store:St
    const claim=await claimCompletion(scope,assetId);
    if(claim){
     await check();
-    let remote=await store.committedIdentity(claim.id);
-    if(remote==="absent"){
-     await check();
-     try{await store.complete(claim.id,claim.parts);}catch(error){
-      // Completion may have committed despite a lost response. HEAD alone is
-      // not verification. An absent or foreign identity retains the hold.
-      if(await store.committedIdentity(claim.id)!=="matching")throw error;
-     }
-     remote=await store.committedIdentity(claim.id);
+    if(finishRemote)await finishRemote(scope,assetId,claim.id);
+    else{
+     await reconcileOriginalMultipartCommit(store,claim.id,claim.parts,check);
+     if(verify){await check();await verify(scope,assetId,claim.id);}
+     else await verifyOriginalMultipartObject(store,claim.id,check);
     }
-    if(remote!=="matching")throw unavailable();
-    if(verify){await check();await verify(scope,assetId,claim.id);}
-    else await verifyOriginalMultipartObject(store,claim.id,check);
     await check();
     await locked(scope,assetId,async tx=>{
      if(tx.session.uploadId!==claim.id.uploadId||tx.session.writeId!==claim.id.writeId)throw conflict();

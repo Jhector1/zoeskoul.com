@@ -1,5 +1,5 @@
 import {createHash} from 'node:crypto'
-import {headers,routes,inspectionRoute,secret,validInspection,type Peer,type Grant,type Verification,type OriginalInspection,type InspectionRequest} from './protocol'
+import {headers,routes,inspectionRoute,completionRoute,secret,validInspection,type Peer,type Grant,type Verification,type OriginalInspection,type InspectionRequest} from './protocol'
 import {BUILD_MEDIA_LIMITS,buildMediaObjectKey,ZOEBUILD_TIMING} from '@zoeskoul/build-contracts'
 
 function fail():never{throw Error('STORAGE_UNAVAILABLE')}
@@ -15,6 +15,11 @@ async function request(peer:Peer,input:unknown,signal?:AbortSignal,path:string=r
 }
 export async function verifyOriginal(input:Verification){
   const response=await request('build',input)
+  if(response.status!==204||response.headers.get('x-storage-digest')!==input.sha256)fail()
+}
+export async function completeOriginal(input:OriginalInspection){
+  if(!validInspection({...input,operation:'identity'}))fail()
+  const response=await request('build',input,undefined,completionRoute)
   if(response.status!==204||response.headers.get('x-storage-digest')!==input.sha256)fail()
 }
 export async function readImage(grant:Grant,signal?:AbortSignal){

@@ -141,3 +141,18 @@ it("rejects a recovery result for a different write identity",async()=>{
  await expect(f.service.start(owner,assetId)).rejects.toThrow("BUILD_MEDIA_MULTIPART_RECONCILIATION_REQUIRED");
  expect(f.session()?.phase).toBe("starting");expect(f.reserved()).toBe(bytes.length);
 });
+
+it("delegates completion without local commit or verification and retains the reservation on failure",async()=>{
+ const f=fixture(),assetId=await uploaded(f);
+ let attempts=0;
+ const service=createDurableOriginalMultipart(f.journal,f.store,undefined,async(scope,id,identity)=>{
+  expect(scope).toEqual(owner);expect(id).toBe(assetId);
+  expect(identity.uploadId).toBe("remote-id");expect(f.session()?.phase).toBe("completing");
+  if(++attempts===1)throw Error("remote unavailable");
+ });
+ await expect(service.complete(owner,assetId)).rejects.toThrow("remote unavailable");
+ expect(f.session()?.phase).toBe("completing");expect(f.reserved()).toBe(bytes.length);
+ expect((await service.complete(owner,assetId)).phase).toBe("verified");
+ expect(attempts).toBe(2);expect(f.events.filter(e=>e==="r2-complete")).toEqual([]);
+ expect(f.reserved()).toBe(bytes.length);
+});
