@@ -1,15 +1,16 @@
 """Payment-owned handoff for the canonical image admission transaction.
 
-Library only: the owning release front end must verify CI provenance and
-source schema compatibility and supply an exact approved plan. The activate
+The operator front end verifies CI provenance and source schema compatibility
+and supplies an exact approved plan. The activate
 entry point owns the canonical lock, image reservation and replacement journal.
-No standalone production CLI is exposed.
+No unapproved standalone production CLI is exposed.
 """
 import json
 import os
 import re
 import subprocess
 import time
+import tempfile
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -72,6 +73,19 @@ class DatabaseFence:
         ip=row['NetworkSettings']['Networks'][db.authority.NET]['IPAddress']
         h.need(row['State']['Running'] and bool(ip),'PAYMENT_RELEASE_DATABASE_ENDPOINT')
         return ip
+
+    def verify_login(self):
+        ip=self.verify()
+        client=db.Database(self.image,{db.OPERATOR:self.url},{},self.plan['migrations'],ip)
+        sql=db.IDENTITY+", has_function_privilege(current_user,'public.payment_release_fence_begin(text,integer,integer)','EXECUTE') AND has_function_privilege(current_user,'public.payment_release_fence_status(text)','EXECUTE') AND has_function_privilege(current_user,'public.payment_release_fence_finish(text)','EXECUTE') AS release_allowed"
+        rows=client.node(db.LOGIN,[self.url,sql,[]])
+        self.hk.need(isinstance(rows,list) and len(rows)==1 and set(rows[0])=={'actor','login','db','ip','primary_db','major','release_allowed'}
+                     and all(rows[0][k]==v for k,v in dict(actor=db.OPERATOR,login=db.OPERATOR,db='zoeskoul',ip=ip,primary_db=True,release_allowed=True).items())
+                     and type(rows[0]['major']) is int and rows[0]['major']>=17,'PAYMENT_RELEASE_OPERATOR_LOGIN')
+
+    def verify_no_competing(self, expected):
+        result=db.query('SELECT json_build_object(\'tokens\',coalesce(json_agg(token),\'[]\')) FROM public."PaymentReleaseFence" WHERE "activeSlot"=1')
+        self.hk.need(result['tokens']==[] or expected is not None and result['tokens']==[expected], 'PAYMENT_RELEASE_COMPETING_DATABASE_FENCE')
 
     def call(self, op, token):
         h=self.hk;d=self.plan['database'];ip=self.verify()
@@ -143,7 +157,9 @@ def prepare(hk, base, role, host, config, plan, approval, operator_file, docker,
     hk.admission_intent(role,host,config,plan['revision'],plan['targets'],plan['baseline'],owner=owner)
     old=plan['baseline'][PAYMENT]['image'];candidate=plan['targets'][0][3]
     hk.need(old!=candidate,'PAYMENT_RELEASE_FORWARD_REQUIRED')
-    fence=DatabaseFence(hk,plan,plan['database_image'],operator_file);fence.verify();continuity(hk,plan,docker)
+    fence=DatabaseFence(hk,plan,plan['database_image'],operator_file);fence.verify_login()
+    active=hk.engine.pending_release_admission(base)
+    fence.verify_no_competing(active['id'] if active is not None else None);continuity(hk,plan,docker)
     # Payment is a standalone Next.js runtime. Reuse the retained canonical
     # database helper, not a guessed schema or tools inside Payment. The owning
     # controller must independently compare old/new source schema and CI.
@@ -200,7 +216,7 @@ def compose_env():
     return env
 
 
-def compose_commands(hk, plan, overlay, docker):
+def compose_review(hk, reference, overlay, docker):
     """Render from the current live Compose labels, changing only image/pull policy."""
     row=checks.inspect(docker,'container',PAYMENT);labels=row['Config']['Labels'];wd=Path(labels['com.docker.compose.project.working_dir'])
     hk.need(wd.is_absolute() and wd.is_dir() and wd.resolve()==wd,'PAYMENT_RELEASE_COMPOSE_DIRECTORY')
@@ -217,15 +233,25 @@ def compose_commands(hk, plan, overlay, docker):
     cmd+=['--profile','*'];candidate=cmd+['-f',str(overlay)]
     def output(c):return subprocess.check_output(c,stdin=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=60,env=compose_env())
     def render(c):return json.loads(output(c+['config','--format','json']))['services']['payment']
-    before=render(cmd);after=render(candidate);ref=plan['targets'][0][3]
-    hk.need(checks.inspect(docker,'image',before['image'])['Id']==plan['baseline'][PAYMENT]['image_id']
-            and hk.engine.digest(before)==plan['compose_render_sha256'] and after==dict(before,image=ref,pull_policy='never')
+    before=render(cmd);after=render(candidate);ref=reference
+    hk.need(after==dict(before,image=ref,pull_policy='never')
             and not before.get('ports') and not before.get('build') and not before.get('privileged') and not before.get('network_mode')
             and before.get('container_name')==PAYMENT and 'docker.sock' not in json.dumps(before.get('volumes',[])),
             'PAYMENT_RELEASE_COMPOSE_DELTA')
-    for c,key in ((cmd,plan['baseline'][PAYMENT]['compose_sha256']),(candidate,plan['candidate_compose_sha256'])):
-        hk.need(output(c+['config','--hash','payment']).decode().split()==['payment',key],'PAYMENT_RELEASE_COMPOSE_HASH')
-    return candidate
+    def service_hash(c):
+        words=output(c+['config','--hash','payment']).decode().split()
+        hk.need(len(words)==2 and words[0]=='payment' and hk.engine.HEX.fullmatch(words[1]),'PAYMENT_RELEASE_COMPOSE_HASH')
+        return words[1]
+    return candidate,before,service_hash(cmd),service_hash(candidate)
+
+
+def compose_commands(hk, plan, overlay, docker):
+    cmd,before,old_hash,new_hash=compose_review(hk,plan['targets'][0][3],overlay,docker)
+    hk.need(checks.inspect(docker,'image',before['image'])['Id']==plan['baseline'][PAYMENT]['image_id']
+            and hk.engine.digest(before)==plan['compose_render_sha256'],'PAYMENT_RELEASE_COMPOSE_DELTA')
+    hk.need(old_hash==plan['baseline'][PAYMENT]['compose_sha256'] and new_hash==plan['candidate_compose_sha256'],
+            'PAYMENT_RELEASE_COMPOSE_HASH')
+    return cmd
 
 
 def activate_locked(hk,base,role,host,config,plan,approval,operator_file,docker):
@@ -300,3 +326,45 @@ def activate(hk, plan, approval, operator_file):
         role,host,config=hk.admission_context()
         return activate_locked(hk,base,role,host,config,plan,approval,Path(operator_file),hk.engine.D)
     finally:os.close(fd)
+
+
+def review_plan(hk, base, role, host, config, revision, reference, migrations, source_schema, operator_file, docker):
+    """Read-only host review. No candidate pull, container replacement or DB write."""
+    h=hk.engine
+    hk.need(role=='web' and h.pending_release_admission(base) is None and not h.stage_reservations(base,role,host),
+            'PAYMENT_RELEASE_RECOVERY_REQUIRED')
+    rows={n:checks.inspect(docker,'container',n) for n in (PAYMENT,*RETAINED)}
+    row=rows[PAYMENT];image=checks.inspect(docker,'image',row['Image']);labels=row['Config']['Labels']
+    def exact_ref(im,repo):
+        refs=hk.registry_refs(im,repo);hk.need(len(refs)==1,'PAYMENT_RELEASE_LIVE_DIGEST');return refs[0]
+    old=exact_ref(image,REPO);oldrev=image['Config']['Labels']['org.opencontainers.image.revision']
+    hk.need(re.fullmatch('[a-f0-9]{40}',oldrev) and oldrev!=revision and old!=reference,'PAYMENT_RELEASE_FORWARD_REQUIRED')
+    baseline={PAYMENT:dict(container_id=row['Id'],image=old,image_id=row['Image'],revision=oldrev,
+                          compose_sha256=labels['com.docker.compose.config-hash'])}
+    targets=[[PAYMENT,'zoeskoul-payment','payment',reference,REPO]]
+    d=db.query(review.DB_SQL)
+    a=db.query('SELECT json_build_object(\'rows\',coalesce(json_agg(json_build_array(domain,generation,owner,environment) ORDER BY domain),\'[]\')) FROM public."PaymentAuthority"')['rows']
+    hk.need(len(a)==2 and [r[0] for r in a]==['merchant','platform'] and all(r[2:]==['payment','live'] for r in a),'PAYMENT_RELEASE_AUTHORITY_DRIFT')
+    database=dict(system_id=d['system_id'],merchant_generation=a[0][1],platform_generation=a[1][1])
+    helper=exact_ref(checks.inspect(docker,'image',rows[services.APP]['Image']),'ghcr.io/jhector1/zoeskoul-zoebuild')
+    retained={n:dict(id=rows[n]['Id'],image=rows[n]['Image'],started=rows[n]['State']['StartedAt']) for n in RETAINED}
+    endpoints=json.loads(db.command(docker+['exec',PAYMENT,'node','-e',services.ENDPOINTS]))
+    matches=[r for r in endpoints if r[1] in (evidence.WEBHOOK,evidence.TARGET)]
+    hk.need(len(matches)==1 and matches[0][1:4]==[evidence.TARGET,'enabled',True],'PAYMENT_RELEASE_STRIPE_SCOPE')
+    stripe=dict(id=matches[0][0],events=sorted(matches[0][4]))
+    relay_ip=rows[services.RELAY]['NetworkSettings']['Networks'][services.STRIPE]['IPAddress']
+    with tempfile.TemporaryDirectory(prefix='payment-review-',dir=base) as tmp:
+        overlay=Path(tmp)/'candidate.json'
+        hk.atomic_config(overlay,{'services':{'payment':{'image':reference,'pull_policy':'never'}}})
+        _,before,old_hash,new_hash=compose_review(hk,reference,overlay,docker)
+        hk.need(old_hash==baseline[PAYMENT]['compose_sha256'] and checks.inspect(docker,'image',before['image'])['Id']==row['Image'],
+                'PAYMENT_RELEASE_COMPOSE_DRIFT')
+    plan=dict(revision=revision,targets=targets,baseline=baseline,database=database,retained=retained,stripe=stripe,relay_ip=relay_ip,
+              migrations=migrations,database_image=helper,schema_sha256=source_schema,candidate_compose_sha256=new_hash,
+              compose_render_sha256=h.digest(before))
+    owner=owner_for(hk,plan,h.digest(plan));hk.admission_intent(role,host,config,revision,targets,baseline,owner=owner)
+    fence=DatabaseFence(hk,plan,helper,operator_file);fence.verify_login();fence.verify_no_competing(None);continuity(hk,plan,docker)
+    client=db.Database(helper,{},{},migrations,None)
+    hk.need(client.node(db.IMAGE_INVENTORY)==migrations and schema_hash(SimpleNamespace(D=docker),helper)==source_schema,
+            'PAYMENT_RELEASE_SCHEMA_DRIFT')
+    return plan

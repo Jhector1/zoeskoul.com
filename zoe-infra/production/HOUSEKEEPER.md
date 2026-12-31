@@ -994,3 +994,55 @@ prove live operator transport, actual Compose configuration and the external
 worker and webhook retry/delivery behavior on an isolated environment. This
 library does not establish zero downtime, real Stripe delivery, production
 migration readiness or a first Payment deployment.
+
+### HK3C3H — Manual Payment release front end (source only)
+
+`deployment/payment_release_operator.py` connects the HK3C3G owning controller
+to the existing operator SSH transport. No new release build pipeline or
+financial authority transition is introduced. This entry point is **not** a
+first-deployment or schema-migration controller.
+
+Prerequisites for a future isolated rehearsal: the HK3C3F fence migration and
+restricted operator grants are already applied; the existing Payment image and
+retained ZoeBuild DB-helper image carry the identical source schema; canonical
+housekeeper code/configuration and service tracks are qualified; source changes
+since the actual Payment image revision are confined to `apps/payment/` and the
+explicitly enumerated Payment operator files. Any shared package, infrastructure
+or schema changes outside that scope require a coordinated release. The first
+release that introduces HK3C3F must therefore be qualified separately.
+
+Use the existing `payment-candidate.yml` successful main check run and
+`build-payment-corrective.yml` successful main immutable publication run for the
+same exact revision. The front end checks the named completed job and steps,
+run attempt, smoke/publication digest markers, and immutable registry reference.
+No raw CI logs or operator credentials are included in the approval envelope.
+
+Future operator interface (do not invoke against production until rehearsal):
+
+```
+python3 -B zoe-infra/hosts/zoebuild/production/deployment/payment_release_operator.py \
+  plan --build-run-id <successful-build-run-id> --checks-run-id <successful-check-run-id> \
+  --operator-file <existing-root-protected-operator-url-file-on-web> \
+  --plan-file <new-local-file-outside-the-repository>
+```
+
+Review the resulting private JSON file and `PAYMENT_RELEASE_APPROVAL_SHA`.
+It binds exact source and CI evidence, live baseline, database system and
+authority generations, restricted operator descriptor path, Stripe endpoint,
+retained service identities, Compose hashes, installed code, housekeeper config
+and the canonical release-slot projection. Plan review performs no image pull,
+image deletion, service replacement, SQL mutation or Stripe mutation; it does
+use transient read-only helper containers and provider GET requests. A separate
+explicit `execute --plan-file <same-file> --approve <exact-approval-sha>` is
+required. Both host actions acquire the canonical deployment lock. Execution
+rechecks the CI and source evidence and approved projection before starting;
+interrupted operations reuse the same plan and existing reservation, rather
+than deriving a new approval from an already-changed container. The root
+operator credential stays on Web; no secret is accepted as a CLI argument.
+
+A mismatched credential or orphaned financial fence refuses before initial
+image admission. Failure after replacement is still a native recovery boundary,
+not permission for blind rollback. Actual CI API output, Compose execution,
+operator login/transport, external worker continuity and Stripe delivery must
+be proven in rehearsal before installation. Do not enable the legacy mutation
+paths or deploy the new migration based on offline fixture success.
