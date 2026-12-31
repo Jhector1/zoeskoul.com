@@ -164,8 +164,7 @@ def hosting_group(d,net):
                  'pid','ipc','extra_hosts','secrets','configs','healthcheck','container_name')),
              'STORAGE_HOSTING_PRIVILEGES')
         mounts={'zoebuild-custom-domain.json':'/home/node/.zoeskoul/secrets/zoebuild-custom-domain.json'} if api else {
-            'control_key':'/run/secrets/zoebuild_hosting_control_key',
-            'known_hosts':'/run/secrets/zoebuild_hosting_known_hosts'}
+            'authority-ca.pem':'/run/zoebuild-authority-tls/ca.pem'}
         need(len(s['volumes'])==len(mounts) and all(v['type']=='bind' and v['read_only']
              and v.get('bind',{}).get('create_host_path',False) is False for v in s['volumes'])
              and {v['source']:v['target'] for v in s['volumes']}==
@@ -793,6 +792,11 @@ class Docker:
                 if 'hostingCandidate' in self.plan and name in BUILD[:2]:
                     need('ZOEHOSTING_MODE=private' in env,'STORAGE_HOSTING_CUTOVER')
                 if name in HOSTING:
+                    keys={s.partition('=')[0] for s in env}
+                    need(not any(k.startswith(('ZOEBUILD_APP_DB_ADMIN_', 'ZOEBUILD_APP_DB_RECOVERY_',
+                         'ZOEBUILD_SECRET_MASTER_KEY', 'ZOEBUILD_PREVIEW_AUTHORITY_', 'ZOEHOSTING_JOURNAL_PASSWORD'))
+                         for k in keys) and ('ZOEHOSTING_DELEGATE_SECRET' in keys)==(name==HOSTING[1]),
+                         'STORAGE_HOSTING_CREDENTIAL_SCOPE')
                     hc=row['HostConfig']
                     need(row['Config']['User']=='node' and hc['ReadonlyRootfs'] and not hc.get('PortBindings')
                          and not hc.get('PublishAllPorts') and hc.get('CapDrop')==['ALL'] and not hc.get('CapAdd')

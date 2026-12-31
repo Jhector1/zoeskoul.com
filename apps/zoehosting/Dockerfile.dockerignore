@@ -25,3 +25,4 @@
 **/*.key
 **/.aws
 **/.git
+!apps/zoebuild/scripts/zoebuild-production-services.cjs

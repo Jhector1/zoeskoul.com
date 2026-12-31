@@ -6,7 +6,7 @@ umask 077
 mkdir -p .cache
 fixture=$(mktemp -d "$PWD/.cache/hosting-context.XXXXXXXX")
 file="$PWD/scripts/ci/hosting-smoke.mjs"
-git archive HEAD package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.base.json packages apps/zoebuild/{package.json,tsconfig.json,src/lib,scripts/zoebuild-worker-platform-identity.cjs} apps/payment/{package.json,canonical} apps/zoehosting/{package.json,tsconfig.json,src} | tar --exclude='*.test.*' -xf - -C "$fixture"
+git archive HEAD package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.base.json packages apps/zoebuild/{package.json,tsconfig.json,src/lib,scripts/zoebuild-worker-platform-identity.cjs,scripts/zoebuild-production-services.cjs} apps/payment/{package.json,canonical} apps/zoehosting/{package.json,tsconfig.json,src} | tar --exclude='*.test.*' -xf - -C "$fixture"
 cd "$fixture"
 export DATABASE_URL=postgresql://placeholder:placeholder@127.0.0.1:5432/placeholder
 pnpm install --offline --frozen-lockfile --ignore-scripts --filter @zoeskoul/zoehosting... --filter @zoeskoul/zoebuild... --filter @zoeskoul/payment...

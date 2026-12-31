@@ -13,16 +13,12 @@ ZOESTORAGE_HOSTING_SECRET=
 # API and worker, distinct retained-source read credential shared with Storage
 ZOESTORAGE_SOURCE_SECRET=
 # Storage controller injects its URL and separate single-key env files.
-# Worker only, use the existing Runner and isolated database bootstrap.
-RUNNER_BASE_URL=
-RUNNER_SHARED_SECRET=
-RUNNER_EDGE_SECRET=
-ZOEBUILD_APP_DB_SYSTEM_ID=
-ZOEBUILD_APP_DB_ADMIN_HOST=
-ZOEBUILD_APP_DB_ADMIN_PORT=
-ZOEBUILD_APP_DB_ADMIN_USER=
-ZOEBUILD_APP_DB_ADMIN_CA_B64=
-ZOEBUILD_APP_DB_ADMIN_PASSWORD=
+# Worker and existing private Build TLS authority only. Never send to API.
+ZOEHOSTING_DELEGATE_SECRET=
+ZOEBUILD_INTERNAL_AUTHORITY_HOST=
+# Authority only, in its own injection file. Same credential as worker login.
+ZOEHOSTING_JOURNAL_PASSWORD=
+# Keep Runner credentials, app administrator, archive and vault keys on Build.
 # ZoeBuild routes and generation worker only, after coordinated drain
 ZOEHOSTING_MODE=private
 ZOEHOSTING_INTERNAL_URL=http://zoehosting:8079

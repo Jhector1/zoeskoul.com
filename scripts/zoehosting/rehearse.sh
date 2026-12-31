@@ -19,7 +19,7 @@ test "$(sql -d postgres -c 'show data_directory')" = "$root/db"
 export ZOE_FRESH_POSTGRES_ADMIN_URL="postgresql://$PGUSER:$PGPASSWORD@$PGHOST:$PGPORT/postgres"
 python3 packages/db/scripts/bootstrap-fresh-database.py --new-database "$PGDATABASE" --expected-system-id "$(sql -d postgres -c 'select system_identifier from pg_control_system()')"
 sql -f scripts/zoehosting/grants.sql
-# Only this new isolated database; the operator cutover remains unimplemented.
+# Only this new isolated database. Exercise the reviewed controller after the receipt probes.
 test "$(sql -c "SELECT public.hosting_authority_change(1,'embedded','closed')")" = 2
 test "$(sql -c "SELECT public.hosting_authority_change(2,'closed','private')")" = 3
 export DATABASE_URL="postgresql://$PGUSER:$PGPASSWORD@$PGHOST:$PGPORT/$PGDATABASE"
@@ -56,5 +56,6 @@ owner_url="postgresql://$PGUSER:$owner_password@$PGHOST:$PGPORT/$PGDATABASE"
 (cd apps/zoehosting && env -i HOME="$HOME" PATH="$PATH" LANG=C DATABASE_URL="$owner_url" node --import tsx database-binding-probe.ts seed)
 (cd apps/zoehosting && env -i HOME="$HOME" PATH="$PATH" LANG=C DATABASE_URL="$DATABASE_URL" node --import tsx database-binding-probe.ts api)
 (cd apps/zoehosting && env -i HOME="$HOME" PATH="$PATH" LANG=C DATABASE_URL="$worker_url" node --import tsx database-binding-probe.ts worker)
+(source scripts/zoehosting/lifecycle.sh)
 unset owner_password owner_url worker_url
 printf 'HOSTING_RESTRICTED_JOURNAL_REHEARSAL=PASS\n'

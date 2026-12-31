@@ -34,15 +34,11 @@ services:
     networks: [storage, db, outbound]
     volumes:
       - type: bind
-        source: /etc/zoehosting/control_key
-        target: /run/secrets/zoebuild_hosting_control_key
+        source: /etc/zoehosting/authority-ca.pem
+        target: /run/zoebuild-authority-tls/ca.pem
         read_only: true
         bind: {create_host_path: false}
-      - type: bind
-        source: /etc/zoehosting/known_hosts
-        target: /run/secrets/zoebuild_hosting_known_hosts
-        read_only: true
-        bind: {create_host_path: false}
+
 networks:
   control: {external: true, name: zoehosting-private}
   storage: {external: true, name: "${STORAGE_NETWORK:?reviewed Storage network required}"}

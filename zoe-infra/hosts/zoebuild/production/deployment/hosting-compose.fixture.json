@@ -94,15 +94,8 @@
         {
           "bind": {},
           "read_only": true,
-          "source": "/etc/zoehosting/control_key",
-          "target": "/run/secrets/zoebuild_hosting_control_key",
-          "type": "bind"
-        },
-        {
-          "bind": {},
-          "read_only": true,
-          "source": "/etc/zoehosting/known_hosts",
-          "target": "/run/secrets/zoebuild_hosting_known_hosts",
+          "source": "/etc/zoehosting/authority-ca.pem",
+          "target": "/run/zoebuild-authority-tls/ca.pem",
           "type": "bind"
         }
       ]
