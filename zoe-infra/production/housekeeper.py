@@ -1538,7 +1538,7 @@ def admission_context():
     return role,host,config
 
 
-def admission_intent(role,host,config,revision,targets,baseline):
+def admission_intent(role,host,config,revision,targets,baseline, *, owner=None):
     need(config['mode']=='enforce' and config['role']==role and config['host']==host,'HOUSEKEEPER_ADMISSION_ENFORCE_REQUIRED')
     need(isinstance(revision,str) and re.fullmatch('[a-f0-9]{40}',revision),'HOUSEKEEPER_ADMISSION_REVISION')
     need(isinstance(targets,list) and targets and all(isinstance(t,list) and len(t)==5 and all(isinstance(v,str) for v in t) for t in targets),'HOUSEKEEPER_ADMISSION_TARGETS')
@@ -1552,7 +1552,20 @@ def admission_intent(role,host,config,revision,targets,baseline):
              and engine.HEX.fullmatch(b['container_id']) and engine.ID.fullmatch(b['image_id'])
              and engine.HEX.fullmatch(b['compose_sha256']) and re.fullmatch(re.escape(repo)+r'@sha256:[a-f0-9]{64}',b['image']),
              'HOUSEKEEPER_ADMISSION_BASELINE')
-    return {'role':role,'host':host,'revision':revision,'targets':targets,'baseline':baseline,'config_sha256':engine.digest(config)}
+    intent={'role':role,'host':host,'revision':revision,'targets':targets,'baseline':baseline,'config_sha256':engine.digest(config)}
+    if owner is not None:
+        need(role=='web' and isinstance(owner,dict) and set(owner)=={'kind','route','manifest_sha256','plan_sha256','services','prior_state_sha256','prior_history_sha256'}
+             and owner['kind']=='mail-activate' and re.fullmatch('[a-f0-9]{32}',owner['route'])
+             and all(engine.HEX.fullmatch(owner[k]) for k in ('manifest_sha256','plan_sha256','prior_state_sha256','prior_history_sha256'))
+             and isinstance(owner['services'],list) and owner['services']==sorted(set(owner['services']))
+             and 'zoemail' in owner['services'] and set(owner['services'])<={'zoemail','zoemail-sync','zoemail-archive','zoemail-projection','zoemail-dns','zoemail-transactional','zoemail-marketing','clamd','listmonk'},
+             'HOUSEKEEPER_MAIL_ADMISSION_OWNER')
+        project='zoemail-'+owner['route']
+        wanted={project+'-'+svc+'-1' for svc in owner['services'] if svc.startswith('zoemail')}
+        need(names==wanted and all(t[1]==project and t[0]==project+'-'+t[2]+'-1' and t[4]==MAIL for t in targets)
+             and len({t[3] for t in targets})==1,'HOUSEKEEPER_MAIL_ADMISSION_SCOPE')
+        intent['owner']=owner
+    return intent
 
 
 def admission_baseline_check(doc,images,rows):
@@ -1599,14 +1612,14 @@ def admission_projected_review(review,targets):
     return projection,projected
 
 
-def admission_prepare(base,role,host,config,revision,targets,baseline,docker=engine.D):
+def admission_prepare(base,role,host,config,revision,targets,baseline,docker=engine.D, *, owner=None):
     """Caller owns deployment.lock through pull, replacement and finish.
 
     Persist the exact intent and displaced digest BEFORE mutation. An exact
     retry is possible only while all baseline containers remain unchanged.
     """
     require_no_native_recovery(base,role,host)
-    intent=admission_intent(role,host,config,revision,targets,baseline)
+    intent=admission_intent(role,host,config,revision,targets,baseline,owner=owner)
     staged=stage_reservations(base,role,host)
     relevant={k:d for k,d in staged.items() if engine.repo_of(d['reference']) in {t[4] for t in targets}}
     if relevant:
@@ -1699,7 +1712,7 @@ def controller_candidate_ids(images, refs, revision, *, complete=False):
     return result
 
 
-def admission_prepare_and_pull(base,role,host,config,revision,targets,baseline,docker=engine.D):
+def admission_prepare_and_pull(base,role,host,config,revision,targets,baseline,docker=engine.D, *, owner=None):
     """Common rootful release adapter for an already-qualified controller.
 
     Caller holds the canonical deployment lock throughout admission, pull,
@@ -1709,7 +1722,7 @@ def admission_prepare_and_pull(base,role,host,config,revision,targets,baseline,d
     or certify a product's health, schema compatibility or drain protocol.
     A failure leaves the existing durable reservation for exact recovery.
     """
-    intent=admission_intent(role,host,config,revision,targets,baseline)
+    intent=admission_intent(role,host,config,revision,targets,baseline,owner=owner)
     require_no_native_recovery(base,role,host)
     refs={t[3] for t in intent['targets']}
 
@@ -1725,12 +1738,15 @@ def admission_prepare_and_pull(base,role,host,config,revision,targets,baseline,d
                  and labels.get('com.docker.compose.service')==svc
                  and (im.get('Config',{}).get('Labels') or {}).get('org.opencontainers.image.revision','')==b['revision'],
                  'HOUSEKEEPER_CONTROLLER_SERVICE_IDENTITY')
+            if owner is not None:
+                need(labels.get('com.docker.compose.config-hash')==b['compose_sha256'],
+                     'HOUSEKEEPER_MAIL_ADMISSION_COMPOSE_DRIFT')
 
     images,rows=snapshot(docker);inspect_baseline(images,rows)
     # Reject an already-local wrong-architecture/revision candidate before
     # displacing the original rollback. Remote metadata is checked after pull.
     controller_candidate_ids(images,refs,revision)
-    doc=admission_prepare(base,role,host,config,revision,targets,baseline,docker)
+    doc=admission_prepare(base,role,host,config,revision,targets,baseline,docker,owner=owner)
     for ref in sorted(refs):
         need(engine.pending_release_admission(base)==doc,'HOUSEKEEPER_ADMISSION_RECEIPT_DRIFT')
         images,rows=snapshot(docker);inspect_baseline(images,rows)
@@ -1754,6 +1770,7 @@ def admission_prepare_and_pull(base,role,host,config,revision,targets,baseline,d
 def admission_finish(base,doc,journal,docker=engine.D):
     """Accept image replacement evidence only; health acceptance stays separate."""
     intent=doc['intent'];folder=journal.parent
+    need('owner' not in intent,'HOUSEKEEPER_ADMISSION_WRONG_CONTROLLER')
     need(folder.parent==base/'direct-rollouts' and re.fullmatch(r'fast-[a-f0-9]{9}-[a-zA-Z0-9_]+',folder.name)
          and folder.name.startswith('fast-'+intent['revision'][:9]+'-') and journal.name=='journal.json','HOUSEKEEPER_ADMISSION_JOURNAL_SCOPE')
     engine.safe_dir(folder.parent);engine.safe_dir(folder);j=engine.safe_json(journal)
@@ -1786,6 +1803,93 @@ def admission_finish(base,doc,journal,docker=engine.D):
     admission_archive(base,doc,'replaced',str(journal))
 
 
+def mail_admission_finish(base,role,host,config,doc,docker=engine.D, *, historical=False):
+    """Accept only the Mail controller's exact terminal receipt and live pair.
+
+    Caller owns the same deployment lock. No journal rewrite or image removal.
+    A failed/partial native rollout remains fenced for owning-controller review.
+    """
+    require_no_native_recovery(base,role,host)
+    active=engine.pending_release_admission(base)
+    need((active is None if historical else active==doc),'HOUSEKEEPER_ADMISSION_RECEIPT_DRIFT')
+    intent=doc['intent'];owner=intent.get('owner')
+    need(owner is not None and intent==admission_intent(role,host,config,intent['revision'],intent['targets'],intent['baseline'],owner=owner),
+         'HOUSEKEEPER_MAIL_ADMISSION_OWNER')
+    folder=base/'mail'/owner['route'];engine.safe_dir(folder.parent);engine.safe_dir(folder)
+    prior=engine.safe_json(folder/('admission-baseline-'+doc['id']+'.json'))
+    need(set(prior)=={'schema','reservation','state','retained'} and prior['schema']==1 and prior['reservation']==doc['id']
+         and engine.digest(prior['state'])==owner['prior_state_sha256'] and engine.digest(prior['retained'])==owner['prior_history_sha256'],
+         'HOUSEKEEPER_MAIL_ADMISSION_BASELINE_ARCHIVE_DRIFT')
+    journal=folder/'state.json';state=engine.safe_json(journal)
+    plan=folder/(owner['manifest_sha256']+'.json');spec=engine.safe_json(plan)
+    need(engine.digest(spec)==owner['plan_sha256'],'HOUSEKEEPER_MAIL_ADMISSION_PLAN_DRIFT')
+    phases={'backup','preflight','entitlements','drain','tenant','web'}
+    if 'clamd' in owner['services']:phases.add('scanner')
+    if set(owner['services'])-{'zoemail','clamd'}:phases.add('workers')
+    need(state.get('status')=='complete' and state.get('action')=='activate'
+         and state.get('admission')==doc['id'] and state.get('route')==owner['route']
+         and state.get('plan')==owner['manifest_sha256'] and state.get('revision')==intent['revision']
+         and sorted(state.get('services',[]))==owner['services'] and set(state.get('phases',{}))==phases
+         and all(isinstance(v,dict) and v.get('status')=='passed' for v in state['phases'].values()),
+         'HOUSEKEEPER_MAIL_ADMISSION_NATIVE_INCOMPLETE')
+    images,rows=snapshot(docker);admission_inventory(doc,images,pulled=True)
+    targets=intent['targets'];ref=targets[0][3]
+    candidate=controller_candidate_ids(images,{ref},intent['revision'],complete=True)[ref]
+    need(state.get('image')==ref,'HOUSEKEEPER_MAIL_ADMISSION_NATIVE_INCOMPLETE')
+    project='zoemail-'+owner['route']
+    actual={n for n,r in rows.items() if (r['Config'].get('Labels') or {}).get('com.docker.compose.project')==project}
+    need(actual=={project+'-'+svc+'-1' for svc in owner['services']},'HOUSEKEEPER_MAIL_ADMISSION_SCOPE')
+    for svc in owner['services']:
+        name=project+'-'+svc+'-1';r=rows[name];labels=r['Config'].get('Labels') or {};st=r['State']
+        expected=spec['services'][svc]['image']
+        need(labels.get('com.docker.compose.service')==svc
+             and st['Running'] and not st.get('Restarting') and not st.get('OOMKilled')
+             and st.get('Health',{}).get('Status') in ((None,'healthy') if svc=='listmonk' else ('healthy',)) and r['Config']['Image']==expected
+             and engine.resolve(images,expected)==r['Image'],'HOUSEKEEPER_MAIL_ADMISSION_LIVE_DRIFT')
+        if name in intent['baseline']:
+            b=intent['baseline'][name]
+            need(expected==ref and r['Image']==candidate and r['Id']!=b['container_id']
+                 and labels.get('com.docker.compose.project.config_files')==str(plan)
+                 and mail_history_pair(base,name,r,images)=={'current':ref,'rollback':b['image']},
+                 'HOUSEKEEPER_MAIL_ADMISSION_PAIR_DRIFT')
+    family=doc['families'][MAIL];old=family['review']['live_containers']
+    actual_mail={n:r['Id'] for n,r in rows.items() if r['Image'] in {im['Id'] for im in images if MAIL in image_repos(im)}}
+    need(set(actual_mail)==set(old) and all(actual_mail[n]==cid for n,cid in old.items() if n not in intent['baseline']),
+         'HOUSEKEEPER_ADMISSION_CONSUMER_DRIFT')
+    report=collect(base,role,host,dict(config,mode='audit'),docker,reservation=doc)
+    review=report['families'][MAIL]
+    expected={n:[engine.resolve(images,i) if '@' in i else i for i in pair] for n,pair in family['projection']['track_slots'].items()}
+    need(not report['execution_blocked'] and family_complete(review) and review['track_pairs']==expected,
+         'HOUSEKEEPER_MAIL_ADMISSION_PAIR_DRIFT')
+    receipt=folder/('admission-accepted-'+doc['id']+'.json')
+    evidence={'schema':1,'reservation':doc['id'],'native_state':state,
+              'retained':engine.safe_json(folder/'retained.json'),'plan_sha256':owner['plan_sha256'],
+              'containers':{n:{'id':rows[n]['Id'],'image':rows[n]['Image']} for n in sorted(actual)}}
+    if historical:
+        need(engine.safe_json(receipt)==evidence,'HOUSEKEEPER_MAIL_ADMISSION_ARCHIVE_DRIFT')
+        return
+    if receipt.exists() or receipt.is_symlink():need(engine.safe_json(receipt)==evidence,'HOUSEKEEPER_MAIL_ADMISSION_ARCHIVE_DRIFT')
+    else:atomic_config(receipt,evidence)
+    admission_archive(base,doc,'mail-accepted',str(receipt))
+
+
+def mail_admission_historical(base,role,host,config,key,digest,state,docker=engine.D):
+    # Verify an exact completed replay; never authorize a second activation.
+    ident=state.get('admission')
+    need(isinstance(ident,str) and engine.HEX.fullmatch(ident),'HOUSEKEEPER_MAIL_ADMISSION_ARCHIVE_DRIFT')
+    paths=list(base.glob('release-admission-'+ident+'-mail-accepted-*.json'))
+    need(len(paths)==1,'HOUSEKEEPER_MAIL_ADMISSION_ARCHIVE_DRIFT')
+    receipt=engine.safe_json(paths[0]);doc=receipt['reservation'];owner=doc['intent'].get('owner',{})
+    need(set(receipt)=={'reservation','outcome','journal'} and receipt['outcome']=='mail-accepted'
+         and paths[0].name=='release-admission-'+ident+'-mail-accepted-'+engine.digest(receipt)[:16]+'.json'
+         and doc['id']==ident==engine.digest(doc['intent']) and doc['checksum']==engine.digest({k:v for k,v in doc.items() if k!='checksum'})
+         and owner.get('route')==key and owner.get('manifest_sha256')==digest
+         and receipt['journal']==str(base/'mail'/key/('admission-accepted-'+ident+'.json')),
+         'HOUSEKEEPER_MAIL_ADMISSION_ARCHIVE_DRIFT')
+    mail_admission_finish(base,role,host,config,doc,docker,historical=True)
+    emit('HOUSEKEEPER_MAIL_HISTORICAL_ACCEPTED',ident)
+
+
 def admission_restore(base,doc,config,docker=engine.D):
     """Explicit abandonment before candidate residency; never delete a candidate.
 
@@ -1793,6 +1897,7 @@ def admission_restore(base,doc,config,docker=engine.D):
     reviewed forward recovery). Do not restore a third local release.
     """
     need(engine.pending_release_admission(base)==doc,'HOUSEKEEPER_ADMISSION_RECEIPT_DRIFT')
+    need('owner' not in doc['intent'],'HOUSEKEEPER_ADMISSION_WRONG_CONTROLLER')
     need(doc['intent']['config_sha256']==engine.digest(config),'HOUSEKEEPER_ADMISSION_CONFIG_DRIFT')
     images,rows=snapshot(docker);admission_baseline_check(doc,images,rows);admission_inventory(doc,images,restore=True)
     for f in doc['families'].values():

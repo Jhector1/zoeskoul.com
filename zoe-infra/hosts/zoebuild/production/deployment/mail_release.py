@@ -1,4 +1,4 @@
-"""ZoeMail extension of the web-host deployment controller. No SSH, pull or implicit cutover."""
+"""ZoeMail web-host controller. Existing fixed-roster upgrades use canonical admission."""
 import argparse
 import hashlib
 import json
@@ -306,7 +306,7 @@ def next_release(m,history,action):
     require(not current or current==previous,'CURRENT_IMAGE_DRIFT')
     return dict(current=target,previous=current)
 
-def preflight(docker,m,t,spec,selected,rollback):
+def preflight(docker,m,t,spec,selected,rollback, *, defer_mail_image=False):
     private=PRIVATE/route(t)
     for directory in (PRIVATE,private):
         st=directory.lstat()
@@ -323,7 +323,7 @@ def preflight(docker,m,t,spec,selected,rollback):
             scanner_config(PRIVATE/'clamd.conf')
         networks.update(s.get('networks',{}))
         image=s['image']
-        if image not in images:
+        if image not in images and not (defer_mail_image and name.startswith('zoemail')):
             refs=json.loads(run(docker+['image','inspect','--format','{{json .RepoDigests}}',image]))
             require(image in refs,'IMAGE_RECEIPT')
             if name.startswith('zoemail'):
@@ -362,6 +362,98 @@ def render(controller,m,d,binary):
     controller.atomic(d/'routes.json',[{'route':route(t),'projects':t['projects'],'features':t['features']}
                                       for t in m['tenants'] if not t['suspended']])
 
+def upgrade_owner(gate,key,digest,spec,selected):
+    return dict(kind='mail-activate',route=key,manifest_sha256=digest,
+                plan_sha256=gate.engine.digest(spec),services=sorted(selected))
+
+
+def upgrade_baseline(gate,base,key,m,spec,selected,docker, *, verify_pair=False):
+    """Only an existing healthy tenant with the exact same service roster.
+
+    The owning controller's original state and retained history are still
+    intact here, before the shared adapter can displace an older rollback.
+    """
+    import mail_current as current
+    project='zoemail-'+key;folder=base/'mail'/key
+    gate.engine.safe_dir(folder.parent);gate.engine.safe_dir(folder)
+    state=gate.engine.safe_json(folder/'state.json');history=gate.engine.safe_json(folder/'retained.json')
+    require(state.get('status')=='complete' and state.get('route')==key and state.get('action') in ('first','activate','rollback','suspend')
+            and sorted(state.get('services',[]))==sorted(selected),'MAIL_UPGRADE_ROSTER_OR_STATE')
+    phases=state.get('phases',{})
+    required={'workspace','verify-workspace','public-ingress'} if state['action']=='first' else {'backup','preflight','drain','web'}
+    require(isinstance(phases,dict) and required<=set(phases)
+            and all(isinstance(v,dict) and v.get('status')=='passed' for v in phases.values())
+            and (state['action']!='first' or state.get('enabled') is True),'MAIL_UPGRADE_BASELINE_HISTORY')
+    require(set(history)=={'current','previous'} and history.get('current')==dict(source=m['rollbackSource'],digest=m['previous']), 'MAIL_UPGRADE_BASELINE_HISTORY')
+    old=current.MAIL_REPO+'@sha256:'+m['previous']
+    require(state.get('image')==old,'MAIL_UPGRADE_BASELINE_HISTORY')
+    images,rows=gate.snapshot(docker)
+    actual={name for name,r in rows.items() if (r['Config'].get('Labels') or {}).get('com.docker.compose.project')==project}
+    require(actual=={project+'-'+svc+'-1' for svc in selected},'MAIL_UPGRADE_ROSTER_OR_STATE')
+    targets=[];baseline={}
+    for svc in sorted(selected):
+        name=project+'-'+svc+'-1';r=rows[name];labels=r['Config'].get('Labels') or {};st=r['State']
+        require(labels.get('com.docker.compose.service')==svc and st['Running'] and not st.get('Restarting')
+                and not st.get('OOMKilled') and st.get('Health',{}).get('Status') in ((None,'healthy') if svc=='listmonk' else ('healthy',)),
+                'MAIL_UPGRADE_BASELINE_HEALTH')
+        ref=spec['services'][svc]['image'];previous=old if svc.startswith('zoemail') else ref
+        require(r['Config']['Image']==previous and gate.engine.resolve(images,previous)==r['Image'], 'MAIL_UPGRADE_BASELINE_IMAGE')
+        # Inspect the actual installed Compose configuration rather than
+        # trusting a caller's service map or a mutable tag.
+        installed,env=current.compose_spec(labels)
+        cmd=current.compose_command(installed,env)
+        livehash=current.config_hash(cmd,svc)
+        require(livehash==labels.get('com.docker.compose.config-hash'),'MAIL_UPGRADE_COMPOSE_DRIFT')
+        rendered=json.loads(run(cmd+['config','--format','json']))['services'][svc]
+        require(rendered['image']==previous and not rendered.get('build') and not rendered.get('privileged'),'MAIL_UPGRADE_COMPOSE_DRIFT')
+        if svc.startswith('zoemail'):
+            require(ref==current.MAIL_REPO+'@sha256:'+m['mail'],'MAIL_UPGRADE_TARGET_IMAGE')
+            if verify_pair:
+                pair=gate.mail_history_pair(base,name,r,images)
+                require(pair is not None and pair['current']==old,'MAIL_UPGRADE_BASELINE_HISTORY')
+            targets.append([name,project,svc,ref,current.MAIL_REPO])
+            baseline[name]=dict(container_id=r['Id'],image=old,revision=m['rollbackSource'],image_id=r['Image'],compose_sha256=livehash)
+    return targets,baseline
+
+
+def prepare_upgrade(c,gate,role,host,config,doc,m,t,key,digest,spec,selected,docker,backup):
+    """Admit before writing any new native state or changing entitlements."""
+    owner=upgrade_owner(gate,key,digest,spec,selected)
+    folder=c.BASE/'mail'/key
+    gate.engine.safe_dir(folder.parent);gate.engine.safe_dir(folder)
+    state=gate.engine.safe_json(folder/'state.json');history=gate.engine.safe_json(folder/'retained.json')
+    old_binding=dict(prior_state_sha256=gate.engine.digest(state),prior_history_sha256=gate.engine.digest(history))
+    if doc is not None:
+        recorded=doc['intent'].get('owner',{})
+        require(all(recorded.get(k)==v for k,v in owner.items()),'MAIL_UPGRADE_RESERVATION_CONFLICT')
+        if state.get('admission')==doc['id']:
+            require(state.get('status')=='complete','MAIL_UPGRADE_NATIVE_RECOVERY_REQUIRED')
+            gate.mail_admission_finish(c.BASE,role,host,config,doc,docker)
+            return None,True
+        require(all(recorded.get(k)==v for k,v in old_binding.items()),'MAIL_UPGRADE_BASELINE_HISTORY_DRIFT')
+    owner.update(old_binding)
+    c.verify_backup('web',backup)
+    preflight(docker,m,t,spec,selected,False,defer_mail_image=True)
+    targets,baseline=upgrade_baseline(gate,c.BASE,key,m,spec,selected,docker,verify_pair=doc is None)
+    def unchanged_receipts():
+        require(gate.engine.digest(gate.engine.safe_json(folder/'state.json'))==owner['prior_state_sha256']
+                and gate.engine.digest(gate.engine.safe_json(folder/'retained.json'))==owner['prior_history_sha256'],
+                'MAIL_UPGRADE_BASELINE_HISTORY_DRIFT')
+    unchanged_receipts()
+    reservation,_=gate.admission_prepare_and_pull(c.BASE,role,host,config,m['source'],targets,baseline,docker,owner=owner)
+    preflight(docker,m,t,spec,selected,False)
+    require(upgrade_baseline(gate,c.BASE,key,m,spec,selected,docker)==(targets,baseline),'MAIL_UPGRADE_BASELINE_DRIFT')
+    unchanged_receipts()
+    # Keep the exact prior native records before phase() replaces state.json.
+    prior=folder/('admission-baseline-'+reservation['id']+'.json')
+    evidence={'schema':1,'reservation':reservation['id'],'state':state,'retained':history}
+    if prior.exists() or prior.is_symlink():
+        require(gate.engine.safe_json(prior)==evidence,'MAIL_UPGRADE_BASELINE_ARCHIVE_DRIFT')
+    else:
+        gate.atomic_config(prior,evidence)
+    return reservation,False
+
+
 def main(c,argv):
     if argv[:1]==['first']:
         import mail_first
@@ -396,7 +488,16 @@ def main(c,argv):
     key=route(t)
     directory=c.BASE/'mail'/key
     journal=directory/'state.json'
-    fd=c.lock(c.BASE/'deployment.lock')
+    gate=None
+    if a.action=='activate':
+        # Exact Mail-owner retries must be able to acquire the real lock even
+        # with their own pending reservation. All other writers use c.lock.
+        gate=c.c.host_housekeeper()
+        require(all(callable(getattr(gate,k,None)) for k in ('admission_prepare_and_pull','mail_admission_finish','mail_admission_historical','require_no_native_recovery')),
+                'HOUSEKEEPER_HK3C3C_REQUIRED')
+        fd=gate.engine.acquire_deployment_lock(c.BASE)
+    else:
+        fd=c.lock(c.BASE/'deployment.lock')
     try:
         if a.action=='status':
             print(json.dumps(c.read(journal),sort_keys=True))
@@ -406,8 +507,34 @@ def main(c,argv):
         require(release['SHA']==m['source']==run(git+['rev-parse','HEAD'])==run(git+['rev-parse','refs/remotes/origin/main'])
                 and run(git+['branch','--show-current'])=='main' and not run(git+['status','--porcelain']),'MAIN_ONLY')
         require(t['suspended']==(a.action=='suspend'),'LIFECYCLE_MISMATCH')
+        reservation=None;prepared=None
+        if gate is not None:
+            role,host,config=gate.admission_context()
+            require(role=='web' and host==release['HOSTS']['web'][1],'MAIL_UPGRADE_HOST_SCOPE')
+            gate.require_no_native_recovery(c.BASE,role,host)
+            pending=gate.engine.pending_release_admission(c.BASE)
+            retained=directory/'retained.json'
+            # Initial activation uses the separate signed first-release
+            # protocol. Do not guess a predecessor or pre-pull an image.
+            require(retained.is_file(),'MAIL_FIRST_RELEASE_REQUIRED')
+            history=gate.engine.safe_json(retained)
+            target=dict(source=m['source'],digest=m['mail'])
+            if pending is None and history.get('current')==target:
+                state=gate.engine.safe_json(journal)
+                if state.get('admission') is not None and state.get('plan')==digest:
+                    require(state.get('status')=='complete','MAIL_UPGRADE_NATIVE_RECOVERY_REQUIRED')
+                    gate.mail_admission_historical(c.BASE,role,host,config,key,digest,state,c.c.D)
+                    return
+            if pending is not None or history.get('current')!=target:
+                if pending is not None:
+                    require(pending['intent'].get('owner',{}).get('route')==key,'MAIL_UPGRADE_RESERVATION_CONFLICT')
+                docker=c.c.D;spec=compose(m,t,docker+['compose']);selected=active(t)
+                reservation,complete=prepare_upgrade(c,gate,role,host,config,pending,m,t,key,digest,spec,selected,docker,a.backup)
+                if complete:return
+                prepared=(spec,selected)
         directory.mkdir(mode=0o700,parents=True,exist_ok=True)
         state={'phases':{},'plan':digest,'action':a.action,'status':'running','route':key,'revision':m['source']}
+        if reservation is not None:state['admission']=reservation['id']
         def phase(name,fn):
             c.phase(state,journal,name,fn)
         phase('backup',lambda:c.verify_backup('web',a.backup))
@@ -420,11 +547,11 @@ def main(c,argv):
                 updated=next_release(m,history,a.action)
             docker=c.c.D
             rollback=a.action=='rollback'
-            spec=compose(m,t,docker+['compose'],rollback)
+            spec=prepared[0] if prepared else compose(m,t,docker+['compose'],rollback)
             plan=directory/(digest+('-previous' if rollback else '')+'.json')
             c.atomic(plan,spec)
             cmd=docker+['compose','--env-file','/dev/null','-p','zoemail-'+key,'-f',str(plan)]
-            selected=['listmonk'] if a.action=='engines' else active(t)
+            selected=prepared[1] if prepared else ['listmonk'] if a.action=='engines' else active(t)
             phase('preflight',lambda:preflight(docker,m,t,spec,selected,rollback))
             if a.action=='engines':
                 phase('entitlements',lambda:enroll(m,t,'provision'))
@@ -438,7 +565,7 @@ def main(c,argv):
                 if not t['suspended']:
                     phase('tenant',lambda:enroll(m,t,'activate'))
                 def start(names):
-                    run(cmd+['up','-d','--pull','never','--wait','--wait-timeout','180',*names])
+                    run(cmd+['up','-d','--no-build','--pull','never','--wait','--wait-timeout','180',*names])
                 if 'clamd' in selected:
                     phase('scanner',lambda:start(['clamd']))
                 phase('web',lambda:start(['zoemail']))
@@ -453,5 +580,6 @@ def main(c,argv):
                 c.atomic(retained,updated)
         state['status']='complete'
         c.atomic(journal,state)
+        if reservation is not None:gate.mail_admission_finish(c.BASE,role,host,config,reservation,docker)
     finally:
         os.close(fd)

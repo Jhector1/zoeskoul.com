@@ -768,3 +768,53 @@ checks must be integrated separately. ZoeAI remains audit-only; first-release
 admission, external Commerce writers, and native post-replacement recovery are
 not provided by this adapter. Do not use direct image replacement as a substitute
 for any product's required activation protocol.
+
+### HK3C3C: Existing-tenant ZoeMail release writer
+
+`deploy.py mail activate` now uses the shared admission/pull adapter for a
+forward image upgrade of an already accepted tenant. The existing native Mail
+controller remains responsible for the approved manifest, exact main revision,
+backup, preflight, entitlement, worker drain, tenant activation, and health
+checks. Before its first new journal write, it verifies the original complete
+native receipts, exact healthy Compose roster and current immutable image.
+The approved manifest hash, rendered target plan, original state/retained
+receipt hashes, and target roster are bound to the canonical reservation.
+The candidate's image check is deferred only during the read-only initial
+preflight; after admission and pull, full preflight is mandatory. Native starts
+use `--no-build --pull never`.
+
+A complete native activation hands off the exact new current and old current
+as rollback through `mail_admission_finish`. This verifies the original
+reservation, plan, passed native phases, live container/image identities,
+complete tenant roster, healthy Mail lanes, native retained pair, unchanged
+independent consumers, and canonical projected inventory. Listmonk has no
+mandatory Docker healthcheck; its native running acceptance is retained.
+The old state and retained history are archived before the first new native
+phase overwrites those mutable files. The Mail acceptance receipt and admission
+archive preserve the exact terminal native evidence without inventing a direct-rollout journal. An exact historical
+retry verifies the archived evidence and does not repeat entitlement, drain or
+start operations. A changed configuration or container identity requires review.
+
+A failed/interrupted pull or post-pull preflight keeps the old native receipts
+and the reservation; only the exact owner/manifest/plan/old receipts may retry
+under the same canonical lock. If the native journal is started but not
+complete, automated retry, generic direct restore, and other deployment
+writers are refused. A terminal native success with an interrupted handoff may
+retry just the handoff. No automated rollback of a partially replaced Mail
+roster, candidate deletion or rollback restoration is introduced here.
+
+Scope: fixed, already accepted tenant roster (all selected containers present
+and running, immutable unchanged auxiliary image references, no additional
+Compose consumers), already-enrolled repository, forward image upgrades only.
+The first signed Mail deployment remains a separate protocol; this upgrade
+writer refuses a tenant with no retained receipt. Same-image lifecycle changes,
+explicit Mail rollback, first-release image acquisition, topology changes, other
+product writers and live two-host rehearsal are not qualified by HK3C3C. Do not
+install this checkpoint independently on production. Source-level tests exercise
+the real CLI, native phase journal, common admission and accepted-pair planner
+with mocked Docker/SQL and preflight dependencies:
+
+```
+(cd zoe-infra/hosts/zoebuild/production/deployment &&
+ python3 -B -m unittest mail_admission_test -q)
+```
