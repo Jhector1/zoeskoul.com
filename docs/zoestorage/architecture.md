@@ -154,3 +154,8 @@ existing starting sessions before changing the product configuration. The
 non-expiring dispatch receipt is not customer quota or a replacement journal.
 Cancellation, completed-original reclamation and other storage paths remain
 local until destructive-operation fencing and deployed rollback are qualified.
+
+### Original delivery delegation (V1F4D)
+The existing owner-authorized multipart download, archive and bounded text-prefix consumers use the signed original delivery route when delegated mode is configured. The separate ready-only delivery view preserves exact-ID reads of retained Trash originals without widening the inspection or write routes. Pending, purging, foreign, archived and unaccounted originals are denied. Product-side part digest verification and bounded streaming remain authoritative; a remote error never retries direct R2. Cancellation propagates from the response stream to remote range reads.
+
+Destructive cancellation/reclamation stays on the existing reviewed port. A disconnected or crashed gateway is not proof that a previously dispatched provider mutation finished. Deployment must not remove remaining Build R2 credentials or claim complete centralization until those operations, other persistent namespaces, and runtime cutover pass their own acceptance.

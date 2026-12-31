@@ -3,7 +3,11 @@ import {planR2Multipart,r2MultipartPartBytes,R2_ORIGINAL_RANGE_BYTES,type R2Mult
 
 import type {MultipartPart} from "./durableOriginalMultipart";
 import type {createCloudflareR2OriginalMultipartStore} from "./cloudflareR2ObjectStore";
-export type Store=Pick<ReturnType<typeof createCloudflareR2OriginalMultipartStore>,"committedIdentity"|"readRange">;
+type NativeStore=ReturnType<typeof createCloudflareR2OriginalMultipartStore>;
+export type Store={
+ committedIdentity(id:R2MultipartIdentity,signal?:AbortSignal):ReturnType<NativeStore["committedIdentity"]>;
+ readRange(id:Parameters<NativeStore["readRange"]>[0],signal?:AbortSignal):ReturnType<NativeStore["readRange"]>;
+};
 const sha=(bytes:Uint8Array)=>createHash("sha256").update(bytes).digest("hex");
 export const invalid=()=>Error("BUILD_MEDIA_MULTIPART_DELIVERY_INTEGRITY");
 
@@ -14,10 +18,12 @@ export const invalid=()=>Error("BUILD_MEDIA_MULTIPART_DELIVERY_INTEGRITY");
 export async function createVerifiedMultipartReader(id:R2MultipartIdentity,parts:readonly MultipartPart[],store:Store,signal?:AbortSignal){
  const plan=planR2Multipart(id.byteLength);
  if(parts.length!==plan.partCount||parts.some((p,i)=>p.partNumber!==i+1||p.byteLength!==r2MultipartPartBytes(plan,i+1)||!p.etag||!/^"[0-9a-f]{32}"$/.test(p.etag)||! /^[a-f0-9]{64}$/.test(p.sha256)))throw invalid();
- if(await store.committedIdentity(id)!=="matching")throw invalid();
+ signal?.throwIfAborted();
+ if(await store.committedIdentity(id,signal)!=="matching")throw invalid();
+ signal?.throwIfAborted();
  const exact=async(start:number,end:number)=>{
   signal?.throwIfAborted();
-  const bytes=await store.readRange({key:id.key,writeId:id.writeId,byteLength:id.byteLength,start,end});
+  const bytes=await store.readRange({key:id.key,writeId:id.writeId,byteLength:id.byteLength,start,end},signal);
   signal?.throwIfAborted();if(bytes.byteLength!==end-start+1)throw invalid();return bytes;
  };
  async function* stream(startByte:number,endByte:number){

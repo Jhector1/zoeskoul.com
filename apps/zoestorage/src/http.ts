@@ -1,6 +1,6 @@
 import {createServer} from 'node:http'
 import type {Pool} from 'pg'
-import {routes,inspectionRoute,completionRoute,originalStartRoute,originalPartRoute,originalPartFrameMax,originalWriteMetadataMax,proof,matches,type Peer} from '@zoeskoul/storage-client/protocol'
+import {routes,inspectionRoute,deliveryRoute,completionRoute,originalStartRoute,originalPartRoute,originalPartFrameMax,originalWriteMetadataMax,proof,matches,type Peer} from '@zoeskoul/storage-client/protocol'
 import type {authority} from './authority'
 import type {mailAuthority} from './mailAuthority'
 import type {originalWrites} from './originalWrites'
@@ -22,10 +22,11 @@ export function gateway(db:Pool,keys:Record<Peer,string>,service:Omit<ReturnType
     if(draining)return end(503)
     const ready=req.method==='GET'&&req.url==='/ready'
     const inspection=req.url===inspectionRoute&&!!service.inspect
+    const delivery=req.url===deliveryRoute&&!!service.inspect
     const completion=req.url===completionRoute&&!!service.complete
     const start=req.url===originalStartRoute&&!!writes
     const part=req.url===originalPartRoute&&!!writes
-    const peer=req.url===routes.build||inspection||completion||start||part?'build':req.url===routes.ai?'ai':null
+    const peer=req.url===routes.build||inspection||delivery||completion||start||part?'build':req.url===routes.ai?'ai':null
     const operation=mail&&(req.url===mailRoutes.read?'read':req.url===mailRoutes.put?'put':null)
     const background=peer==='build'||!!operation
     if(!ready&&(req.method!=='POST'||(!peer&&!operation)||req.headers['content-type']!==(operation||part?'application/octet-stream':'application/json')))return end(404)
@@ -54,7 +55,7 @@ export function gateway(db:Pool,keys:Record<Peer,string>,service:Omit<ReturnType
     try{
       if(ready){
         await db.query('SELECT 1 FROM "ZoeStorageMultipart","ZoeStorageImage","ZoeAiFundedMedia","ZoeStorageNonce" LIMIT 0')
-        if(service.inspect)await db.query('SELECT 1 FROM "ZoeStorageOriginalInspection" LIMIT 0')
+        if(service.inspect)await db.query('SELECT 1 FROM "ZoeStorageOriginalInspection","ZoeStorageOriginalDelivery" LIMIT 0')
         if(service.complete)await db.query('SELECT 1 FROM "ZoeStorageCompletionPart" LIMIT 0')
         const access=await db.query(`SELECT 1 WHERE current_user='zoestorage_runtime'
           AND has_table_privilege('"ZoeStorageNonce"','INSERT')
@@ -117,7 +118,7 @@ export function gateway(db:Pool,keys:Record<Peer,string>,service:Omit<ReturnType
         metadata=frame.subarray(4,4+n);partBytes=frame.subarray(4+n)
       }
       const body=new TextDecoder('utf-8',{fatal:true}).decode(metadata)
-      if(Math.abs(Date.now()-Number(time))>30_000||!matches(req.headers['x-storage-proof'],proof(peer,keys[peer],body,time,nonce,inspection?inspectionRoute:completion?completionRoute:start?originalStartRoute:part?originalPartRoute:routes[peer])))return end(403)
+      if(Math.abs(Date.now()-Number(time))>30_000||!matches(req.headers['x-storage-proof'],proof(peer,keys[peer],body,time,nonce,inspection?inspectionRoute:delivery?deliveryRoute:completion?completionRoute:start?originalStartRoute:part?originalPartRoute:routes[peer])))return end(403)
       const claim=await db.query(`INSERT INTO "ZoeStorageNonce" VALUES ($1,clock_timestamp()+interval '2 minutes')
         ON CONFLICT DO NOTHING`,[nonce])
       if(!claim.rowCount)return end(403)
@@ -136,8 +137,8 @@ export function gateway(db:Pool,keys:Record<Peer,string>,service:Omit<ReturnType
         res.setHeader('x-storage-digest',result.sha256)
         return end(204)
       }
-      if(inspection&&service.inspect){
-        const result=await service.inspect(JSON.parse(body),abort.signal)
+      if((inspection||delivery)&&service.inspect){
+        const result=await service.inspect(JSON.parse(body),abort.signal,delivery?'delivery':'inspection')
         abort.signal.throwIfAborted()
         res.setHeader('x-storage-digest',result.sha256)
         if(!result.bytes)return end(204)

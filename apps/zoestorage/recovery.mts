@@ -6,7 +6,7 @@ import {once} from 'node:events'
 import {resolve} from 'node:path'
 import {Pool} from 'pg'
 import {imageGrant,headers,secret,routes} from '@zoeskoul/storage-client/protocol'
-import {readImage,verifyOriginal,remoteOriginalInspection,completeOriginal,startOriginal,uploadOriginalPart} from '@zoeskoul/storage-client/client'
+import {readImage,verifyOriginal,remoteOriginalInspection,remoteOriginalDelivery,completeOriginal,startOriginal,uploadOriginalPart} from '@zoeskoul/storage-client/client'
 import {gateway} from './src/http'
 import {authority} from './src/authority'
 import {originalWrites} from './src/originalWrites'
@@ -167,6 +167,39 @@ if(process.send){
     assert.deepEqual((await db.query('SELECT state,"maximumUnits","settledUnits" FROM "PlatformResourceReservation"')).rows,
       [{state:'reserved',maximumUnits:'7',settledUnits:'0'}])
     console.log('STORAGE_BUILD_ORIGINAL_INSPECTION_ACCEPTANCE=PASS')
+    // Ready delivery must not grant inspection/write authority to pending or
+    // purging assets. Retained Trash downloads preserve the owner-only path.
+    await boot('ok')
+    const delivery=remoteOriginalDelivery(input)
+    const holdKey='media-upload:'+v.assetId
+    await assert.rejects(delivery.readRange(range))
+    try{
+      await db.query(`UPDATE "BuildMediaAsset" SET state='ready' WHERE id=$1`,[v.assetId])
+      await db.query(`UPDATE "BuildMediaMultipartUpload" SET phase='ready' WHERE "assetId"=$1`,[v.assetId])
+      await assert.rejects(delivery.committedIdentity(identity)) // reserved is not settled
+      await db.query(`UPDATE "PlatformResourceReservation" SET state='settled',"settledUnits"=7,"finishedAt"=now() WHERE "operationKey"=$1`,[holdKey])
+      await db.query(`UPDATE "PlatformResourceAccount" SET "usedUnits"=110 WHERE "userId"='owner' AND resource='build_managed_binary_bytes'`)
+      assert.equal(await delivery.committedIdentity(identity),'matching')
+      assert.deepEqual(await delivery.readRange(range),Buffer.from('ixt'))
+      await db.query(`UPDATE "BuildMediaAsset" SET "trashedAt"=now() WHERE id=$1`,[v.assetId])
+      assert.deepEqual(await delivery.readRange(range),Buffer.from('ixt'))
+      await assert.rejects(remote.readRange(range)) // inspection remains stricter
+      await assert.rejects(remoteOriginalDelivery({...input,uploadId:'foreign'}).readRange(range))
+      await db.query(`UPDATE "BuildMediaAsset" SET state='purging' WHERE id=$1`,[v.assetId])
+      await assert.rejects(delivery.readRange(range))
+      await db.query(`UPDATE "BuildMediaAsset" SET state='ready' WHERE id=$1`,[v.assetId])
+      await db.query(`UPDATE "CodeProject" SET "archivedAt"=now() WHERE id='code'`)
+      await assert.rejects(delivery.readRange(range))
+      console.log('STORAGE_BUILD_ORIGINAL_DELIVERY_ACCEPTANCE=PASS')
+    }finally{
+      await stop()
+      await db.query(`UPDATE "CodeProject" SET "archivedAt"=NULL WHERE id='code'`)
+      await db.query(`UPDATE "BuildMediaAsset" SET state='pending',"trashedAt"=NULL WHERE id=$1`,[v.assetId])
+      await db.query(`UPDATE "BuildMediaMultipartUpload" SET phase='completing' WHERE "assetId"=$1`,[v.assetId])
+      await db.query(`UPDATE "PlatformResourceReservation" SET state='reserved',"settledUnits"=0,"finishedAt"=NULL WHERE "operationKey"=$1`,[holdKey])
+      await db.query(`UPDATE "PlatformResourceAccount" SET "usedUnits"=103 WHERE "userId"='owner' AND resource='build_managed_binary_bytes'`)
+    }
+
     // Start with a separately authorized starting journal, simulate a lost
     // external response, kill the process, then recover with a fresh nonce.
     await db.query('UPDATE "BuildMediaAsset" SET "displayName"=$2 WHERE id=$1',[v.assetId,'fixture.pdf'])

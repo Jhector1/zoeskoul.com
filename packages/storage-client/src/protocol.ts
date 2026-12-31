@@ -10,6 +10,7 @@ export type OriginalInspection=Verification & {uploadId:string}
 export type InspectionRequest=OriginalInspection & ({operation:'identity'}|{operation:'range',start:number,end:number})
 export const completionRoute='/v1/original/complete' as const
 export const inspectionRoute='/v1/original/inspect' as const
+export const deliveryRoute='/v1/original/deliver' as const
 export function validInspection(v:InspectionRequest){
   if(!v||typeof v!=='object'||!['identity','range'].includes(v.operation)||
      typeof v.ownerId!=='string'||typeof v.buildProjectId!=='string'||typeof v.assetId!=='string'||

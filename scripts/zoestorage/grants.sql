@@ -1,7 +1,7 @@
 -- As migration owner after provisioning a private LOGIN without membership,
 -- superuser, CREATEROLE, CREATEDB, BYPASSRLS or schema creation.
 GRANT USAGE ON SCHEMA public TO zoestorage_runtime;
-GRANT SELECT ON "ZoeStorageMultipart","ZoeStorageOriginalInspection","ZoeStorageCompletionPart","ZoeStorageImage","ZoeAiFundedMedia" TO zoestorage_runtime;
+GRANT SELECT ON "ZoeStorageMultipart","ZoeStorageOriginalInspection","ZoeStorageOriginalDelivery","ZoeStorageCompletionPart","ZoeStorageImage","ZoeAiFundedMedia" TO zoestorage_runtime;
 GRANT SELECT,INSERT,DELETE ON "ZoeStorageNonce" TO zoestorage_runtime;
 -- Do not grant the storage runtime SELECT on MailPrivateObject, MailTenant,
 -- or the ticket table. Only these exact operations are executable.

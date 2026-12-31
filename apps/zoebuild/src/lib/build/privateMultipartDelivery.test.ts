@@ -66,3 +66,18 @@ it("provides bounded verified prefix evidence without reading later parts",async
  expect(prefix.length).toBe(48*1024);expect(prefix.every(b=>b===1)).toBe(true);expect(f.reads).toEqual([[0,f.size-14]]);
  f.bytes[100000]=5;await expect(readVerifiedMultipartPrefix(f.id,f.parts,f.store,12)).rejects.toThrow("BUILD_MEDIA_MULTIPART_DELIVERY_INTEGRITY");
 });
+
+
+it("propagates stream cancellation to an in-flight remote range",async()=>{
+ const f=fixture();let started!:()=>void,aborted=false;
+ const active=new Promise<void>(resolve=>{started=resolve;});
+ const store={...f.store,readRange:async(_id:Parameters<typeof f.store.readRange>[0],signal?:AbortSignal):Promise<Uint8Array>=>{
+  if(!signal)throw Error("missing cancellation signal");
+  return new Promise((_resolve,reject)=>{
+   signal.addEventListener("abort",()=>{aborted=true;reject(signal.reason);},{once:true});started();
+  });
+ }};
+ const response=await privateMultipartBytesResponse(new Request(url),f.input,f.id,f.parts,store);
+ const reader=response.body!.getReader(),pending=reader.read();
+ await active;await reader.cancel();await pending;expect(aborted).toBe(true);
+});

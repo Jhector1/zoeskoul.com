@@ -4,8 +4,8 @@ import type {AddressInfo} from 'node:net'
 import type {Pool} from 'pg'
 import {it,expect,vi} from 'vitest'
 import {buildMediaObjectKey,PRIVATE_ORIGINAL_RANGE_BYTES} from '@zoeskoul/build-contracts'
-import {headers,inspectionRoute,routes} from '@zoeskoul/storage-client/protocol'
-import {remoteOriginalInspection,completeOriginal} from '@zoeskoul/storage-client/client'
+import {headers,inspectionRoute,deliveryRoute,routes} from '@zoeskoul/storage-client/protocol'
+import {remoteOriginalInspection,remoteOriginalDelivery,completeOriginal} from '@zoeskoul/storage-client/client'
 import {authority} from './authority'
 import {gateway} from './http'
 
@@ -94,5 +94,37 @@ it('completes only recorded receipts, recovers a lost response, and verifies bef
     await completeOriginal(input);await completeOriginal(input);expect(calls).toBe(1)
     corrupt=true;await expect(completeOriginal(input)).rejects.toThrow();expect(calls).toBe(1)
     corrupt=false;enabled=false;await expect(completeOriginal(input)).rejects.toThrow();expect(calls).toBe(1)
+  }finally{vi.unstubAllEnvs();await api.drain()}
+})
+
+
+it('uses distinct ready delivery authority, rejects cross-route proofs and rechecks after bytes are read',async()=>{
+  let ready=true,revoke=false,reads=0
+  const db={async query(sql:string,params?:unknown[]){
+    if(sql.includes('FROM "ZoeStorageOriginalDelivery"')&&params)return {rowCount:ready&&params[0]===input.assetId&&params[1]===input.ownerId&&params[7]===input.uploadId?1:0}
+    if(sql.includes('FROM "ZoeStorageOriginalInspection"')&&params)return {rowCount:0}
+    return {rowCount:1}
+  }} as unknown as Pool
+  const service=authority(db,{images:{async read(){return bytes}},originals:{
+    async committedIdentity(){return 'matching'},
+    async readRange({start,end}){reads++;if(revoke)ready=false;return bytes.subarray(start,end+1)}
+  }},keys.build)
+  const api=gateway(db,keys,service)
+  api.server.listen(0,'127.0.0.1');await once(api.server,'listening')
+  const origin='http://127.0.0.1:'+(api.server.address() as AddressInfo).port
+  vi.stubEnv('ZOESTORAGE_INTERNAL_URL',origin);vi.stubEnv('ZOESTORAGE_BUILD_SECRET',keys.build);vi.stubEnv('ZOESTORAGE_AI_SECRET',keys.ai)
+  try{
+    const delivery=remoteOriginalDelivery(input),range={...identity,start:1,end:3}
+    expect(await delivery.committedIdentity(identity)).toBe('matching')
+    expect(await delivery.readRange(range)).toEqual(Buffer.from('ixt'))
+    await expect(remoteOriginalInspection(input).readRange(range)).rejects.toThrow()
+    await expect(remoteOriginalDelivery({...input,uploadId:'foreign'}).readRange(range)).rejects.toThrow()
+    const body=JSON.stringify({...input,operation:'identity'})
+    expect((await fetch(origin+deliveryRoute,{method:'POST',body,headers:headers('build',keys.build,body,inspectionRoute)})).status).toBe(403)
+    expect(reads).toBe(1)
+    revoke=true
+    await expect(delivery.readRange(range)).rejects.toThrow()
+    expect(reads).toBe(2)
+    await expect(delivery.committedIdentity(identity)).rejects.toThrow()
   }finally{vi.unstubAllEnvs();await api.drain()}
 })

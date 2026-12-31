@@ -34,12 +34,12 @@ export function authority(db:Pool,ports:Ports,buildKey:string){
       await check()
       return bytes
     },
-    async inspect(v:InspectionRequest,signal:AbortSignal){
+    async inspect(v:InspectionRequest,signal:AbortSignal,purpose:'inspection'|'delivery'='inspection'){
       requireAccess(validInspection(v))
       const key=buildMediaObjectKey({ownerId:v.ownerId,buildProjectId:v.buildProjectId},v.assetId,v.sha256)
       const check=async()=>{
         signal.throwIfAborted()
-        const row=await db.query(`SELECT 1 FROM "ZoeStorageOriginalInspection"
+        const row=await db.query(`SELECT 1 FROM ${purpose==='delivery'?'"ZoeStorageOriginalDelivery"':'"ZoeStorageOriginalInspection"'}
           WHERE id=$1 AND "ownerId"=$2 AND "buildProjectId"=$3 AND "objectKey"=$4
           AND sha256=$5 AND "byteLength"=$6 AND "writeId"=$7 AND "uploadId"=$8`,
           [v.assetId,v.ownerId,v.buildProjectId,key,v.sha256,v.byteLength,v.writeId,v.uploadId])

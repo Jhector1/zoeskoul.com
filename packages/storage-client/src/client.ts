@@ -1,12 +1,12 @@
 import {createHash} from 'node:crypto'
-import {headers,routes,inspectionRoute,completionRoute,secret,validInspection,originalStartRoute,originalPartRoute,originalWriteMetadataMax,validOriginalStart,validOriginalPart,type OriginalStart,type OriginalPart,type Peer,type Grant,type Verification,type OriginalInspection,type InspectionRequest} from './protocol'
+import {headers,routes,inspectionRoute,deliveryRoute,completionRoute,secret,validInspection,originalStartRoute,originalPartRoute,originalWriteMetadataMax,validOriginalStart,validOriginalPart,type OriginalStart,type OriginalPart,type Peer,type Grant,type Verification,type OriginalInspection,type InspectionRequest} from './protocol'
 import {BUILD_MEDIA_LIMITS,buildMediaObjectKey,ZOEBUILD_TIMING} from '@zoeskoul/build-contracts'
 
 function fail():never{throw Error('STORAGE_UNAVAILABLE')}
 async function request(peer:Peer,input:unknown,signal?:AbortSignal,path:string=routes[peer]){
   const origin=storageOrigin()
   const body=JSON.stringify(input)
-  const timeout=AbortSignal.timeout(path===inspectionRoute?ZOEBUILD_TIMING.storage.r2MaximumRequestMs+10_000:peer==='ai'?30_000:900_000)
+  const timeout=AbortSignal.timeout((path===inspectionRoute||path===deliveryRoute)?ZOEBUILD_TIMING.storage.r2MaximumRequestMs+10_000:peer==='ai'?30_000:900_000)
   const response=await fetch(origin+path,{method:'POST',headers:headers(peer,secret(peer),body,path),body,
     signal:signal?AbortSignal.any([timeout,signal]):timeout,redirect:'error',cache:'no-store'})
   if(!response.ok){await response.body?.cancel();fail()}
@@ -49,31 +49,33 @@ async function readExact(response:Response,byteLength:number,sha256:string){
 
 // Construct an exact read-only adapter for the existing product inspector.
 // No arbitrary object key, write operation or local transport fallback.
-export function remoteOriginalInspection(input:OriginalInspection){
+export function remoteOriginalInspection(input:OriginalInspection){return remoteOriginalReader(input,inspectionRoute)}
+export function remoteOriginalDelivery(input:OriginalInspection){return remoteOriginalReader(input,deliveryRoute)}
+function remoteOriginalReader(input:OriginalInspection,path:typeof inspectionRoute|typeof deliveryRoute){
   const snapshot={...input}
   const key=buildMediaObjectKey({ownerId:snapshot.ownerId,buildProjectId:snapshot.buildProjectId},snapshot.assetId,snapshot.sha256)
   type Identity={key:string;writeId:string;byteLength:number}
   function same(id:Identity){
     if(id.key!==key||id.writeId!==snapshot.writeId||id.byteLength!==snapshot.byteLength)fail()
   }
-  async function inspect(v:InspectionRequest){
+  async function inspect(v:InspectionRequest,signal?:AbortSignal){
     if(!validInspection(v))fail()
-    const response=await request('build',v,undefined,inspectionRoute)
+    const response=await request('build',v,signal,path)
     if(response.headers.get('x-storage-digest')!==snapshot.sha256){await response.body?.cancel();fail()}
     return response
   }
   return {
-    async committedIdentity(id:Identity&{uploadId:string}){
+    async committedIdentity(id:Identity&{uploadId:string},signal?:AbortSignal){
       same(id)
       if(id.uploadId!==snapshot.uploadId)fail()
-      const response=await inspect({...snapshot,operation:'identity'})
+      const response=await inspect({...snapshot,operation:'identity'},signal)
       if(response.status!==204){await response.body?.cancel();fail()}
       return 'matching' as const
     },
-    async readRange(id:Identity&{start:number;end:number}){
+    async readRange(id:Identity&{start:number;end:number},signal?:AbortSignal){
       same(id)
       const {start,end}=id
-      const response=await inspect({...snapshot,operation:'range',start,end})
+      const response=await inspect({...snapshot,operation:'range',start,end},signal)
       const hash=response.headers.get('x-storage-range-digest')
       if(response.status!==200||response.headers.get('x-storage-range')!==`${start}-${end}`||!hash||!/^[0-9a-f]{64}$/.test(hash)){
         await response.body?.cancel();fail()
