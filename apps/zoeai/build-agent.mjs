@@ -1,7 +1,7 @@
 import {build} from 'esbuild'
 import {resolve} from 'node:path'
 const result=await build({entryPoints:['src/agentEntry.ts'],outfile:'dist/project.mjs',bundle:true,platform:'node',
-  target:'node22',format:'esm',metafile:true,nodePaths:[resolve('node_modules')],external:['typescript'],
+  target:'node22',format:'esm',metafile:true,alias:{'@':resolve('../zoebuild/src')},nodePaths:[resolve('node_modules')],external:['typescript'],
   plugins:[{name:'node-server',setup(ctx){
     ctx.onResolve({filter:/^server-only$/},()=>({path:'server-only',namespace:'server'}))
     ctx.onLoad({filter:/.*/,namespace:'server'},()=>({contents:''}))
