@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
 import socket
 import subprocess
 
@@ -134,12 +135,44 @@ def render(doc):
                              target.name!='docker.sock', 'STORAGE_CLIENT_CREDENTIAL')
         plans[mode] = groups
     need(set(d['keys'])=={'zoeai','zoebuild'} and len(set(d['keys'].values()))==2,'STORAGE_SECRET_PATH')
-    return dict(plans, gateway=gateway, host=d['host'], network=net, keys=d['keys'],
+    previous=d.get('previousGateway')
+    if previous:
+        need(re.fullmatch(mail.STORAGE_IMAGE+'[0-9a-f]{64}',previous) and previous!=gateway['ref'],
+             'STORAGE_ROLLBACK_IMAGE')
+    return dict(plans, previousGateway=previous, gateway=gateway, host=d['host'], network=net, keys=d['keys'],
                 namespace=d.get('namespace'))
 
 
 def signature(plan):
     return a.sha(a.canonical(plan))
+
+
+def reconcile(c,plan,remote,inventory):
+    # First migration can have no previous gateway. All other logical
+    # services carry the approved pair even when the old containers stopped.
+    retention=runpy.run_path(str(c.retention_source()))
+    images,containers=inventory(retention)
+    pairs={}
+    for current,previous in zip(plan['remote'],plan['local']):
+        refs=[current['ref'],previous['ref']]
+        if not remote:
+            refs.reverse()
+        pairs[current['spec']['name']]=refs
+    pairs[GATE]=[plan['gateway']['ref']]
+    if plan['previousGateway']:
+        pairs[GATE].append(plan['previousGateway'])
+    reports={}
+    for name,refs in pairs.items():
+        ids=list(dict.fromkeys(retention['resolve'](images,ref) for ref in refs))
+        report=retention['plan'](refs[0].split('@')[0],images,containers,ids[:1],ids[1:],
+                                  accepted=True,track_pairs={name:ids})
+        # Never prune in the transition. Send extras and shared/stopped
+        # dependencies to the existing housekeeper for fresh reconciliation.
+        reports[name]={'refs':refs,'ids':ids,'local':report['local_family_versions'],
+                       'eligible':report['eligible_count'],'protectedExtras':[
+                           row['image_id'] for row in report['images']
+                           if row['image_id'] not in ids and row['action']=='keep']}
+    return reports
 
 
 def transition(c, plan, action, engine, path, evidence=None):
@@ -149,6 +182,7 @@ def transition(c, plan, action, engine, path, evidence=None):
     def record(phase, **extra):
         c.atomic(path,dict(plan=token,phase=phase,time=c.now(),**extra))
     engine.preflight(plan)
+    engine.retention(c,plan,action=='activate')
     if action=='drain':
         record('stopping')
         for group in reversed(plan['remote']):
@@ -173,8 +207,7 @@ def transition(c, plan, action, engine, path, evidence=None):
         engine.up(group)
         engine.verify(group,remote)
     record('remote' if remote else 'local', review=evidence['reviewSha256'],
-           retained={g['spec']['name']:[g['ref'],p['ref']] for g,p in zip(plan['remote'],plan['local'])},
-           gateway=plan['gateway']['ref'])
+           retained=engine.retention(c,plan,remote))
 
 class Docker:
     def __init__(self,c):
@@ -242,6 +275,9 @@ class Docker:
             line, = file.read_text().splitlines()
             need(re.fullmatch(key+'=[a-f0-9]{64}',line) and lines.count(line)==1,'STORAGE_KEY_DRIFT')
         self.inventory(p)
+
+    def retention(self,c,p,remote):
+        return reconcile(c,p,remote,lambda r:r['inventory'](self.docker))
 
     def inventory(self,p):
         allowed = {}

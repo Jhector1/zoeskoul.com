@@ -52,6 +52,7 @@ class StorageRelease(TestCase):
         self.path=Path(tmp.name)/'state'
         self.plan=st.render(fixture())
         self.engine=Mock()
+        self.engine.retention.return_value={}
 
     def step(self,action,evidence=None):
         st.transition(deploy,self.plan,action,self.engine,self.path,evidence)
@@ -59,6 +60,21 @@ class StorageRelease(TestCase):
     def drained(self,action):
         self.step('drain')
         return dict(deploy.read(self.path),action=action,reviewSha256='a'*64,unresolved=0)
+
+    def test_retention_includes_stopped_dependencies_and_reverses_pins(self):
+        refs=sorted({g['ref'] for g in [self.plan['gateway'],*self.plan['local'],*self.plan['remote']]})
+        images=[{'Id':'sha256:'+format(i,'064x'),'RepoDigests':[ref]} for i,ref in enumerate(refs)]
+        extra='sha256:'+'7'*64
+        images.append({'Id':extra,'RepoDigests':[st.mail.STORAGE_IMAGE+'8'*64]})
+        def inventory(_):
+            return images,{extra}
+        current=st.reconcile(deploy,self.plan,True,inventory)
+        self.assertEqual(current[st.GATE]['protectedExtras'],[extra])
+        previous=st.reconcile(deploy,self.plan,False,inventory)
+        self.assertEqual(previous['zoebuild-web']['refs'],current['zoebuild-web']['refs'][::-1])
+        images.pop(0)
+        with self.assertRaises(RuntimeError):
+            st.reconcile(deploy,self.plan,True,inventory)
 
     def test_scope(self):
         for g in self.plan['remote']:
