@@ -38,7 +38,7 @@ const server=role==='gateway'?gateway({store,authorize:scope=>authorizeProject(p
     const ok=req.url==='/health/live'||await ready().catch(()=>false)
     res.writeHead(ok?200:503,{'content-type':'application/json'}).end(JSON.stringify({ok,lanes:assigned}))
   })
-const workers=role==='worker'?assigned.map(lane=>work(store,lane,resolve,stop.signal)):[]
+const workers=role==='worker'?assigned.map(lane=>work(store,lane,resolve,stop.signal,s=>authorizeProject(pool,s))):[]
 const cleanup=setInterval(()=>void store.maintain().catch(()=>console.error('ZOEAI_CLEANUP_FAILED')),30000)
 async function drain(){
   if(stop.signal.aborted)return

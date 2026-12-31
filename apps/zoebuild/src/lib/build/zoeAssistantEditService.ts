@@ -81,7 +81,7 @@ import { enforceSameOriginPost, exceedsContentLength } from "@zoeskoul/platform-
 import { rateLimit } from "@zoeskoul/platform-server/security/ratelimit";
 import { pathOf } from "@zoeskoul/learner-workspace/ide/fsTree";
 import { selectZoeReactDesignEvidence } from "@/lib/build/zoeReactDesignEvidence";
-import { runZoeProjectAgent, ZoeProjectAgentError, readZoeProjectAgentActivityAction } from "@/lib/build/zoeProjectAgentLoop";
+import { runZoeProjectAgent, ZoeProjectAgentError, enabledMailProposals, readZoeProjectAgentActivityAction } from "@/lib/build/zoeProjectAgentLoop";
 import { recoverableMeteredAgentStep, recoverableMeteredInputCount, MAX_METERED_AGENT_CONTEXT_PAYLOAD_UTF8_BYTES } from "@/lib/build/meteredAiJsonExecution";
 import { diagnoseZoeEditFailure, type ZoeEditFailureStage } from "@/lib/build/zoeEditFailureDiagnostic";
 import {zoeEquivalentProposalPauseMessage} from "./zoeProposalRejectionEvidence";
@@ -688,7 +688,8 @@ export async function executeZoeEdit(req: Request, ctx: { params: Promise<{build
       if(!standaloneDraft && restored?.state.phase==="working" && zoeAgentExecutionEnd(restored.state.nextStep,resumeRequested)===restored.state.nextStep)
         return result(requestId,{ok:false,code:"AGENT_CHECKPOINT_STEP_LIMIT",message:`This execution slice has ended. ${checkpointFiles} generated file(s) are preserved. Resume the saved task to continue.`},409);
       // No manual/unpriced fallback is permitted when customer credits are required.
-      let selectedTransport = restored ? null : createZoeBuildAiJsonTransport(await resolveProjectAssistantTextModel(access.userId,freeFunding?"free_generation":undefined),aiProjectScope(req,access.userId!,buildProjectId,project.sourceVersion,project.sourceVersion===0?"application.generate":"website.edit"),req.signal);
+      const editScope=aiProjectScope(req,access.userId!,buildProjectId,project.sourceVersion,project.sourceVersion===0?"application.generate":"website.edit");
+      let selectedTransport = restored ? null : createZoeBuildAiJsonTransport(await resolveProjectAssistantTextModel(editScope,freeFunding?"free_generation":undefined),editScope,req.signal);
       // Presentation-only sink owned by this authenticated edit response. Paid
       // transport, request fingerprints and durable settlement stay unchanged.
       let sendActivity: ((event:string,payload:Record<string,unknown>)=>void)|undefined;
@@ -729,7 +730,7 @@ export async function executeZoeEdit(req: Request, ctx: { params: Promise<{build
           if(!requiredMetering || !restored)
             throw new ZoeAgentCheckpointError("AGENT_CHECKPOINT_CONFLICT");
           if(freeFunding){const admission=await admitV1FreeTextOperation(access,"edit");if(admission.kind==="denied")throw new ZoeEditInputError(admission.code,"AI execution is not currently authorized. The draft is preserved.");}
-          selectedTransport=createZoeBuildAiJsonTransport(await resolveProjectAssistantTextModel(access.userId!,freeFunding?"free_generation":undefined),aiProjectScope(req,access.userId!,buildProjectId,project.sourceVersion,project.sourceVersion===0?"application.generate":"website.edit"),req.signal);
+          selectedTransport=createZoeBuildAiJsonTransport(await resolveProjectAssistantTextModel(editScope,freeFunding?"free_generation":undefined),editScope,req.signal);
         }
         const transport=selectedTransport;
         generationStage="agent_inspection";
@@ -753,7 +754,7 @@ export async function executeZoeEdit(req: Request, ctx: { params: Promise<{build
           completed=true;
           // The exact settled response selects the display label. Never expose
           // its raw tool arguments, hidden reasoning, or source as commentary.
-          action=readZoeProjectAgentActivityAction(output.text,!!mediaTool,!!mediaGenerate,functionalVerification,publicProgress,!!shopifyDiscovery,!!databaseSchema,JSON.stringify(request.responseJsonSchema ?? {}).includes('"page_plan"'));
+          action=readZoeProjectAgentActivityAction(output.text,!!mediaTool,!!mediaGenerate,functionalVerification,publicProgress,!!shopifyDiscovery,!!databaseSchema,JSON.stringify(request.responseJsonSchema ?? {}).includes('"page_plan"'),enabledMailProposals());
           return output;
         }catch(error){
           if(recoverableMeteredInputCount(error))failedInputCountOrdinal=stepIndex;
@@ -1210,7 +1211,7 @@ export async function executeZoeEdit(req: Request, ctx: { params: Promise<{build
                           assertFunding:recheckFundingAuthority,
                           generate:async(request,ordinal,debugAttemptId)=>{
                             await recheckFundingAuthority();
-                            const transport=selectedTransport??createZoeBuildAiJsonTransport(await resolveProjectAssistantTextModel(access.userId!,freeFunding?"free_generation":undefined),aiProjectScope(req,access.userId!,buildProjectId,project.sourceVersion,project.sourceVersion===0?"application.generate":"website.edit"),req.signal);
+                            const transport=selectedTransport??createZoeBuildAiJsonTransport(await resolveProjectAssistantTextModel(editScope,freeFunding?"free_generation":undefined),editScope,req.signal);
                             return createRequiredZoeBuildAssistantTransport({transport,userId:access.userId!,operationId:`zb:edit:${buildProjectId}:${debugAttemptId}`,purpose:"edit",stepIndex:ordinal,beforeReserve:recheckFundingAuthority,...(freeFunding?{fundingScope:"free_generation" as const}:{})}).generateJsonText(request);
                           },
                           onActivity:(debugAttemptId,activity)=>{
@@ -1465,7 +1466,8 @@ export async function executeZoeEdit(req: Request, ctx: { params: Promise<{build
     // multi-provider router or the manual ZOEBUILD_AI_MODEL configuration.
     // The production price + operational approvals are checked BEFORE a model
     // transport is constructed. Failure cannot downgrade to an unmetered call.
-    const selectedTransport = createZoeBuildAiJsonTransport(await resolveProjectAssistantTextModel(access.userId,freeFunding?"free_generation":undefined),aiProjectScope(req,access.userId!,buildProjectId,project.sourceVersion,project.sourceVersion===0?"application.generate":"website.edit"),req.signal);
+    const editScope=aiProjectScope(req,access.userId!,buildProjectId,project.sourceVersion,project.sourceVersion===0?"application.generate":"website.edit");
+    const selectedTransport = createZoeBuildAiJsonTransport(await resolveProjectAssistantTextModel(editScope,freeFunding?"free_generation":undefined),editScope,req.signal);
     const transport = createRequiredZoeBuildAssistantTransport({
       transport:selectedTransport,userId:access.userId,operationId:meteringOperationId,purpose:"edit",
       ...(freeFunding?{fundingScope:"free_generation" as const}:{}),

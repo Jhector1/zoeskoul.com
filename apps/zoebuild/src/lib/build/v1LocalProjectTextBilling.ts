@@ -1,3 +1,6 @@
+import {client as aiClient} from "@zoeskoul/ai-client/client";
+import type {Scope} from "@zoeskoul/ai-client/protocol";
+import {WorkflowUnavailable} from "@zoeskoul/ai-client/workflow";
 import type {PrismaClient} from "@zoeskoul/db";
 import type {BuildModelCandidate} from "@zoeskoul/build-routing";
 import {prisma} from "@zoeskoul/platform-server/prisma";
@@ -27,10 +30,17 @@ export async function resolveLocalProjectTextPolicy(input:{userId:string;funding
     return policy;
   }catch(error){if(error instanceof ZoeBuildPaidEditSelectionError)throw error;return deny("AI_LOCAL_TEXT_READINESS_REQUIRED");}
 }
-/** Model selection alone cannot dispatch. The actual metered execution repeats
- * this check before reserving, counting input, and submitting a request. */
-export async function resolveProjectAssistantTextModel(userId:string,fundingScope?:GenerationFundingScope){
-  if(!localProjectTextScope(userId))return resolveFirstReviewedPaidEditModel(new Date(),fundingScope==="free_generation");
-  await resolveLocalProjectTextPolicy({userId,fundingScope,candidate:LOCAL_PROJECT_TEXT_CANDIDATE,at:new Date()});
-  return {provider:LOCAL_PROJECT_TEXT_CANDIDATE.provider,model:LOCAL_PROJECT_TEXT_CANDIDATE.model};
+/** ZoeAI selects the enabled route. Payments must independently approve the
+ * exact same provider and model before Build creates a metered transport. */
+export async function resolveProjectAssistantTextModel(scope:Scope,fundingScope?:GenerationFundingScope){
+  const {userId}=scope;
+  const free=fundingScope==="free_generation";
+  const routes:unknown=await aiClient(scope).models().catch(()=>{throw new WorkflowUnavailable();});
+  const matches=Array.isArray(routes)?routes.filter(r=>r?.operation===(free?"freeEdit":"paidEdit")&&r.capability===scope.capability):[];
+  if(matches.length!==1)throw new WorkflowUnavailable();
+  const local=localProjectTextScope(userId);
+  if(local)await resolveLocalProjectTextPolicy({userId,fundingScope,candidate:LOCAL_PROJECT_TEXT_CANDIDATE,at:new Date()});
+  const approved=local?LOCAL_PROJECT_TEXT_CANDIDATE:resolveFirstReviewedPaidEditModel(new Date(),free);
+  if(matches[0].id!==approved.provider+"/"+approved.model)throw new WorkflowUnavailable();
+  return {provider:approved.provider,model:approved.model};
 }

@@ -68,6 +68,7 @@ export function gateway({authorize,store,secret,resolve,models,ready,maxBytes}:D
         res.writeHead(200,{'content-type':'application/json','cache-control':'no-store','x-ai-response':responseProof(secret,nonce,result)})
         return res.end(result)
       }
+      if(get&&(path==='/v1/models'||path==='/v1/capabilities'))await authorize(scope)
       if(get&&path==='/v1/models')return reply(res,200,models(scope))
       if(get&&path==='/v1/capabilities')return reply(res,200,Object.entries(capabilities).filter(([,c])=>c.product===capabilities[scope.capability].product))
       if(!get&&(path==='/v1/executions'||path==='/v1/count'||path==='/v1/conversation')){

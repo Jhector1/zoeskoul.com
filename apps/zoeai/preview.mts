@@ -5,6 +5,8 @@ import {once} from 'node:events'
 import {randomBytes,randomUUID} from 'node:crypto'
 import {resolve} from 'node:path'
 import {Pool} from 'pg'
+import {agentEditPrompt,ZOE_CAPABILITY_CONVERSATION_POLICY} from '@zoeskoul/ai-core/projectPrompts'
+import {ZOE_NATURAL_CONVERSATION_POLICY} from '@zoeskoul/ai-core/zoeConversationV2'
 import {client} from '@zoeskoul/ai-client/client'
 import {gateway} from './src/http'
 import {Store} from './src/store'
@@ -55,7 +57,7 @@ process.env.ZOEAI_BUILD_SECRET=secret
 process.env.ZOEAI_INTERNAL_URL=origin
 const api=client(scope)
 const stop=new AbortController()
-const worker=work(store,'live-edit',fixture,stop.signal)
+const worker=work(store,'live-edit',fixture,stop.signal,s=>authorizeProject(db,s))
 await mkdir(root+'/src/routes',{recursive:true})
 await writeFile(root+'/index.html',`<!DOCTYPE html><meta charset="utf-8"><style>
 body{background:#0e3542;color:#faf6dc;font:22px system-ui;padding:10vw}h1{font:7vw Georgia;margin:0.2em 0}p{color:#b7d9be}</style>
@@ -75,19 +77,21 @@ const project=await loadAgent()
 const check=()=>authorizeProject(db,scope)
 const traces=[]
 try{
- for(const remote of [false,true,true,false,true,false]){
-  await writeFile(file,initial)
-  await page.goto(vite.resolvedUrls.local[0])
+ for(const remote of [false,true,true,false,true,false,false,true,true,false,false,true]){
+  // Let Vite acknowledge the reset in the previous document. Navigating
+  // during invalidation could load a cached module before the socket attached.
+  if(traces.length)await writeFile(file,initial)
+  else await page.goto(vite.resolvedUrls.local[0])
   await page.getByText('Draft',{exact:true}).waitFor()
   const documentId=await page.evaluate(()=>window.documentIdentity)
   ordinal=0
-  let firstToken,firstWrite,visible,finished=false
+  let firstToken,firstWrite,visible,writeMs,finished=false
   const start=performance.now()
   const input={workspace:{version:2,language:'web',nodes:[
     {id:'src',kind:'folder',name:'src',parentId:null},{id:'routes',kind:'folder',name:'routes',parentId:'src'},
     {id:'index',kind:'file',name:'index.tsx',parentId:'routes',content:initial}].map(n=>({...n,createdAt:1,updatedAt:1}))},
     project:{title:'Studio',stackId:'tanstack-start-v1',sourceVersion:2,activePath:home},
-    userRequest:'Rename the studio and add a project route',system:'Implement',conversation:[],maxSteps:4,
+    userRequest:'Rename the studio and add a project route',system:remote?'':agentEditPrompt({ZOE_CAPABILITY_CONVERSATION_POLICY,ZOE_NATURAL_CONVERSATION_POLICY}),conversation:[],maxSteps:4,
     generate:async(request,step)=>{
       assert.equal(step,ordinal)
       const id='zb-'+randomUUID()
@@ -96,11 +100,13 @@ try{
     },
     checkpoint:async state=>{
       if(!state.stagedEdits.length||visible)return
+      const toolStart=performance.now()
       await check()
       const changes=validateDevelopmentSourceChanges([home],state.stagedEdits)
       assert.equal(changes[0].content,updated)
       assert.equal(state.phase,'working')
       await writeFile(file,changes[0].content)
+      writeMs=performance.now()-toolStart
       firstWrite=performance.now()-start
       await page.getByText('North Pier Studio',{exact:true}).waitFor({timeout:5000})
       visible=performance.now()-start
@@ -113,7 +119,7 @@ try{
   const total=performance.now()-start
   assert(visible>firstWrite&&firstWrite>firstToken&&total>visible)
   assert.equal(JSON.parse(result.text).edits.length,2)
-  traces.push({remote,firstToken,firstWrite,visible,total})
+  traces.push({remote,warmup:traces.length<2,firstToken,firstWrite,writeMs,visible,total})
  }
  console.log('HMR_PASS',JSON.stringify(traces))
  await writeFile(out+'/hmr.json',JSON.stringify(traces,null,2))

@@ -51,7 +51,7 @@ beforeEach(()=>{
 afterEach(()=>vi.unstubAllEnvs());
 it("returns a review proposal through the metered transport with a stable operation id",async()=>{
   for(let i=0;i<2;i++)expect(await (await POST(request())).json()).toEqual({action:"design.preview",fields:{subject:"Review"}});
-  expect(m.model).toHaveBeenCalledWith("owner");
+  expect(m.model).toHaveBeenCalledWith(expect.objectContaining({userId:"owner",workspaceId:"workspace",projectId:"one"}));
   expect(m.reserve.mock.calls[0][0].operationId).toMatch(/^zm:[a-f0-9]{64}$/);
   expect(m.reserve.mock.calls[1][0].operationId).toBe(m.reserve.mock.calls[0][0].operationId);
 });

@@ -328,7 +328,9 @@ describe.skipIf(!host)('private PostgreSQL attempt protocol',()=>{
     await store.submit({...scope,capability:'email.design'},b)
     expect((await store.claim('live-edit'))?.dispatch.id).toBe(a.id)
     await db.query(`UPDATE "ZoeAiAttempt" SET deadline=now()-interval '1 minute' WHERE id=$1`,[a.id])
+    const startRecovery=performance.now()
     await store.maintain()
+    process.stdout.write(JSON.stringify({expiredSweepMs:performance.now()-startRecovery})+'\n')
     await store.submit(scope,a)
     expect(await store.claim('live-edit')).toBeUndefined()
     expect((await api().status(a.id)).state).toBe('interrupted')
@@ -454,7 +456,17 @@ describe.skipIf(!host)('private PostgreSQL attempt protocol',()=>{
     try{
       await store.submit(shared,task)
       expect((await caller.status(task.id)).state).toBe('pending')
+      const invoked=vi.fn()
+      const inFlight=step(store,'live-edit',async()=>({...metadata,async generateJsonText(r){
+        invoked()
+        await once(r.signal!,'abort')
+        throw Error('revoked')
+      }}),s=>authorizeProject(db,s))
+      await vi.waitFor(()=>expect(invoked).toHaveBeenCalledOnce())
       await db.query(`UPDATE "PlatformBusinessMember" SET "revokedAt"=now() WHERE "userId"='writer'`)
+      await inFlight
+      expect((await store.status(task.id,shared)).finished).toBeTruthy()
+      await expect(caller.models()).rejects.toThrow('403')
       await expect(caller.status(task.id)).rejects.toThrow('403')
       await expect(caller.cancel(task.id)).rejects.toThrow('403')
       await expect(caller.events(task.id).next()).rejects.toThrow('403')

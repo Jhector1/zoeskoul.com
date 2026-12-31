@@ -6,7 +6,8 @@ import {Store,policy} from './store'
 
 export type MediaExecution={model:string,generateMedia:(signal:AbortSignal,send:(frame:Frame)=>Promise<void>)=>Promise<Frame>}
 export type Resolve=(scope:Scope,dispatch:Dispatch,count:boolean)=>Promise<AiJsonTransport|MediaExecution>
-export async function step(store:Store,lane:Lane,resolve:Resolve){
+type Authorize=(scope:Scope)=>Promise<void>
+export async function step(store:Store,lane:Lane,resolve:Resolve,authorize?:Authorize){
   const job=await store.claim(lane)
   if(!job)return false
   const {scope,dispatch,deadline,wait}=job
@@ -14,14 +15,13 @@ export async function step(store:Store,lane:Lane,resolve:Resolve){
   const start=Date.now()
   const stop=new AbortController()
   const timeout=setTimeout(()=>stop.abort(),Math.max(1,deadline.getTime()-start))
-  let checking=false
-  const check=async()=>{
-    if(checking)return
-    checking=true
+  let checking:Promise<void>|undefined
+  const check=()=>checking??=(async()=>{
     try{
+      await authorize?.(scope)
       if((await store.status(id,scope)).state!=='running'||deadline.getTime()<=Date.now())stop.abort()
-    }catch{stop.abort()}finally{checking=false}
-  }
+    }catch{stop.abort()}
+  })().finally(()=>{checking=undefined})
   const poll=setInterval(()=>void check(),250)
   let first:number|undefined
   let terminal:Frame
@@ -62,13 +62,13 @@ export async function step(store:Store,lane:Lane,resolve:Resolve){
     outcome:terminal.kind==='media'?terminal.result.state:terminal.kind}))
   return true
 }
-export async function work(store:Store,lane:Lane,resolve:Resolve,signal:AbortSignal){
+export async function work(store:Store,lane:Lane,resolve:Resolve,signal:AbortSignal,authorize?:Authorize){
   const active=new Set<Promise<void>>()
   while(!signal.aborted){
     // A committed enqueue wakes idle slots. Polling covers notification loss.
     if(active.size>=policy(lane).parallel){await Promise.race(active);continue}
     const revision=store.revision(lane)
-    const task=step(store,lane,resolve).then(async claimed=>{if(!claimed)await store.waitForWork(lane,revision)})
+    const task=step(store,lane,resolve,authorize).then(async claimed=>{if(!claimed)await store.waitForWork(lane,revision)})
       .catch(async()=>{console.error('ZOEAI_WORKER_UNAVAILABLE');await delay(1000)})
       .finally(()=>active.delete(task))
     active.add(task)

@@ -17,7 +17,7 @@ describe("P3B7E4B2E TanStack editing ownership and metering",()=>{
     const end=route.indexOf("// All retired runtimes remain blocked",start);
     const post=route.slice(start,end);
     for(const marker of ["resolveTanstackRequestedPage(project.workspace, requestedPage)",
-      "requireZoeAiBillingOperationId", 'resolveProjectAssistantTextModel(access.userId,freeFunding?"free_generation":undefined)',
+      "requireZoeAiBillingOperationId", 'resolveProjectAssistantTextModel(editScope,freeFunding?"free_generation":undefined)',
       "createRequiredZoeBuildAssistantTransport", "generateTanstackAgentProposal",
       'send("proposal"', 'send("clarification"']) expect(post).toContain(marker);
     expect(post).toContain("resolveZoeCapabilityReality({");

@@ -1,6 +1,7 @@
 import {billingDenial,billingFailureReason,generationDenial} from "@/lib/build/zoeBillingDiagnostic";
 import { ZoeBuildPaidEditSelectionError } from "@/lib/build/firstReviewedPaidEditModelV12J16B";
-import { admitV1FreeWebsitePlanning } from "@/lib/billing/v1FreeWebsitePlanningAdmission";
+import {WorkflowUnavailable} from "@zoeskoul/ai-client/workflow";
+import { admitV1FreeWebsitePlanning,authorizeV1FreeTextOperation } from "@/lib/billing/v1FreeWebsitePlanningAdmission";
 import { isAiCreditShortage } from "@/lib/billing/creditShortage";
 import type { GenerationFundingScope } from "@/lib/build/generationFundingIdentity";
 import { checkV1Feature } from "@/lib/billing/v1FeatureAccess";
@@ -227,6 +228,15 @@ export async function POST(req: Request) {
       routing,
     } = await planCostAwareZoeBuildProject({
       signal:req.signal,
+      authorize:async()=>{
+        const current=await loadCurrentBuildAccessSnapshot(req,{requireAuthority:true});
+        if(current.userId!==userId)throw Error("PLAN_AUTHORITY_CHANGED");
+        if(freeFunding){
+          if((await authorizeV1FreeTextOperation(current,"plan")).kind!=="authorized")throw Error("PLAN_AUTHORITY_CHANGED");
+        }else if(assertCanGenerateBuildWithAi(current)!==userId||await checkV1Feature(userId,"website")){
+          throw Error("PLAN_AUTHORITY_CHANGED");
+        }
+      },
       prompt: input.prompt,
       media: input.media,
       ...(requiredMetering ? {
@@ -243,6 +253,10 @@ export async function POST(req: Request) {
       routing,
     });
   } catch (error) {
+    if(error instanceof WorkflowUnavailable||error instanceof Error&&error.message==="ZOEAI_CONFIGURATION_REQUIRED")
+      return json(requestId,{ok:false,code:"BUILD_AI_SERVICE_UNAVAILABLE",message:"Planning is temporarily unavailable."},503);
+    if(error instanceof Error&&error.message==="PLAN_AUTHORITY_CHANGED"||error instanceof BuildAccessError)
+      return json(requestId,{ok:false,code:"BUILD_AI_ACCESS_CHANGED"},403);
     if (isAiCreditShortage(error)) {
       return json(requestId,{ok:false,code:"INSUFFICIENT_CREDITS",message:"Insufficient AI credits for this request."},402);
     }

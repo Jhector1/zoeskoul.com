@@ -40,7 +40,7 @@ export async function POST(req:Request){
  };
  const project=await check();
  const scope:Scope={userId,workspaceId:req.headers.get("x-zoemail-workspace")??"",projectId,mailRequestId:requestId,epoch:session.epoch,expiresAt:session.expiresAt,capability:plan?"email.propose":"email.design"};
- const transport=createRequiredZoeBuildAssistantTransport({transport:createZoeBuildAiJsonTransport(await resolveProjectAssistantTextModel(userId),scope,req.signal),userId,operationId:mailOperationId(userId,projectId,plan===true,requestId),purpose:"edit",beforeReserve:async()=>{await check();}});
+ const transport=createRequiredZoeBuildAssistantTransport({transport:createZoeBuildAiJsonTransport(await resolveProjectAssistantTextModel(scope),scope,req.signal),userId,operationId:mailOperationId(userId,projectId,plan===true,requestId),purpose:"edit",beforeReserve:async()=>{await check();}});
  const {identity:_identity,...facts}=input;
  const result=await runWorkflow({scope,signal:req.signal,check:async()=>{await check();}},"mail",
    {input:facts,title:project.title,generate:transport.generateJsonText.bind(transport)});
