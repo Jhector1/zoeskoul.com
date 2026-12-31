@@ -1,6 +1,8 @@
 // Server-owned byte persistence. The existing SQL rows are the durable staging
 // source; a journal entry precedes remote I/O. Never clear the only copy.
-import {mailObjects,type MailPrivateObjectReference} from "@zoeskoul/storage-core/mail";
+import type {MailPrivateObjectReference} from "@zoeskoul/storage-core/mailIdentity";
+import {storage} from "./objectStorage";
+export {storage} from "./objectStorage";
 import {MAIL_PAYLOAD_LIMITS,type MailPayloadKind} from "@zoeskoul/storage-core/mailIdentity";
 import {persistMailObject} from "@zoeskoul/platform-server/storage/mail";
 export {retainedObjectUsage} from "@zoeskoul/platform-server/storage/mail";
@@ -16,10 +18,6 @@ export type Kind = MailPayloadKind;
 type DeliveryKey = { deliveryId: string; attempt: number };
 type Pointer = { bytes: Uint8Array | null; ref: (MailPrivateObjectReference & { namespace: string }) | null };
 type Target = ({ kind: "campaign-artifact" } & DeliveryKey) | { kind: "message"; boxId: string; id: string } | { kind: "form-upload"; eventId: string } | { kind: "submission"; actionId: string };
-export function storage(tenantId: string, kind: Kind) {
-  // Distinct Mail credentials. Never fall back to the IDE account or bucket.
-  return mailObjects({tenantId,kind,maxBytes:MAIL_PAYLOAD_LIMITS[kind]});
-}
 export async function payloadPointer(tx: Tx, tenantId: string, kind: Kind,
   bytes: Uint8Array | null, objectKey: string | null): Promise<Pointer> {
   if (!objectKey) return { bytes, ref: null };

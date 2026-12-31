@@ -81,3 +81,24 @@ response requires a fresh authorized grant, never an automatic local fallback.
 The Mail caller still owns current product authorization and the final attach
 transaction. Tenant revocation prevents subsequent checks, not undoing an
 already committed immutable object PUT.
+
+### Mail consumer delegation (V1F3C)
+
+The web and archive payload callers select the same immutable persistence port.
+`ZOEMAIL_STORAGE_MODE=remote` requires `ZOEMAIL_STORAGE_NAMESPACE` (the exact
+existing account/bucket namespace) and `ZOESTORAGE_INTERNAL_URL`. Each read or
+PUT obtains a new ticket through the current tenant's Prisma connection, after
+the pending journal transaction commits. Remote failure never falls back to
+local R2; the original reserve/verify/attach transactions and retained bytes
+remain unchanged. Reads still require the verified journal and product checks.
+Unset mode or `local` retains the existing compatibility port; unknown modes fail
+closed. Configuration alone does not activate the private service.
+
+Inventory is deliberately separate: the attested inventory lane still needs its
+existing scoped LIST and verification port to account for unjournaled objects.
+It must not infer absence from a journal-only remote read. Actual deployment
+must bind Mail credentials on ZoeStorage, prove private network connectivity,
+activate the remote mode for applicable tenant consumers and remove their R2
+secret mounts (not the inventory lane). The existing deployment templates and
+operator gates remain unchanged until that reviewed cutover. No existing bucket,
+object key, journal ownership, capacity formula or migration changes here.

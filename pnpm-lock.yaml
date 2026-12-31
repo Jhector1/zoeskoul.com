@@ -1846,6 +1846,9 @@ importers:
 
   apps/zoemail:
     dependencies:
+      '@zoeskoul/storage-client':
+        specifier: 'workspace:*'
+        version: link:../../packages/storage-client
       '@zoeskoul/storage-core':
         specifier: 'workspace:*'
         version: link:../../packages/storage-core

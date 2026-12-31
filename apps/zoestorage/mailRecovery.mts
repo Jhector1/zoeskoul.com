@@ -7,7 +7,7 @@ import type {AddressInfo} from 'node:net'
 import {resolve} from 'node:path'
 import {Pool} from 'pg'
 import {createMailObjectIdentity,MAIL_PAYLOAD_LIMITS} from '@zoeskoul/storage-core/mailIdentity'
-import {putMailObject,readMailObject,type MailOperation} from '@zoeskoul/storage-client/mail'
+import {putMailObject,readMailObject,remoteMailObjects,type MailOperation} from '@zoeskoul/storage-client/mail'
 import {gateway} from './src/http'
 import {mailAuthority} from './src/mailAuthority'
 
@@ -68,15 +68,24 @@ try{
   api.server.listen(0,'127.0.0.1');await once(api.server,'listening')
   process.env.ZOESTORAGE_INTERNAL_URL='http://127.0.0.1:'+(api.server.address() as AddressInfo).port
   assert.equal((await fetch(process.env.ZOESTORAGE_INTERNAL_URL+'/ready')).status,204)
+  const remote=remoteMailObjects(scope.tenantId,scope.kind,namespace,async(operation,actual)=>{
+    assert.deepEqual(actual,ref)
+    return issue(operation)
+  })
+  const foreign=remoteMailObjects(scope.tenantId,scope.kind,namespace,operation=>issue(operation,other))
+  await assert.rejects(foreign.port.putVerified(ref,bytes))
+  await assert.rejects(remote.port.readVerified(ref))
+  assert.deepEqual(await remote.port.referenceFor(bytes),ref)
   const first=await ticket('put')
   assert.equal(await putMailObject(first,scope.kind,ref,bytes),'created')
   await assert.rejects(putMailObject(first,scope.kind,ref,bytes))
-  assert.equal(await putMailObject(await ticket('put'),scope.kind,ref,bytes),'already-exists')
+  assert.equal(await remote.port.putVerified(ref,bytes),'already-exists')
   assert.equal(writes,2)
   const changed=await tenant.query('UPDATE public."MailPrivateObject" SET "verifiedAt"=now() WHERE "tenantId"=$1 AND "objectKey"=$2',[scope.tenantId,ref.objectKey])
   assert.equal(changed.rowCount,1)
   const read=await ticket('read')
   assert.deepEqual(await readMailObject(read,scope.kind,ref),bytes)
+  assert.deepEqual(await remote.port.readVerified(ref),bytes)
   await assert.rejects(readMailObject(read,scope.kind,ref))
   corrupt=true
   const bad=await ticket('read')
@@ -85,9 +94,10 @@ try{
   const revoked=await ticket('read')
   await assert.rejects(readMailObject(revoked,scope.kind,ref))
   assert.equal(await issue('read'),null)
-  assert.equal(reads,3)
+  assert.equal(reads,4)
   assert.deepEqual(retained,bytes)
   console.log('STORAGE_MAIL_HTTP_DATABASE_ACCEPTANCE=PASS')
+  console.log('STORAGE_MAIL_REMOTE_PORT_ACCEPTANCE=PASS')
 }finally{
   if(api)await api.drain()
   if(previous===undefined)delete process.env.ZOESTORAGE_INTERNAL_URL;else process.env.ZOESTORAGE_INTERNAL_URL=previous

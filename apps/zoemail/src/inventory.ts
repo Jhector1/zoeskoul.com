@@ -1,6 +1,12 @@
 import { attestLane } from "./runtime";
 import { db, lock, type Tx } from "./store";
-import { storage, type Kind } from "./payloadStorage";
+import {mailObjects} from "@zoeskoul/storage-core/mail";
+import {MAIL_PAYLOAD_LIMITS,type MailPayloadKind} from "@zoeskoul/storage-core/mailIdentity";
+// Inventory remains a separately attested operator lane. It must not use
+// journal-only read grants to infer the absence of unjournaled objects.
+function storage(tenantId:string,kind:MailPayloadKind){
+  return mailObjects({tenantId,kind,maxBytes:MAIL_PAYLOAD_LIMITS[kind]});
+}
 import { need } from "./provider";
 
 // Dry-run by default. Partial listings and changed DB snapshots are not
@@ -27,7 +33,7 @@ export async function auditInventory(tenantId: string) {
     if (entry._count.publications) pinned++;
     if (remote !== undefined || entry.verifiedAt) {
       need(remote === entry.byteLength, "MAIL_R2_INTEGRITY_FAILURE");
-      const scoped = storage(tenantId,entry.kind as Kind);
+      const scoped = storage(tenantId,entry.kind as MailPayloadKind);
       need(scoped.namespace === namespace, "MAIL_R2_NAMESPACE_CHANGED");
       await scoped.port.readVerified({ version: 1, objectKey: entry.objectKey,
         sha256: entry.sha256, byteLength: entry.byteLength });
