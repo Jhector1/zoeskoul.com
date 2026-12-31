@@ -202,3 +202,22 @@ material. Run real Compose rendering, restricted-role Mail exchange and
 runtime acceptance without production credentials. The plan itself neither
 creates networks nor starts, stops or modifies services. Inventory credential
 retirement requires its own authorized listing and reconciliation boundary.
+
+### First-cutover runtime readiness (V1F3E, read-only)
+
+`deploy.py mail storage-check <manifest> --release <release> --storage-plan
+<reviewed-plan-directory> --storage-namespace <existing-namespace>
+--storage-digest <reviewed-gateway-digest> --storage-private-network
+<reviewed-existing-network>` is a root web-host inspection only. It re-renders
+and compares the reviewed plan, checks the running gateway's exact release
+image and source, health, privilege restrictions, credential mounts, existing
+Mail namespace, and network identities. Each dedicated internal tenant network
+must already exist with its tenant/scope labels and contain only the approved
+healthy gateway. Inventory credential files must identify the same namespace.
+It rejects partial cutovers and unexpected peers; no network or container is
+created, connected, restarted or stopped. No credential values are printed.
+The receipt explicitly remains `activation_authorized=false`. This is a
+point-in-time check, not a lock, actual provider readback, private network
+connectivity probe, or authorization to activate. A future activation must
+recheck the evidence under the canonical deployment lock, validate worker
+private configuration and rollback receipts, and verify real container I/O.

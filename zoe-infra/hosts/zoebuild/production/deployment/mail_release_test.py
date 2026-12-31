@@ -126,6 +126,65 @@ class ProductionPlan(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError,'MAIL_STORAGE_ENV_DRIFT'):
             mail.remote_storage_plan(spec,self.a,namespace)
 
+    def test_storage_runtime_readiness(self):
+        namespace='a'*32+'/zoemail-r2'
+        digest='7'*64
+        cid='8'*64
+        image=mail.STORAGE_IMAGE+digest
+        names=[mail.storage_network(t) for t in self.m['tenants']]
+        connected={name:{'NetworkID':str(i),'Aliases':['zoestorage']} for i,name in enumerate(names)}
+        connected['storage-private']={'NetworkID':'base','Aliases':['zoestorage']}
+        gateway={'Id':cid,'Image':'sha256:'+'9'*64,'Config':{'Image':image,'User':'node',
+            'Labels':{'org.opencontainers.image.revision':self.m['source'],
+                      'com.docker.compose.project':'zoestorage','com.docker.compose.service':'zoestorage'},
+            'Env':['ZOESTORAGE_MAIL_ENABLED=1','ZOESTORAGE_BIND=private','HOME=/home/node']},
+            'State':{'Running':True,'Health':{'Status':'healthy'}},
+            'HostConfig':{'ReadonlyRootfs':True,'CapDrop':['ALL'],'SecurityOpt':['no-new-privileges:true']},
+            'Mounts':[{'Destination':target,'Type':'bind','RW':False,'Source':source} for target,source in [
+                (mail.STORAGE_CREDENTIAL,'/fixture/mail.json'),
+                ('/home/node/.zoeskoul/secrets/zoebuild-media-r2.json','/fixture/media.json')]],
+            'NetworkSettings':{'Networks':connected}}
+        networks={name:{'Name':name,'Id':str(i),'Internal':True,'Driver':'bridge',
+            'Labels':{'zoemail.tenant':mail.route(t),'zoemail.scope':'mail_storage'},'Containers':{cid:{}}}
+            for i,(name,t) in enumerate(zip(names,self.m['tenants']))}
+        def check(row=gateway,nets=networks,refs=None,ns=namespace,ids=cid):
+            def query(args):
+                if args[1]=='ps': return ids
+                if args[1:3]==['container','inspect']: return json.dumps([row])
+                if args[1:3]==['image','inspect']: return json.dumps([image] if refs is None else refs)
+                if args[1:3]==['network','inspect']: return json.dumps([nets[args[-1]]])
+                self.fail('unexpected command')
+            return mail.storage_runtime_check(['docker'],self.m,namespace,digest,'storage-private',query,lambda _:ns)
+        result=check()
+        self.assertFalse(result['activation_authorized'])
+        self.assertEqual(result['tenants'],2)
+        for key,value in [('Privileged',True),('PortBindings',{'8078/tcp':[{'HostPort':'8078'}]}),('ReadonlyRootfs',False)]:
+            row=copy.deepcopy(gateway);row['HostConfig'][key]=value
+            with self.assertRaisesRegex(RuntimeError,'MAIL_STORAGE_GATEWAY_UNSAFE'): check(row=row)
+        row=copy.deepcopy(gateway);row['Config']['Env'].append('ZOESTORAGE_MAIL_ENABLED=0')
+        with self.assertRaisesRegex(RuntimeError,'MAIL_STORAGE_GATEWAY_ENV'): check(row=row)
+        row=copy.deepcopy(gateway);row['Mounts'][0]['RW']=True
+        with self.assertRaisesRegex(RuntimeError,'MAIL_STORAGE_GATEWAY_MOUNTS'): check(row=row)
+        row=copy.deepcopy(gateway);row['NetworkSettings']['Networks']['other']={}
+        with self.assertRaisesRegex(RuntimeError,'MAIL_STORAGE_GATEWAY_NETWORKS'): check(row=row)
+        for change in ({'Internal':False},{'Containers':{cid:{},'foreign':{}}},{'Id':'wrong'}):
+            nets=copy.deepcopy(networks);nets[names[0]].update(change)
+            with self.assertRaisesRegex(RuntimeError,'MAIL_STORAGE_NETWORK_PEERS'): check(nets=nets)
+        with self.assertRaisesRegex(RuntimeError,'MAIL_STORAGE_GATEWAY_IMAGE'): check(refs=[])
+        with self.assertRaisesRegex(RuntimeError,'MAIL_STORAGE_NAMESPACE_MISMATCH'): check(ns='b'*32+'/zoemail-r2')
+        with self.assertRaisesRegex(RuntimeError,'MAIL_STORAGE_GATEWAY_COUNT'): check(ids=cid+'\n'+'9'*64)
+
+    def test_storage_review_drift(self):
+        namespace='a'*32+'/zoemail-r2'
+        with tempfile.TemporaryDirectory() as tmp:
+            out=Path(tmp)/'plan'
+            mail.render(deploy,self.m,out,self.compose,namespace)
+            mail.storage_plan_check(deploy,self.m,out,self.compose,namespace)
+            path=out/'storage-mail.overlay.json'
+            path.write_text(path.read_text()+'\n')
+            with self.assertRaisesRegex(RuntimeError,'MAIL_STORAGE_PLAN_DRIFT'):
+                mail.storage_plan_check(deploy,self.m,out,self.compose,namespace)
+
     def test_fail_closed(self):
         for changes in [dict(owner='../x'),dict(business='tenant-a'),dict(projects=self.a['projects']),dict(sources=self.a['sources']),
                         dict(features=['ai']),dict(sites={'mail.zoeskoul.com':'project-b'}),dict(sites={'x.invalid':'project-a'}),
