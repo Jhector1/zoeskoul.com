@@ -1655,7 +1655,16 @@ def admission_intent(role,host,config,revision,targets,baseline, *, owner=None):
              and engine.HEX.fullmatch(b['compose_sha256']) and re.fullmatch(re.escape(repo)+r'@sha256:[a-f0-9]{64}',b['image']),
              'HOUSEKEEPER_ADMISSION_BASELINE')
     intent={'role':role,'host':host,'revision':revision,'targets':targets,'baseline':baseline,'config_sha256':engine.digest(config)}
-    if owner is not None:
+    if any(t[:3]==['zoeskoul-payment','zoeskoul-payment','payment'] for t in targets):
+        need(isinstance(owner,dict) and owner.get('kind')=='payment-release','HOUSEKEEPER_PAYMENT_ADMISSION_OWNER_REQUIRED')
+    if isinstance(owner,dict) and owner.get('kind')=='payment-release':
+        need(role=='web' and set(owner)=={'kind','plan_sha256','system_id','platform_generation','merchant_generation'}
+             and engine.HEX.fullmatch(owner['plan_sha256']) and re.fullmatch('[1-9][0-9]{8,19}',owner['system_id'])
+             and all(type(owner[k]) is int and owner[k]>0 for k in ('platform_generation','merchant_generation'))
+             and len(targets)==1 and targets[0][:3]==['zoeskoul-payment','zoeskoul-payment','payment']
+             and targets[0][4]==PREFIX+'zoeskoul-payment','HOUSEKEEPER_PAYMENT_ADMISSION_OWNER')
+        intent['owner']=owner
+    elif owner is not None:
         need(role=='web' and isinstance(owner,dict) and set(owner)=={'kind','route','manifest_sha256','plan_sha256','services','prior_state_sha256','prior_history_sha256'}
              and owner['kind']=='mail-activate' and re.fullmatch('[a-f0-9]{32}',owner['route'])
              and all(engine.HEX.fullmatch(owner[k]) for k in ('manifest_sha256','plan_sha256','prior_state_sha256','prior_history_sha256'))
@@ -1842,7 +1851,7 @@ def admission_prepare_and_pull(base,role,host,config,revision,targets,baseline,d
                  'HOUSEKEEPER_CONTROLLER_SERVICE_IDENTITY')
             if owner is not None:
                 need(labels.get('com.docker.compose.config-hash')==b['compose_sha256'],
-                     'HOUSEKEEPER_MAIL_ADMISSION_COMPOSE_DRIFT')
+                     'HOUSEKEEPER_CONTROLLER_COMPOSE_DRIFT')
 
     images,rows=snapshot(docker);inspect_baseline(images,rows)
     # Reject an already-local wrong-architecture/revision candidate before
@@ -1899,10 +1908,14 @@ def accounts_direct_health(row,docker=engine.D):
                    stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=15,check=True)
 
 
-def admission_finish(base,doc,journal,docker=engine.D):
-    """Accept image replacement evidence; Accounts also requires central health."""
+def verify_direct_admission(base,doc,journal,docker=engine.D, *, payment=False):
+    """Verify exact replacement evidence without releasing any reservation."""
+    need(engine.pending_release_admission(base)==doc,'HOUSEKEEPER_ADMISSION_RECEIPT_DRIFT')
     intent=doc['intent'];folder=journal.parent
-    need('owner' not in intent,'HOUSEKEEPER_ADMISSION_WRONG_CONTROLLER')
+    need(payment or not any(t[:3]==['zoeskoul-payment','zoeskoul-payment','payment'] for t in intent['targets']),
+         'HOUSEKEEPER_PAYMENT_ADMISSION_OWNER_REQUIRED')
+    need((payment and intent.get('owner',{}).get('kind')=='payment-release') or
+         (not payment and 'owner' not in intent),'HOUSEKEEPER_ADMISSION_WRONG_CONTROLLER')
     need(folder.parent==base/'direct-rollouts' and re.fullmatch(r'fast-[a-f0-9]{9}-[a-zA-Z0-9_]+',folder.name)
          and folder.name.startswith('fast-'+intent['revision'][:9]+'-') and journal.name=='journal.json','HOUSEKEEPER_ADMISSION_JOURNAL_SCOPE')
     engine.safe_dir(folder.parent);engine.safe_dir(folder);j=engine.safe_json(journal)
@@ -1938,6 +1951,11 @@ def admission_finish(base,doc,journal,docker=engine.D):
         need(actual==set(f['review']['live_containers']),'HOUSEKEEPER_ADMISSION_CONSUMER_DRIFT')
         for name,cid in f['review']['live_containers'].items():
             if name not in intent['baseline']:need(name in rows and rows[name]['Id']==cid,'HOUSEKEEPER_ADMISSION_CONSUMER_DRIFT')
+    return rows
+
+
+def admission_finish(base,doc,journal,docker=engine.D):
+    verify_direct_admission(base,doc,journal,docker)
     admission_archive(base,doc,'replaced',str(journal))
 
 

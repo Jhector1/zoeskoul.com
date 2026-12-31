@@ -53,7 +53,7 @@ install -o root -g root -m 0644 "$deployment/release_retained_policy.py" "$lib/"
 install -o root -g root -m 0600 "$deployment/release-v1.json" "$lib/release-v1.json"
 # Canonical closure helper and its import dependencies; source is copied,
 # not reimplemented. No historical controller is executed as a CLI.
-for name in activation application_update catalog checks coordinated_activation coordinated_candidate coordinated_contracts coordinated_database coordinated_evidence coordinated_fence coordinated_host_review coordinated_journal coordinated_services corrective_release cutover_operations deploy migration_authority rehearsal release_build release_preflight runner_admission; do
+for name in activation application_update catalog checks coordinated_activation coordinated_candidate coordinated_contracts coordinated_database coordinated_evidence coordinated_fence coordinated_host_review coordinated_journal coordinated_services corrective_release cutover_operations deploy migration_authority payment_release rehearsal release_build release_preflight runner_admission; do
   install -o root -g root -m 0644 "$deployment/$name.py" "$lib/deployment/$name.py"
 done
 if [[ $existing == 0 ]]; then

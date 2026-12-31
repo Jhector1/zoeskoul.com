@@ -949,3 +949,48 @@ Acceptance requires the disposable real PostgreSQL test
 fixture tables), the complete canonical migration replay and schema diff, and
 subsequent mixed-version and live integration qualification. No production
 migration or Payment activation is authorized by this source checkpoint.
+
+### HK3C3G — Payment-owned activation handoff (source only)
+
+`deployment/payment_release.py` implements a lock-bound `activate()` library
+entry point for an already-central Payment service. It is not a standalone
+operator CLI. A release front end must supply an independently verified CI
+candidate, exact approved plan hash, unchanged old/new source schema and
+migration inventory, and root-protected operator login descriptor. Do not call
+this library as a substitute for that provenance review or install it in
+production before the integrated front end and rehearsal are qualified.
+
+* The `payment-release` admission owner binds the plan, database system and
+  both authority generations. Generic direct completion/restoration cannot
+  consume that owned reservation. No separate image-retention engine exists.
+* The existing canonical database helper image must be the exact retained
+  ZoeBuild application image. Payment's standalone runtime is not presumed to
+  contain Prisma migration tooling or the operator's PostgreSQL client.
+* Existing database migration checksums must match the approved inventory,
+  including HK3C3F. The controller performs no migration, authority transition,
+  ticket abandonment, database restoration or Stripe configuration mutation.
+* Persist the exact plan and image-only Compose overlay; reserve/pull through
+  canonical admission; acquire the durable SQL fence using the reservation ID;
+  wait for zero admissions; revalidate the unchanged baseline and fence before
+  replacing only `zoeskoul-payment` with `--pull never --no-deps --no-build`.
+* Verify actual candidate identity, Compose configuration, retained Stripe
+  relay/private edge/public edge/database helper identities, relay TLS and
+  existing live webhook configuration before releasing the fence. Use `/health`
+  while fenced because `/ready` itself obtains financial admission tickets.
+* After release, verify private readiness and invalid/unsigned worker request
+  refusal through the existing probes, then archive the image reservation.
+  If readiness fails after the SQL release, financial admission is already
+  open; the image reservation remains active. Do not describe this as an active
+  financial fence. Lost replies may be finalized without repeating a restart.
+* A missing/stopped or unknown container after a failed replacement remains
+  a recovery blocker. Automatic rollback and arbitrary recovery of partially
+  replaced services are deliberately not authorized. Completed exact retries
+  return historical evidence, not a new claim about live service state.
+
+The initial scope preserves the already-reviewed external worker mode
+(`PAYMENT_RUN_WORKER=0`), private networks and unchanged authority generations.
+The next qualification must bind the release front end to CI/source evidence,
+prove live operator transport, actual Compose configuration and the external
+worker and webhook retry/delivery behavior on an isolated environment. This
+library does not establish zero downtime, real Stripe delivery, production
+migration readiness or a first Payment deployment.
