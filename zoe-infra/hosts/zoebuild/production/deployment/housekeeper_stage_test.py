@@ -117,6 +117,46 @@ class SharedAdmissionTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError,'ROUTINE_RECOVERY_PEER_ACTIVE'):call()
             save.assert_not_called();submit.assert_not_called()
 
+    def test_peer_fence_endpoint_exact_scope_and_untouched_runner(self):
+        import application_update_activation as native
+        d=Path('/fixture');scope={'run_id':'a'*64};m={'HOSTS':{'infra':['127.0.0.2','fixture-infra']}}
+        gate=self.gate();gate.admission_context.return_value=('infra','fixture-infra',{'mode':'enforce'})
+        gate.collect.return_value={'execution_blocked':False}
+        co=Mock();co.unit_active.return_value=False;engine=Mock(BASE=Path('/fixture'))
+        doc={'component_selected':False};v={'status':'new','events':[]};fence='e'*64
+        q=native.routine_request(scope,'b'*64,'routine-recovery-fence',fence)
+        def transition(base,host,s,fence_id,action,verify):
+            self.assertEqual((base,host,s,fence_id,action),(engine.BASE,'fixture-infra',scope,fence,'fence'))
+            verify();return {'state':'fenced'}
+        gate.peer_fence_transition.side_effect=transition
+        def call(request=q):return native.routine_recovery_fence_endpoint(d,m,{},{},'infra',scope,doc,request,gate)
+        with patch.object(native,'routine_modules',return_value=(engine,Mock(),co)),patch.object(native,'routine_require_approval'),patch.object(native,'routine_assert_no_other'),patch.object(native,'routine_state',return_value=v),patch.object(native,'routine_infra_proof',return_value=('new',False,True)) as proof:
+            self.assertEqual(call(),{'state':'fenced','nonce':'b'*64})
+            doc['component_selected']=True
+            with self.assertRaisesRegex(RuntimeError,'ROUTINE_RECOVERY_PEER_SELECTED'):call()
+            doc['component_selected']=False
+            gate.collect.return_value={'execution_blocked':True}
+            with self.assertRaisesRegex(RuntimeError,'ROUTINE_RECOVERY_PEER_INDEPENDENT_OPERATION'):call()
+            gate.collect.return_value={'execution_blocked':False}
+            proof.return_value=('new',True,True)
+            with self.assertRaisesRegex(RuntimeError,'ROUTINE_RECOVERY_PEER_NOT_QUALIFIED'):call()
+            for bad in (dict(q,phase='wrong'),dict(q,scope={}),dict(q,nonce='wrong'),dict(q,operation='execute')):
+                with self.assertRaises(RuntimeError):call(bad)
+
+    def test_peer_fence_rpc_binds_nonce_scope_and_fence(self):
+        import application_update_activation as native,coordinator_peer
+        d=Path('/fixture');scope={'run_id':'a'*64};m={'HOSTS':{'infra':['127.0.0.2','fixture-infra']}};fence='e'*64;nonce='b'*64
+        expected={'schema':1,'scope':scope,'peer_host':'fixture-infra','fence_id':fence,'state':'fenced','mutation_authorized':False}
+        response=dict(expected,nonce=nonce)
+        def transport(s,directory,request,validate,**kwargs):
+            self.assertEqual(request(s,nonce),native.routine_request(scope,nonce,'routine-recovery-fence',fence));validate(response,s,m,nonce)
+        with patch.object(coordinator_peer,'check_transport',side_effect=transport):
+            self.assertEqual(native.routine_rpc(d,m,scope,'routine-recovery-fence',fence),expected)
+            for key,bad in [('nonce','wrong'),('fence_id','a'*64),('peer_host','other'),('mutation_authorized',True),('state','released')]:
+                saved=response[key];response[key]=bad
+                with self.assertRaisesRegex(RuntimeError,'ROUTINE_RECOVERY_PEER_FENCE_RESPONSE'):native.routine_rpc(d,m,scope,'routine-recovery-fence',fence)
+                response[key]=saved
+
     def test_pending_reservation_fences_shared_lock_and_releases_fd(self):
         with tempfile.TemporaryDirectory() as tmp:
             base=Path(tmp).resolve();path=base/'deployment.lock';h=self.gate()

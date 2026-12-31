@@ -837,6 +837,13 @@ def routine_peer_entry(mode,extra=''):
         if isinstance(q,dict) and q.get('operation')=='routine-database-runtime':
             return routine_database_runtime_endpoint(d,m,cfg,pins,role,s,doc,q)
         need(not sys.stdin.buffer.read(1),'ROUTINE_PEER_TRAILING_FRAME')
+        if isinstance(q,dict) and q.get('operation') in ('routine-recovery-fence','routine-recovery-release'):
+            import checks as c,contextlib
+            gate=c.host_housekeeper();fd=gate.engine.acquire_deployment_lock(engine.BASE)
+            try:
+                with contextlib.redirect_stdout(sys.stderr):result=routine_recovery_fence_endpoint(d,m,cfg,pins,role,s,doc,q,gate)
+                print(json.dumps(result,sort_keys=True),flush=True);return
+            finally:os.close(fd)
         if isinstance(q,dict) and q.get('operation')=='routine-status':
             import contextlib
             with contextlib.redirect_stdout(sys.stderr):result=routine_transaction_endpoint(d,m,cfg,pins,role,s,doc,q)
@@ -1684,7 +1691,7 @@ def routine_request(s,nonce,operation,phase=None):
 
 def routine_validate_request(q,s):
     need(isinstance(q,dict) and set(q)=={'operation','scope','nonce','phase'} and q['scope']==s and isinstance(q['nonce'],str) and HEX.fullmatch(q['nonce']),'ROUTINE_RPC_SCOPE')
-    need((q['operation']=='routine-status' and q['phase'] is None) or (q['operation']=='routine-submit' and q['phase'] in set(ROUTINE_PHASES)|set(ROUTINE_RESTORE)),'ROUTINE_RPC_OPERATION')
+    need((q['operation']=='routine-status' and q['phase'] is None) or (q['operation']=='routine-submit' and q['phase'] in set(ROUTINE_PHASES)|set(ROUTINE_RESTORE)) or (q['operation'] in ('routine-recovery-fence','routine-recovery-release') and isinstance(q['phase'],str) and HEX.fullmatch(q['phase'])),'ROUTINE_RPC_OPERATION')
 
 
 def routine_rpc(d,m,s,operation='routine-status',phase=None):
@@ -1692,6 +1699,9 @@ def routine_rpc(d,m,s,operation='routine-status',phase=None):
     result={}
     def directory_fn(scope,role,create=False):need(scope==s and role=='web','ROUTINE_RPC_ROLE');return d/'coordinator-peer',m
     def validate_response(r,scope,manifest,nonce):
+        if operation in ('routine-recovery-fence','routine-recovery-release'):
+            expected={'schema':1,'scope':s,'peer_host':m['HOSTS']['infra'][1],'fence_id':phase,'state':'fenced' if operation=='routine-recovery-fence' else 'released','mutation_authorized':False}
+            need(r==dict(expected,nonce=nonce),'ROUTINE_RECOVERY_PEER_FENCE_RESPONSE');result.update(expected);return
         need(isinstance(r,dict) and set(r)=={'scope','nonce','status','active','phase_ready'} and r['scope']==s and r['nonce']==nonce and r['status'] in ('new','fenced','ready','opened','restored','blocked','submitted','running','interrupted-or-inactive','rolled-back','drain-aborted') and type(r['active']) is bool and type(r['phase_ready']) is bool,'ROUTINE_RPC_RESPONSE');result.update(r)
     peer.check_transport(s,directory_fn,lambda scope,nonce:routine_request(scope,nonce,operation,phase),validate_response,timeout=180,report=False)
     return result
@@ -2135,6 +2145,13 @@ def routine_recovery_peer_proof(d,m,cfg,pins,role,s,doc):
 def routine_transaction_entry(mode,extra=''):
     d,m,cfg,pins,role,s,doc=routine_context();engine,c,co,admission,a,app=routine_modules()
     import coordinator_peer as peer,fcntl
+    if mode in ('transaction-recovery-peer-fence','transaction-recovery-peer-release'):
+        need(role=='web' and isinstance(extra,str) and HEX.fullmatch(extra),'ROUTINE_RECOVERY_PEER_ARGUMENTS')
+        import contextlib
+        with contextlib.redirect_stdout(sys.stderr):
+            routine_recovery_peer_proof(d,m,cfg,pins,role,s,doc) if mode.endswith('-fence') else routine_require_approval(d,s,cfg)
+            result=routine_rpc(d,m,s,'routine-recovery-fence' if mode.endswith('-fence') else 'routine-recovery-release',extra)
+        print(json.dumps(result,sort_keys=True),flush=True);return
     if mode=='transaction-recovery-peer-proof':
         need(not extra,'ROUTINE_RECOVERY_PEER_ARGUMENTS')
         import contextlib
@@ -2151,6 +2168,7 @@ def routine_transaction_entry(mode,extra=''):
         fd=os.open(engine.BASE/'deployment.lock',os.O_RDWR|os.O_CREAT|os.O_NOFOLLOW,0o600);fcntl.flock(fd,fcntl.LOCK_EX)
     else:fd=engine.lock(engine.BASE/'deployment.lock')
     try:
+        c.host_housekeeper().engine.require_no_recovery_fences(engine.BASE)
         v=routine_state(d,s,role);routine_assert_no_other(engine,d)
         binding=routine_hosted_binding(cfg,pins)
         if binding:need(mode!='transaction-rollback','ROUTINE_HOSTED_ROLLBACK_REVIEW_REQUIRED')
@@ -2207,12 +2225,30 @@ def routine_transaction_entry(mode,extra=''):
     finally:os.close(fd)
 
 
+def routine_recovery_fence_endpoint(d,m,cfg,pins,role,s,doc,q,gate):
+    engine,c,co,*_=routine_modules();routine_validate_request(q,s);routine_require_approval(d,s,cfg)
+    need(role=='infra' and q['operation'] in ('routine-recovery-fence','routine-recovery-release'),'ROUTINE_RECOVERY_PEER_ROLE')
+    actual,host,config=gate.admission_context()
+    need(actual=='infra' and host==m['HOSTS']['infra'][1] and gate.engine.BASE==engine.BASE,'ROUTINE_RECOVERY_PEER_SCOPE')
+    def verify():
+        need(doc['component_selected'] is False,'ROUTINE_RECOVERY_PEER_SELECTED')
+        routine_assert_no_other(engine,d);v=routine_state(d,s,role)
+        need(not gate.collect(engine.BASE,role,host,dict(config,mode='audit'))['execution_blocked'],'ROUTINE_RECOVERY_PEER_INDEPENDENT_OPERATION')
+        status,active,ready=routine_infra_proof(d,m,cfg,pins,role,s,doc,v)
+        need(status==v['status']=='new' and not active and ready is True,'ROUTINE_RECOVERY_PEER_NOT_QUALIFIED')
+        need(not any(co.unit_active(routine_unit(s,role,phase)) for phase in (*ROUTINE_PHASES,*ROUTINE_RESTORE)),'ROUTINE_RECOVERY_PEER_ACTIVE')
+        need(routine_state(d,s,role)==v,'ROUTINE_RECOVERY_PEER_JOURNAL_DRIFT')
+    result=gate.peer_fence_transition(engine.BASE,host,s,q['phase'],'fence' if q['operation']=='routine-recovery-fence' else 'release',verify)
+    return dict(result,nonce=q['nonce'])
+
+
 def routine_transaction_endpoint(d,m,cfg,pins,role,s,doc,q):
     engine,c,co,*_=routine_modules();routine_validate_request(q,s);routine_require_approval(d,s,cfg);need(role=='infra','ROUTINE_RPC_ROLE')
     # The caller already holds the existing host deployment lock for this
     # endpoint, except read-only status during an active detached job.
     v=routine_state(d,s,role)
     if q['operation']=='routine-submit':
+        c.host_housekeeper().engine.require_no_recovery_fences(engine.BASE)
         routine_assert_no_other(engine,d);phase=q['phase'];need(not routine_hosted_binding(cfg,pins) or phase in ROUTINE_PHASES,'ROUTINE_HOSTED_ROLLBACK_REVIEW_REQUIRED');allowed,_=routine_transition(phase);need(v['status'] in allowed,'ROUTINE_RPC_PHASE_ORDER')
         need(not routine_database_runtime_required(cfg) or phase=='fence','ROUTINE_DATABASE_RUNTIME_PEER_REQUIRED')
         status,active,ready=routine_infra_proof(d,m,cfg,pins,role,s,doc,v);need(status==v['status'] and not active and (ready or phase=='restore' and status=='opened'),'ROUTINE_RPC_PHASE_NOT_READY')

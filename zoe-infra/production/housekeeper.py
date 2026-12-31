@@ -527,7 +527,7 @@ def collect(base,role,host,config,docker=engine.D, *, reservation=None):
     images,rows=snapshot(docker)
     repos=sorted(r for r in managed_repos(role) if any(r in image_repos(im) for im in images))
     try:
-        active=engine.pending_release_admission(base)
+        active=engine.pending_release_admission(base,recovery_read=True)
         need(active is None or active==reservation,'HOUSEKEEPER_ADMISSION_RECOVERY_REQUIRED')
         routines=engine.read_routines(base,role,host)
         web_accepted=sorted(rid for rid,_,j in routines if j and j['status']=='passed' and j['events'] and j['events'][-1]['event']=='technical-health-passed') if role=='web' else []
@@ -630,6 +630,7 @@ stage_discard_intent = engine.stage_discard_intent
 
 def require_no_native_recovery(base,role,host):
     need(engine.native_recovery_intent(base,role,host) is None,'HOUSEKEEPER_NATIVE_RECOVERY_INTENT_ACTIVE')
+    need(engine.native_recovery_peer_fence(base) is None,'HOUSEKEEPER_NATIVE_PEER_FENCE_ACTIVE')
 
 def abandon_stage(base,role,host,key,checksum,docker=engine.D, *, config=None):
     """Release only this extra staging pin, not native controller evidence.
@@ -698,7 +699,7 @@ def stage_displacement_context(base,doc,config,docker):
     need(config['mode']=='enforce' and engine.digest(config)==doc['config_sha256'],
          'HOUSEKEEPER_STAGE_CONFIG_DRIFT')
     need(stage_reservations(base,role,host).get(key)==doc,'HOUSEKEEPER_STAGE_RECEIPT_DRIFT')
-    need(engine.pending_release_admission(base) is None,'HOUSEKEEPER_ADMISSION_RECOVERY_REQUIRED')
+    need(engine.pending_release_admission(base,recovery_read=True) is None,'HOUSEKEEPER_ADMISSION_RECOVERY_REQUIRED')
     need(not collect(base,role,host,dict(config,mode='audit'),docker)['execution_blocked'],
          'HOUSEKEEPER_OPERATION_BLOCKED')
     return snapshot(docker)
@@ -879,7 +880,7 @@ def discard_stage_candidate(base,role,host,key,checksum,config,docker=engine.D):
     emit('HOUSEKEEPER_STAGE_DISCARD_RESTORED',checksum)
 
 
-def native_rollback_review(base,role,host,key,checksum,run_id,config,docker=engine.D):
+def native_rollback_review(base,role,host,key,checksum,run_id,config,docker=engine.D, *, expected=None, archived=None):
     """Read-only local Web terminal evidence; never release a reservation.
 
     A native rollback may recreate original-image containers. The old accepted
@@ -889,11 +890,19 @@ def native_rollback_review(base,role,host,key,checksum,run_id,config,docker=engi
     need(role=='web' and config['role']==role and config['host']==host,
          'HOUSEKEEPER_NATIVE_ROLLBACK_WEB_ONLY')
     doc=stage_reservations(base,role,host).get(key)
+    if archived is not None:
+        need(expected is not None and (doc is None or doc==archived),'HOUSEKEEPER_NATIVE_ROLLBACK_RECEIPT')
+        doc=archived
     need(doc is not None and doc['checksum']==checksum and doc['schema']==2,
          'HOUSEKEEPER_NATIVE_ROLLBACK_RECEIPT')
     need(stage_discard_intent(base,doc) is None,'HOUSEKEEPER_STAGE_DISCARD_RECOVERY_REQUIRED')
     need(engine.HEX.fullmatch(run_id) is not None,'HOUSEKEEPER_NATIVE_ROLLBACK_RUN')
-    images,rows=stage_displacement_context(base,doc,config,docker)
+    if archived is None:images,rows=stage_displacement_context(base,doc,config,docker)
+    else:
+        need(config['mode']=='enforce' and engine.digest(config)==doc['config_sha256'] and engine.pending_release_admission(base,recovery_read=True) is None,
+             'HOUSEKEEPER_STAGE_CONFIG_DRIFT')
+        need(not collect(base,role,host,dict(config,mode='audit'),docker)['execution_blocked'],'HOUSEKEEPER_OPERATION_BLOCKED')
+        images,rows=snapshot(docker)
     routines=engine.read_routines(base,role,host)
     matches=[(p,j) for rid,p,j in routines if rid==run_id]
     need(len(matches)==1,'HOUSEKEEPER_NATIVE_ROLLBACK_RUN')
@@ -908,14 +917,21 @@ def native_rollback_review(base,role,host,key,checksum,run_id,config,docker=engi
          e in ('platform-migration-intent','platform-migrations-applied','renewal-paired-acl-intent')
          or e.startswith(('renewal-refresh-','renewal-redirect-','occupied-redirect-protocol-')) for e in events),
          'HOUSEKEEPER_NATIVE_ROLLBACK_FORWARD_REVIEW')
-    repo=engine.repo_of(doc['reference']);candidate=engine.resolve(images,doc['reference'])
+    repo=engine.repo_of(doc['reference']);candidate=engine.resolve(images,doc['reference']) if expected is None else expected['candidate_id']
     targets=set(doc['targets']);plans={p['name']:p for p in engine.plans(prepared) if p['name'] in targets}
     need(prepared['component_selected'] is True and set(plans)==targets,
          'HOUSEKEEPER_NATIVE_ROLLBACK_TARGETS')
     original=doc['family']['review'];retire=doc['family']['projection']['evict_before_pull'][0]
     need(candidate not in {r['image_id'] for r in original['images']},'HOUSEKEEPER_STAGE_DISCARD_NOT_NEW')
-    admission_inventory({'families':{repo:doc['family']}},images,pulled=True)
-    need(not any(im['Id']==retire['image_id'] for im in images),'HOUSEKEEPER_NATIVE_ROLLBACK_INVENTORY')
+    if any(im['Id']==candidate for im in images):
+        need(engine.resolve(images,doc['reference'])==candidate,'HOUSEKEEPER_NATIVE_ROLLBACK_INVENTORY')
+        admission_inventory({'families':{repo:doc['family']}},images,pulled=True)
+        need(not any(im['Id']==retire['image_id'] for im in images),'HOUSEKEEPER_NATIVE_ROLLBACK_INVENTORY')
+    else:
+        need(expected is not None and not any(doc['reference'] in (im.get('RepoDigests') or []) for im in images),'HOUSEKEEPER_NATIVE_ROLLBACK_INVENTORY')
+        admission_inventory({'families':{repo:doc['family']}},images,restore=True)
+        if any(im['Id']==retire['image_id'] for im in images):
+            need(engine.resolve(images,retire['registry_refs'][0])==retire['image_id'],'HOUSEKEEPER_NATIVE_ROLLBACK_INVENTORY')
     need(all(r['Image']!=candidate for r in rows.values()),'HOUSEKEEPER_STAGE_DISCARD_CONTAINER_REFERENCE')
     live=stage_consumers(images,rows,repo)
     need(set(live)==set(doc['baseline']),'HOUSEKEEPER_NATIVE_ROLLBACK_CONSUMERS')
@@ -957,17 +973,19 @@ def native_rollback_review(base,role,host,key,checksum,run_id,config,docker=engi
     # recovery pins and the old pair's container identity still need review.
     for ref in sorted({doc['reference'],*retire['registry_refs']}):engine.registry_digest_proof(docker,ref)
     need(snapshot(docker)==(images,rows) and engine.read_routines(base,role,host)==routines
-         and stage_reservations(base,role,host).get(key)==doc and stage_discard_intent(base,doc) is None,
-         'HOUSEKEEPER_NATIVE_ROLLBACK_REVIEW_DRIFT')
-    return {'schema':1,'role':role,'host':host,'reservation':checksum,'run_id':run_id,
+         and (stage_reservations(base,role,host).get(key)==doc or (archived is not None and stage_reservations(base,role,host)=={}))
+         and stage_discard_intent(base,doc) is None, 'HOUSEKEEPER_NATIVE_ROLLBACK_REVIEW_DRIFT')
+    result={'schema':1,'role':role,'host':host,'reservation':checksum,'run_id':run_id,
             'prepared_sha256':engine.digest(prepared),'journal_sha256':engine.digest(journal),
             'candidate_id':candidate,'displaced_rollback_id':retire['image_id'],
             'live_consumers':live,'recreated_targets':sorted(targets.intersection(restored)),
             'status':'LOCAL_WEB_TERMINAL_EVIDENCE_VERIFIED',
             'mutation_authorized':False,'pair_rebinding_required':True,'peer_revalidation_required':True}
+    need(expected is None or expected==result,'HOUSEKEEPER_NATIVE_RECOVERY_APPROVAL_DRIFT')
+    return result
 
 
-def native_peer_observation(base,run_id):
+def native_peer_observation(base,run_id, *, action=None, fence_id=None):
     """Invoke only the exact bound native package's read-only proof action.
 
     The native entry revalidates its whole package and context before using
@@ -997,7 +1015,10 @@ def native_peer_observation(base,run_id):
              and set(p.name for p in code.iterdir())==set(names)|{'package.zip'},'HOUSEKEEPER_NATIVE_PEER_PACKAGE_SCOPE')
         for member in members:
             need(read_private(code/member.filename,64*1024**2)==z.read(member),'HOUSEKEEPER_NATIVE_PEER_PACKAGE_DIGEST')
-    result=subprocess.run(['/usr/bin/python3','-I','-B',str(entry),'transaction-recovery-peer-proof'],
+    need((action is None and fence_id is None) or (action in ('fence','release') and isinstance(fence_id,str) and engine.HEX.fullmatch(fence_id)),
+         'HOUSEKEEPER_NATIVE_PEER_ACTION')
+    command=['transaction-recovery-peer-proof'] if action is None else ['transaction-recovery-peer-'+action,fence_id]
+    result=subprocess.run(['/usr/bin/python3','-I','-B',str(entry),*command],
                           stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
                           timeout=240,check=True,env={'PATH':'/usr/sbin:/usr/bin:/sbin:/bin','HOME':'/root','LC_ALL':'C'})
     need(len(result.stdout)<=16384,'HOUSEKEEPER_NATIVE_PEER_RESPONSE')
@@ -1097,11 +1118,110 @@ def reserve_native_recovery(base,role,host,key,checksum,run_id,approved,config,d
     return intent
 
 
+def native_peer_link(base,intent):
+    path=base/STAGE_DIRECTORY/'native-recovery'/'peer-link.json'
+    if not path.exists() and not path.is_symlink():return None
+    link=engine.safe_json(path)
+    need(isinstance(link,dict) and set(link)=={'schema','intent','fence_id','checksum'}
+         and link['schema']==1 and link['intent']==intent['checksum']
+         and isinstance(link['fence_id'],str) and engine.HEX.fullmatch(link['fence_id'])
+         and link['checksum']==engine.digest({k:v for k,v in link.items() if k!='checksum'}),
+         'HOUSEKEEPER_NATIVE_PEER_LINK_DRIFT')
+    return link
+
+
+def native_peer_fence_transition(base,intent,action):
+    """Persist the local link before contacting Infra; uncertain RPC stays fenced."""
+    need(action in ('fence','release'),'HOUSEKEEPER_NATIVE_PEER_ACTION')
+    folder=base/STAGE_DIRECTORY/'native-recovery'
+    link=native_peer_link(base,intent)
+    if link is None:
+        need(action=='fence','HOUSEKEEPER_NATIVE_PEER_LINK_REQUIRED')
+        import secrets
+        link={'schema':1,'intent':intent['checksum'],'fence_id':engine.digest([intent['checksum'],secrets.token_hex(32)])}
+        link['checksum']=engine.digest(link);atomic_config(folder/'peer-link.json',link)
+    result=native_peer_observation(base,intent['run_id'],action=action,fence_id=link['fence_id'])
+    peer=intent['plan']['peer']
+    need(result=={'schema':1,'scope':peer['scope'],'peer_host':peer['peer_host'],'fence_id':link['fence_id'],
+                  'state':'fenced' if action=='fence' else 'released','mutation_authorized':False},
+         'HOUSEKEEPER_NATIVE_PEER_FENCE_RESPONSE')
+    need(native_peer_link(base,intent)==link,'HOUSEKEEPER_NATIVE_PEER_LINK_DRIFT')
+    return link
+
+
+def bind_native_recovery_peer(base,role,host,checksum,config,docker=engine.D):
+    intent=engine.native_recovery_intent(base,role,host)
+    need(intent is not None and intent['checksum']==checksum,'HOUSEKEEPER_NATIVE_RECOVERY_INTENT_DRIFT')
+    need(native_recovery_plan(base,role,host,intent['component'],intent['reservation'],intent['run_id'],config,docker)==intent['plan'],
+         'HOUSEKEEPER_NATIVE_RECOVERY_APPROVAL_DRIFT')
+    link=native_peer_fence_transition(base,intent,'fence')
+    emit('HOUSEKEEPER_NATIVE_RECOVERY_PEER_FENCED',link['fence_id'])
+    return link
+
+
+def peer_fence_transition(base,host,scope,fence_id,action,verify):
+    """Infra endpoint, called with canonical deployment.lock held.
+
+    No expiry; a release tombstone prevents a delayed/replayed reserve from
+    reestablishing a cancelled fence. verify() is the owning native proof.
+    """
+    need(action in ('fence','release') and isinstance(fence_id,str) and engine.HEX.fullmatch(fence_id),
+         'HOUSEKEEPER_NATIVE_PEER_ACTION')
+    need(isinstance(scope,dict) and set(scope)=={'schema','run_id','manifest_sha256','web_plan','infra_plan'}
+         and scope['schema']==1 and all(isinstance(scope[k],str) and engine.HEX.fullmatch(scope[k]) for k in ('run_id','manifest_sha256','web_plan','infra_plan')),
+         'HOUSEKEEPER_NATIVE_PEER_SCOPE')
+    active=engine.native_recovery_peer_fence(base)
+    expected={'schema':1,'scope':scope,'host':host,'fence_id':fence_id}
+    expected['checksum']=engine.digest(expected)
+    need(active is None or active==expected,'HOUSEKEEPER_NATIVE_PEER_FENCE_CONFLICT')
+    history=base/'native-recovery-peer-history'
+    if not history.exists() and not history.is_symlink():
+        history.mkdir(mode=0o700)
+        fd=os.open(base,os.O_DIRECTORY|os.O_NOFOLLOW)
+        try:os.fsync(fd)
+        finally:os.close(fd)
+    engine.safe_dir(history);released=history/(fence_id+'.json')
+    if released.exists() or released.is_symlink():
+        need(engine.safe_json(released)==expected,'HOUSEKEEPER_NATIVE_PEER_ARCHIVE_DRIFT')
+        need(action=='release','HOUSEKEEPER_NATIVE_PEER_FENCE_ALREADY_RELEASED')
+    path=base/engine.PEER_RECOVERY_FENCE
+    if action=='fence':
+        need(engine.pending_release_admission(base,recovery_read=True) is None and not stage_reservations(base,'infra',host),
+             'HOUSEKEEPER_NATIVE_PEER_INDEPENDENT_OPERATION')
+        verify()
+        if active is None:atomic_config(path,expected)
+        need(engine.native_recovery_peer_fence(base)==expected,'HOUSEKEEPER_NATIVE_PEER_FENCE_DRIFT')
+    else:
+        # Release is cancellation only here; never mutates images or services.
+        # Record the tombstone before removing the active fence.
+        if not released.exists():atomic_config(released,expected)
+        if active is not None:
+            path.unlink()
+            fd=os.open(base,os.O_DIRECTORY|os.O_NOFOLLOW)
+            try:os.fsync(fd)
+            finally:os.close(fd)
+        need(engine.native_recovery_peer_fence(base) is None,'HOUSEKEEPER_NATIVE_PEER_FENCE_DRIFT')
+    return {'schema':1,'scope':scope,'peer_host':host,'fence_id':fence_id,
+            'state':'fenced' if action=='fence' else 'released','mutation_authorized':False}
+
+
 def cancel_native_recovery(base,role,host,checksum):
     """Cancel only local intent; original stage/native pins remain untouched."""
     intent=engine.native_recovery_intent(base,role,host)
     need(intent is not None and intent['checksum']==checksum,'HOUSEKEEPER_NATIVE_RECOVERY_INTENT_DRIFT')
     folder=base/STAGE_DIRECTORY/'native-recovery'
+    need(not (folder/'execution.json').exists() and not (folder/'execution.json').is_symlink()
+         and engine.native_recovery_completion(base,intent) is None,'HOUSEKEEPER_NATIVE_RECOVERY_EXECUTION_STARTED')
+    link=native_peer_link(base,intent)
+    if link is not None:
+        native_peer_fence_transition(base,intent,'release')
+        archived=folder/('peer-released-'+link['fence_id']+'.json')
+        if archived.exists() or archived.is_symlink():need(engine.safe_json(archived)==link,'HOUSEKEEPER_NATIVE_PEER_LINK_DRIFT')
+        else:atomic_config(archived,link)
+        (folder/'peer-link.json').unlink()
+        fd=os.open(folder,os.O_DIRECTORY|os.O_NOFOLLOW)
+        try:os.fsync(fd)
+        finally:os.close(fd)
     history=folder/('cancelled-'+checksum+'.json')
     if history.exists() or history.is_symlink():need(engine.safe_json(history)==intent,'HOUSEKEEPER_NATIVE_RECOVERY_ARCHIVE_DRIFT')
     # One atomic rename: there is no gap between recording cancellation and
@@ -1112,6 +1232,163 @@ def cancel_native_recovery(base,role,host,checksum):
     try:os.fsync(fd)
     finally:os.close(fd)
     emit('HOUSEKEEPER_NATIVE_RECOVERY_CANCELLED',checksum)
+
+
+def recovery_execution_marker(base,intent,link):
+    folder=base/STAGE_DIRECTORY/'native-recovery';path=folder/'execution.json'
+    marker={'schema':1,'intent':intent['checksum'],'link':link['checksum']}
+    marker['checksum']=engine.digest(marker)
+    if path.exists() or path.is_symlink():
+        need(engine.safe_json(path)==marker,'HOUSEKEEPER_NATIVE_RECOVERY_EXECUTION_DRIFT')
+    else:atomic_config(path,marker)
+    return marker
+
+
+def native_recovery_discard_review(base,intent,doc,config,docker):
+    role,host,key=doc['role'],doc['host'],doc['component'];local=intent['plan']['local'];repo=engine.repo_of(doc['reference'])
+    candidate=local['candidate_id'];retire=local['displaced_rollback_id'];original=doc['family']['review']
+    native_rollback_review(base,role,host,key,doc['checksum'],intent['run_id'],config,docker,expected=local)
+    images,rows=snapshot(docker);live=stage_consumers(images,rows,repo)
+    need(live==local['live_consumers'],'HOUSEKEEPER_NATIVE_RECOVERY_APPROVAL_DRIFT')
+    matching=[im for im in images if im['Id']==candidate]
+    need(len(matching)==1 and set(matching[0].get('RepoDigests') or [])=={doc['reference']}
+         and not (set(matching[0].get('RepoTags') or [])-engine.DANGLING_REFS),
+         'HOUSEKEEPER_STAGE_DISCARD_ALIAS_DRIFT')
+    routines=engine.read_routines(base,role,host)
+    pins,reasons=operation_protection(base,role,host,images,rows,routines,docker=docker)
+    # Legacy recovery records can also own a pin. Only the exact terminal
+    # native preparation is excluded; every other provenance stays protected.
+    sources={}
+    legacy=engine.pending_pins(base,role,host,images,rows,routines,{},provenance=sources,
+                               accepted_runs=original['accepted_runs'])
+    allowed={'update-prepared/'+local['prepared_sha256']+'.json'}
+    registry=base/'image-retention-consumers.json'
+    if registry.exists() or registry.is_symlink():
+        enrolled=engine.safe_json(registry)
+        need(enrolled.get('schema')==1 and enrolled.get('host')==host and isinstance(enrolled.get('consumers'),dict),
+             'RETENTION_CONSUMER_REGISTRY_SCOPE')
+        need(candidate not in engine.reference_ids(enrolled,images),'HOUSEKEEPER_NATIVE_RECOVERY_INDEPENDENT_BLOCKER')
+    need(candidate not in pins and (candidate not in legacy or (sources.get(candidate,set()) and sources[candidate]<=allowed))
+         and not any(r['reason']=='COORDINATED_RECOVERY_REVIEW_REQUIRED' for r in reasons),
+         'HOUSEKEEPER_NATIVE_RECOVERY_INDEPENDENT_BLOCKER')
+    pairs={n:[i for i in pair if i!=retire] for n,pair in original['track_pairs'].items()}
+    current={p[0] for p in pairs.values()};rollback={p[1] for p in pairs.values() if len(p)==2}
+    protected=pins|(legacy-{candidate})|({r['image_id'] for r in original['images']}-{retire})
+    result=engine.plan(repo,images,{r['Image'] for r in rows.values()},current,rollback,
+                       protected=protected,accepted=True,track_pairs=pairs)
+    result.update(current=sorted(current),rollback=sorted(rollback),accepted_runs=original['accepted_runs'],
+                  missing_pairs=[],track_pairs=pairs,pair_sources=original['pair_sources'],
+                  live_containers={n:b['container_id'] for n,b in live.items()})
+    for r in result['images']:
+        source=next(i for i in images if i['Id']==r['image_id'])
+        r.update(registry_refs=registry_refs(source,repo),local_tags=[])
+    need([r['image_id'] for r in result['images'] if r['action']=='eligible-after-revalidation']==[candidate],
+         'HOUSEKEEPER_NATIVE_RECOVERY_DISCARD_PROTECTION')
+    return result
+
+
+def finish_native_recovery(base,intent,completion,config,docker):
+    """The completed local pair is immutable before the peer fence is released.
+
+    Archive each active file idempotently, with active.json LAST. An interrupted
+    finalization never permits an ordinary deployment through the local fence.
+    """
+    role,host,key=intent['role'],intent['host'],intent['component'];doc=completion['stage'];link=completion['link']
+    folder=base/STAGE_DIRECTORY/'native-recovery';stage=base/STAGE_DIRECTORY/(key+'.json')
+    local=intent['plan']['local']
+    native_rollback_review(base,role,host,key,doc['checksum'],intent['run_id'],config,docker,expected=local,archived=doc)
+    images,rows=snapshot(docker);repo=engine.repo_of(doc['reference'])
+    routines=engine.read_routines(base,role,host)
+    need(stage_consumers(images,rows,repo)==local['live_consumers'] and not any(im['Id']==local['candidate_id'] for im in images),
+         'HOUSEKEEPER_NATIVE_RECOVERY_COMPLETION_DRIFT')
+    need({r['image_id'] for r in doc['family']['review']['images']}=={im['Id'] for im in images if repo in image_repos(im)},
+         'HOUSEKEEPER_NATIVE_RECOVERY_COMPLETION_DRIFT')
+    for name,pair in intent['plan']['prior_pairs'].items():
+        rebound=engine.recovered_native_pair(base,role,host,repo,name,rows[name],images,routines)
+        need(rebound is not None and rebound[0]==pair['rollback_image_id'],'HOUSEKEEPER_NATIVE_RECOVERY_PAIR_REBINDING')
+        state=rows[name]['State'];need(state['Running'] and not state.get('Restarting') and not state.get('OOMKilled') and state.get('Health',{}).get('Status') in (None,'healthy'),'HOUSEKEEPER_NATIVE_RECOVERY_COMPLETION_HEALTH')
+    def archive(path,destination,expected):
+        if destination.exists() or destination.is_symlink():need(engine.safe_json(destination)==expected,'HOUSEKEEPER_NATIVE_RECOVERY_ARCHIVE_DRIFT')
+        else:atomic_config(destination,expected)
+        if path.exists() or path.is_symlink():
+            need(engine.safe_json(path)==expected,'HOUSEKEEPER_NATIVE_RECOVERY_ARCHIVE_DRIFT');path.unlink()
+            fd=os.open(path.parent,os.O_DIRECTORY|os.O_NOFOLLOW)
+            try:os.fsync(fd)
+            finally:os.close(fd)
+    # The link may have already been archived after a successful release.
+    if native_peer_link(base,intent) is not None:
+        need(native_peer_link(base,intent)==link,'HOUSEKEEPER_NATIVE_PEER_LINK_DRIFT')
+        native_peer_fence_transition(base,intent,'release')
+    else:need(engine.safe_json(folder/('peer-released-'+link['fence_id']+'.json'))==link,'HOUSEKEEPER_NATIVE_PEER_LINK_REQUIRED')
+    archive(stage,folder/('stage-restored-'+intent['checksum']+'.json'),doc)
+    archive(folder/'peer-link.json',folder/('peer-released-'+link['fence_id']+'.json'),link)
+    marker={'schema':1,'intent':intent['checksum'],'link':link['checksum']};marker['checksum']=engine.digest(marker)
+    archive(folder/'execution.json',folder/('executed-'+intent['checksum']+'.json'),marker)
+    archive(folder/'active.json',folder/('finished-'+intent['checksum']+'.json'),intent)
+    emit('HOUSEKEEPER_NATIVE_RECOVERY_COMPLETE',intent['checksum'])
+    return completion
+
+
+def execute_native_recovery(base,role,host,checksum,config,docker=engine.D):
+    """Resume a single displaced Web stage with an untouched fenced Infra.
+
+    Caller holds Web deployment.lock. No native journal edits, no container
+    operations and no customer data changes. Peer release follows local
+    pair verification and durable completion, not a best-effort finally.
+    """
+    intent=engine.native_recovery_intent(base,role,host)
+    if intent is None:
+        need(isinstance(checksum,str) and engine.HEX.fullmatch(checksum),'HOUSEKEEPER_NATIVE_RECOVERY_INTENT_DRIFT')
+        history=base/STAGE_DIRECTORY/'native-recovery'/('finished-'+checksum+'.json')
+        need(history.exists(),'HOUSEKEEPER_NATIVE_RECOVERY_INTENT_DRIFT')
+        intent=engine.safe_json(history)
+        need(intent['checksum']==checksum==engine.digest({k:v for k,v in intent.items() if k!='checksum'})
+             and intent['role']==role and intent['host']==host,'HOUSEKEEPER_NATIVE_RECOVERY_INTENT_DRIFT')
+        completion=engine.native_recovery_completion(base,intent);need(completion is not None,'HOUSEKEEPER_NATIVE_RECOVERY_COMPLETION_DRIFT')
+        emit('HOUSEKEEPER_NATIVE_RECOVERY_HISTORICAL_COMPLETE',checksum);return completion
+    need(intent['checksum']==checksum,'HOUSEKEEPER_NATIVE_RECOVERY_INTENT_DRIFT')
+    completion=engine.native_recovery_completion(base,intent)
+    if completion is not None:return finish_native_recovery(base,intent,completion,config,docker)
+    doc=stage_reservations(base,role,host)[intent['component']];local=intent['plan']['local']
+    folder=base/STAGE_DIRECTORY/'native-recovery';path=folder/'execution.json'
+    if not path.exists() and not path.is_symlink():
+        # No deletion is authorized until the original, resident candidate
+        # has been requalified and the exact remote fence is acknowledged.
+        native_recovery_discard_review(base,intent,doc,config,docker)
+        link=bind_native_recovery_peer(base,role,host,checksum,config,docker)
+    else:
+        link=native_peer_link(base,intent);need(link is not None,'HOUSEKEEPER_NATIVE_PEER_LINK_REQUIRED')
+        need(native_peer_fence_transition(base,intent,'fence')==link,'HOUSEKEEPER_NATIVE_PEER_LINK_DRIFT')
+    marker=recovery_execution_marker(base,intent,link)
+    def verify():
+        need(engine.native_recovery_intent(base,role,host)==intent and native_peer_link(base,intent)==link
+             and engine.safe_json(path)==marker,'HOUSEKEEPER_NATIVE_RECOVERY_EXECUTION_DRIFT')
+        native_rollback_review(base,role,host,doc['component'],doc['checksum'],intent['run_id'],config,docker,expected=local)
+        need(native_peer_fence_transition(base,intent,'fence')==link,'HOUSEKEEPER_NATIVE_PEER_LINK_DRIFT')
+    verify();images,rows=snapshot(docker);candidate=local['candidate_id'];repo=engine.repo_of(doc['reference'])
+    if any(im['Id']==candidate for im in images):
+        approved=native_recovery_discard_review(base,intent,doc,config,docker)
+        def refresh():
+            verify();return native_recovery_discard_review(base,intent,doc,config,docker)
+        need(engine.apply_platform_review(base,role,repo,approved,refresh,docker)==[candidate],
+             'HOUSEKEEPER_NATIVE_RECOVERY_DISCARD_REFUSED')
+    verify();images,rows=snapshot(docker)
+    need(not any(im['Id']==candidate for im in images),'HOUSEKEEPER_NATIVE_RECOVERY_CANDIDATE_PRESENT')
+    item=doc['family']['projection']['evict_before_pull'][0];ref=item['registry_refs'][0]
+    if not any(im['Id']==item['image_id'] for im in images):
+        need(not disk_status(docker)['admission_block_recommended'],'HOUSEKEEPER_ADMISSION_DISK_PRESSURE')
+        engine.registry_digest_proof(docker,ref)
+        subprocess.run(docker+['pull','--platform','linux/amd64',ref],check=True,stdin=subprocess.DEVNULL,timeout=1200)
+    verify();images,rows=snapshot(docker)
+    need(engine.resolve(images,ref)==item['image_id'] and {r['image_id'] for r in doc['family']['review']['images']}=={im['Id'] for im in images if repo in image_repos(im)},
+         'HOUSEKEEPER_NATIVE_RECOVERY_RESTORE_INCOMPLETE')
+    for pair in intent['plan']['prior_pairs'].values():
+        need(engine.resolve(images,pair['current'])==pair['current_image_id'] and (pair['rollback'] is None or engine.resolve(images,pair['rollback'])==pair['rollback_image_id']),
+             'HOUSEKEEPER_NATIVE_RECOVERY_PAIR_REBINDING')
+    completion={'schema':1,'intent':intent,'stage':doc,'link':link};completion['checksum']=engine.digest(completion)
+    atomic_config(folder/('completed-'+checksum+'.json'),completion)
+    need(engine.native_recovery_completion(base,intent)==completion,'HOUSEKEEPER_NATIVE_RECOVERY_COMPLETION_DRIFT')
+    return finish_native_recovery(base,intent,completion,config,docker)
 
 
 def stage_pull_guard(base,role,host,config,key,ref,docker=engine.D):
@@ -1625,7 +1902,7 @@ def reconcile(base,role,host,config,manifest,docker=engine.D):
 def main(argv=None):
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('action',choices=('plan','run','apply','enable','disable','cache','enable-cache','init-config',
-                                          'retirement-plan','retire-local','enrollment-plan','adopt-current','reconcile','admission-plan','admission-status','admission-restore','admission-finish','stage-status','stage-abandon','stage-discard-candidate','stage-native-rollback-review','stage-native-recovery-plan','stage-native-recovery-reserve','stage-native-recovery-cancel'))
+                                          'retirement-plan','retire-local','enrollment-plan','adopt-current','reconcile','admission-plan','admission-status','admission-restore','admission-finish','stage-status','stage-abandon','stage-discard-candidate','stage-native-rollback-review','stage-native-recovery-plan','stage-native-recovery-reserve','stage-native-recovery-cancel','stage-native-recovery-fence','stage-native-recovery-execute'))
     parser.add_argument('--role',choices=tuple(FAMILIES))
     parser.add_argument('--plan-sha')
     parser.add_argument('--reservation-id')
@@ -1649,7 +1926,7 @@ def main(argv=None):
          and (args.native_run_id is None or bool(engine.HEX.fullmatch(args.native_run_id))),
          'HOUSEKEEPER_NATIVE_ROLLBACK_OPTION_SCOPE')
     need((args.action=='stage-native-recovery-reserve')==(isinstance(args.native_recovery_plan_sha,str) and bool(engine.HEX.fullmatch(args.native_recovery_plan_sha)))
-         and (args.action=='stage-native-recovery-cancel')==(isinstance(args.native_recovery_intent_sha,str) and bool(engine.HEX.fullmatch(args.native_recovery_intent_sha)))
+         and (args.action in ('stage-native-recovery-cancel','stage-native-recovery-fence','stage-native-recovery-execute'))==(isinstance(args.native_recovery_intent_sha,str) and bool(engine.HEX.fullmatch(args.native_recovery_intent_sha)))
          and (args.native_recovery_plan_sha is None or bool(engine.HEX.fullmatch(args.native_recovery_plan_sha)))
          and (args.native_recovery_intent_sha is None or bool(engine.HEX.fullmatch(args.native_recovery_intent_sha))),
          'HOUSEKEEPER_NATIVE_RECOVERY_OPTION_SCOPE')
@@ -1686,18 +1963,27 @@ def main(argv=None):
         config=engine.safe_json(CONFIG)
         need(validate_config(config,manifest)==role and config['host']==host,'HOUSEKEEPER_CONFIG_DRIFT')
         active_native=engine.native_recovery_intent(engine.BASE,role,host)
-        if active_native is not None and args.action not in ('plan','stage-status','stage-native-rollback-review','stage-native-recovery-plan','stage-native-recovery-reserve','stage-native-recovery-cancel','admission-status'):
+        peer_fence=engine.native_recovery_peer_fence(engine.BASE)
+        if peer_fence is not None and args.action not in ('plan','stage-status','admission-status'):
+            emit('HOUSEKEEPER_STATUS','NATIVE_PEER_FENCE_ACTIVE');return 75
+        if active_native is not None and args.action not in ('plan','stage-status','stage-native-rollback-review','stage-native-recovery-plan','stage-native-recovery-reserve','stage-native-recovery-cancel','stage-native-recovery-fence','stage-native-recovery-execute','admission-status'):
             emit('HOUSEKEEPER_STATUS','NATIVE_RECOVERY_INTENT_ACTIVE');return 75
         before=disk_status();emit('HOUSEKEEPER_DISK_BEFORE',before)
         if args.action not in ('run','plan','admission-status','admission-restore','admission-finish','stage-status'):
-            need(engine.pending_release_admission(engine.BASE) is None,'HOUSEKEEPER_ADMISSION_RECOVERY_REQUIRED')
+            need(engine.pending_release_admission(engine.BASE,recovery_read=active_native is not None) is None,'HOUSEKEEPER_ADMISSION_RECOVERY_REQUIRED')
         if args.action=='stage-status':
             docs=stage_reservations(engine.BASE,role,host)
             emit('HOUSEKEEPER_STAGE_RESERVATIONS',docs)
             emit('HOUSEKEEPER_NATIVE_RECOVERY_INTENT',active_native)
+            emit('HOUSEKEEPER_NATIVE_RECOVERY_PEER_FENCE',peer_fence)
+            emit('HOUSEKEEPER_NATIVE_RECOVERY_PEER_LINK',native_peer_link(engine.BASE,active_native) if active_native else None)
             emit('HOUSEKEEPER_STAGE_DISCARD_INTENTS',{key:i for key,doc in docs.items() if (i:=stage_discard_intent(engine.BASE,doc)) is not None});return 0
         if args.action=='stage-native-recovery-reserve':
             reserve_native_recovery(engine.BASE,role,host,args.stage_component,args.stage_checksum,args.native_run_id,args.native_recovery_plan_sha,config);return 0
+        if args.action=='stage-native-recovery-execute':
+            execute_native_recovery(engine.BASE,role,host,args.native_recovery_intent_sha,config);return 0
+        if args.action=='stage-native-recovery-fence':
+            bind_native_recovery_peer(engine.BASE,role,host,args.native_recovery_intent_sha,config);return 0
         if args.action=='stage-native-recovery-cancel':
             cancel_native_recovery(engine.BASE,role,host,args.native_recovery_intent_sha);return 0
         if args.action=='stage-native-recovery-plan':
@@ -1712,7 +1998,7 @@ def main(argv=None):
             abandon_stage(engine.BASE,role,host,args.stage_component,args.stage_checksum,config=config);return 0
         if args.action=='reconcile':return reconcile(engine.BASE,role,host,config,manifest)
         if args.action in ('admission-status','admission-restore','admission-finish'):
-            doc=engine.pending_release_admission(engine.BASE)
+            doc=engine.pending_release_admission(engine.BASE,recovery_read=args.action=='admission-status')
             if args.action=='admission-status':
                 emit('HOUSEKEEPER_ADMISSION_ACTIVE',doc);return 0
             need(doc is not None and doc['id']==args.reservation_id and doc['intent']['host']==host and doc['intent']['role']==role,'HOUSEKEEPER_ADMISSION_RECEIPT_DRIFT')

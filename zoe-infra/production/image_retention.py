@@ -367,6 +367,96 @@ def stage_discard_intent(base,doc):
     return intent
 
 
+PEER_RECOVERY_FENCE = 'native-recovery-peer.json'
+
+
+def native_recovery_peer_fence(base):
+    """The peer fence is not a lease: a lost connection never releases it."""
+    path=base/PEER_RECOVERY_FENCE
+    if not path.exists() and not path.is_symlink():return None
+    doc=safe_json(path)
+    require(isinstance(doc,dict) and set(doc)=={'schema','scope','host','fence_id','checksum'}
+            and doc['schema']==1 and isinstance(doc['host'],str) and bool(doc['host'])
+            and isinstance(doc['scope'],dict) and set(doc['scope'])=={'schema','run_id','manifest_sha256','web_plan','infra_plan'}
+            and doc['scope']['schema']==1 and all(isinstance(doc['scope'][k],str) and HEX.fullmatch(doc['scope'][k]) for k in ('run_id','manifest_sha256','web_plan','infra_plan'))
+            and isinstance(doc['fence_id'],str) and HEX.fullmatch(doc['fence_id'])
+            and doc['checksum']==digest({k:v for k,v in doc.items() if k!='checksum'}),
+            'RETENTION_NATIVE_PEER_FENCE_INVALID')
+    return doc
+
+
+def require_no_recovery_fences(base):
+    # Check existence, not a caller-supplied role or an inferred expiry. A
+    # corrupt or dangling marker is also a fence, never permission to write.
+    path=base/STAGE_DIRECTORY/'native-recovery'/'active.json'
+    require(not path.exists() and not path.is_symlink(),'HOUSEKEEPER_NATIVE_RECOVERY_INTENT_ACTIVE')
+    require(native_recovery_peer_fence(base) is None,'HOUSEKEEPER_NATIVE_PEER_FENCE_ACTIVE')
+
+
+def native_recovery_completion(base,intent):
+    folder=base/STAGE_DIRECTORY/'native-recovery'
+    path=folder/('completed-'+intent['checksum']+'.json')
+    if not path.exists() and not path.is_symlink():return None
+    safe_dir(folder);receipt=safe_json(path)
+    require(isinstance(receipt,dict) and set(receipt)=={'schema','intent','stage','link','checksum'}
+            and receipt['schema']==1 and receipt['intent']==intent
+            and receipt['checksum']==digest({k:v for k,v in receipt.items() if k!='checksum'}),
+            'RETENTION_NATIVE_RECOVERY_COMPLETION_INVALID')
+    stage=receipt['stage'];link=receipt['link'];p=intent['plan']
+    require(isinstance(stage,dict) and stage.get('schema')==2 and stage.get('role')==intent['role']
+            and stage.get('host')==intent['host'] and stage.get('component')==intent['component']
+            and stage.get('checksum')==intent['reservation']==digest({k:v for k,v in stage.items() if k!='checksum'})
+            and isinstance(link,dict) and set(link)=={'schema','intent','fence_id','checksum'}
+            and link['schema']==1 and link['intent']==intent['checksum'] and isinstance(link['fence_id'],str)
+            and HEX.fullmatch(link['fence_id']) and link['checksum']==digest({k:v for k,v in link.items() if k!='checksum'}),
+            'RETENTION_NATIVE_RECOVERY_COMPLETION_SCOPE')
+    require(set(p['prior_pairs'])==set(p['local']['live_consumers'])==set(stage['family']['review']['track_pairs']),
+            'RETENTION_NATIVE_RECOVERY_COMPLETION_SCOPE')
+    repo=repo_of(stage['reference'])
+    for name,pair in p['prior_pairs'].items():
+        prior=stage['family']['review']['track_pairs'][name]
+        require(isinstance(pair,dict) and set(pair)=={'current','rollback','container_id','current_image_id','rollback_image_id'}
+                and pair['container_id']==p['local']['live_consumers'][name]['container_id']
+                and pair['current_image_id']==p['local']['live_consumers'][name]['image_id']==prior[0]
+                and pair['rollback_image_id']==(prior[1] if len(prior)==2 else None)
+                and isinstance(pair['current'],str) and re.fullmatch(re.escape(repo)+r'@sha256:[a-f0-9]{64}',pair['current'])
+                and ((pair['rollback'] is None and len(prior)==1) or (len(prior)==2 and isinstance(pair['rollback'],str) and re.fullmatch(re.escape(repo)+r'@sha256:[a-f0-9]{64}',pair['rollback']))),
+                'RETENTION_NATIVE_RECOVERY_COMPLETION_PAIR')
+    return receipt
+
+
+def recovered_native_pair(base,role,host,repo,name,row,images,routines):
+    """A restored pair is usable only for the exact restored live identity.
+
+    Never turn a rolled-back native run into a successful activation. A later
+    release with a different container identity does not inherit this proof.
+    """
+    if role!='web':return None
+    folder=base/STAGE_DIRECTORY/'native-recovery'
+    if not folder.exists() and not folder.is_symlink():return None
+    safe_dir(folder);matches=[]
+    for path in sorted(folder.glob('completed-*.json')):
+        raw=safe_json(path);intent=raw['intent'];checksum=intent['checksum'];plan=intent['plan']
+        require(HEX.fullmatch(checksum) and path.name=='completed-'+checksum+'.json'
+                and intent['role']==role and intent['host']==host and intent['schema']==1
+                and checksum==digest({k:v for k,v in intent.items() if k!='checksum'})
+                and plan['plan_sha256']==digest({k:v for k,v in plan.items() if k!='plan_sha256'}),
+                'RETENTION_NATIVE_RECOVERY_COMPLETION_SCOPE')
+        receipt=native_recovery_completion(base,intent)
+        p=plan['prior_pairs'].get(name)
+        if p is None or p['container_id']!=row['Id'] or p['current_image_id']!=row['Image']:continue
+        require(repo_of(receipt['stage']['reference'])==repo and resolve(images,p['current'])==row['Image'],
+                'RETENTION_NATIVE_RECOVERY_CURRENT_DRIFT')
+        local=plan['local'];bound=[(d,j) for rid,d,j in routines if rid==intent['run_id']]
+        require(len(bound)==1 and bound[0][1] is not None and bound[0][1]['status']=='rolled-back'
+                and digest(bound[0][0])==local['prepared_sha256'] and digest(bound[0][1])==local['journal_sha256'],
+                'RETENTION_NATIVE_RECOVERY_JOURNAL_DRIFT')
+        if p['rollback'] is not None:require(resolve(images,p['rollback'])==p['rollback_image_id'],'RETENTION_NATIVE_RECOVERY_ROLLBACK_DRIFT')
+        matches.append((p['rollback_image_id'],intent['run_id']))
+    require(len({p[0] for p in matches})<=1,'RETENTION_NATIVE_RECOVERY_PAIR_CONFLICT')
+    return matches[0] if matches else None
+
+
 def native_recovery_intent(base,role,host,*,receipts=None):
     """One durable Web recovery intent, never an accepted-pair receipt."""
     folder=base/STAGE_DIRECTORY/'native-recovery'
@@ -383,6 +473,10 @@ def native_recovery_intent(base,role,host,*,receipts=None):
          'RETENTION_NATIVE_RECOVERY_INTENT_INVALID')
     receipts=stage_reservations(base,role,host) if receipts is None else receipts
     doc=receipts.get(intent['component']);p=intent['plan']
+    completion=native_recovery_completion(base,intent)
+    if completion is not None:
+        require(doc is None or doc==completion['stage'],'RETENTION_NATIVE_RECOVERY_COMPLETION_SCOPE')
+        if doc is None:doc=completion['stage']
     require(doc is not None and doc['schema']==2 and doc['checksum']==intent['reservation']
          and isinstance(p,dict) and p.get('schema')==1 and p.get('status')=='CROSS_HOST_RECOVERY_PLAN_REVIEWED'
          and p.get('plan_sha256')==digest({k:v for k,v in p.items() if k!='plan_sha256'})
@@ -391,7 +485,7 @@ def native_recovery_intent(base,role,host,*,receipts=None):
          and p['local']['run_id']==intent['run_id'] and p['peer']['scope']['run_id']==intent['run_id']
          and p['peer']['peer_status']=='new' and p['peer']['peer_active'] is False
          and p['blockers']==['DURABLE_NATIVE_RECOVERY_AND_PAIR_REBINDING_REQUIRED']
-         and p['other_stage_reservations']=={} and set(receipts)=={intent['component']},
+         and p['other_stage_reservations']=={} and (set(receipts)=={intent['component']} or (not receipts and completion is not None)),
          'RETENTION_NATIVE_RECOVERY_INTENT_SCOPE')
     require(stage_discard_intent(base,doc) is None,'RETENTION_NATIVE_RECOVERY_DISCARD_CONFLICT')
     return intent
@@ -1111,6 +1205,17 @@ def platform_family_plan(base,role,host,repo,names,overrides,web_accepted,docker
                 previous=next(iter(old));proof.extend(accepted);source='accepted-routine'
             except RuntimeError as e:
                 if str(e)!='RETENTION_NO_UNAMBIGUOUS_ACCEPTED_PAIR':raise
+        rebound=recovered_native_pair(base,role,host,repo,name,row,images,routines)
+        if rebound is not None:
+            rb,run_id=rebound
+            require(previous is None or previous==rb,'RETENTION_NATIVE_RECOVERY_PAIR_CONFLICT')
+            if entry is not None:
+                require(resolve(images,entry['current'])==cur and (resolve(images,entry['rollback']) if entry['rollback'] is not None else rb)==rb,
+                        'RETENTION_NATIVE_RECOVERY_PAIR_CONFLICT')
+            source='native-rollback-recovery:'+run_id
+            if rb is None:
+                pairs[name]=[cur];sources[name]=source;continue
+            previous=rb
         if entry is not None:
             require(set(entry)=={'current','rollback'} and resolve(images,entry['current'])==cur and repo_of(entry['current'])==repo,'RETENTION_OPERATOR_PAIR_SCOPE:'+name)
             if entry['rollback'] is None and previous is not None:
@@ -1292,6 +1397,7 @@ def record_retention_event(base,role,key,review,event,image_id):
 
 def apply_platform_review(base,role,key,review,refresh,docker=D, *, verify=True):
     """Canonical strict eviction path shared by deployment and scheduled maintenance."""
+    require(native_recovery_peer_fence(base) is None,'HOUSEKEEPER_NATIVE_PEER_FENCE_ACTIVE')
     require(not review['missing_pairs'],'RETENTION_UNVERIFIED_PAIR')
     if verify:
         for row in review['images']:
@@ -1533,8 +1639,14 @@ def strict_platform_selftest():
 ADMISSION_ACTIVE = 'release-admission-active.json'
 
 
-def pending_release_admission(base):
-    """Durable reservation survives lock release, reboot and a failed pull."""
+def pending_release_admission(base, *, recovery_read=False):
+    """Durable reservation survives lock release, reboot and a failed pull.
+
+    The existing installed-host admission call is also the compatibility
+    fence for older packaged controllers that use deploy.lock(). Only the
+    recovery owner and read-only diagnostics bypass that mutation fence.
+    """
+    if not recovery_read:require_no_recovery_fences(base)
     path=base/ADMISSION_ACTIVE
     if not path.exists() and not path.is_symlink():return None
     doc=safe_json(path)
@@ -1574,7 +1686,7 @@ def cleanup(role, manifest, mode, extra):
         print('RETENTION_HOST_BUSY=YES',flush=True)
         raise SystemExit(75)
     try:
-        require(pending_release_admission(BASE) is None,'RETENTION_ADMISSION_RECOVERY_REQUIRED')
+        require(pending_release_admission(BASE,recovery_read=mode in ('plan','proof')) is None,'RETENTION_ADMISSION_RECOVERY_REQUIRED')
         accepted=web_accepted
         def receipt(status):
             if nonce is not None:

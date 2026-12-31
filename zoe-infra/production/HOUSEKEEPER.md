@@ -640,3 +640,54 @@ rewritten. `LOCAL_INTENT_RESERVED_PEER_LOCK_REQUIRED` is deliberately not a
 completion result. A durable authenticated peer fence and recovery execution
 under both hosts' deployment authorities are still required. Do not use this
 intermediate checkpoint as an independently qualified production release.
+
+### HK3C2H — bounded distributed native rollback recovery
+
+HK3C2G's approved local intent is now the first phase of a recoverable
+transaction. The supported scope is **one schema-2 displaced Web stage**, a
+verified pre-public native terminal rollback with no migration/forward
+recovery, and an untouched, unselected Infra Runner in `new` state. A selected
+or rolled-back Runner, a second outstanding stage, an independent operation
+pin or an unknown alias requires separate controller reconciliation.
+
+The exact immutable routine package must include the new authenticated peer
+fence/release RPC operations. Infra installs a checksum-bound durable fence
+while holding the existing host deployment lock; its native status and
+independent operation evidence must still qualify. The Web host persists a
+unique link before the request. A lost response or SSH connection never
+expires the fence. The common installed admission check refuses both Web and
+Infra recovery markers, including older controllers that invoke that installed
+check. New native detached jobs and phase submissions also check it. Release
+archives a tombstone before removing the peer marker, so a delayed reserve
+cannot re-establish a cancelled fence.
+
+After explicit plan approval and local reservation, the operator entry point
+is `stage-native-recovery-execute --native-recovery-intent-sha <checksum>`.
+It requalifies the candidate, binds the peer fence, records durable execution
+intent, removes only the reviewed digest-only unreferenced candidate using the
+canonical non-force retention engine, and restores the exact displaced rollback
+by GHCR digest after the candidate is absent. An interrupted removal or pull
+keeps both recovery markers; exact retries resume rather than invent a third
+image. Cancellation is allowed only before execution intent. The optional
+`stage-native-recovery-fence` action with the same checksum reserves the peer
+without authorizing image operations; cancellation releases that exact link.
+
+The completion receipt binds the original reviewed track pairs to the restored
+live container IDs and exact terminal native preparation/journal hashes. Both
+scheduled and strict release-pair planning consume that same proof. It is not a
+successful activation, and does not modify the owning native journals. A new
+container identity does not inherit old recovery evidence. After verifying the
+restored local pair, the transaction releases the peer and archives stage,
+link, execution and active intent records, with the local active fence removed
+last. Lost release responses and interrupted archival are resumable. A retry
+of an already archived transaction is reported as historical completion, not
+fresh health or deployment proof.
+
+**Release gate:** do not install or use this execution path on production until
+all relevant deployment writers are qualified against the same admission fence,
+and a two-host rehearsal verifies the actual authenticated transport, process
+interruption, registry pulls and retention. Older immutable packages without
+the new peer RPC operations fail closed. Direct external writers and old
+self-contained executables which bypass the installed admission check are not
+qualified by this patch. No rootless/customer container, volume, database,
+publication artifact, or native journal is deleted or rewritten by recovery.

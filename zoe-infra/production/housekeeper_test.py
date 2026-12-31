@@ -710,6 +710,137 @@ class HousekeeperTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError,'RETENTION_NATIVE_RECOVERY_INTENT_SCOPE'):
             hk.require_no_native_recovery(self.base,'web','fixture')
 
+    def recovery_execution_fixture(self):
+        doc,rid,path,plan,peer=self.reserve_fixture();intent=self.reserve_call(doc,rid,plan)
+        observed=peer.return_value;remote=self.base/'fixture-peer';remote.mkdir(mode=0o700)
+        def exchange(base,run_id,*,action=None,fence_id=None):
+            self.assertEqual(run_id,rid)
+            if action is None:return observed
+            return hk.peer_fence_transition(remote,observed['peer_host'],observed['scope'],fence_id,action,lambda:None)
+        peer.side_effect=exchange
+        repo=e.repo_of(doc['reference']);calls=[]
+        def remove(base,role,repo,review,refresh,docker):
+            self.assertIsNotNone(e.native_recovery_peer_fence(remote))
+            def evict(i):
+                self.assertEqual(i,IDS[3]);calls.append('discard');self.images[:]=[im for im in self.images if im['Id']!=i]
+            return e.execute_plan(review,refresh,evict,lambda event,i:None)
+        def pull(cmd,**kw):
+            self.assertIsNotNone(e.native_recovery_peer_fence(remote));self.assertEqual(cmd[-1],repo+'@'+IDS[1])
+            self.assertNotIn(IDS[3],{i['Id'] for i in self.images});calls.append('restore');self.images.append(im(IDS[1],repo))
+        return doc,intent,path,remote,peer,exchange,remove,pull,calls
+
+    def test_native_recovery_execute_pair_and_exact_historical_retry(self):
+        doc,intent,path,remote,peer,exchange,remove,pull,calls=self.recovery_execution_fixture()
+        before=path.read_bytes();repo=e.repo_of(doc['reference']);name=doc['targets'][0]
+        with patch.object(e,'apply_platform_review',side_effect=remove),patch.object(hk.subprocess,'run',side_effect=pull):
+            result=hk.execute_native_recovery(self.base,'web','fixture',intent['checksum'],self.config)
+            self.assertEqual(hk.execute_native_recovery(self.base,'web','fixture',intent['checksum'],self.config),result)
+        self.assertEqual(calls,['discard','restore']);self.assertEqual(path.read_bytes(),before)
+        self.assertEqual({i['Id'] for i in self.images},{IDS[0],IDS[1]});self.assertIsNone(e.native_recovery_peer_fence(remote))
+        self.assertIsNone(e.native_recovery_intent(self.base,'web','fixture'));self.assertEqual(hk.stage_reservations(self.base,'web','fixture'),{})
+        # Legacy strict planner and scheduled planner both use the new exact
+        # restored pair without an operator override or fabricated acceptance.
+        reviewed=e.platform_family_plan(self.base,'web','fixture',repo,(),{},[],enrolled=[name])
+        self.assertEqual(reviewed['track_pairs'][name],[IDS[0],IDS[1]])
+        self.assertEqual(reviewed['accepted_runs'],[]);self.assertEqual(reviewed['pair_sources'][name],'native-rollback-recovery:'+intent['run_id'])
+        self.rows[name]['Id']='f'*64
+        self.assertIsNone(e.recovered_native_pair(self.base,'web','fixture',repo,name,self.rows[name],self.images,e.read_routines(self.base,'web','fixture')))
+
+    def test_native_recovery_execute_interrupted_pull_and_resume(self):
+        doc,intent,path,remote,peer,exchange,remove,pull,calls=self.recovery_execution_fixture()
+        def run():return hk.execute_native_recovery(self.base,'web','fixture',intent['checksum'],self.config)
+        with patch.object(e,'apply_platform_review',side_effect=remove),patch.object(hk.subprocess,'run',side_effect=RuntimeError('fixture pull interrupted')):
+            with self.assertRaisesRegex(RuntimeError,'fixture pull interrupted'):run()
+        self.assertIsNotNone(e.native_recovery_peer_fence(remote));self.assertIsNotNone(e.native_recovery_intent(self.base,'web','fixture'))
+        self.assertEqual(calls,['discard']);self.assertEqual({i['Id'] for i in self.images},{IDS[0]})
+        with self.assertRaisesRegex(RuntimeError,'HOUSEKEEPER_NATIVE_RECOVERY_EXECUTION_STARTED'):hk.cancel_native_recovery(self.base,'web','fixture',intent['checksum'])
+        with patch.object(e,'apply_platform_review') as evict,patch.object(hk.subprocess,'run',side_effect=pull):
+            run();evict.assert_not_called()
+        self.assertEqual(calls,['discard','restore']);self.assertIsNone(e.native_recovery_peer_fence(remote))
+
+    def test_native_recovery_execute_lost_peer_release_response(self):
+        doc,intent,path,remote,peer,exchange,remove,pull,calls=self.recovery_execution_fixture()
+        def interrupted(*a,**kw):
+            result=exchange(*a,**kw)
+            if kw.get('action')=='release':raise RuntimeError('fixture lost release response')
+            return result
+        peer.side_effect=interrupted
+        def run():return hk.execute_native_recovery(self.base,'web','fixture',intent['checksum'],self.config)
+        with patch.object(e,'apply_platform_review',side_effect=remove),patch.object(hk.subprocess,'run',side_effect=pull):
+            with self.assertRaisesRegex(RuntimeError,'fixture lost release response'):run()
+        self.assertIsNotNone(e.native_recovery_completion(self.base,intent));self.assertIsNotNone(e.native_recovery_intent(self.base,'web','fixture'))
+        self.assertIsNone(e.native_recovery_peer_fence(remote));self.assertEqual(calls,['discard','restore'])
+        peer.side_effect=exchange
+        with patch.object(e,'apply_platform_review') as evict,patch.object(hk.subprocess,'run') as fetch:
+            run();evict.assert_not_called();fetch.assert_not_called()
+        self.assertEqual(calls,['discard','restore']);self.assertIsNone(e.native_recovery_intent(self.base,'web','fixture'))
+
+    def test_native_recovery_peer_lost_fence_response_cancellation_and_replay(self):
+        doc,intent,path,remote,peer,exchange,remove,pull,calls=self.recovery_execution_fixture()
+        def interrupted(*a,**kw):
+            result=exchange(*a,**kw)
+            if kw.get('action')=='fence':raise RuntimeError('fixture lost fence response')
+            return result
+        peer.side_effect=interrupted
+        with patch.object(e,'apply_platform_review') as evict,patch.object(hk.subprocess,'run') as fetch:
+            with self.assertRaisesRegex(RuntimeError,'fixture lost fence response'):
+                hk.execute_native_recovery(self.base,'web','fixture',intent['checksum'],self.config)
+            evict.assert_not_called();fetch.assert_not_called()
+        link=hk.native_peer_link(self.base,intent);self.assertIsNotNone(link)
+        self.assertIsNotNone(e.native_recovery_peer_fence(remote))
+        with self.assertRaisesRegex(RuntimeError,'HOUSEKEEPER_NATIVE_PEER_FENCE_ACTIVE'):e.require_no_recovery_fences(remote)
+        with self.assertRaisesRegex(RuntimeError,'HOUSEKEEPER_NATIVE_PEER_FENCE_ACTIVE'):e.pending_release_admission(remote)
+        with self.assertRaisesRegex(RuntimeError,'HOUSEKEEPER_NATIVE_RECOVERY_INTENT_ACTIVE'):e.pending_release_admission(self.base)
+        self.assertIsNone(e.pending_release_admission(remote,recovery_read=True))
+        peer.side_effect=exchange
+        hk.cancel_native_recovery(self.base,'web','fixture',intent['checksum'])
+        self.assertIsNone(e.native_recovery_peer_fence(remote));e.require_no_recovery_fences(remote)
+        with self.assertRaisesRegex(RuntimeError,'HOUSEKEEPER_NATIVE_PEER_FENCE_ALREADY_RELEASED'):
+            exchange(self.base,intent['run_id'],action='fence',fence_id=link['fence_id'])
+        self.assertEqual({i['Id'] for i in self.images},{IDS[0],IDS[3]})
+
+    def test_native_recovery_independent_legacy_pin_and_peer_fence_conflict(self):
+        doc,intent,path,remote,peer,exchange,remove,pull,calls=self.recovery_execution_fixture()
+        with patch.object(e,'pending_pins',return_value={IDS[3]}),patch.object(e,'apply_platform_review') as evict,patch.object(hk.subprocess,'run') as fetch:
+            with self.assertRaisesRegex(RuntimeError,'HOUSEKEEPER_NATIVE_RECOVERY_INDEPENDENT_BLOCKER'):
+                hk.execute_native_recovery(self.base,'web','fixture',intent['checksum'],self.config)
+            evict.assert_not_called();fetch.assert_not_called()
+        link=hk.bind_native_recovery_peer(self.base,'web','fixture',intent['checksum'],self.config)
+        with self.assertRaisesRegex(RuntimeError,'HOUSEKEEPER_NATIVE_PEER_FENCE_CONFLICT'):
+            exchange(self.base,intent['run_id'],action='release',fence_id='a'*64)
+        self.assertEqual(e.native_recovery_peer_fence(remote)['fence_id'],link['fence_id'])
+
+    def test_native_recovery_archive_interruption_after_stage_removal(self):
+        doc,intent,path,remote,peer,exchange,remove,pull,calls=self.recovery_execution_fixture()
+        atomic=hk.atomic_config
+        def interrupted(path,value):
+            if path.name.startswith('peer-released-'):raise RuntimeError('fixture archive interrupted')
+            return atomic(path,value)
+        def run():return hk.execute_native_recovery(self.base,'web','fixture',intent['checksum'],self.config)
+        with patch.object(e,'apply_platform_review',side_effect=remove),patch.object(hk.subprocess,'run',side_effect=pull),patch.object(hk,'atomic_config',side_effect=interrupted):
+            with self.assertRaisesRegex(RuntimeError,'fixture archive interrupted'):run()
+        self.assertEqual(hk.stage_reservations(self.base,'web','fixture'),{})
+        self.assertEqual(e.native_recovery_intent(self.base,'web','fixture'),intent)
+        self.assertIsNone(e.native_recovery_peer_fence(remote));self.assertEqual(calls,['discard','restore'])
+        with patch.object(e,'apply_platform_review') as evict,patch.object(hk.subprocess,'run') as fetch:
+            run();evict.assert_not_called();fetch.assert_not_called()
+        self.assertIsNone(e.native_recovery_intent(self.base,'web','fixture'));self.assertEqual(calls,['discard','restore'])
+
+    def test_native_recovery_next_release_can_displace_restored_rollback(self):
+        doc,intent,path,remote,peer,exchange,remove,pull,calls=self.recovery_execution_fixture()
+        with patch.object(e,'apply_platform_review',side_effect=remove),patch.object(hk.subprocess,'run',side_effect=pull):
+            hk.execute_native_recovery(self.base,'web','fixture',intent['checksum'],self.config)
+        repo=e.repo_of(doc['reference']);ref=repo+'@'+IDS[4]
+        def remove_previous(base,role,repo,review,refresh,docker):
+            def evict(i):
+                self.assertEqual(i,IDS[1]);self.images[:]=[im for im in self.images if im['Id']!=i]
+            return e.execute_plan(review,refresh,evict,lambda event,i:None)
+        with patch.object(e,'apply_platform_review',side_effect=remove_previous):
+            staged=hk.stage_pull_guard(self.base,'web','fixture',self.config,doc['component'],ref)
+            self.images.append(im(IDS[4],repo));hk.stage_pull_verify(staged)
+            self.assertEqual(hk.stage_reservations(self.base,'web','fixture')[doc['component']]['reference'],ref)
+        self.assertEqual({i['Id'] for i in self.images},{IDS[0],IDS[4]})
+
     def test_native_peer_observation_verifies_exact_package(self):
         import io,zipfile,os
         stack=contextlib.ExitStack();self.addCleanup(stack.close)
