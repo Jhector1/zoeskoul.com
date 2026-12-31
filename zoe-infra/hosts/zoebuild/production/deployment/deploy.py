@@ -2402,6 +2402,9 @@ def ingress_auto_review_selftest():
 
 
 def main():
+    if sys.argv[1:2]==['hosting-companions']:
+        import hosting_companions
+        return hosting_companions.main(sys.modules[__name__],sys.argv[2:])
     if sys.argv[1:2]==['storage']:
         import storage_release
         return storage_release.main(sys.modules[__name__],sys.argv[2:])
