@@ -649,7 +649,9 @@ export * from "./projectMediaStorage";
 export {PROJECT_FILE_MAX_BYTES,PROJECT_FILE_MIMES,PROJECT_FILE_MIME_BY_EXTENSION,projectFileMimeForName,isWebsiteLibraryFileMime} from "@zoeskoul/build-contracts";
 
 // AI4B2: private R2 object-storage adapter (server-owned credentials only).
-export * from "./cloudflareR2ObjectStore";
+export type * from "./cloudflareR2ObjectStore";
+export {BuildMediaR2Error, planR2Multipart, r2MultipartPartBytes, R2_MULTIPART_OBJECT_MAX_BYTES,
+ R2_ORIGINAL_RANGE_BYTES, PUBLISH_BUNDLE_BYTES_LIMIT, PUBLISH_UPLOAD_CHUNK_BYTES} from "./cloudflareR2ObjectStore";
 
 export * from "./prismaBuildMediaCatalogCore";
 

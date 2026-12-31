@@ -12,6 +12,6 @@ export async function POST(request:Request){
  try{access=await loadCurrentBuildAccessSnapshot(request,{requireAuthority:true});}
  catch{return json({code:"SESSION_AUTHORITY_UNAVAILABLE"},503);}
  if(!access.userId)return json({code:"UNAUTHORIZED"},401);
- try{return json(await reclaimStaleManagedBinaryUploads(prisma,access.userId,createZoeBuildNativeReclamationStore()));}
+ try{return json(await reclaimStaleManagedBinaryUploads(prisma,access.userId,createZoeBuildNativeReclamationStore(access.userId)));}
  catch{return json({code:"RESOURCE_RECLAIM_UNAVAILABLE"},503);}
 }

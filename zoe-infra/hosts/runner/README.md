@@ -138,3 +138,38 @@ Operator CI/approval transport and the initial fence-aware migration remain
 separate prerequisites. Do not install or invoke this library on production
 from this source checkpoint. The dedicated daemon and retained service names
 must also be confirmed in staging; unsupported topologies fail closed.
+
+
+### HK3C3K: independent Learning operator interface (source only)
+
+The existing `build-zoebuild-image.yml` manual Runner-only selection is the
+build authority. Use `runner_only=true`, `application_only=false` and no
+coordinated or optional image selections. The local operator verifies the
+successful exact `main` run attempt, selected Runner job and Linux disk test,
+then the digest from the actual `docker push` log against both the immutable
+registry reference and its SHA tag. No image is pulled by the review command.
+A missing/changed log, expired CI evidence or registry drift fails closed.
+
+Once the first HK3C3J-capable transition and isolated host acceptance have
+been separately qualified, the operator interface is:
+
+```
+python3 -B zoe-infra/hosts/zoebuild/production/deployment/learning_release_operator.py \
+  plan --build-run-id <successful-runner-only-run-id> \
+  --plan-file <new-local-file-outside-repository>
+```
+
+Review the private JSON plan, including the exact live baseline, independent
+Build executor, retained Judge0/gateway identities, canonical slot projection,
+installed code and Compose hashes. A separate manual
+`execute --plan-file <same-file> --approve <LEARNING_RELEASE_APPROVAL_SHA>`
+is required; use the same approved file after interruptions. The checkout
+must be clean `main` at the exact remote `main` revision. The actual baseline
+must already implement the HK3C3J proof. Changes outside `apps/runner/` and
+the narrow named operator/tooling files, including shared packages, Compose,
+schema, workflow, lockfile and runtime-image changes, require a coordinated
+release. The new command neither creates nor opens the initial marker on an
+old Runner and cannot transition a fence-unaware image. The existing Linux
+CI test is disk accounting, not proof of a live Learning drain or student
+session continuity; rehearsal remains mandatory. Do not invoke production
+from offline fixture results.

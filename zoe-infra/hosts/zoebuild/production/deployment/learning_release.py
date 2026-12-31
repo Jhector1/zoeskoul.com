@@ -1,8 +1,8 @@
 """Learning-only routine image replacement using canonical release admission.
 
 Only an existing fence-capable single Runner is supported. No first install,
-forced cleanup, runtime image update or Judge0 change. The future provenance-
-bound operator must verify the source/build before supplying the approved plan.
+forced cleanup, runtime image update or Judge0 change. The provenance-bound
+operator must verify the source/build before supplying the approved plan.
 """
 import json
 import os

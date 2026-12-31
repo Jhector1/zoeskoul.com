@@ -6,7 +6,7 @@ import {copyPrivateRasterIntoApplication,MAX_APPLICATION_IMAGE_BYTES} from "@/co
 import {privateMediaPath,type PrivateProjectImage} from "@/components/builder/projectMediaClient";
 import {applicationBinaryPath} from "./projectApplicationBinary";
 import {createPrismaBuildMediaCatalog} from "./prismaBuildMediaCatalog";
-import {createZoeBuildPrivateR2ObjectStore} from "./cloudflareR2MediaServer";
+import {createZoeBuildCatalogReadStore} from "./catalogReadStore";
 import {requirePrivateMediaReadBudget} from "./privateBuildMediaHttp";
 import {createPrismaManagedBinaryPort} from "./prismaManagedBinaryPort";
 import {loadHydratedManagedBinaryRevision} from "./managedBinaryCommit";
@@ -30,7 +30,7 @@ export async function saveOwnedSeoImage(input:{ownerId:string;buildProjectId:str
  if(!row||row.byteLength>BigInt(MAX_APPLICATION_IMAGE_BYTES))throw Error("SEO_IMAGE_UNAVAILABLE");
  await requirePrivateMediaReadBudget(ownerId,buildProjectId);
  const bound=createPrismaBuildMediaCatalog();
- const image=await readPrivateBuildMediaImage({actorUserId:ownerId,buildProjectId,assetId,ownership:bound.ownership,catalog:bound.catalog,store:createZoeBuildPrivateR2ObjectStore()});
+ const image=await readPrivateBuildMediaImage({actorUserId:ownerId,buildProjectId,assetId,ownership:bound.ownership,catalog:bound.catalog,store:createZoeBuildCatalogReadStore({ownerId,buildProjectId})});
  if(!image||!["image/png","image/jpeg","image/webp"].includes(image.asset.mimeType)||image.bytes.length>MAX_APPLICATION_IMAGE_BYTES)throw Error("SEO_IMAGE_UNAVAILABLE");
  const mimeType=image.asset.mimeType as PrivateProjectImage["mimeType"];
  const extension=mimeType==="image/png"?"png":mimeType==="image/jpeg"?"jpg":"webp";

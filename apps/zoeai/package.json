@@ -12,6 +12,7 @@
     "prestart": "node build-agent.mjs"
   },
   "dependencies": {
+    "@zoeskoul/storage-client": "workspace:*",
     "@zoeskoul/ai-json": "workspace:*",
     "@zoeskoul/ai-core": "workspace:*",
     "@zoeskoul/ai-client": "workspace:*",

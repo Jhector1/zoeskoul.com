@@ -29,11 +29,13 @@ INSTALLED = Path('/usr/local/lib/zoe-housekeeper')
 PREFIX = 'ghcr.io/jhector1/'
 MAIL = PREFIX + 'zoeskoul-zoemail'
 ZOEAI = PREFIX + 'zoeskoul-zoeai'
+STORAGE = PREFIX + 'zoeskoul-zoestorage'
 ZOEAI_NAMES = (r'zoeai-(?:zoeai|interactive|generation|media|research)-[1-9][0-9]*',)
 # Explicit release ownership, not a wildcard over the entire GHCR account.
 # Names not matching this roster are never automatically adopted.
 FAMILIES = {
     'web': {
+        'zoeskoul-zoestorage': (r'zoestorage-zoestorage-1',),
         'zoeskoul-zoebuild': (r'zoebuild-web-zoebuild(?:-generation-worker|-private-authority|-hosted-renewal)?-1',),
         'zoeskoul-web': (r'zoeskoul-web', r'zoeskoul-social-challenge-scheduler'),
         'zoeskoul-accounts': (r'zoeskoul-accounts',),
@@ -61,9 +63,15 @@ FAMILIES = {
 ARTIFACTS = {'web': {'zilecommerce-migrate', 'zilecommerce-ziledigital', 'zilecommerce-jeanyvesart'}, 'infra': set()}
 COMPLETED_JOBS = {'zoemail-release', 'zilecommerce-contabo-migrate-1'}
 AUTO_COORDINATED = {
-    'web': {PREFIX+r for r in FAMILIES['web'] if r.startswith('zoeskoul-') and PREFIX+r != ZOEAI},
+    'web': {PREFIX+r for r in FAMILIES['web'] if r.startswith('zoeskoul-') and PREFIX+r not in (ZOEAI,STORAGE)},
     'infra': {PREFIX+'zoeskoul-runner'},
 }
+
+# Receipt-backed retention is not generic activation authority. Storage's
+# multi-product writer must be separately integrated with slot admission.
+RETENTION_COORDINATED = {role: set(repos) for role,repos in AUTO_COORDINATED.items()}
+RETENTION_COORDINATED['web'].update((STORAGE,ZOEAI))
+STORAGE_RECEIPT_ONLY = {STORAGE,ZOEAI}
 
 CACHE_PRESSURE_PERCENT = 85
 CACHE_MAINTENANCE_INTERVAL_SECONDS = 3600
@@ -135,7 +143,7 @@ def validate_config(config, manifest):
     need(config['schema'] == 1 and role in FAMILIES and config['host'] == manifest['HOSTS'][role][1], 'HOUSEKEEPER_HOST_SCOPE')
     need(config['mode'] in ('audit','enforce') and type(config['cache']) is bool, 'HOUSEKEEPER_CONFIG_MODE')
     need(isinstance(config['enabled'], list) and all(isinstance(r,str) for r in config['enabled'])
-         and len(set(config['enabled'])) == len(config['enabled']) and set(config['enabled']) <= AUTO_COORDINATED[role], 'HOUSEKEEPER_ENABLED_SCOPE')
+         and len(set(config['enabled'])) == len(config['enabled']) and set(config['enabled']) <= RETENTION_COORDINATED[role], 'HOUSEKEEPER_ENABLED_SCOPE')
     need(isinstance(config['pairs'], dict) and isinstance(config['artifacts'], dict), 'HOUSEKEEPER_PAIR_SCOPE')
     for name, pair in config['pairs'].items():
         repos = [r for r in managed_repos(role) if belongs(role, r, name)]
@@ -242,6 +250,60 @@ def canonical_coordinated_closure(folder):
     finally:sys.path.remove(str(deployment))
 
 
+def storage_state(base,role,host):
+    path=base/'storage-transition.json'
+    if role!='web' or not (path.exists() or path.is_symlink()):
+        return None
+    engine.safe_dir(base)
+    state=engine.safe_json(path)
+    seal=state.pop('seal',None)
+    need(state.get('schema')==2 and state['host']==host and engine.digest(state)==seal
+         and state['phase'] in ('remote','local','reserved','stopping','drained','applying'),
+         'HOUSEKEEPER_STORAGE_JOURNAL')
+    need((state['pending'] is None)==(state['phase'] in ('remote','local')),
+         'HOUSEKEEPER_STORAGE_PENDING')
+    if state['pending'] is None:
+        mode=state['phase']
+        need(state['current']['mode']==mode,'HOUSEKEEPER_STORAGE_MODE')
+        config=state['current']['config']
+        groups=list(config[mode])
+        if mode=='remote':
+            groups.append(config['gateway'])
+        expected={g['spec']['name']+'-'+n+'-1':(g['ref'],g['revision']) for g in groups for n in g['names']}
+        need(expected and expected=={n:(t['current'],t['revision']) for n,t in state['tracks'].items()}
+             and set(expected)<=set(state['instances']),'HOUSEKEEPER_STORAGE_BINDINGS')
+    return dict(state,seal=seal)
+
+
+def storage_pairs(base,role,host,repo,images,rows):
+    state=storage_state(base,role,host)
+    if not state or state['pending'] is not None:
+        return {}
+    proofs={}
+    for name,track in state['tracks'].items():
+        if engine.repo_of(track['current'])!=repo:
+            continue
+        row=rows.get(name)
+        # After explicit local reversal ordinary product controllers can
+        # supersede their own lanes. Never override a later local release.
+        if state['phase']=='local' and (not row or row['Id']!=state['instances'][name]):
+            continue
+        pair={k:track[k] for k in ('current','rollback')}
+        need(belongs(role,repo,name) and pair_valid(pair,repo) and row and
+             row['Id']==state['instances'][name] and row['Config']['Image']==pair['current'],
+             'HOUSEKEEPER_STORAGE_LIVE_DRIFT')
+        for key,revision in [('current','revision'),('rollback','rollbackRevision')]:
+            if pair[key] is None:
+                continue
+            identity=engine.resolve(images,pair[key])
+            image=next(i for i in images if i['Id']==identity)
+            need((key!='current' or identity==row['Image']) and re.fullmatch('[0-9a-f]{40}',track[revision])
+                 and image['Config']['Labels']['org.opencontainers.image.revision']==track[revision],
+                 'HOUSEKEEPER_STORAGE_REVISION')
+        proofs[name]=pair
+    return proofs
+
+
 def operation_protection(base, role, host, images, rows, routines, *, retry_unverified=False, docker=engine.D):
     """Identify actual outstanding operations; don't pin completed journal history.
 
@@ -261,6 +323,11 @@ def operation_protection(base, role, host, images, rows, routines, *, retry_unve
     # The shared engine independently includes stage pins in every review;
     # it releases them only on an exact current/predecessor pair handoff.
     stage_reservations(base,role,host)
+    storage=storage_state(base,role,host)
+    if storage and storage['pending'] is not None:
+        held=engine.reference_ids([storage['tracks'],storage['pending']],images)
+        pins.update(held)
+        reasons.append(dict(reason='STORAGE_TRANSITION_PENDING',images=sorted(held)))
     completed = {engine.digest(doc) for _,doc,j in routines if j is not None}
     for rid,doc,j in routines:
         if j is not None and j['status'] not in engine.TERMINAL:
@@ -355,14 +422,23 @@ def family_summary(repo, images, rows):
 
 def review_family(base, role, host, repo, config, images, rows, pins, web_accepted, docker=engine.D, *, routines=None):
     summary=family_summary(repo,images,rows)
-    if repo==ZOEAI:
-        # Recognize the shared gateway/worker release repository, but a
-        # Compose review overlay is not a qualified deployment writer.
-        return dict(summary,missing_pairs=[{'reason':'ZOEAI_RELEASE_WRITER_NOT_QUALIFIED'}],eligible_count=0,images=[])
     names=[r['name'] for r in summary['consumers'] if belongs(role,repo,r['name'])]
-    overrides={};mail_proofs={}
+    storage=storage_pairs(base,role,host,repo,images,rows)
+    if repo in STORAGE_RECEIPT_ONLY:
+        expected=({'zoestorage-zoestorage-1'} if repo==STORAGE else
+                  {'zoeai-'+n+'-1' for n in ('zoeai','interactive','generation','media','research')})
+        # Only a complete Web storage release receipt qualifies these tracks.
+        # An operator-adopted pair or partial worker roster is not enough.
+        if role!='web' or set(storage)!=expected or set(names)!=expected:
+            reason='ZOEAI_RELEASE_WRITER_NOT_QUALIFIED' if repo==ZOEAI else 'HOUSEKEEPER_STORAGE_RELEASE_NOT_QUALIFIED'
+            return dict(summary,missing_pairs=[{'reason':reason}],eligible_count=0,images=[])
+    overrides=dict(storage);mail_proofs={}
     for name in names:
         configured=config['pairs'].get(name)
+        if name in storage:
+            if configured and configured['current']==storage[name]['current'] and configured['rollback'] is not None:
+                need(configured==storage[name],'HOUSEKEEPER_STORAGE_PAIR_CONFLICT')
+            continue
         # An obsolete adoption record may not override a new live release.
         if configured and configured['current'] in registry_refs(next(im for im in images if im['Id']==rows[name]['Image']),repo):
             overrides[name]=configured
@@ -388,6 +464,10 @@ def review_family(base, role, host, repo, config, images, rows, pins, web_accept
     # The retention engine has already checked live identities, references,
     # operator-pair consistency and independent journal evidence. Only mark
     # receipt provenance when that exact pair survived its review.
+    for name,pair in storage.items():
+        ids=[engine.resolve(images,pair[k]) for k in ('current','rollback') if pair[k] is not None]
+        if review.get('track_pairs',{}).get(name)==ids:
+            review['pair_sources'][name]='completed-storage-release'
     for name,pair in mail_proofs.items():
         ids=[engine.resolve(images,pair[k]) for k in ('current','rollback') if pair[k] is not None]
         if review.get('track_pairs',{}).get(name)==ids:
@@ -447,7 +527,7 @@ def enrollment_proposal(base,role,host,config,docker=engine.D):
     web_accepted=sorted(rid for rid,_,j in routines if j and j['status']=='passed' and j['events'] and j['events'][-1]['event']=='technical-health-passed') if role=='web' else []
     pins,reasons=operation_protection(base,role,host,images,rows,routines,
                                         retry_unverified=config['mode']=='enforce',docker=docker)
-    need(not any(r['reason']=='COORDINATED_RECOVERY_REVIEW_REQUIRED' for r in reasons),'HOUSEKEEPER_OPERATION_BLOCKED')
+    need(not any(r['reason'] in ('COORDINATED_RECOVERY_REVIEW_REQUIRED','STORAGE_TRANSITION_PENDING') for r in reasons),'HOUSEKEEPER_OPERATION_BLOCKED')
     byid={im['Id']:im for im in images}
     proposals={};artifacts={};observed={};unresolved={}
     for repo in sorted(managed_repos(role)):
@@ -541,7 +621,7 @@ def collect(base,role,host,config,docker=engine.D, *, reservation=None):
             if key in pending:reasons.append({'reason':'STAGE_RESERVATION_PENDING:'+key,'images':sorted(pending[key])})
         # A coordinated recovery still in progress is not authority to evict
         # images from its shared infrastructure; avoid automating through it.
-        blocked=any(r['reason']=='COORDINATED_RECOVERY_REVIEW_REQUIRED' for r in reasons)
+        blocked=any(r['reason'] in ('COORDINATED_RECOVERY_REVIEW_REQUIRED','STORAGE_TRANSITION_PENDING') for r in reasons)
     except (RuntimeError, OSError, KeyError, ValueError, subprocess.SubprocessError) as exc:
         reason=str(exc) if isinstance(exc,RuntimeError) and re.fullmatch(r'(?:RETENTION|HOUSEKEEPER)_[A-Za-z0-9_:-]+',str(exc)) else type(exc).__name__
         reasons=[{'reason':reason,'images':[]}];blocked=True
@@ -629,6 +709,10 @@ def archive_stage(base,doc,outcome):
 stage_discard_intent = engine.stage_discard_intent
 
 
+def require_storage_unowned(base,role,host):
+    state=storage_state(base,role,host)
+    need(state is None or state['phase']=='local','HOUSEKEEPER_STORAGE_CONTROLLED')
+
 def require_no_native_recovery(base,role,host):
     need(engine.native_recovery_intent(base,role,host) is None,'HOUSEKEEPER_NATIVE_RECOVERY_INTENT_ACTIVE')
     need(engine.native_recovery_peer_fence(base) is None,'HOUSEKEEPER_NATIVE_PEER_FENCE_ACTIVE')
@@ -641,6 +725,7 @@ def abandon_stage(base,role,host,key,checksum,docker=engine.D, *, config=None):
     A partially replaced baseline requires owning-controller recovery.
     """
     require_no_native_recovery(base,role,host)
+    require_storage_unowned(base,role,host)
     doc=stage_reservations(base,role,host).get(key)
     need(doc is not None and doc['checksum']==checksum,'HOUSEKEEPER_STAGE_RECEIPT_DRIFT')
     need(stage_discard_intent(base,doc) is None,'HOUSEKEEPER_STAGE_DISCARD_RECOVERY_REQUIRED')
@@ -807,6 +892,7 @@ def discard_stage_candidate(base,role,host,key,checksum,config,docker=engine.D):
     A crash leaves the original reservation and discard intent intact.
     """
     require_no_native_recovery(base,role,host)
+    require_storage_unowned(base,role,host)
     doc=stage_reservations(base,role,host).get(key)
     need(doc is not None and doc['checksum']==checksum and doc['schema']==2,
          'HOUSEKEEPER_STAGE_DISCARD_RECEIPT_REQUIRED')
@@ -1247,6 +1333,7 @@ def recovery_execution_marker(base,intent,link):
 
 
 def native_recovery_discard_review(base,intent,doc,config,docker):
+    require_storage_unowned(base,doc['role'],doc['host'])
     role,host,key=doc['role'],doc['host'],doc['component'];local=intent['plan']['local'];repo=engine.repo_of(doc['reference'])
     candidate=local['candidate_id'];retire=local['displaced_rollback_id'];original=doc['family']['review']
     native_rollback_review(base,role,host,key,doc['checksum'],intent['run_id'],config,docker,expected=local)
@@ -1271,7 +1358,7 @@ def native_recovery_discard_review(base,intent,doc,config,docker):
              'RETENTION_CONSUMER_REGISTRY_SCOPE')
         need(candidate not in engine.reference_ids(enrolled,images),'HOUSEKEEPER_NATIVE_RECOVERY_INDEPENDENT_BLOCKER')
     need(candidate not in pins and (candidate not in legacy or (sources.get(candidate,set()) and sources[candidate]<=allowed))
-         and not any(r['reason']=='COORDINATED_RECOVERY_REVIEW_REQUIRED' for r in reasons),
+         and not any(r['reason'] in ('COORDINATED_RECOVERY_REVIEW_REQUIRED','STORAGE_TRANSITION_PENDING') for r in reasons),
          'HOUSEKEEPER_NATIVE_RECOVERY_INDEPENDENT_BLOCKER')
     pairs={n:[i for i in pair if i!=retire] for n,pair in original['track_pairs'].items()}
     current={p[0] for p in pairs.values()};rollback={p[1] for p in pairs.values() if len(p)==2}
@@ -1400,6 +1487,7 @@ def stage_pull_guard(base,role,host,config,key,ref,docker=engine.D, *, expected_
     Only the native activation controller may replace baseline workloads.
     """
     require_no_native_recovery(base,role,host)
+    require_storage_unowned(base,role,host)
     need(config['mode']=='enforce' and config['role']==role and config['host']==host,
          'HOUSEKEEPER_ADMISSION_ENFORCE_REQUIRED')
     need(key in STAGE_KEYS,'HOUSEKEEPER_STAGE_COMPONENT_SCOPE')
@@ -1496,6 +1584,7 @@ def product_stage_scope(base,role,host,config,key,ref,revision,docker=engine.D):
     revalidates inventory and removal evidence immediately before mutation.
     """
     require_no_native_recovery(base,role,host)
+    require_storage_unowned(base,role,host)
     need(engine.pending_release_admission(base) is None,'HOUSEKEEPER_ADMISSION_RECOVERY_REQUIRED')
     need(key in engine.PRODUCT_STAGE_COMPONENTS,'HOUSEKEEPER_PRODUCT_STAGE_SCOPE')
     expected_role,repo,name,service=engine.PRODUCT_STAGE_COMPONENTS[key]
@@ -1588,6 +1677,7 @@ def verify_routine_stage_admission(base,role,host,config,prepared,docker=engine.
     needs no new image reservation. Never create, evict, pull or archive here.
     """
     require_no_native_recovery(base,role,host)
+    require_storage_unowned(base,role,host)
     need(config['mode']=='enforce' and config['role']==role and config['host']==host
          and prepared['role']==role and prepared['host']==host,
          'HOUSEKEEPER_STAGE_ACTIVATION_SCOPE')
@@ -1737,6 +1827,7 @@ def admission_prepare(base,role,host,config,revision,targets,baseline,docker=eng
     retry is possible only while all baseline containers remain unchanged.
     """
     require_no_native_recovery(base,role,host)
+    require_storage_unowned(base,role,host)
     intent=admission_intent(role,host,config,revision,targets,baseline,owner=owner)
     staged=stage_reservations(base,role,host)
     relevant={k:d for k,d in staged.items() if engine.repo_of(d['reference']) in {t[4] for t in targets}}
@@ -1842,6 +1933,7 @@ def admission_prepare_and_pull(base,role,host,config,revision,targets,baseline,d
     """
     intent=admission_intent(role,host,config,revision,targets,baseline,owner=owner)
     require_no_native_recovery(base,role,host)
+    require_storage_unowned(base,role,host)
     refs={t[3] for t in intent['targets']}
 
     def inspect_baseline(images,rows):
@@ -1976,6 +2068,7 @@ def mail_admission_finish(base,role,host,config,doc,docker=engine.D, *, historic
     A failed/partial native rollout remains fenced for owning-controller review.
     """
     require_no_native_recovery(base,role,host)
+    require_storage_unowned(base,role,host)
     active=engine.pending_release_admission(base)
     need((active is None if historical else active==doc),'HOUSEKEEPER_ADMISSION_RECEIPT_DRIFT')
     intent=doc['intent'];owner=intent.get('owner')
@@ -2091,12 +2184,14 @@ def verified_auto_enrollment(role,config,report):
         return set()
     eligible=set()
     for repo,r in report['families'].items():
-        if repo not in AUTO_COORDINATED[role] or repo in config['enabled'] or r['missing_pairs']:
+        if repo not in RETENTION_COORDINATED[role] or repo in config['enabled'] or r['missing_pairs']:
             continue
         pairs=r.get('track_pairs',{});sources=r.get('pair_sources',{})
         if not pairs or set(pairs)!=set(sources):continue
+        if repo in STORAGE_RECEIPT_ONLY and set(sources.values())!={'completed-storage-release'}:continue
         if all(belongs(role,repo,name) and
-               ((len(pair)==2 and (sources[name]=='accepted-routine' or sources[name].startswith('completed-fast-rollout:')))
+               ((len(pair) in (1,2) and sources[name]=='completed-storage-release')
+                or (len(pair)==2 and (sources[name]=='accepted-routine' or sources[name].startswith('completed-fast-rollout:')))
                 or (repo==MAIL and len(pair) in (1,2) and re.fullmatch(r'completed-mail-release:[a-f0-9]{32}',sources[name])))
                for name,pair in pairs.items()):
             # Additional real pins or registry-unavailable images still block
@@ -2136,7 +2231,7 @@ def safe_summary(report):
             'retention_blockers':[{'image_id':x['image_id'],'reasons':x['reasons']} for x in r['images']
                if x['action']=='keep' and not set(x['reasons']) <= {'active','rollback','container-reference'}]}
             for repo,r in report['families'].items()},'operation_protection':report['operation_protection'],
-            'unmanaged':report['unmanaged'],'automatic_scope':sorted(AUTO_COORDINATED[report['role']]),'all_host_services_enrolled':False}
+            'unmanaged':report['unmanaged'],'automatic_scope':sorted(RETENTION_COORDINATED[report['role']]),'all_host_services_enrolled':False}
 
 
 def apply_report(base,role,host,config,report,selected,docker=engine.D):
@@ -2152,7 +2247,7 @@ def apply_report(base,role,host,config,report,selected,docker=engine.D):
             accepted=sorted(rid for rid,_,j in routines if j and j['status']=='passed' and j['events'] and j['events'][-1]['event']=='technical-health-passed') if role=='web' else []
             pins,reasons=operation_protection(base,role,host,images,rows,routines,
                                         retry_unverified=config['mode']=='enforce',docker=docker)
-            need(not any(r['reason']=='COORDINATED_RECOVERY_REVIEW_REQUIRED' for r in reasons),'HOUSEKEEPER_OPERATION_BLOCKED')
+            need(not any(r['reason'] in ('COORDINATED_RECOVERY_REVIEW_REQUIRED','STORAGE_TRANSITION_PENDING') for r in reasons),'HOUSEKEEPER_OPERATION_BLOCKED')
             need(any(repo in image_repos(im) for im in images),'HOUSEKEEPER_FAMILY_DRIFT')
             fresh=review_family(base,role,host,repo,config,images,rows,pins,accepted,docker,routines=routines)
             need(not fresh['missing_pairs'],'HOUSEKEEPER_PAIR_DRIFT')
@@ -2220,7 +2315,7 @@ def reconcile(base,role,host,config,manifest,docker=engine.D):
          [i for i in r['images'] if i['action']=='keep'], 'evict_after_registry_proof':
          [i for i in r['images'] if i['action']=='eligible-after-revalidation']}
          for repo,r in report['families'].items() if repo in selected})
-    external=selected-AUTO_COORDINATED[role]
+    external=selected-RETENTION_COORDINATED[role]
     phrase='EVICT-AND-ENABLE' if not external else 'NO-EXTERNAL-DEPLOYMENT-EVICT-AND-ENABLE'
     approve_phrase('Approve the exact listed non-force image evictions and permanent five-minute enforcement for the full listed coordinated scope (unproved pairs continue to defer). External families are one-shot only; if any are listed, confirm that no external ZileCommerce deployment is running. No container, volume, customer artifact, or journal will be deleted.',phrase)
     need(collect(base,role,host,config,docker)==report and engine.safe_json(CONFIG)==config,'HOUSEKEEPER_PLAN_DRIFT')
@@ -2228,7 +2323,7 @@ def reconcile(base,role,host,config,manifest,docker=engine.D):
     # Enroll the reviewed canonical *scope*, not only its currently proved
     # pairs. Future accepted deployments become enforceable automatically;
     # missing pairs still fail closed per family on every scheduled run.
-    enabled=sorted(AUTO_COORDINATED[role])
+    enabled=sorted(AUTO_COORDINATED[role] | verified_auto_enrollment(role,dict(config,mode='enforce',enabled=sorted(AUTO_COORDINATED[role])),report))
     config.update(mode='enforce',enabled=enabled,cache=True)
     atomic_config(CONFIG,config)
     emit('HOUSEKEEPER_ENABLED',{'repositories':enabled,'cache':True})
@@ -2427,7 +2522,7 @@ def main(argv=None):
                 emit('HOUSEKEEPER_AUTO_ENROLLED',sorted(added))
         selected={repo for repo,r in report['families'].items() if not r['missing_pairs']} if args.action in ('apply','enable') else set(config['enabled'])
         if args.action=='enable':
-            selected &= AUTO_COORDINATED[role]
+            selected &= RETENTION_COORDINATED[role]
             need(bool(selected) or args.cache_enabled,'HOUSEKEEPER_NO_ENFORCEABLE_FAMILIES')
             config.update(mode='enforce',enabled=sorted(selected),cache=args.cache_enabled or config['cache'])
             atomic_config(CONFIG,config);emit('HOUSEKEEPER_ENABLED',{'repositories':sorted(selected),'cache':args.cache_enabled})

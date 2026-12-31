@@ -57,4 +57,20 @@ GRANT UPDATE (mime,"mimeObjectKey") ON "MailSentArchive" TO zoe_mail_runtime;
 REVOKE ALL ON "MailPublication","MailDeliveryArtifact" FROM PUBLIC,zoe_mail_runtime,zoe_mail_outbox;
 GRANT SELECT,INSERT ON "MailPublication","MailDeliveryArtifact" TO zoe_mail_runtime;
 GRANT UPDATE (payload,"objectKey") ON "MailDeliveryArtifact" TO zoe_mail_runtime;
+-- Compatible with older schemas during a mixed-version rehearsal. Only the
+-- tenant runtime group may issue; outbox and public callers cannot.
+DO $storage_grants$
+BEGIN
+ IF to_regprocedure('public.mail_storage_issue(text,text,text,text,text,integer,text)') IS NOT NULL THEN
+   GRANT EXECUTE ON FUNCTION public.mail_storage_issue(text,text,text,text,text,integer,text) TO zoe_mail_runtime;
+   REVOKE ALL ON FUNCTION public.mail_storage_issue(text,text,text,text,text,integer,text) FROM zoe_mail_outbox;
+ END IF;
+END $storage_grants$;
+DO $inventory_grants$
+BEGIN
+ IF to_regprocedure('public.mail_storage_inventory_issue(text,text)') IS NOT NULL THEN
+   GRANT EXECUTE ON FUNCTION public.mail_storage_inventory_issue(text,text) TO zoe_mail_runtime;
+   REVOKE ALL ON FUNCTION public.mail_storage_inventory_issue(text,text) FROM zoe_mail_outbox;
+ END IF;
+END $inventory_grants$;
 COMMIT;

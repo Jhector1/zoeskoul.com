@@ -5,6 +5,7 @@ import {BuildMediaStorageError,BuildMediaContractError,LOCAL_ORIGINAL_VARIANT_MA
 import {createOwnedOriginalMultipartService,promoteOwnedBoundedOriginalMultipart} from "./zoeOriginalMultipartServer";
 import {createPrismaOriginalMultipartJournal,settleCanceledOriginalMultipart} from "./prismaOriginalMultipartJournal";
 import {createZoeBuildOriginalMultipartStore,createZoeBuildNativeReclamationStore} from "./cloudflareR2MediaServer";
+import {retireObject} from "@zoeskoul/storage-client/client";
 import {confirmOriginalMultipartCancellation} from "./cancelOriginalMultipart";
 import {advanceOwnedCompletedOriginalPurge} from "./ownedOriginalPurge";
 import {MediaHttpError} from "./privateMediaTransport";
@@ -75,7 +76,11 @@ export async function advanceDueOriginalMultipart(){
    if(row.phase==="canceling"){
     const journal=createPrismaOriginalMultipartJournal();
     const s=await journal.withLocked(scope,row.assetId,async tx=>tx.session);
-    await confirmOriginalMultipartCancellation(s,{...createZoeBuildOriginalMultipartStore(),...createZoeBuildNativeReclamationStore()},lock.check);
+    if(process.env.ZOESTORAGE_INTERNAL_URL!==undefined){
+     if(!s.uploadId||s.phase!=="canceling")throw Error("STORAGE_CANCELLATION_INVALID");
+     await lock.check();
+     await retireObject({...s.scope,action:"cancel",assetId:s.assetId,writeId:s.writeId,uploadId:s.uploadId,byteLength:s.byteLength,sha256:s.sha256});
+    }else await confirmOriginalMultipartCancellation(s,{...createZoeBuildOriginalMultipartStore(),...createZoeBuildNativeReclamationStore()},lock.check);
     await lock.check();
     await settleCanceledOriginalMultipart(scope,s);continue;
    }

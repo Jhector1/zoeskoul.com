@@ -215,9 +215,21 @@ MANIFEST = {
     '20261231100000_zoeai_attempts/migration.sql': '68d9130097e851bdeace45618a6ed892f6b7e3d386e6309f49137d6e7ccdb6d3',
     '20261231110000_zoeai_workspace/migration.sql': 'd9cd7436b1bdde4b058dcc3f6a96d398b573d06edab7edb3d3d1fc04c0f5f312',
     '20261231120000_payment_release_fence/migration.sql': '29ecc0922c14068007859ed7976884043860c9222d4031dfbbfb46184930ab9e',
+    '20270101000000_zoestorage_v1/migration.sql': '948f4303fe57952db56bffcde657204cfcce88b173f2ea61587de00580f138fc',
+    '20270101010000_zoestorage_mail_grants/migration.sql': '942ace9c76e9c7516159d3c419f58bc5cb78369b3fc18f47e8dc051c8d87161b',
+    '20270101020000_zoestorage_original_inspection/migration.sql': '5371b93d50e44bb8c8b81c6cab48595600fe04b4c024dbdbbfe9db86c79c175e',
+    '20270101030000_zoestorage_original_completion/migration.sql': '6ac15e55d72a101114a135d8916718cbc9283db74907812fc4d9999d852001a0',
+    '20270101040000_zoestorage_original_writes/migration.sql': '50cfb104caf7cb2f48facec2317f1d7e6752d253120648472162bc770ea62134',
+    '20270101050000_zoestorage_original_delivery/migration.sql': '5add986520b8a6e4aedccc808e14e8da434f7a58c0c7b44722cdc52f664dc119',
+    '20270101060000_zoestorage_mail_inventory/migration.sql': '63d1034baf12ae5ba049ef59a51c6bfad24168caea6c6c349344951b068e8a13',
+    '20270101070000_zoestorage_catalog_reads/migration.sql': '765e3191f3f0ef948dcc169ca88afa21d21c1d61a78aeec057f6a85b7596441b',
+    '20270101080000_zoestorage_thumbnail/migration.sql': '4024646cd9875270c7b82edba9764dd96d0e23942a21cefe1501806eb06c2007',
+    '20270101090000_zoestorage_publication/migration.sql': 'daa27aed599937c9ed66b7b87c1f3d74660e2a1a9888df57a414da5f54a8fa13',
+    '20270101100000_zoestorage_buffered/migration.sql': '39c2890ca4d0e7c8bec4dd1aeaf933238c5034a029683f47b7decdfc44ccdfe4',
+    '20270101110000_zoestorage_retirement/migration.sql': '0a386b7fd894d4949dbdf4b3e8d5fa7c084e1d13c62222c421763fbf7c0083bf',
     'migration_lock.toml': '99836963713b4f5b269ad49af0ed3d7b0b2e336115c2f92dc9ac683d139d0900',
 }
-EXPECTED_MIGRATION_COUNT=207
+EXPECTED_MIGRATION_COUNT=219
 FAILED='20260724045456_production_hardeing'
 NEXT='20260724050000_tutoring_production_hardening'
 FIX='20260724050100_fix_tutoring_document_index_order'

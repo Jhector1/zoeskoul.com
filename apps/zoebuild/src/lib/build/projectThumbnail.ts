@@ -1,5 +1,6 @@
 import "server-only";
 import { PROJECT_THUMBNAIL_MAX_BYTES, assertProjectThumbnailJpeg, ZOEBUILD_TIMING as timing } from "@zoeskoul/build-executor-contracts";
+import {readThumbnail,writeThumbnail} from "@zoeskoul/storage-client/client";
 import { createHash } from "node:crypto";
 import { runnerPost } from "@zoeskoul/platform-server/server/runnerClient";
 import { requireRunnerActorKey } from "@/lib/server/runnerActorKey";
@@ -15,9 +16,14 @@ type Scope=Readonly<{userId:string;buildProjectId:string;sourceVersion:number}>;
 const MAX_BYTES=PROJECT_THUMBNAIL_MAX_BYTES;
 const pending=new Map<string,Promise<void>>();
 const reads=new Map<string,Promise<Uint8Array|null>>();
-function readOnce(key:string,store:ReturnType<typeof createZoeBuildPrivateR2ThumbnailStore>){
+function remoteMode(){return process.env.ZOESTORAGE_INTERNAL_URL!==undefined;}
+function remoteScope(scope:Scope,sourceVersion=scope.sourceVersion){return {ownerId:scope.userId,buildProjectId:scope.buildProjectId,currentVersion:scope.sourceVersion,sourceVersion};}
+function readOnce(scope:Scope,version:number,store?:ReturnType<typeof createZoeBuildPrivateR2ThumbnailStore>){
+  const objectKey=thumbnailKey({...scope,sourceVersion:version});
+  const key=objectKey+":"+scope.sourceVersion;
+
   const existing=reads.get(key);if(existing)return existing;
-  const job=store.read(key).finally(()=>reads.delete(key));
+  const job=(store?store.read(objectKey):readThumbnail(remoteScope(scope,version))).finally(()=>reads.delete(key));
   reads.set(key,job);return job;
 }
 export function projectThumbnailEnabled(){return process.env.ZOEBUILD_PROJECT_THUMBNAILS_ENABLED==="true";}
@@ -32,7 +38,7 @@ async function authorize(req:Request,buildProjectId:string,sourceVersion:number)
 }
 export async function readProjectThumbnail(req:Request,buildProjectId:string,sourceVersion:number){
   const scope=await authorize(req,buildProjectId,sourceVersion);
-  const bytes=await readOnce(thumbnailKey(scope),createZoeBuildPrivateR2ThumbnailStore());
+  const bytes=await readOnce(scope,sourceVersion,remoteMode()?undefined:createZoeBuildPrivateR2ThumbnailStore());
   const after=await authorize(req,buildProjectId,sourceVersion);
   if(after.userId!==scope.userId)throw new Error("Thumbnail unavailable.");
   return bytes?assertProjectThumbnailJpeg(bytes):null;
@@ -42,9 +48,9 @@ export async function readProjectThumbnail(req:Request,buildProjectId:string,sou
  */
 export async function readProjectThumbnailDisplay(req:Request,buildProjectId:string,sourceVersion:number){
   const scope=await authorize(req,buildProjectId,sourceVersion);
-  const store=createZoeBuildPrivateR2ThumbnailStore();
+  const store=remoteMode()?undefined:createZoeBuildPrivateR2ThumbnailStore();
   for(let version=sourceVersion;version>=Math.max(1,sourceVersion-3);version--){
-    const bytes=await readOnce(thumbnailKey({...scope,sourceVersion:version}),store);
+    const bytes=await readOnce(scope,version,store);
     if(!bytes)continue;
     // A corrupt cached JPEG is not a valid display receipt. Continue the
     // bounded historical lookup, without suppressing store or ownership errors.
@@ -85,9 +91,9 @@ export async function captureProjectThumbnail(req:Request,buildProjectId:string,
     if(pending.size>0)throw new ReactPreviewRequestError("BUILD_THUMBNAIL_BUSY","Thumbnail capture busy.",503);
     const job=(async()=>{
       stage="r2-config";
-      const store=createZoeBuildPrivateR2ThumbnailStore();
+      const store=remoteMode()?undefined:createZoeBuildPrivateR2ThumbnailStore();
       stage="r2-read";
-      const existing=await readOnce(key,store);
+      const existing=await readOnce(scope,sourceVersion,store);
       assertLive();
       if(existing&&!refresh){
         stage="cache-validation";assertProjectThumbnailJpeg(existing);
@@ -123,16 +129,16 @@ export async function captureProjectThumbnail(req:Request,buildProjectId:string,
       assertLive();
       stage="r2-write";
       const upload={key,bytes,mimeType:"image/jpeg",sha256:createHash("sha256").update(bytes).digest("hex")};
-      await withOwnedThumbnailWrite(prisma,scope,upload.sha256,async()=>{
-        if(refresh){await store.replace(upload);return;}
-        const outcome=await store.putIfAbsent(upload);
+      await withOwnedThumbnailWrite(prisma,scope,upload.sha256,async(operationId)=>{
+        if(refresh&&store){await store.replace(upload);return;}
+        const outcome=store?await store.putIfAbsent(upload):await writeThumbnail({...remoteScope(scope),operationId,replace:refresh,sha256:upload.sha256,byteLength:bytes.length},bytes,signal);
         if(outcome==="already-exists"){
           stage="r2-winner-read";
-          const winner=await store.read(key);
+          const winner=store?await store.read(key):await readThumbnail(remoteScope(scope),signal);
           if(!winner)throw new Error("Thumbnail unavailable.");
           assertProjectThumbnailJpeg(winner);
         }
-      });
+      },undefined,refresh);
     })();
     pending.set(key,job);
     try{await job;}finally{pending.delete(key);}

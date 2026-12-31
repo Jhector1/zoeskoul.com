@@ -1,3 +1,4 @@
+import {publicationKey} from "@zoeskoul/storage-core/keys";
 import {platformPostgres} from "@zoeskoul/app-config/postgres-policy";
 import "server-only";
 import {createHash} from "node:crypto";
@@ -208,7 +209,7 @@ export async function dispatchPreparedHostedPrivateRuntime(client:PrismaClient,i
  const target=Object.freeze({...input.target});
  const intent=Object.freeze({...input,target});
  const {pending}=hostedPreparationScope(client,intent,process.env);
- need(ref.kind==="node-server-bundle-v1"&&ref.ownerId===ownerId&&ref.buildProjectId===projectId&&ref.sourceVersion===target.sourceVersion&&ref.artifactSha256===target.artifactHash&&ref.objectSha256===target.objectSha256&&SHA.test(ref.snapshotSha256)&&ref.objectKey===`published-artifacts/${ownerId}/${projectId}/${target.sourceVersion}/${target.artifactHash}/${target.objectSha256}`&&typeof dependencies==="function"&&process.env.ZOEBUILD_RUNTIME_DEPENDENCY_EXPORT==="1");
+ need(ref.kind==="node-server-bundle-v1"&&ref.ownerId===ownerId&&ref.buildProjectId===projectId&&ref.sourceVersion===target.sourceVersion&&ref.artifactSha256===target.artifactHash&&ref.objectSha256===target.objectSha256&&SHA.test(ref.snapshotSha256)&&ref.objectKey===publicationKey(ownerId,projectId,target.sourceVersion,target.artifactHash,target.objectSha256)&&typeof dependencies==="function"&&process.env.ZOEBUILD_RUNTIME_DEPENDENCY_EXPORT==="1");
  // Validate the exact immutable artifact before consuming the dispatch claim.
  encodeFencedOperationHeader(intent,bytes);
  const payload=snapshotHostedBundle(bytes);
@@ -259,7 +260,7 @@ export async function dispatchPreparedHostedDatabaseRuntime(client:PrismaClient,
  const target=Object.freeze({...input.target});
  const intent=Object.freeze({...input,target});
  const {pending}=hostedPreparationScope(client,intent,env);
- need(env.ZOEBUILD_RUNTIME_DEPENDENCY_EXPORT==="1"&&typeof dispatch==="function"&&ref.kind==="node-server-bundle-v1"&&ref.ownerId===ownerId&&ref.buildProjectId===projectId&&ref.sourceVersion===target.sourceVersion&&ref.artifactSha256===target.artifactHash&&ref.objectSha256===target.objectSha256&&SHA.test(ref.snapshotSha256)&&ref.objectKey===`published-artifacts/${ownerId}/${projectId}/${target.sourceVersion}/${target.artifactHash}/${target.objectSha256}`);
+ need(env.ZOEBUILD_RUNTIME_DEPENDENCY_EXPORT==="1"&&typeof dispatch==="function"&&ref.kind==="node-server-bundle-v1"&&ref.ownerId===ownerId&&ref.buildProjectId===projectId&&ref.sourceVersion===target.sourceVersion&&ref.artifactSha256===target.artifactHash&&ref.objectSha256===target.objectSha256&&SHA.test(ref.snapshotSha256)&&ref.objectKey===publicationKey(ownerId,projectId,target.sourceVersion,target.artifactHash,target.objectSha256));
  encodeFencedOperationHeader(intent,bytes);
  const payload=snapshotHostedBundle(bytes);
  need(await pending(true));

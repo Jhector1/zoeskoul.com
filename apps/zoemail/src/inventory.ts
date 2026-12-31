@@ -1,6 +1,7 @@
 import { attestLane } from "./runtime";
 import { db, lock, type Tx } from "./store";
-import { storage, type Kind } from "./payloadStorage";
+import {inventoryStorage} from "./objectStorage";
+import {MAIL_INVENTORY_MAX_ITEMS,type MailPayloadKind} from "@zoeskoul/storage-core/mailIdentity";
 import { need } from "./provider";
 
 // Dry-run by default. Partial listings and changed DB snapshots are not
@@ -9,13 +10,14 @@ export async function auditInventory(tenantId: string) {
   await attestLane(tenantId,"inventory");
   const reserve = process.env.ZOEMAIL_INVENTORY_RESERVE === "1";
   const read = (tx: Tx) => tx.mailPrivateObject.findMany({
-    where: { tenantId }, orderBy: { objectKey: "asc" }, take: 129,
+    where: { tenantId }, orderBy: { objectKey: "asc" }, take: MAIL_INVENTORY_MAX_ITEMS+1,
     include: { _count: { select: { letters: true, inquiries: true, sentArchives: true,
       publications: true, deliveryArtifacts: true } } },
   });
   const entries = await read(db());
-  need(entries.length <= 128, "MAIL_INVENTORY_INCOMPLETE");
-  const { port, namespace } = storage(tenantId, "message");
+  need(entries.length <= MAIL_INVENTORY_MAX_ITEMS, "MAIL_INVENTORY_INCOMPLETE");
+  const port = inventoryStorage(tenantId);
+  const {namespace}=port;
   const inventory = await port.inventory();
   const remaining = new Map(inventory.map(item => [item.key,item.bytes]));
   let held = 0, pending = 0, pinned = 0;
@@ -27,9 +29,7 @@ export async function auditInventory(tenantId: string) {
     if (entry._count.publications) pinned++;
     if (remote !== undefined || entry.verifiedAt) {
       need(remote === entry.byteLength, "MAIL_R2_INTEGRITY_FAILURE");
-      const scoped = storage(tenantId,entry.kind as Kind);
-      need(scoped.namespace === namespace, "MAIL_R2_NAMESPACE_CHANGED");
-      await scoped.port.readVerified({ version: 1, objectKey: entry.objectKey,
+      await port.verify(entry.kind as MailPayloadKind,{ version: 1, objectKey: entry.objectKey,
         sha256: entry.sha256, byteLength: entry.byteLength });
       remaining.delete(entry.objectKey);
     }
@@ -40,7 +40,7 @@ export async function auditInventory(tenantId: string) {
     await lock(tx, tenantId);
     need(JSON.stringify(entries) === JSON.stringify(await read(tx)), "MAIL_INVENTORY_CHANGED");
     if (!reserve || !remaining.size) return;
-    need(entries.length + remaining.size <= 128, "MAIL_INVENTORY_INCOMPLETE");
+    need(entries.length + remaining.size <= MAIL_INVENTORY_MAX_ITEMS, "MAIL_INVENTORY_INCOMPLETE");
     // Observation only reserves capacity. Never grant a read reference from LIST.
     // Normal publication or staging still requires the exact source and verified GET.
     const rows = Array.from(remaining, ([objectKey,byteLength]) => {

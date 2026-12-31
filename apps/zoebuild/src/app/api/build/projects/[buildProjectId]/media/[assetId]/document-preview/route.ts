@@ -1,5 +1,5 @@
 import {readPrivateBuildMedia,buildMediaObjectKey} from "@zoeskoul/build-application";
-import {createZoeBuildPrivateR2ObjectStore} from "@/lib/build/cloudflareR2MediaServer";
+import {createZoeBuildCatalogReadStore} from "@/lib/build/catalogReadStore";
 import {handleMediaError,mediaJson,requirePrivateMediaProject,requirePrivateMediaReadBudget} from "@/lib/build/privateBuildMediaHttp";
 import {extractProjectDocument,renderProjectPdfPage,PROJECT_DOCUMENT_INPUT_BUDGET} from "@/lib/build/projectDocumentExtraction";
 import {PROJECT_FILE_TEXT_BUDGET} from "@/lib/build/projectFileTextEvidence";
@@ -18,7 +18,7 @@ export async function GET(req:Request,ctx:{params:Promise<{buildProjectId:string
     if(!asset||asset.visibility!=="private"||asset.kind!=="file")return mediaJson(requestId,{ok:false,code:"BUILD_MEDIA_NOT_FOUND"},404);
     if(asset.mimeType!==ZOE_DOCUMENT_MIME.pdf&&asset.mimeType!==ZOE_DOCUMENT_MIME.docx)return mediaJson(requestId,{ok:false,code:"BUILD_DOCUMENT_PREVIEW_UNSUPPORTED"},415);
     if(asset.byteLength>PROJECT_DOCUMENT_INPUT_BUDGET)return mediaJson(requestId,{ok:true,state:"extraction-unavailable"});
-    const data=await readPrivateBuildMedia({actorUserId:userId,buildProjectId,assetId,ownership:bound.ownership,catalog:bound.catalog,store:createZoeBuildPrivateR2ObjectStore()},"file");
+    const data=await readPrivateBuildMedia({actorUserId:userId,buildProjectId,assetId,ownership:bound.ownership,catalog:bound.catalog,store:createZoeBuildCatalogReadStore({ownerId:userId,buildProjectId})},"file");
     if(!data)return mediaJson(requestId,{ok:false,code:"BUILD_MEDIA_NOT_FOUND"},404);
     const page=new URL(req.url).searchParams.get("page");
     if(page!==null){

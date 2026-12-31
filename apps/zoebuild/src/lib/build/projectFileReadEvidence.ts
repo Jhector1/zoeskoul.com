@@ -2,7 +2,7 @@ import "server-only";
 import {authorizeBuildMediaOwner,readPrivateBuildMedia,BUILD_MEDIA_LIMITS} from "@zoeskoul/build-application";
 import {prisma} from "@zoeskoul/platform-server/prisma";
 import {createPrismaBuildMediaCatalog} from "./prismaBuildMediaCatalog";
-import {createZoeBuildPrivateR2ObjectStore} from "./cloudflareR2MediaServer";
+import {createZoeBuildCatalogReadStore} from "./catalogReadStore";
 import {requirePrivateMediaReadBudget} from "./privateBuildMediaHttp";
 import {readOwnedFileOrganization,type OrganizationScope} from "./projectFileOrganization";
 import {resolveOwnedProjectFile} from "./projectFileSelection";
@@ -49,7 +49,7 @@ export async function readProjectFileEvidence(scope:OrganizationScope,prompt:str
    await checkAuthority();
    decoded=decodeProjectTextEvidence(prefix,budget,asset.byteLength);
   }else{
-   const retained=await readPrivateBuildMedia({actorUserId:scope.ownerId,buildProjectId:scope.buildProjectId,ownership:bound.ownership,assetId:asset.id,catalog:bound.catalog,store:createZoeBuildPrivateR2ObjectStore()},"file");
+   const retained=await readPrivateBuildMedia({actorUserId:scope.ownerId,buildProjectId:scope.buildProjectId,ownership:bound.ownership,assetId:asset.id,catalog:bound.catalog,store:createZoeBuildCatalogReadStore(scope)},"file");
    if(!retained||retained.asset.sha256!==asset.sha256)throw new MediaHttpError(409,"BUILD_PROJECT_FILE_CONFLICT");
    await checkAuthority();
    decoded=document?await extractProjectDocument(retained.bytes,asset.mimeType,budget):decodeProjectTextEvidence(retained.bytes,budget);

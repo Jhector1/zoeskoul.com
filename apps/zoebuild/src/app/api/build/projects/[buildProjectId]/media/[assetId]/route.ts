@@ -6,7 +6,8 @@ import {readOwnedMultipartResponse} from "@/lib/build/ownedMultipartDelivery";
 import {privateMediaBytesResponse} from "@/lib/build/privateMediaTransport";
 import {verifiedSourceMediaResponse} from "@/lib/build/verifiedSourceMediaStream";
 import {supportsSourceMediaDelivery} from "@/lib/build/sourceMediaDelivery";
-import {createZoeBuildManagedBinaryChunkReader,createZoeBuildPrivateR2ObjectStore} from "@/lib/build/cloudflareR2MediaServer";
+import {createZoeBuildManagedBinaryChunkReader} from "@/lib/build/cloudflareR2MediaServer";
+import {createZoeBuildCatalogReadStore} from "@/lib/build/catalogReadStore";
 import {handleMediaError,mediaJson,requirePrivateMediaProject,requirePrivateMediaReadBudget} from "@/lib/build/privateBuildMediaHttp";
 
 export const runtime="nodejs";
@@ -42,7 +43,7 @@ async function read(req:Request,ctx:{params:Promise<{buildProjectId:string;asset
     }
     const streamed=asset.origin==="uploaded"?await readOwnedMultipartResponse(req,asset,metadata):null;
     if(streamed)return streamed;
-    const image=await readPrivateBuildMedia({actorUserId:userId,buildProjectId:scope.buildProjectId,ownership:bound.ownership,assetId,catalog:bound.catalog,store:createZoeBuildPrivateR2ObjectStore()});
+    const image=await readPrivateBuildMedia({actorUserId:userId,buildProjectId:scope.buildProjectId,ownership:bound.ownership,assetId,catalog:bound.catalog,store:createZoeBuildCatalogReadStore(scope)});
     if(!image)return mediaJson(requestId,{ok:false,code:"BUILD_MEDIA_NOT_FOUND"},404);
     return privateMediaBytesResponse(req,{...metadata,bytes:image.bytes});
   } catch(error){return handleMediaError(requestId,error);}

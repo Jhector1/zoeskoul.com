@@ -3,9 +3,8 @@ import {isProjectAssetNameForMime} from "./projectFileOrganizationContract";
 import {supportsSourceMediaDelivery} from "./sourceMediaDelivery";
 import {BUILD_MEDIA_LIMITS,projectFileMimeForName} from "@zoeskoul/build-application";
 
-export class MediaHttpError extends Error {
-  constructor(readonly status:number,readonly code:string) {super(code);this.name="MediaHttpError";}
-}
+import {MediaHttpError} from "@zoeskoul/storage-core/error";
+export {MediaHttpError};
 export function publicMediaMetadata(asset:Readonly<{
   id:string;kind:string;origin:string;mimeType:string;
   width:number|null;height:number|null;byteLength:number;altText:string|null;managedOriginal?:true;originalFileName?:string;

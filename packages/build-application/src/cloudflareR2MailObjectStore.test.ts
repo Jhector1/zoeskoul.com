@@ -2,6 +2,9 @@ import { describe, it } from "vitest";
 import assert from "node:assert/strict";
 import { createCloudflareR2MailObjectStore, type MailPrivateObjectKind } from "./cloudflareR2ObjectStore";
 
+import { createMailObjectIdentity, MAIL_PAYLOAD_LIMITS } from "@zoeskoul/storage-core/mailIdentity";
+import { createHash } from "node:crypto";
+
 const config = {accountId:"a".repeat(32),bucket:"zoemail-r2-test",accessKeyId:"b".repeat(32),secretAccessKey:"c".repeat(64)};
 const bytes = new TextEncoder().encode("MIME payload");
 function fixture(tenantId = "business-a", kind: MailPrivateObjectKind = "message") {
@@ -95,4 +98,18 @@ it("signs only an exact tenant inventory and refuses truncated or foreign listin
   truncated=false;
   key=(await fixture("foreign").store.referenceFor(bytes)).objectKey;
   await assert.rejects(port.inventory(),/INVALID/);
+});
+
+it("derives the same immutable reference without credentials or object transport", async () => {
+  const identity = createMailObjectIdentity({tenantId:"business-a",kind:"message",maxBytes:64});
+  const digest = createHash("sha256").update(bytes).digest("hex");
+  const tenant = createHash("sha256").update("business-a").digest("hex");
+  const ref = await identity.referenceFor(bytes);
+  assert.deepEqual(ref,{version:1,objectKey:`mail-private/v1/${tenant}/message/${digest}`,sha256:digest,byteLength:bytes.length});
+  assert.deepEqual(ref,await fixture().store.referenceFor(bytes));
+  assert.deepEqual(await identity.validatedReference(ref),ref);
+  const foreign = createMailObjectIdentity({tenantId:"business-b",kind:"message",maxBytes:64});
+  await assert.rejects(foreign.validatedReference(ref),/MAIL_R2_REFERENCE_INVALID/);
+  await assert.rejects(identity.referenceFor(new Uint8Array(65)),/MAIL_R2_SIZE_INVALID/);
+  assert.deepEqual(MAIL_PAYLOAD_LIMITS,{message:4194304,"form-upload":500000,media:1000000,"campaign-artifact":2000000});
 });

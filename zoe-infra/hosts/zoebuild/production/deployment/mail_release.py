@@ -123,6 +123,158 @@ def compose(m,t,binary,rollback=False):
                                 ZOEMAIL_DB_SYSTEM_ID=m['cluster'],ZOEMAIL_LANE='' if web else lane)
     return spec
 
+# Plan-only candidate: keep the existing activation/rollback controller on
+# its reviewed local mode until the storage network and rollback are accepted.
+STORAGE_LANES = {'zoemail','zoemail-archive','zoemail-sync','zoemail-projection',
+                 'zoemail-transactional','zoemail-marketing','zoemail-inventory'}
+STORAGE_CREDENTIAL = '/home/node/.zoeskoul/secrets/zoemail-r2.json'
+
+def storage_namespace(value):
+    require(isinstance(value,str) and re.fullmatch(r'[a-f0-9]{32}/zoemail-r2(?:-[a-z0-9]+)*',value),
+            'MAIL_STORAGE_NAMESPACE')
+    return value
+
+def storage_network(t):
+    return 'zoemail-'+route(t)+'-mail_storage'
+
+def remote_storage_plan(spec,t,namespace):
+    namespace=storage_namespace(namespace)
+    require(spec.get('name')=='zoemail-'+route(t),'MAIL_STORAGE_PROJECT')
+    require('mail_storage' not in spec['networks'],'MAIL_STORAGE_NETWORK_DRIFT')
+    require(set(spec['services'])=={'zoemail','clamd','listmonk',*('zoemail-'+lane for lane in LANES)},'LANE_DRIFT')
+    spec['networks']['mail_storage']={'external':True,'name':storage_network(t)}
+    for name,s in spec['services'].items():
+        if not name.startswith('zoemail'):
+            continue
+        env=s['environment']
+        require(env.get('ZOEMAIL_RUNTIME_LOGIN')=='zoe_mail_tenant_'+route(t),'MAIL_STORAGE_LOGIN')
+        require(not any(k in env for k in ('ZOEMAIL_STORAGE_MODE','ZOEMAIL_STORAGE_NAMESPACE','ZOESTORAGE_INTERNAL_URL')),
+                'MAIL_STORAGE_ENV_DRIFT')
+        mounts=s.get('volumes',[])
+        credentials=[v for v in mounts if v.get('target')==STORAGE_CREDENTIAL]
+        require(len(credentials)==int(name in {'zoemail','zoemail-archive','zoemail-inventory','zoemail-sync'}),
+                'MAIL_STORAGE_MOUNT_DRIFT')
+        s['volumes']=[v for v in mounts if v.get('target')!=STORAGE_CREDENTIAL]
+        env.update(ZOEMAIL_STORAGE_MODE='remote',ZOEMAIL_STORAGE_NAMESPACE=namespace,
+                   ZOESTORAGE_INTERNAL_URL='http://zoestorage:8078')
+        if name in STORAGE_LANES:
+            require('mail_storage' not in s['networks'],'MAIL_STORAGE_NETWORK_DRIFT')
+            s['networks']['mail_storage']=None
+    return spec
+
+def storage_overlay(tenants):
+    # The base service retains its original database/egress network. Only the
+    # gateway joins each dedicated internal tenant network, with a scoped alias.
+    networks={'private':None}
+    external={}
+    for t in tenants:
+        key='mail_'+route(t)
+        require(key not in networks,'MAIL_STORAGE_NETWORK_DRIFT')
+        networks[key]={'aliases':['zoestorage']}
+        external[key]={'external':True,'name':storage_network(t)}
+    return {'services':{'zoestorage':{'environment':{'ZOESTORAGE_MAIL_ENABLED':'1'},
+        'volumes':[{'type':'bind','source':'${ZOESTORAGE_MAIL_FILE:?reviewed Mail credential file required}',
+                    'target':STORAGE_CREDENTIAL,'read_only':True,'bind':{'create_host_path':False}}],
+        'networks':networks}},'networks':external}
+
+# First-cutover readiness only. The caller supplies a reviewed immutable
+# gateway digest, and all tenant networks must be empty except for that gateway.
+# A partially activated tenant must be reconciled, not silently adopted.
+STORAGE_IMAGE = 'ghcr.io/jhector1/zoeskoul-zoestorage@sha256:'
+
+
+def storage_credential_namespace(path):
+    try:
+        require(path.is_absolute() and path.resolve()==path,'MAIL_STORAGE_CREDENTIAL')
+        with os.fdopen(os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK),'rb') as stream:
+            info=os.fstat(stream.fileno())
+            require(stat.S_ISREG(info.st_mode) and info.st_uid==1000 and info.st_nlink==1 and
+                    stat.S_IMODE(info.st_mode)==0o600 and 0<info.st_size<=4096,'MAIL_STORAGE_CREDENTIAL')
+            raw=stream.read(4097)
+            require(0<len(raw)<=4096 and os.path.samestat(info,path.lstat()),'MAIL_STORAGE_CREDENTIAL')
+            data=json.loads(raw)
+        require(isinstance(data,dict) and set(data)=={'accountId','bucket','accessKeyId','secretAccessKey'} and
+                all(isinstance(v,str) and v for v in data.values()),'MAIL_STORAGE_CREDENTIAL')
+        return storage_namespace(data['accountId']+'/'+data['bucket'])
+    except (OSError,ValueError,TypeError):
+        raise RuntimeError('MAIL_STORAGE_CREDENTIAL') from None
+
+
+def storage_runtime_check(docker,m,namespace,digest,private_network,query=None,credential=storage_credential_namespace):
+    # Resolve run at call time; fixtures use an injected read-only Docker query.
+    query=query or run
+    namespace=storage_namespace(namespace)
+    require(isinstance(digest,str) and re.fullmatch('[a-f0-9]{64}',digest),'MAIL_STORAGE_IMAGE_PIN')
+    require(isinstance(private_network,str) and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,127}',private_network),
+            'MAIL_STORAGE_PRIVATE_NETWORK')
+    image=STORAGE_IMAGE+digest
+    ids=query(docker+['ps','-aq','--no-trunc','--filter','label=com.docker.compose.project=zoestorage',
+                      '--filter','label=com.docker.compose.service=zoestorage']).splitlines()
+    require(len(ids)==1 and re.fullmatch('[a-f0-9]{64}',ids[0]),'MAIL_STORAGE_GATEWAY_COUNT')
+    cid=ids[0]
+    rows=json.loads(query(docker+['container','inspect',cid]))
+    require(len(rows)==1 and rows[0]['Id']==cid,'MAIL_STORAGE_GATEWAY_ID')
+    row=rows[0]
+    config=row['Config']
+    labels=config['Labels']
+    require(config['Image']==image and labels.get('org.opencontainers.image.revision')==m['source'] and
+            labels.get('com.docker.compose.project')=='zoestorage' and labels.get('com.docker.compose.service')=='zoestorage',
+            'MAIL_STORAGE_GATEWAY_IMAGE')
+    refs=json.loads(query(docker+['image','inspect','--format','{{json .RepoDigests}}',row['Image']]))
+    require(image in refs,'MAIL_STORAGE_GATEWAY_IMAGE')
+    state=row['State']
+    host=row['HostConfig']
+    require(state['Running'] and not state.get('Paused') and not state.get('Restarting') and
+            state.get('Health',{}).get('Status')=='healthy' and config.get('User') in ('node','1000','1000:1000') and
+            not host.get('Privileged') and not host.get('CapAdd') and host.get('PidMode')!='host' and host.get('IpcMode')!='host' and host.get('ReadonlyRootfs') is True and not host.get('PortBindings') and
+            not host.get('PublishAllPorts') and host.get('NetworkMode') not in ('host','none') and
+            'ALL' in (host.get('CapDrop') or []) and
+            any(x in ('no-new-privileges','no-new-privileges:true') for x in (host.get('SecurityOpt') or [])),
+            'MAIL_STORAGE_GATEWAY_UNSAFE')
+    env=config.get('Env') or []
+    for key,value in [('ZOESTORAGE_MAIL_ENABLED','1'),('ZOESTORAGE_BIND','private'),('HOME','/home/node')]:
+        require([x for x in env if x.startswith(key+'=')]==[key+'='+value],'MAIL_STORAGE_GATEWAY_ENV')
+    media='/home/node/.zoeskoul/secrets/zoebuild-media-r2.json'
+    mounts=row.get('Mounts',[])
+    require(len(mounts)==2 and {x['Destination'] for x in mounts}=={media,STORAGE_CREDENTIAL} and
+            all(x['Type']=='bind' and x['RW'] is False and Path(x['Source']).is_absolute() for x in mounts),
+            'MAIL_STORAGE_GATEWAY_MOUNTS')
+    mail=next(x for x in mounts if x['Destination']==STORAGE_CREDENTIAL)
+    require(credential(Path(mail['Source']))==namespace,'MAIL_STORAGE_NAMESPACE_MISMATCH')
+    expected={storage_network(t) for t in m['tenants']}
+    connected=row['NetworkSettings']['Networks']
+    require(private_network not in expected and set(connected)==expected|{private_network},'MAIL_STORAGE_GATEWAY_NETWORKS')
+    for t in m['tenants']:
+        name=storage_network(t)
+        networks=json.loads(query(docker+['network','inspect',name]))
+        require(len(networks)==1,'MAIL_STORAGE_NETWORK')
+        network=networks[0]
+        require(network['Name']==name and network['Internal'] is True and network['Driver']=='bridge' and
+                network['Labels'].get('zoemail.tenant')==route(t) and
+                network['Labels'].get('zoemail.scope')=='mail_storage' and
+                set(network.get('Containers') or {})=={cid} and
+                connected[name]['NetworkID']==network['Id'] and
+                'zoestorage' in (connected[name].get('Aliases') or []),'MAIL_STORAGE_NETWORK_PEERS')
+        require(credential(PRIVATE/route(t)/'zoemail-r2.json')==namespace,'MAIL_STORAGE_NAMESPACE_MISMATCH')
+    return {'mode':'first-cutover-readiness','gateway_digest':digest,'revision':m['source'],
+            'tenants':len(m['tenants']),'activation_authorized':False}
+
+
+def storage_plan_check(c,m,plan,binary,namespace):
+    # Compare the complete reviewed directory against a fresh canonical render.
+    # No user-supplied Compose override is ever executed by this command.
+    require(plan.is_dir() and not plan.is_symlink(),'MAIL_STORAGE_PLAN_DIRECTORY')
+    with tempfile.TemporaryDirectory() as tmp:
+        fresh=Path(tmp)/'plan'
+        render(c,m,fresh,binary,namespace)
+        expected={p.name for p in fresh.iterdir()}
+        require({p.name for p in plan.iterdir()}==expected,'MAIL_STORAGE_PLAN_DRIFT')
+        for name in sorted(expected):
+            p=plan/name
+            require(p.is_file() and not p.is_symlink() and p.stat().st_size==(fresh/name).stat().st_size and
+                    p.read_bytes()==(fresh/name).read_bytes(),'MAIL_STORAGE_PLAN_DRIFT')
+
+
 def active(t):
     if t['suspended']:
         return ['zoemail']
@@ -350,7 +502,7 @@ def preflight(docker,m,t,spec,selected,rollback, *, defer_mail_image=False):
         require(info['Internal'] and info['Labels'].get('zoemail.tenant')==route(t) and
                 info['Labels'].get('zoemail.scope')==network,'MAIL_NETWORK')
 
-def render(controller,m,d,binary):
+def render(controller,m,d,binary,namespace=None):
     d.mkdir(mode=0o700,parents=True,exist_ok=True)
     text,sites=ingress(m['tenants'])
     (d/'mail.caddy').write_text(text)
@@ -358,7 +510,14 @@ def render(controller,m,d,binary):
     for host,body in sites.items():
         (d/(host+'.site.caddy')).write_text(body)
     for t in m['tenants']:
-        controller.atomic(d/(route(t)+'.json'),compose(m,t,binary))
+        spec=compose(m,t,binary)
+        if namespace is not None:
+            remote_storage_plan(spec,t,namespace)
+        controller.atomic(d/(route(t)+'.json'),spec)
+    if namespace is not None:
+        controller.atomic(d/'storage-mail.overlay.json',storage_overlay(m['tenants']))
+        controller.atomic(d/'storage-mail.review.json',dict(mode='plan-only',namespace=namespace,
+            networks=[storage_network(t) for t in m['tenants']],activation_authorized=False))
     controller.atomic(d/'routes.json',[{'route':route(t),'projects':t['projects'],'features':t['features']}
                                       for t in m['tenants'] if not t['suspended']])
 
@@ -459,14 +618,24 @@ def main(c,argv):
         import mail_first
         return mail_first.main(argv[1:])
     parser=argparse.ArgumentParser(prog='deploy.py mail')
-    parser.add_argument('action',choices=['plan','prepare','enroll','engines','activate','suspend','rollback','status'])
+    parser.add_argument('action',choices=['plan','prepare','enroll','engines','activate','suspend','rollback','status','storage-check'])
     parser.add_argument('manifest',type=Path)
     parser.add_argument('--output',type=Path)
     parser.add_argument('--release',type=Path)
     parser.add_argument('--business')
     parser.add_argument('--approve')
     parser.add_argument('--backup')
+    parser.add_argument('--storage-namespace',help='Remote storage plan/readiness only; never activates')
+    parser.add_argument('--storage-plan',type=Path)
+    parser.add_argument('--storage-digest')
+    parser.add_argument('--storage-private-network')
     a=parser.parse_args(argv)
+    require(a.storage_namespace is None or a.action in ('plan','storage-check'),'MAIL_STORAGE_PLAN_ONLY')
+    require((a.storage_plan is None and a.storage_digest is None and a.storage_private_network is None) or a.action=='storage-check','MAIL_STORAGE_PLAN_ONLY')
+    if a.action=='storage-check':
+        require(a.storage_namespace and a.storage_plan and a.storage_digest and a.storage_private_network and a.release,'MAIL_STORAGE_CHECK_INPUT')
+    if a.storage_namespace is not None:
+        storage_namespace(a.storage_namespace)
     os.umask(0o077)
     raw=a.manifest.read_bytes()
     require(len(raw)<=1048576,'MAIL_MANIFEST_LIMIT')
@@ -475,13 +644,22 @@ def main(c,argv):
     digest=c.sha(raw)
     if a.action=='plan':
         require(a.output and not a.output.exists(),'NEW_PLAN_DIRECTORY_REQUIRED')
-        render(c,m,a.output,[os.environ['ZOEMAIL_COMPOSE']] if os.environ.get('ZOEMAIL_COMPOSE') else ['docker','compose'])
-        print('MAIL_PLAN_SHA256='+digest)
+        render(c,m,a.output,[os.environ['ZOEMAIL_COMPOSE']] if os.environ.get('ZOEMAIL_COMPOSE') else ['docker','compose'],a.storage_namespace)
+        if a.storage_namespace is None:
+            print('MAIL_PLAN_SHA256='+digest)
+        else:
+            print('MAIL_STORAGE_PLAN_ONLY=PASS')
         return
-    require(os.geteuid()==0 and a.release and a.business,'WEB_OPERATOR_REQUIRED')
+    require(os.geteuid()==0 and a.release and (a.business or a.action=='storage-check'),'WEB_OPERATOR_REQUIRED')
     release=c.manifest(a.release)
     c.c.configure(release)
     require(socket.gethostname()==release['HOSTS']['web'][1] and m['cluster']==str(release['PLATFORM_SYSTEM_ID']),'WEB_IDENTITY')
+    if a.action=='storage-check':
+        require(release['SHA']==m['source'],'MAIL_STORAGE_RELEASE_DRIFT')
+        storage_plan_check(c,m,a.storage_plan,c.c.D+['compose'],a.storage_namespace)
+        print(json.dumps(storage_runtime_check(c.c.D,m,a.storage_namespace,a.storage_digest,a.storage_private_network),sort_keys=True))
+        print('MAIL_STORAGE_FIRST_CUTOVER_READINESS=PASS')
+        return
     matches=[t for t in m['tenants'] if t['business']==a.business]
     require(len(matches)==1,'MAIL_TARGET')
     t=matches[0]

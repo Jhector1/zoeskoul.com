@@ -7,7 +7,6 @@
   "exports": {
     ".": "./src/index.ts",
     "./project-file-types": "./src/projectFileTypes.ts",
-    "./cloudflare-r2": "./src/cloudflareR2ObjectStore.ts",
     "./cloudflare-r2-server-config": "./src/cloudflareR2ServerConfig.ts"
   },
   "scripts": {
@@ -16,6 +15,7 @@
     "test": "vitest run --root ../.. packages/build-application/src"
   },
   "dependencies": {
+    "@zoeskoul/storage-core": "workspace:*",
     "@zoeskoul/build-contracts": "workspace:*",
     "@zoeskoul/build-materializer": "workspace:*",
     "@zoeskoul/build-template-registry": "workspace:*",

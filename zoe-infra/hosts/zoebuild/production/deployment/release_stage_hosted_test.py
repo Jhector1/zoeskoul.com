@@ -252,6 +252,11 @@ class Tests(unittest.TestCase):
                 def pp(obj,name,value=None,**kw):
                     return stack.enter_context(patch.object(obj,name,**({'return_value':value} if not kw else kw)))
                 pp(deploy,'BASE',new=root)
+                # Run the real admission check on the temporary fixture journal.
+                # The root-owned host installation is absent in offline tests.
+                import runpy
+                engine=SimpleNamespace(**runpy.run_path(str(deploy.retention_source())))
+                pp(checks,'host_housekeeper',SimpleNamespace(engine=engine))
                 pp(h,'POLICY',new=policy)
                 pp(a,'safe_root')
                 pp(h,'safe_file')

@@ -2,6 +2,7 @@ import "server-only";
 import {ZOEBUILD_PROJECT_LIMITS} from "@zoeskoul/build-executor-contracts";
 import {isZoeBuildMediaByteLengthAllowed,buildMediaObjectKey,readPrivateBuildMedia,assertPrivateProjectFile,ingestPrivateBuildProjectFile,ingestPrivateBuildMediaImage,ingestPrivateBuildMediaVideo,projectFileMimeForName} from "@zoeskoul/build-application";
 import {createZoeBuildPrivateR2ObjectStore} from "./cloudflareR2MediaServer";
+import {createZoeBuildCatalogReadStore} from "./catalogReadStore";
 import {createPrismaBuildMediaCatalog} from "./prismaBuildMediaCatalog";
 import {reserveUploadedProjectAsset,settleUploadedProjectAsset,uploadedImageInspector,uploadedImageId} from "./zoeUploadedImage";
 import {projectUploadAssetId} from "./projectUploadIdentity";
@@ -99,7 +100,7 @@ export async function recoverOwnedGeneratedProjectFile(input:{userId:string;buil
     return retainOwnedGeneratedProjectFile({...input,bytes,originalFileName:pending.originalFileName});
   }
   if(existing.kind!=="file"||existing.mimeType!==input.mimeType||existing.origin!=="uploaded")throw Error("BUILD_DOCUMENT_SCOPE_CONFLICT");
-  const stored=await readPrivateBuildMedia({actorUserId:input.userId,buildProjectId:input.buildProjectId,ownership:bound.ownership,catalog:bound.catalog,assetId,store:createZoeBuildPrivateR2ObjectStore()},"file");
+  const stored=await readPrivateBuildMedia({actorUserId:input.userId,buildProjectId:input.buildProjectId,ownership:bound.ownership,catalog:bound.catalog,assetId,store:createZoeBuildCatalogReadStore({ownerId:input.userId,buildProjectId:input.buildProjectId})},"file");
   if(!stored||stored.asset.kind!=="file")throw Error("BUILD_DOCUMENT_STORAGE_UNCONFIRMED");
   await settleUploadedProjectAsset(input.userId,input.buildProjectId,assetId,stored.asset.sha256,stored.asset.byteLength,"file");
   return stored.asset;

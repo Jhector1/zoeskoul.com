@@ -1,18 +1,18 @@
 import "server-only";
-import {createHash,randomUUID} from "node:crypto";
+import {randomUUID} from "node:crypto";
 import type {PrismaClient} from "@zoeskoul/db";
 import {acquireZoeGenerationOwnership} from "@zoeskoul/db/zoe-generation-ownership";
-import {thumbnailKey,type ProjectThumbnailScope} from "./projectThumbnailIdentity";
+import {thumbnailKey,thumbnailJournalId,type ProjectThumbnailScope} from "./projectThumbnailIdentity";
 const PROVIDER="zoebuild-project-thumbnail-v1";
 /** Record a durable in-flight write before R2. The same project exclusion
  * authority is held by deletion. An ambiguous write is not absence evidence. */
-export async function withOwnedThumbnailWrite(client:PrismaClient,scope:ProjectThumbnailScope,sha256:string,write:()=>Promise<void>,ownership=acquireZoeGenerationOwnership){
+export async function withOwnedThumbnailWrite(client:PrismaClient,scope:ProjectThumbnailScope,sha256:string,write:(operationId:string)=>Promise<void>,ownership=acquireZoeGenerationOwnership,replace=false){
  const objectKey=thumbnailKey(scope);
  if(!/^[a-f0-9]{64}$/.test(sha256))throw Error("BUILD_THUMBNAIL_WRITE_INVALID");
- const id="thumbnail-write:"+createHash("sha256").update(objectKey).digest("hex");
+ const id=thumbnailJournalId(objectKey);
  const lock=await ownership(scope.buildProjectId);if(!lock)throw Error("BUILD_THUMBNAIL_BUSY");
  const identity={id,buildProjectId:scope.buildProjectId,sourceVersion:scope.sourceVersion,operation:"build" as const,provider:PROVIDER};
- const meta={kind:PROVIDER,ownerId:scope.userId,buildProjectId:scope.buildProjectId,sourceVersion:scope.sourceVersion,objectKey,sha256,operationId:randomUUID()};
+ const meta={kind:PROVIDER,ownerId:scope.userId,buildProjectId:scope.buildProjectId,sourceVersion:scope.sourceVersion,objectKey,sha256,replace,operationId:randomUUID()};
  try{
   await lock.check();
   await client.$transaction(async tx=>{
@@ -29,7 +29,7 @@ export async function withOwnedThumbnailWrite(client:PrismaClient,scope:ProjectT
   },{isolationLevel:"Serializable"});
   // On lost PUT or completion acknowledgement, retain the running journal;
   // do not retry an ambiguous replacement or let project deletion cascade it.
-  await lock.check();await write();await lock.check();
+  await lock.check();await write(meta.operationId);await lock.check();
   const done=await client.buildRun.updateMany({where:{...identity,status:"running",completedAt:null,meta:{equals:meta}},data:{status:"succeeded",completedAt:new Date()}});
   if(done.count!==1)throw Error("BUILD_THUMBNAIL_WRITE_UNCERTAIN");
  }finally{await lock.close();}

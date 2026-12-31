@@ -6,7 +6,7 @@ import { ZOEBUILD_PROJECT_LIMITS } from "@zoeskoul/build-executor-contracts";
 import {MAX_APPLICATION_IMAGE_BYTES} from "../../components/builder/projectMediaApplicationImport";
 import {privateMediaPath} from "../../components/builder/projectMediaClient";
 import {createPrismaBuildMediaCatalog} from "./prismaBuildMediaCatalog";
-import {createZoeBuildPrivateR2ObjectStore,createZoeBuildPrivateR2VariantStore} from "./cloudflareR2MediaServer";
+import {createZoeBuildCatalogReadStore} from "./catalogReadStore";
 import {requirePrivateMediaReadBudget} from "./privateBuildMediaHttp";
 import {zoeMediaPlacementPath,stageVerifiedZoeMediaPlacement,type ZoeMediaPlacementReceipt} from "./zoeMediaPlacement";
 import {createPrismaBuildMediaVariantCatalog} from "./prismaBuildMediaVariantCatalog";
@@ -26,7 +26,7 @@ import {generalNativeMediaPlacementEnabled} from "./creditMediaDeploymentPolicy"
 async function readPlacementReferences(input:{userId:string;buildProjectId:string;assetId:string;usage:Parameters<typeof makeZoeReferencePlacementReferences>[1]}) {
   await requirePrivateMediaReadBudget(input.userId,input.buildProjectId);
   const bound=isZoeImagePlacementUsage(input.usage)?createPrismaBuildMediaCatalog():createPrismaBuildMediaCatalog("video");
-  const variants=await readPrivateBuildMediaPlacementVariants({actorUserId:input.userId,buildProjectId:input.buildProjectId,assetId:input.assetId,usage:input.usage,ownership:bound.ownership,catalog:bound.catalog,store:createZoeBuildPrivateR2ObjectStore(),variants:createPrismaBuildMediaVariantCatalog(),variantStore:createZoeBuildPrivateR2VariantStore()});
+  const variants=await readPrivateBuildMediaPlacementVariants({actorUserId:input.userId,buildProjectId:input.buildProjectId,assetId:input.assetId,usage:input.usage,ownership:bound.ownership,catalog:bound.catalog,store:createZoeBuildCatalogReadStore({ownerId:input.userId,buildProjectId:input.buildProjectId}),variants:createPrismaBuildMediaVariantCatalog(),variantStore:createZoeBuildCatalogReadStore({ownerId:input.userId,buildProjectId:input.buildProjectId},"variant")});
   return variants?makeZoeReferencePlacementReferences(input.assetId,input.usage,variants.map(v=>v.variant)):null;
 }
 
@@ -85,7 +85,7 @@ export async function stageZoeMediaPlacement(input:{userId:string;buildProjectId
   const assetId=input.assetId,path=zoeMediaPlacementPath(assetId);
   await requirePrivateMediaReadBudget(input.userId,input.buildProjectId);
   const bound=createPrismaBuildMediaCatalog();
-  const image=await readPrivateBuildMediaImage({actorUserId:input.userId,buildProjectId:input.buildProjectId,ownership:bound.ownership,assetId,catalog:bound.catalog,store:createZoeBuildPrivateR2ObjectStore()});
+  const image=await readPrivateBuildMediaImage({actorUserId:input.userId,buildProjectId:input.buildProjectId,ownership:bound.ownership,assetId,catalog:bound.catalog,store:createZoeBuildCatalogReadStore({ownerId:input.userId,buildProjectId:input.buildProjectId})});
   if(!image || image.asset.id!==assetId || image.asset.origin!=="generated" || image.asset.mimeType!=="image/png" || image.bytes.byteLength!==image.asset.byteLength || image.bytes.byteLength<1 || image.bytes.byteLength>MAX_APPLICATION_IMAGE_BYTES)throw refuse();
   const checksum=`sha256:${createHash("sha256").update(image.bytes).digest("hex")}`;
   const base64=Buffer.from(image.bytes).toString("base64");
@@ -109,7 +109,7 @@ export async function prepareOwnedNativeMediaPlacement(input:Readonly<{userId:st
     throw new ManagedBinaryRevisionError("MANAGED_NATIVE_SCOPE_REFUSED");
   const refs=readNativePlacementReferences(input.workspace);
   if(!refs.length)return null;
-  const store=createZoeBuildPrivateR2ObjectStore(),variants=createPrismaBuildMediaVariantCatalog(),variantStore=createZoeBuildPrivateR2VariantStore();
+  const store=createZoeBuildCatalogReadStore({ownerId:input.userId,buildProjectId:input.buildProjectId}),variants=createPrismaBuildMediaVariantCatalog(),variantStore=createZoeBuildCatalogReadStore({ownerId:input.userId,buildProjectId:input.buildProjectId},"variant");
   const selected:Parameters<typeof prepareManagedNativePlacement>[0]["variants"][number][]=[];
   let bytes=0;
   for(const reference of refs){

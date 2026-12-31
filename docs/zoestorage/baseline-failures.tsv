@@ -1,0 +1,16 @@
+path	case failing on both baseline and candidate
+packages/curriculum-compiler/src/messages/buildTopicBundleFromDraft.test.ts	buildTopicBundleFromDraft messageBase integration emits only project exercises and no quiz card for module_project topics
+packages/curriculum-compiler/src/messages/buildTopicBundleFromDraft.test.ts	buildTopicBundleFromDraft messageBase integration emits only project exercises and no quiz card for capstone topics
+packages/curriculum-compiler/src/messages/buildTopicBundleFromDraft.test.ts	buildTopicBundleFromDraft messageBase integration uses profile.project to select a different project exercise kind
+packages/curriculum-compiler/src/spec/validateSubjectAuthoring.test.ts	validateSubjectAuthoring validates every subject in the refactored authoring layout
+packages/curriculum-compiler/src/validate/draftSubjectCodeInputGoldens.test.ts	draft subject code_input goldens keeps Python Data and Functions try-it-yourself copy and multi-file/file rules aligned
+packages/learner-workspace/src/fullide/explorerTreeGuides.owner.test.ts	FullIDE Explorer hierarchy guide ownership aligns every indentation lane to the 28px folder chevron slot
+packages/learner-workspace/src/fullide/persistentNavigation.source.test.ts	persistent FullIDE Review navigation source contract hides Explorer chrome for single-file exercise presentations without changing editor ownership
+packages/learner-workspace/src/language/languageAudioPlayerArchitecture.source.test.ts	language audio player architecture keeps useSpeak canonical in learner-workspace
+packages/learner-workspace/src/language/voiceInputMinimalFooter.source.test.ts	voice input minimal transcript footer apps/web/src/components/practice/kinds/VoiceInputExerciseUI.tsx removes non-actionable footer noise
+packages/learner-workspace/src/language/voiceInputMinimalFooter.source.test.ts	voice input minimal transcript footer apps/student/src/legacy-web/components/practice/kinds/VoiceInputExerciseUI.tsx removes non-actionable footer noise
+packages/learner-workspace/src/language/voiceRecognitionBlind.source.test.ts	voice recognition answer isolation apps/web/src/components/practice/kinds/VoiceInputExerciseUI.tsx keeps recognition blind to expected answers
+packages/learner-workspace/src/language/voiceRecognitionBlind.source.test.ts	voice recognition answer isolation apps/student/src/legacy-web/components/practice/kinds/VoiceInputExerciseUI.tsx keeps recognition blind to expected answers
+packages/learner-workspace/src/runner/components/WebPreview.browserChrome.source.test.ts	WebPreview browser chrome keeps the actual renderer as the shared srcDoc iframe
+packages/learner-workspace/src/runner/components/WebPreview.console.source.test.ts	shared WebPreview console ownership and presentation threads generic exercise identity through the shared output surface
+packages/learning-runtime/src/review/module/runtime/reviewRuntimeStore.hydration.test.ts	review runtime progress hydration ownership repairs a legacy production starter polluted before authored registration while preserving learner work until reset

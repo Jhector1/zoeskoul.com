@@ -1,0 +1,38 @@
+name: zoestorage
+services:
+  zoestorage:
+    image: ghcr.io/jhector1/zoeskoul-zoestorage@sha256:${ZOESTORAGE_DIGEST:?verified bare release digest required}
+    env_file: ["${ZOESTORAGE_ENV:?private env file required}"]
+    environment:
+      ZOESTORAGE_BIND: private
+      HOME: /home/node
+    volumes:
+      - type: bind
+        source: ${ZOESTORAGE_MEDIA_FILE:?read-only media credential file required}
+        target: /home/node/.zoeskoul/secrets/zoebuild-media-r2.json
+        read_only: true
+        bind: {create_host_path: false}
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8078/ready',{signal:AbortSignal.timeout(4500)}).then(r=>process.exit(r.status===204?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 6s
+      retries: 4
+      start_period: 10s
+    init: true
+    read_only: true
+    tmpfs: ["/tmp:size=32m,mode=1777"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    stop_grace_period: 930s
+    mem_limit: 2g
+    cpus: 2
+    pids_limit: 96
+    networks: [private]
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}
+networks:
+  private:
+    external: true
+    name: ${ZOESTORAGE_PRIVATE_NETWORK:?existing private network required}

@@ -47,7 +47,7 @@ def run_id(value):
     require(re.fullmatch(r'[0-9a-f]{64}',value),'RUN_ID');return value
 
 def rootdir(id):return BASE/'runs'/run_id(id)
-def lock(path):
+def lock(path,*,storage=False):
     fd=os.open(path,os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW,0o600)
     try:fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
     except BlockingIOError:os.close(fd);raise RuntimeError('HOST_DEPLOYMENT_ALREADY_RUNNING') from None
@@ -58,6 +58,14 @@ def lock(path):
         # Never let an unrelated routine, Mail or coordinated activation pass
         # that fence. Fast-rollout recovery owns its own canonical entry point.
         if path==BASE/'deployment.lock':
+            transition=BASE/'storage-transition.json'
+            if not storage and os.path.lexists(transition):
+                require(not transition.is_symlink(),'STORAGE_TRANSITION_REVIEW_REQUIRED')
+                head=read(transition)
+                seal=head.pop('seal',None)
+                require(head.get('schema')==2 and head.get('phase')=='local' and head.get('pending') is None
+                        and head['current']['mode']=='local' and seal==sha(json.dumps(head,sort_keys=True,separators=(',',':')).encode()),
+                        'STORAGE_TRANSITION_REVIEW_REQUIRED')
             h=c.host_housekeeper()
             require(h.engine.pending_release_admission(path.parent) is None,'HOUSEKEEPER_ADMISSION_RECOVERY_REQUIRED')
     except BaseException:
@@ -2394,6 +2402,9 @@ def ingress_auto_review_selftest():
 
 
 def main():
+    if sys.argv[1:2]==['storage']:
+        import storage_release
+        return storage_release.main(sys.modules[__name__],sys.argv[2:])
     if sys.argv[1:2]==['mail']:
         import mail_release
         return mail_release.main(sys.modules[__name__],sys.argv[2:])

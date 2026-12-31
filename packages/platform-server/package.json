@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./storage/*": "./src/storage/*.ts",
     "./payment/webIdentity": "./src/payment/webIdentity.ts",
     "./payment/admission": "./src/payment/admission.ts",
     "./payment": "./src/payment/transport.ts",
@@ -93,6 +94,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
+    "@zoeskoul/storage-core": "workspace:*",
     "@upstash/ratelimit": "^2.0.8",
     "@upstash/redis": "^1.36.3",
     "@zoeskoul/build-executor-contracts": "workspace:*",

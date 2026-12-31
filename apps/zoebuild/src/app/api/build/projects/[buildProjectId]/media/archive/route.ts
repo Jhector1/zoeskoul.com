@@ -5,7 +5,7 @@ import {handleMediaError,MediaHttpError,requirePrivateMediaProject} from "@/lib/
 import {createProjectArchive} from "@/lib/build/projectFileArchive";
 import {planOwnedProjectArchive} from "@/lib/build/ownedProjectFileArchive";
 import {readOwnedMultipartResponse} from "@/lib/build/ownedMultipartDelivery";
-import {createZoeBuildPrivateR2ObjectStore} from "@/lib/build/cloudflareR2MediaServer";
+import {createZoeBuildCatalogReadStore} from "@/lib/build/catalogReadStore";
 export const runtime="nodejs";
 export const dynamic="force-dynamic";
 import {readProjectArchiveSelection} from "@/lib/build/projectArchiveRequest";
@@ -22,7 +22,7 @@ export async function POST(req:Request,ctx:{params:Promise<{buildProjectId:strin
    if(!asset||asset.visibility!=="private"||asset.byteLength!==entry.byteLength)throw Error("BUILD_PROJECT_ARCHIVE_INTEGRITY");
    const verified=asset.origin==="uploaded"?await readOwnedMultipartResponse(new Request(req.url,{signal}),asset,{mimeType:asset.mimeType,filenameStem:asset.id,requestId,originalFileName:asset.kind==="file"?asset.originalFileName:undefined}):null;
    if(verified){if(!verified.ok||!verified.body)throw Error("BUILD_PROJECT_ARCHIVE_INTEGRITY");const reader=verified.body.getReader();try{while(true){signal.throwIfAborted();const next=await reader.read();if(next.done)break;yield next.value;}}finally{await reader.cancel().catch(()=>{});reader.releaseLock();}return;}
-   const original=await readPrivateBuildMedia({actorUserId:userId,buildProjectId:scope.buildProjectId,ownership:bound.ownership,assetId,catalog:bound.catalog,store:createZoeBuildPrivateR2ObjectStore()});
+   const original=await readPrivateBuildMedia({actorUserId:userId,buildProjectId:scope.buildProjectId,ownership:bound.ownership,assetId,catalog:bound.catalog,store:createZoeBuildCatalogReadStore(scope)});
    if(!original)throw Error("BUILD_PROJECT_ARCHIVE_INTEGRITY");signal.throwIfAborted();yield original.bytes;
   },req.signal);
   return new Response(stream,{headers:{"Content-Type":"application/zip","Content-Disposition":'attachment; filename="project-files.zip"',"Cache-Control":"private, no-store, max-age=0","X-Content-Type-Options":"nosniff","Content-Security-Policy":"default-src 'none'; sandbox","X-Request-Id":requestId}});

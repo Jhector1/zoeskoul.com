@@ -8,12 +8,12 @@ import json
 import os
 from pathlib import Path
 import re
-import shlex
-import socket
 import subprocess
 import sys
 
 import release_build as release
+import release_operator_common as common
+from release_operator_common import digest, confirmed_job
 
 DEPLOYMENT = Path('zoe-infra/hosts/zoebuild/production/deployment')
 LIB = Path('/usr/local/lib/zoe-housekeeper')
@@ -24,39 +24,10 @@ STEP = 'Build and verify Payments'
 NAME = 'zoeskoul-payment'
 MIGRATION = '20261231120000_payment_release_fence'
 # Only reviewed operator implementation files, not broad infra or app exceptions.
-OPERATOR_PATHS = {str(DEPLOYMENT/x) for x in ('payment_release.py','payment_release_test.py','payment_release_operator.py','payment_release_operator_test.py')}
+OPERATOR_PATHS = {str(DEPLOYMENT/x) for x in ('payment_release.py','payment_release_test.py','payment_release_operator.py','payment_release_operator_test.py','release_operator_common.py')}
 OPERATOR_PATHS |= {'zoe-infra/production/HOUSEKEEPER.md','zoe-infra/production/install-housekeeper.sh'}
 
 need = release.need
-
-def digest(value):
-    return release.sha(json.dumps(value,sort_keys=True,separators=(',',':')).encode())
-
-
-def confirmed_job(c, revision, rid, workflow, name, required):
-    need(release.SHA.fullmatch(revision) and release.RUN.fullmatch(rid),'PAYMENT_CI_IDENTITY')
-    endpoint=f'repos/{release.REPO}/actions/runs/{rid}'
-    def api(path,*flags):
-        return json.loads(c.run(['gh','api','--hostname','github.com',path,*flags],capture=True))
-    wf=api(f'repos/{release.REPO}/actions/workflows/{workflow}');run=api(endpoint)
-    need(type(wf.get('id')) is int and wf['id']>0 and wf.get('path')=='.github/workflows/'+workflow
-         and run.get('workflow_id')==wf['id'] and run.get('path','').split('@')[0]==wf['path']
-         and str(run.get('id'))==rid and run.get('head_sha')==revision and run.get('head_branch')=='main'
-         and run.get('event')=='workflow_dispatch' and run.get('status')=='completed' and run.get('conclusion')=='success'
-         and type(run.get('run_attempt')) is int and run['run_attempt']>0,'PAYMENT_CI_RUN_SCOPE')
-    pages=api(endpoint+f'/attempts/{run["run_attempt"]}/jobs?per_page=100','--paginate','--slurp')
-    need(isinstance(pages,list) and 0<len(pages)<=10 and all(isinstance(p,dict) and isinstance(p.get('jobs'),list) for p in pages),'PAYMENT_CI_JOB_PAGES')
-    jobs=[j for p in pages for j in p['jobs']]
-    need(len(jobs)==1,'PAYMENT_CI_JOB_SCOPE');job=jobs[0]
-    need(job.get('name')==name and job.get('status')=='completed' and job.get('conclusion')=='success'
-         and type(job.get('id')) is int and job['id']>0 and job.get('run_id')==run['id'] and job.get('head_sha')==revision,
-         'PAYMENT_CI_JOB_SCOPE')
-    for step in required:
-        matches=[s for s in job['steps'] if s.get('name')==step]
-        need(len(matches)==1 and matches[0].get('status')=='completed' and matches[0].get('conclusion')=='success','PAYMENT_CI_STEP_SCOPE')
-    logs=c.gh('run','view',rid,'--job',str(job['id']),'--log',capture=True)
-    need(api(endpoint)==run,'PAYMENT_CI_RUN_DRIFT')
-    return {'run_id':rid,'run_attempt':run['run_attempt'],'job_id':job['id'],'log_sha256':release.sha(logs)},logs
 
 
 def published_digest(logs):
@@ -115,38 +86,10 @@ def source_review(c, revision, plan, app):
 
 
 def code_pins(root=None):
-    names=('payment_release.py','payment_release_operator.py','coordinated_database.py','coordinated_services.py','coordinated_evidence.py','coordinated_host_review.py','application_update.py','checks.py','cutover_operations.py','release_build.py','deploy.py','activation.py','catalog.py','coordinated_contracts.py','coordinated_journal.py','migration_authority.py','rehearsal.py','runner_admission.py','coordinated_activation.py','coordinated_candidate.py','coordinated_fence.py','corrective_release.py','release_preflight.py')
-    if root is None:
-        paths={f'deployment/{n}':LIB/'deployment'/n for n in names}
-        paths.update({n:LIB/n for n in ('housekeeper.py','image_retention.py','housekeeper_recovery.py','release-v1.json','release_retained_policy.py')})
-        return {name:release.sha(path.read_bytes()) for name,path in paths.items()}
-    paths={f'deployment/{n}':root/DEPLOYMENT/n for n in names}
-    paths.update({n:root/'zoe-infra/production'/n for n in ('housekeeper.py','image_retention.py','housekeeper_recovery.py')})
-    paths['release-v1.json']=root/DEPLOYMENT/'release-v1.json'
-    paths['release_retained_policy.py']=root/DEPLOYMENT/'release_retained_policy.py'
-    return {name:release.sha(path.read_bytes()) for name,path in paths.items()}
+    return common.code_pins(root,product_modules=('payment_release.py','payment_release_operator.py'))
 
 
-REMOTE = r'''
-import hashlib,json,os,sys,socket,re
-from pathlib import Path
-host,mode,raw=sys.argv[1:];req=json.loads(raw)
-assert os.geteuid()==0 and socket.gethostname()==host and mode in ('plan','execute')
-lib=Path('/usr/local/lib/zoe-housekeeper')
-for name,sha in req['code'].items():
-    assert (name=='release-v1.json' or re.fullmatch(r'(?:deployment/)?[a-z_]+[.]py',name)) and re.fullmatch(r'[a-f0-9]{64}',sha)
-    p=lib/name
-    assert p.is_file() and p.resolve()==p and p.stat().st_uid==0 and not p.stat().st_mode&0o022 and hashlib.sha256(p.read_bytes()).hexdigest()==sha
-sys.path[:0]=[str(lib),str(lib/'deployment')]
-import payment_release_operator as op
-try:
-    op.host_entry(host,mode,req)
-except Exception as e:
-    # Avoid emitting Compose render, credentials or database driver errors.
-    print('PAYMENT_RELEASE_HOST_BLOCKED='+type(e).__name__,file=sys.stderr,flush=True)
-    if isinstance(e,RuntimeError) and re.fullmatch('[A-Z0-9_]+',str(e)):print(str(e),file=sys.stderr,flush=True)
-    raise SystemExit(1)
-'''
+REMOTE=common.remote_source('payment_release_operator','PAYMENT')
 
 
 def slot_projection(hk, base, role, host, config, plan):
@@ -200,14 +143,10 @@ def code_pins_installed():
 
 
 def send(deploy,manifest,mode,request):
-    cmd='sudo /usr/bin/python3 -I -B -c '+shlex.quote(REMOTE)+' '+ ' '.join(map(shlex.quote,[manifest['HOSTS']['web'][1],mode,json.dumps(request,separators=(',',':'))]))
-    return deploy.ssh(manifest,'web',cmd,timeout=3600 if mode=='execute' else 300,capture=True,sealed=True)
+    return common.send(deploy,manifest,'web',REMOTE,mode,request)
 
 
-def parse_result(raw,prefix):
-    values=[line[len(prefix):] for line in raw.decode('utf-8').splitlines() if line.startswith(prefix)]
-    need(len(values)==1,'PAYMENT_HOST_RESULT');return values[0]
-
+parse_result=common.parse_result
 
 def main():
     p=argparse.ArgumentParser(description=__doc__);p.add_argument('mode',choices=('plan','execute'));p.add_argument('--plan-file',type=Path,required=True)
@@ -229,8 +168,7 @@ def main():
         need(plan['revision']==rev and plan['targets']==[[NAME,NAME,'payment',receipt['image'],REPO]],'PAYMENT_HOST_PLAN_SCOPE')
         proof=source_review(c,rev,plan,app)
         envelope=dict(schema=1,host=host,operator_file=a.operator_file,code=pins,build=receipt,source=proof,plan=plan,plan_sha256=digest(plan),config_sha256=review['config_sha256'],projection=review['projection'])
-        fd=os.open(a.plan_file,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
-        with os.fdopen(fd,'w') as f:json.dump(envelope,f,sort_keys=True,indent=2);f.write('\n');f.flush();os.fsync(f.fileno())
+        common.save_plan(a.plan_file,envelope)
         print('PAYMENT_RELEASE_APPROVAL_SHA='+digest(envelope));print('PAYMENT_RELEASE_PLAN=PASS PRODUCTION_ACTIVATION=NOT_PERFORMED');return
     need(a.build_run_id is None and a.checks_run_id is None and a.operator_file is None and a.approve and release.HEX.fullmatch(a.approve),'PAYMENT_EXECUTE_ARGUMENTS')
     envelope=json.loads(a.plan_file.read_bytes());plan=envelope['plan'];receipt=envelope['build']

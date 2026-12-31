@@ -1,27 +1,23 @@
 // Server-owned byte persistence. The existing SQL rows are the durable staging
 // source; a journal entry precedes remote I/O. Never clear the only copy.
-import { createCloudflareR2MailObjectStore, type MailPrivateObjectReference } from "@zoeskoul/build-application/cloudflare-r2";
-import { readPrivateR2Configuration } from "@zoeskoul/build-application/cloudflare-r2-server-config";
-import { allowance, growth, permit, projectAuthority, syncContext } from "@zoeskoul/platform-server/mail/policy";
+import type {MailPrivateObjectReference} from "@zoeskoul/storage-core/mailIdentity";
+import {storage} from "./objectStorage";
+export {storage} from "./objectStorage";
+import {MAIL_PAYLOAD_LIMITS,type MailPayloadKind} from "@zoeskoul/storage-core/mailIdentity";
+import {persistMailObject} from "@zoeskoul/platform-server/storage/mail";
+export {retainedObjectUsage} from "@zoeskoul/platform-server/storage/mail";
+import { allowance, permit, projectAuthority, syncContext } from "@zoeskoul/platform-server/mail/policy";
 import { attestMailWorker } from "./runtime";
 import { db, lock, type Tx } from "./store";
-import { digest, MAX_SOURCE, need } from "./provider";
+import { digest, need } from "./provider";
 
-export const FORM_UPLOAD_BYTES = 500000;
-export const mediaLimit = 1_000_000;
-export const deliveryLimit = 2_000_000;
-export type Kind = "message" | "form-upload" | "media" | "campaign-artifact";
+export const FORM_UPLOAD_BYTES = MAIL_PAYLOAD_LIMITS["form-upload"];
+export const mediaLimit = MAIL_PAYLOAD_LIMITS.media;
+export const deliveryLimit = MAIL_PAYLOAD_LIMITS["campaign-artifact"];
+export type Kind = MailPayloadKind;
 type DeliveryKey = { deliveryId: string; attempt: number };
 type Pointer = { bytes: Uint8Array | null; ref: (MailPrivateObjectReference & { namespace: string }) | null };
 type Target = ({ kind: "campaign-artifact" } & DeliveryKey) | { kind: "message"; boxId: string; id: string } | { kind: "form-upload"; eventId: string } | { kind: "submission"; actionId: string };
-export function storage(tenantId: string, kind: Kind) {
-  // Distinct Mail credentials. Never fall back to the IDE account or bucket.
-  const config = readPrivateR2Configuration("mail");
-  const namespace = `${config.accountId}/${config.bucket}`;
-  const port = createCloudflareR2MailObjectStore(config,
-    { tenantId, kind, maxBytes: ({"message": MAX_SOURCE, "form-upload": FORM_UPLOAD_BYTES, media: mediaLimit, "campaign-artifact": deliveryLimit})[kind] });
-  return { namespace, port };
-}
 export async function payloadPointer(tx: Tx, tenantId: string, kind: Kind,
   bytes: Uint8Array | null, objectKey: string | null): Promise<Pointer> {
   if (!objectKey) return { bytes, ref: null };
@@ -86,22 +82,6 @@ async function source(tx: Tx, tenantId: string, target: Target) {
   allowance(ctx, "storageBytes");
   return { bytes: row.file, ctx };
 }
-// Journal bytes are an upper bound on remote retained bytes: pending PUTs
-// may already exist, and unreferenced objects are never silently excluded.
-export async function retainedObjectUsage(tx: Tx, tenantId: string) {
-  const [row] = await tx.$queryRaw<{reserved: bigint; verified: bigint; unreferenced: bigint}[]>`
-    SELECT COALESCE(sum(o."byteLength"),0)::bigint AS reserved,
-      COALESCE(sum(o."byteLength") FILTER (WHERE o."verifiedAt" IS NOT NULL),0)::bigint AS verified,
-      COALESCE(sum(o."byteLength") FILTER (WHERE NOT EXISTS (SELECT FROM "MailLetter" l WHERE l."tenantId"=o."tenantId" AND l."mimeObjectKey"=o."objectKey")
-        AND NOT EXISTS (SELECT FROM "MailInquiry" i WHERE i."tenantId"=o."tenantId" AND i."fileObjectKey"=o."objectKey")
-        AND NOT EXISTS (SELECT FROM "MailPublication" p WHERE p."tenantId"=o."tenantId" AND p."objectKey"=o."objectKey")
-        AND NOT EXISTS (SELECT FROM "MailDeliveryArtifact" d WHERE d."tenantId"=o."tenantId" AND d."objectKey"=o."objectKey")
-        AND NOT EXISTS (SELECT FROM "MailSentArchive" a WHERE a."tenantId"=o."tenantId" AND a."mimeObjectKey"=o."objectKey")),0)::bigint AS unreferenced
-    FROM "MailPrivateObject" o WHERE o."tenantId"=${tenantId}`;
-  const reserved = Number(row.reserved), verified = Number(row.verified), unreferenced = Number(row.unreferenced);
-  need([reserved, verified, unreferenced].every(n => Number.isSafeInteger(n) && n >= 0), "MAIL_POLICY_UNAVAILABLE");
-  return { reserved, verified, unreferenced };
-}
 // A single reserve, upload, verify and attach protocol for staged payloads
 // and reviewed derivatives. Both callbacks run under the tenant lock.
 export async function persistObject(
@@ -109,46 +89,7 @@ export async function persistObject(
   load: (tx: Tx) => Promise<Awaited<ReturnType<typeof source>>>,
   attach: (tx: Tx, objectKey: string, bytes: Uint8Array<ArrayBuffer>) => Promise<void>,
 ) {
-  const { namespace, port } = storage(tenantId, kind);
-  const pending = await db().$transaction(async tx => {
-    await lock(tx, tenantId);
-    const original = await load(tx);
-    if (!original) return null;
-    const { ctx } = original;
-    const bytes = Uint8Array.from(original.bytes);
-    const ref = await port.referenceFor(bytes);
-    const where = { tenantId_objectKey: { tenantId, objectKey: ref.objectKey } };
-    const prior = await tx.mailPrivateObject.findUnique({ where });
-    if (prior) need(prior.kind === kind && prior.namespace === namespace && prior.sha256 === ref.sha256 &&
-      prior.byteLength === ref.byteLength, "MAIL_R2_REFERENCE_INVALID");
-    else {
-      if (kind === "media") {
-        const { storageUsed } = await import("./applications");
-        growth(ctx, "storageBytes", await storageUsed(tx, tenantId), ref.byteLength);
-      }
-      growth(ctx, "storageBytes", (await retainedObjectUsage(tx, tenantId)).reserved, ref.byteLength);
-      await tx.mailPrivateObject.create({ data: { tenantId, objectKey: ref.objectKey, namespace,
-        kind, sha256: ref.sha256, byteLength: ref.byteLength } });
-    }
-    return { bytes, ref };
-  });
-  if (!pending) return false;
-  // No network inside a database transaction. Pending rows and old bytes survive
-  // a crash before or after this immutable, idempotent verified upload.
-  await port.putVerified(pending.ref, pending.bytes);
-  return db().$transaction(async tx => {
-    await lock(tx, tenantId);
-    const current = await load(tx);
-    if (!current || !Buffer.from(current.bytes).equals(Buffer.from(pending.bytes))) return false;
-    const objectKey = pending.ref.objectKey;
-    const where = { tenantId_objectKey: { tenantId, objectKey } };
-    const entry = await tx.mailPrivateObject.findUniqueOrThrow({ where });
-    need(entry.namespace === namespace && entry.kind === kind && entry.sha256 === pending.ref.sha256 &&
-      entry.byteLength === pending.ref.byteLength, "MAIL_R2_REFERENCE_INVALID");
-    await tx.mailPrivateObject.update({ where, data: { verifiedAt: entry.verifiedAt ?? new Date() } });
-    await attach(tx, objectKey, pending.bytes);
-    return true;
-  });
+  return persistMailObject(db(),lock,tenantId,kind,storage(tenantId,kind),load,attach);
 }
 async function archiveOne(tenantId: string, target: Target) {
   const kind = target.kind === "submission" ? "message" : target.kind;

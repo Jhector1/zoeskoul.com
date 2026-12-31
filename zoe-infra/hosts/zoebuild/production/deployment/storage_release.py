@@ -1,0 +1,754 @@
+"""Storage transition for deploy.py. Local Docker host only, no implicit build/pull/prune."""
+import argparse
+import copy
+import json
+import os
+from pathlib import Path
+import re
+import socket
+import subprocess
+
+import activation as a
+import mail_release as mail
+
+BUILD = ('zoebuild', 'zoebuild-generation-worker', 'zoebuild-private-authority')
+AI = ('zoeai', 'interactive', 'generation', 'media', 'research')
+R2 = {a.MEDIA_TARGET, a.PUBLISH_TARGET, mail.STORAGE_CREDENTIAL}
+URL = 'http://zoestorage:8078'
+GATE = 'zoestorage'
+need = a.need
+
+
+def binding(project, services, product, revision):
+    need(re.fullmatch('[a-f0-9]{40}', revision), 'STORAGE_REVISION')
+    need(re.fullmatch('[a-z0-9][a-z0-9_-]+', project['name']), 'STORAGE_PROJECT')
+    refs = set()
+    for name in services:
+        s = project['services'][name]
+        ref = s['image']
+        need(re.fullmatch(r'ghcr\.io/jhector1/zoeskoul-' + product + '@sha256:[a-f0-9]{64}', ref)
+             and not any(s.get(x) for x in ('privileged','build','network_mode','volumes_from','use_api_socket')),
+             'STORAGE_IMAGE_OR_PRIVILEGE')
+        refs.add(ref)
+    need(all(not set(project['services'][n].get('environment',{})).intersection({
+        'ZOESTORAGE_DATABASE_URL','ZOESTORAGE_BUILD_SECRET','ZOESTORAGE_AI_SECRET'}) for n in services),
+        'STORAGE_INLINE_SECRET')
+    need(len(refs) == 1, 'STORAGE_MIXED_VERSION')
+    return dict(spec=project, names=list(services), ref=refs.pop(), revision=revision)
+
+
+def client(s, network, product, secret_file):
+    env = s.setdefault('environment', {})
+    need(not any(k.startswith('ZOESTORAGE_') or k == 'ZOEBUILD_PUBLICATION_STORAGE_MODE' for k in env),
+         'STORAGE_MODE_DRIFT')
+    s['volumes'] = [m for m in s.get('volumes', []) if m['target'] not in R2]
+    s['networks'][network] = None
+    env['ZOESTORAGE_INTERNAL_URL'] = URL
+    if product == 'zoebuild':
+        env['ZOEBUILD_PUBLICATION_STORAGE_MODE'] = 'remote'
+    need(Path(secret_file).is_absolute(), 'STORAGE_SECRET_PATH')
+    s.setdefault('env_file', []).append(secret_file)
+
+
+HEX = r'[0-9a-f]{64}'
+SHA = r'[0-9a-f]{40}'
+SIGNER = 'zoebuild-web-zoebuild-ingress-signer-1'
+RENEWAL = 'zoebuild-web-zoebuild-hosted-renewal-1'
+DATABASE = 'zoeskoul-postgres17'
+
+
+def overlaps(path, protected):
+    p = Path(path)
+    return any(p==Path(q) or p in Path(q).parents for q in protected)
+
+
+def secret_sources(plan):
+    s = plan['gateway']['spec']['services'][GATE]
+    return {*plan['keys'].values(), *s['env_file'], *(v['source'] for v in s['volumes'])}
+
+
+def protected_sources(plan):
+    return secret_sources(plan) | {m['source'] for g in plan['local']
+        for s in g['spec']['services'].values() for m in s.get('volumes',[]) if m['target'] in R2}
+
+
+def image_set(groups):
+    return {g['spec']['name']:dict(ref=g['ref'],revision=g['revision']) for g in groups}
+
+
+def validate_scope(p):
+    sources = secret_sources(p)
+    gate = p['gateway']['spec']['services'][GATE]
+    need(len(sources)==3+len(gate['volumes']) and all(
+        Path(x).is_absolute() and '..' not in Path(x).parts for x in sources),'STORAGE_SECRET_PATH')
+    sources=protected_sources(p)
+    for mode in ('local','remote'):
+        for g in p[mode]:
+            for name,s in g['spec']['services'].items():
+                allowed = name in g['names'] or name in mail.STORAGE_LANES
+                for v in s.get('volumes',[]):
+                    src = v.get('source','')
+                    dest = v['target']
+                    need('..' not in Path(src).parts and '..' not in Path(dest).parts and
+                         Path(dest).name!='docker.sock', 'STORAGE_MOUNT_PATH')
+                    if mode=='local' and allowed and dest in R2:
+                        # Compose config omits the false default. Pin it again for re-rendering.
+                        v.setdefault('bind',{}).setdefault('create_host_path',False)
+                        need(v['type']=='bind' and v['read_only'] and
+                             v['bind']['create_host_path'] is False and
+                             ((dest==mail.STORAGE_CREDENTIAL and name.startswith('zoemail') and
+                               src==str(mail.PRIVATE/g['spec']['name'].removeprefix('zoemail-')/'zoemail-r2.json')) or
+                              (name in BUILD and dest in {a.MEDIA_TARGET,a.PUBLISH_TARGET} and
+                               (dest==a.MEDIA_TARGET or name in a.PUBLISH_SERVICES) and
+                               any(m['target']==dest and m['source']==src for m in gate['volumes']))),
+                             'STORAGE_ROLLBACK_CREDENTIAL')
+                    else:
+                        need(not overlaps(src,sources) and not overlaps(dest,R2) and
+                             not src.endswith('-r2.json'),'STORAGE_CLIENT_CREDENTIAL')
+                for f in s.get('env_file',[]):
+                    expected = 'zoebuild' if name in BUILD else 'zoeai' if name=='media' else None
+                    need(Path(f).is_absolute() and (f not in sources or
+                         mode=='remote' and expected and f==p['keys'][expected]),'STORAGE_ENV_FILE')
+                need(not any(re.search('(^AWS_|R2_(?!ARCHIVE$)|ZOESTORAGE_DATABASE|ZOESTORAGE_.*SECRET)',k)
+                             for k in s.get('environment',{})), 'STORAGE_INLINE_SECRET')
+
+
+def render(doc):
+    """Inputs are approved Compose JSON with absolute bind paths and unexpanded env files."""
+    d = copy.deepcopy(doc)
+    need(d['branch'] == 'main' and d['protocol'] == 1, 'STORAGE_MAIN_OR_PROTOCOL')
+    need(type(d['protocol']) is int and re.fullmatch('[1-9][0-9]{15,19}',d['cluster']),
+         'STORAGE_CLUSTER')
+    proof=d['candidate']
+    need(proof['branch']=='main' and proof['platform']=='linux/amd64' and
+         proof['smoke']=='isolated-pass' and type(proof['protocol']) is int and proof['protocol']==1 and
+         re.fullmatch(HEX,proof['base']) and all(type(proof[k]) is int and proof[k]>0 for k in ('attempt','run')),
+         'STORAGE_CANDIDATE')
+    net = d['network']
+    need(re.fullmatch('[a-z0-9][a-z0-9_-]{3,80}', net) and net not in ('bridge','host','none'),
+         'STORAGE_NETWORK')
+    if d.get('mail'):
+        mail.validate(d['mail'])
+        need(d['mail']['cluster']==d['cluster'],'STORAGE_MAIL_CLUSTER')
+    tenants = sorted(d['mail']['tenants'],key=mail.route) if d.get('mail') else []
+    overlay = mail.storage_overlay(tenants)
+    g = d['gateway']
+    need(g['name']==GATE and set(g['services'])=={GATE} and
+         g['networks']=={'private':{'external':True,'name':net}}, 'STORAGE_GATEWAY')
+    s = g['services'][GATE]
+    need(s.get('read_only') and s.get('cap_drop')==['ALL'] and 'no-new-privileges:true' in s['security_opt']
+         and not s.get('ports') and s.get('env_file') and set(s['networks'])=={'private'}, 'STORAGE_GATEWAY_SECURITY')
+    env = s['environment']
+    need(env.get('ZOESTORAGE_BIND')=='private' and env.get('ZOESTORAGE_PUBLICATION_ENABLED')=='1'
+         and env.get('HOME')=='/home/node', 'STORAGE_GATEWAY_MODE')
+    need(set(env)=={'HOME','ZOESTORAGE_BIND','ZOESTORAGE_PUBLICATION_ENABLED'} and
+         len(s['env_file'])==1 and not any(s.get(k) for k in
+         ('cap_add','devices','entrypoint','command','user','pid','ipc','extra_hosts','secrets','configs')),
+         'STORAGE_GATEWAY_OVERRIDE')
+    env['ZOESTORAGE_RECLAMATION_ENABLED']='1' if d.get('qualification') else '0'
+    if tenants:
+        aug = overlay['services'][GATE]
+        s['networks'] = aug['networks']
+        g['networks'].update(overlay['networks'])
+        env.update(aug['environment'])
+        mount = aug['volumes'][0]
+        mount['source'] = d['mailFile']
+        s['volumes'].append(mount)
+        mail.storage_namespace(d['namespace'])
+    expected = R2 if tenants else R2 - {mail.STORAGE_CREDENTIAL}
+    need(len(s['volumes'])==len(expected) and {v['target'] for v in s['volumes']}==expected and
+         all(v['type']=='bind' and v['read_only'] and Path(v['source']).is_absolute() and
+             v['bind']['create_host_path'] is False for v in s['volumes']), 'STORAGE_CREDENTIALS')
+    gateway = binding(g, [GATE], GATE, proof['revision'])
+    need(gateway['ref']==proof['ref'],'STORAGE_CANDIDATE_IMAGE')
+    companions=d['companions']
+    need({SIGNER,RENEWAL,DATABASE}<=set(companions),'STORAGE_HOSTING_INVENTORY')
+    for name,b in companions.items():
+        need(re.fullmatch('[a-zA-Z0-9_-]+',name) and re.fullmatch(r'[a-z0-9./_-]+@sha256:'+HEX,b['ref'])
+             and type(b['private']) is bool and (name!=DATABASE or b['private']) and
+             (not b['ref'].startswith('ghcr.io/jhector1/') or re.fullmatch(SHA,b['revision'])),
+             'STORAGE_COMPANION')
+    for name,suffix in [(SIGNER,'zoebuild-ingress-signer'),(RENEWAL,'zoebuild')]:
+        need(companions[name]['ref'].startswith('ghcr.io/jhector1/zoeskoul-'+suffix+'@'),
+             'STORAGE_HOSTING_IDENTITY')
+    plans = {}
+    for mode in ('local','remote'):
+        bundle = d[mode]
+        remote = mode=='remote'
+        versions=bundle['versions']
+        need(set(bundle)<={'zoeai','zoebuild','versions','tenants'} and set(versions)=={'zoeai','zoebuild'},'STORAGE_PRODUCT_VERSIONS')
+        groups = []
+        for product, names, project in [('zoeai',AI,'zoeai'),('zoebuild',BUILD,'zoebuild-web')]:
+            p = bundle[product]
+            need(p['name']==project and set(p['services'])==set(names),'STORAGE_CLIENT_PROJECT')
+            rev=versions[product]
+            if product=='zoeai':
+                need(all(x['environment'].get('ZOEAI_ROLE')==('gateway' if n=='zoeai' else 'worker')
+                         for n,x in p['services'].items()) and
+                     {n:x['environment'].get('ZOEAI_LANES') for n,x in p['services'].items()}==
+                     dict(zoeai=None,interactive='interactive,live-edit',generation='application-generation',
+                          media='media-generation',research='research'),
+                     'STORAGE_AI_LANES')
+            if remote:
+                aliases=[k for k,v in p['networks'].items() if v.get('name')==net]
+                need(len(aliases)<=1 and 'zoestorage' not in p['networks'],'STORAGE_CLIENT_NETWORK')
+                alias=aliases[0] if aliases else GATE
+                p['networks'][alias]={'external':True,'name':net}
+                for name in (names if product=='zoebuild' else ['media']):
+                    client(p['services'][name], alias, product, d['keys'][product])
+            groups.append(binding(p,names,product,rev))
+        need(set(bundle.get('tenants',{}))=={mail.route(t) for t in tenants},'STORAGE_TENANTS')
+        for t in tenants:
+            p = bundle['tenants'][mail.route(t)]
+            rev=d['mail']['source' if remote else 'rollbackSource']
+            for n in set(mail.active(t)) & {'clamd','listmonk'}:
+                companion=companions[p['name']+'-'+n+'-1']
+                need(companion['ref']==p['services'][n]['image'] and
+                     companion['ref'].endswith('@sha256:'+d['mail'][n]),'STORAGE_MAIL_ENGINE')
+            if remote:
+                mail.remote_storage_plan(p,t,d['namespace'])
+            names = [k for k in mail.active(t) if k.startswith('zoemail')]
+            group = binding(p,names,'zoemail',rev)
+            need(group['ref'].endswith('@sha256:'+d['mail']['mail' if remote else 'previous']) and
+                 p['name']=='zoemail-'+mail.route(t) and
+                 rev==d['mail']['source' if remote else 'rollbackSource'], 'STORAGE_MAIL_IDENTITY')
+            groups.append(group)
+        for group in groups:
+            for name in group['names']:
+                service = group['spec']['services'][name]
+                env = service.get('environment',{})
+                need(not any(k.endswith('_SECRET') and k.startswith('ZOESTORAGE_') for k in env),
+                     'STORAGE_INLINE_SECRET')
+                if not remote:
+                    targets={m['target'] for m in service.get('volumes',[]) if m.get('read_only') and m['type']=='bind'}
+                    if name in BUILD:
+                        need(a.MEDIA_TARGET in targets and (name not in a.PUBLISH_SERVICES or a.PUBLISH_TARGET in targets),
+                             'STORAGE_ROLLBACK_CREDENTIAL')
+                    if name in ('zoemail','zoemail-archive','zoemail-sync','zoemail-inventory'):
+                        need(mail.STORAGE_CREDENTIAL in targets,'STORAGE_ROLLBACK_CREDENTIAL')
+                    need('ZOESTORAGE_INTERNAL_URL' not in env and env.get('ZOEMAIL_STORAGE_MODE','local')=='local'
+                         and env.get('ZOEBUILD_PUBLICATION_STORAGE_MODE','local')=='local', 'STORAGE_LOCAL_MODE')
+                else:
+                    for v in service.get('volumes',[]):
+                        target = Path(v['target'])
+                        need(not any(target==Path(r) or target in Path(r).parents for r in R2)
+                             and not str(v.get('source','')).endswith('-r2.json') and
+                             target.name!='docker.sock', 'STORAGE_CLIENT_CREDENTIAL')
+        plans[mode] = groups
+    need(set(d['keys'])=={'zoeai','zoebuild'} and len(set(d['keys'].values()))==2,'STORAGE_SECRET_PATH')
+    cohort=image_set([gateway,*plans['remote']])
+    compat=d['compatibility']
+    need(compat['images']==cohort and compat['protocols']=={n:1 for n in cohort}
+         and all(type(v) is int for v in compat['protocols'].values()) and
+         re.fullmatch(HEX,compat['reviewSha256']),'STORAGE_INCOMPATIBLE')
+    p=dict(plans, gateway=gateway, candidate=proof, host=d['host'], network=net, keys=d['keys'],
+           cluster=d['cluster'], mail=d.get('mail'), namespace=d.get('namespace'), companions=companions,
+           compatibility=compat, qualification=d.get('qualification'), source=d['fromRelease'])
+    validate_scope(p)
+    if p['qualification']:
+        q=p['qualification']
+        scope=copy.deepcopy(dict(p,qualification=None))
+        scope['gateway']['spec']['services'][GATE]['environment']['ZOESTORAGE_RECLAMATION_ENABLED']='0'
+        need(q['scope']==signature(scope) and
+             all(re.fullmatch(HEX,q[k]) for k in ('dockerSha256','providerSha256','recoverySha256')),
+             'STORAGE_RECLAMATION_QUALIFICATION')
+    return p
+
+
+def signature(plan):
+    return a.sha(a.canonical(plan))
+
+
+def groups(release):
+    config=release['config']
+    if release['mode']=='remote':
+        return [config['gateway'],*config['remote']]
+    return config['local']
+
+
+def tracks(release, prior):
+    result={}
+    for g in groups(release):
+        for service in g['names']:
+            name=g['spec']['name']+'-'+service+'-1'
+            old=prior.get(name,{})
+            rollback=old.get('current') if old.get('current')!=g['ref'] else old.get('rollback')
+            revision=old.get('revision') if old.get('current')!=g['ref'] else old.get('rollbackRevision')
+            result[name]=dict(current=g['ref'],rollback=rollback,revision=g['revision'],rollbackRevision=revision)
+    return result
+
+
+def load_state(c,path):
+    if not os.path.lexists(path):
+        return {}
+    need(path.is_file() and not path.is_symlink(),'STORAGE_STATE_PATH')
+    state=c.read(path)
+    stamp=state.pop('seal',None)
+    need(state.get('schema')==2 and signature(state)==stamp,'STORAGE_STATE_REVIEW_REQUIRED')
+    return dict(state,seal=stamp)
+
+
+def save(c,path,state,**values):
+    # Archive before replacing the head. A crash between the two atomic
+    # writes leaves the previous head valid and archiving it again is safe.
+    if state:
+        archive=path.with_name('storage-event-'+state['seal']+'.json')
+        if archive.exists():
+            need(c.read(archive)==state,'STORAGE_HISTORY_DRIFT')
+        else:
+            c.atomic(archive,state)
+    event=dict(state,**values)
+    event.pop('seal',None)
+    event.update(time=c.now(),parent=state.get('seal'),event=os.urandom(16).hex(),schema=2)
+    event['seal']=signature(event)
+    c.atomic(path,event)
+    return event
+
+
+def proposal(doc,state):
+    intent=doc['intent']
+    source=doc['fromRelease']
+    need(source==(state.get('seal','bootstrap') if state.get('phase') in (None,'remote','local')
+                 else state['fromRelease']), 'STORAGE_STALE_RELEASE')
+    if intent=='activate':
+        target=dict(mode='remote',config=render(doc))
+    elif intent=='rollback':
+        target=state.get('rollback')
+        need(target and target['mode']=='remote' and state['current']['mode']=='remote',
+             'STORAGE_NO_REMOTE_ROLLBACK')
+    else:
+        need(intent=='legacy' and state and state['current']['mode']=='remote' and
+             re.fullmatch(HEX,doc.get('legacyReviewSha256','')), 'STORAGE_LEGACY_REVIEW')
+        target=dict(mode='local',config=state['current']['config'])
+    plan=dict(intent=intent,fromRelease=source,target=target,legacyReview=doc.get('legacyReviewSha256'))
+    config=target['config']
+    if state:
+        old=state['current']['config']
+        need(all(old[k]==config[k] for k in ('host','cluster','companions','network','keys','local','namespace')),
+             'STORAGE_SCOPE_CHANGE')
+        need(set(tracks(target,{}))-{GATE+'-'+GATE+'-1'}==
+             set(state['tracks'])-{GATE+'-'+GATE+'-1'},'STORAGE_ROSTER_CHANGE')
+        if state['phase'] not in ('remote','local'):
+            need(signature(plan)==state['plan'],'STORAGE_UNRECONCILED_PLAN')
+    return plan
+
+
+def transition(c,plan,action,engine,path,evidence=None):
+    old=load_state(c,path)
+    token=signature(plan)
+    target=plan['target']
+    config=target['config']
+    pending=old.get('phase') not in (None,'local','remote')
+    if pending:
+        need(old['plan']==token and old['pending']==target,'STORAGE_UNRECONCILED_PLAN')
+    else:
+        need(plan['fromRelease']==old.get('seal','bootstrap'),'STORAGE_STALE_RELEASE')
+        need(action in ('reserve','drain'),'STORAGE_DRAIN_REQUIRED')
+    current=old.get('current',dict(mode='local',config=config))
+    prior=old.get('tracks',tracks(current,{}))
+    if not pending:
+        instances=engine.baseline(current,old.get('instances'))
+        engine.retained(prior)
+        old=save(c,path,old,phase='reserved',instances=instances,current=current,tracks=prior,plan=token,
+                 fromRelease=plan['fromRelease'],pending=target,host=config['host'],intent=plan['intent'],
+                 challenge=None,review=None)
+    if action=='reserve':
+        need(old['phase']=='reserved','STORAGE_ALREADY_DRAINING')
+        return
+    if action=='cancel':
+        need(old['phase']=='reserved','STORAGE_ALREADY_DRAINING')
+        engine.baseline(current,old['instances'])
+        save(c,path,old,phase=current['mode'],pending=None,action='cancel')
+        return
+    engine.preflight(current,target)
+    if action=='drain':
+        if old['phase']=='reserved':
+            engine.retained(prior)
+            engine.baseline(current,old.get('instances'))
+        old=save(c,path,old,phase='stopping',challenge=None)
+        # The service names are invariant. Stop the union even after a
+        # partial apply. Clients must stop before the authority.
+        for g in reversed(config['remote']):
+            engine.stop(g)
+        engine.stop(config['gateway'])
+        engine.stopped(config)
+        save(c,path,old,phase='drained',challenge=os.urandom(24).hex())
+        return
+    need(old['phase']=='drained' and action in (plan['intent'],'recover'),'STORAGE_DRAIN_REQUIRED')
+    need(evidence and evidence.get('challenge')==old['challenge'] and evidence.get('plan')==token and
+         evidence.get('action')==action and type(evidence.get('unresolved')) is int and evidence['unresolved']==0 and
+         re.fullmatch(HEX,evidence.get('reviewSha256','')), 'STORAGE_REVIEW_REQUIRED')
+    chosen=current if action=='recover' else target
+    remote=chosen['mode']=='remote'
+    if not remote:
+        need(re.fullmatch(HEX,evidence.get('legacyReviewSha256','')) and
+             (action=='recover' or evidence['legacyReviewSha256']==plan['legacyReview']),'STORAGE_LEGACY_REVIEW')
+    if remote:
+        engine.compatible(chosen['config']['compatibility'])
+    if remote and chosen['config']['qualification']:
+        engine.qualified(chosen['config']['qualification'])
+    engine.stopped(config)
+    engine.settled(config,remote)
+    old=save(c,path,old,phase='applying',action=action,review=evidence)
+    dest=chosen['config']
+    if remote:
+        engine.up(dest['gateway'])
+        engine.ready(dest)
+    for group in dest[chosen['mode']]:
+        engine.up(group)
+        engine.verify(group,remote)
+    instances=engine.accept(chosen)
+    save(c,path,old,phase=chosen['mode'],pending=None,current=chosen,instances=instances,
+         tracks=tracks(chosen,prior),rollback=old.get('rollback') if action=='recover' else current)
+
+
+def healthy(row,required=True):
+    state=row['State']
+    return (state['Running'] and not state.get('Paused') and not state.get('Restarting') and not state.get('OOMKilled')
+            and state.get('Health',{}).get('Status') in (('healthy',) if required else (None,'healthy')))
+
+
+class Docker:
+    def __init__(self,c,qualification=None,compatibility=None):
+        self.compatibility=compatibility
+        self.qualification=qualification
+        self.docker = c.c.D
+        self.ids = {}
+
+    def run(self,args,body=None):
+        try:
+            return subprocess.run(self.docker+args, input=body or b'', stdout=subprocess.PIPE,
+                                  stderr=subprocess.DEVNULL, timeout=1200, check=True,
+                                  env={'PATH':'/usr/bin:/bin','HOME':'/root'}).stdout
+        except subprocess.SubprocessError:
+            raise RuntimeError('STORAGE_DOCKER_FAILED') from None
+
+    def compose(self,g,args):
+        # Selected services only. Never reconcile unrelated Compose projects.
+        spec = g['spec']
+        self.run(['compose','--env-file','/dev/null','-p',spec['name'],'-f','-',*args,*g['names']],
+                 a.canonical(spec).replace(b'$',b'$$'))
+
+    def inspect_release(self,release):
+        p=release['config']
+        need(socket.gethostname()==p['host'],'STORAGE_HOST')
+        for g in [*groups(release),*p['companions'].values()]:
+            ref=g['ref']
+            image,=json.loads(self.run(['image','inspect',ref]))
+            labels=image['Config'].get('Labels') or {}
+            need(ref in image['RepoDigests'] and image['Os']=='linux' and image['Architecture']=='amd64'
+                 and (not g.get('revision') or labels.get('org.opencontainers.image.revision')==g['revision']),
+                 'STORAGE_REVISION_MISMATCH')
+            if ref==p['gateway']['ref']:
+                need(image['Config']['User']=='node' and labels.get('org.zoeskoul.storage.protocol')=='1'
+                     and labels.get('org.zoeskoul.node-base')==p['candidate']['base'],'STORAGE_GATEWAY_IMAGE')
+            self.ids[ref]=image['Id']
+        self.files(p,release['mode'])
+        self.mail_projects(p,release['mode'])
+
+    def mail_projects(self,p,mode):
+        if not p['mail']:
+            return
+        for tenant in p['mail']['tenants']:
+            original=mail.compose(p['mail'],tenant,self.docker+['compose'],rollback=mode=='local')
+            if mode=='remote':
+                mail.remote_storage_plan(original,tenant,p['namespace'])
+            else:
+                for s in original['services'].values():
+                    for m in s.get('volumes',[]):
+                        if m['target']==mail.STORAGE_CREDENTIAL:
+                            m.setdefault('bind',{}).setdefault('create_host_path',False)
+            need(any(g['spec']==original for g in p[mode]),'STORAGE_MAIL_COMPOSE_DRIFT')
+
+    def files(self,p,mode):
+        s=p['gateway']['spec']['services'][GATE]
+        for m in s['volumes']:
+            path=Path(m['source'])
+            need(path.resolve()==path,'STORAGE_CREDENTIAL_ALIAS')
+            mail.protected(path)
+            if m['target']==mail.STORAGE_CREDENTIAL:
+                need(mail.storage_credential_namespace(path)==p['namespace'],'STORAGE_NAMESPACE_DRIFT')
+        by_target={m['target']:Path(m['source']) for m in s['volumes']}
+        a.distinct_publish_bucket(a.read_media_secret(by_target[a.MEDIA_TARGET],1000),
+                                  a.read_media_secret(by_target[a.PUBLISH_TARGET],1000,'publish'))
+        if mode=='local':
+            for group in p['local']:
+                for item in group['spec']['services'].values():
+                    for v in item.get('volumes',[]):
+                        if v['target']==mail.STORAGE_CREDENTIAL:
+                            need(mail.storage_credential_namespace(Path(v['source']))==p['namespace'],
+                                 'STORAGE_ROLLBACK_NAMESPACE')
+        self.keys={}
+        for product,name in [('zoebuild','ZOESTORAGE_BUILD_SECRET'),('zoeai','ZOESTORAGE_AI_SECRET')]:
+            path=Path(p['keys'][product])
+            mail.protected(path,0)
+            line,=path.read_text().splitlines()
+            need(path.resolve()==path and re.fullmatch(name+'=[a-f0-9]{64}',line),'STORAGE_KEY_DRIFT')
+            self.keys[product]=line
+        path=Path(s['env_file'][0])
+        mail.protected(path,0)
+        self.gateway_env=set(path.read_text().splitlines())
+        need(path.resolve()==path and len(self.gateway_env)==len(path.read_text().splitlines())==3 and
+             set(self.keys.values())<=self.gateway_env and
+             len({x.split('=')[1] for x in self.keys.values()})==2 and
+             any(re.fullmatch('ZOESTORAGE_DATABASE_URL=postgresql://zoestorage_runtime:[a-zA-Z0-9_%~.-]+@'
+                              'zoeskoul-postgres17(:5432)?/zoeskoul',x) for x in self.gateway_env),
+             'STORAGE_GATEWAY_ENV')
+        for g in p[mode]:
+            for n in g['names']:
+                for f in g['spec']['services'][n].get('env_file',[]):
+                    if f in p['keys'].values():
+                        continue
+                    file=Path(f)
+                    need(file.is_file() and file.resolve()==file and
+                         not any(re.search(r'(^AWS_|R2_(?!ARCHIVE$)|ZOESTORAGE_|ZOEMAIL_STORAGE_|ZOEBUILD_PUBLICATION_STORAGE_MODE)',
+                                           line.strip().partition('=')[0]) for line in file.read_text().splitlines()
+                                 if not line.lstrip().startswith('#')),'STORAGE_ENV_DRIFT')
+
+    def baseline(self,current,expected):
+        self.releases=[current]
+        self.inspect_release(current)
+        received=self.accept(current)
+        need(expected is None or received==expected,'STORAGE_CURRENT_DRIFT')
+
+        return received
+
+    def retained(self,prior):
+        for ref,rev in {(t['rollback'],t['rollbackRevision']) for t in prior.values() if t['rollback']}:
+            image,=json.loads(self.run(['image','inspect',ref]))
+            need(ref in image['RepoDigests'] and image['Config']['Labels']['org.opencontainers.image.revision']==rev,
+                 'STORAGE_MISSING_ROLLBACK')
+
+    def preflight(self,current,target):
+        self.releases=[current,target]
+        for release in self.releases:
+            self.inspect_release(release)
+        self.plan=target['config']
+        self.inventory(self.plan)
+
+    def compatible(self,expected):
+        path=self.compatibility
+        need(path is not None,'STORAGE_COMPATIBILITY_REQUIRED')
+        mail.protected(path,0)
+        raw=path.read_bytes()
+        need(path.resolve()==path and a.sha(raw)==expected['reviewSha256'],'STORAGE_COMPATIBILITY_RECEIPT')
+        proof=json.loads(raw)
+        need(proof['images']==expected['images'] and proof['protocols']==expected['protocols']
+             and proof['branch']=='main' and proof['passed'] is True,'STORAGE_COMPATIBILITY_SCOPE')
+
+    def qualified(self,q):
+        need(self.qualification is not None,'STORAGE_QUALIFICATION_REQUIRED')
+        for lane in ('docker','provider','recovery'):
+            path=self.qualification/(lane+'.json')
+            mail.protected(path,0)
+            raw=path.read_bytes()
+            need(path.resolve()==path and a.sha(raw)==q[lane+'Sha256'],'STORAGE_QUALIFICATION_RECEIPT')
+            proof=json.loads(raw)
+            need(proof['scope']==q['scope'] and proof['lane']==lane and proof['passed'] is True,
+                 'STORAGE_QUALIFICATION_SCOPE')
+
+    def settled(self,p,remote):
+        # Approved local database only. Query both durable dispatch journals
+        # under one snapshot after all writers have stopped.
+        sql="""BEGIN READ ONLY;
+        SET LOCAL statement_timeout='10s';
+        SELECT system_identifier FROM pg_control_system()
+        WHERE NOT pg_is_in_recovery()
+          AND NOT EXISTS (SELECT FROM public."ZoeStorageMutation" WHERE confirmed IS NULL"""
+        if not remote:
+            sql+=" OR action='retire'"
+        sql+=""") AND NOT EXISTS (SELECT FROM public."ZoeStorageBufferedDispatch" WHERE confirmed IS NULL);
+        COMMIT;"""
+        result=self.run(['exec','-u','postgres',DATABASE,'psql','-XwAtq','-v','ON_ERROR_STOP=1',
+                         '-d','zoeskoul','-c',sql])
+        need(result.decode().splitlines()==[p['cluster']],'STORAGE_UNSETTLED_OR_WRONG_CLUSTER')
+
+    def inventory(self,p):
+        allowed={}
+        for release in self.releases:
+            for group in groups(release):
+                for name in group['names']:
+                    allowed.setdefault((group['spec']['name'],name),set()).add(self.ids[group['ref']])
+        ids=self.run(['ps','-aq','--no-trunc']).decode().split()
+        rows=json.loads(self.run(['container','inspect',*ids])) if ids else []
+        found={}
+        peers={}
+        sources=protected_sources(p)
+        for row in rows:
+            labels=row['Config'].get('Labels') or {}
+            pair=tuple(labels.get('com.docker.compose.'+x) for x in ('project','service'))
+            name=row['Name'].lstrip('/')
+            if pair in allowed:
+                need(name=='-'.join([*pair,'1']) and pair not in found and row['Image'] in allowed[pair],
+                     'STORAGE_CONTAINER_DRIFT')
+                found[pair]=row
+                continue
+            if pair==(GATE,GATE) and not row['State']['Running']:
+                # Stopped gateway left by explicit legacy rollback. Its image
+                # remains protected by Docker and the canonical housekeeper.
+                need(name=='zoestorage-zoestorage-1' and row['State']['Status']=='exited' and
+                     row['Config']['Image'].startswith(mail.STORAGE_IMAGE),'STORAGE_STOPPED_GATEWAY')
+                continue
+            need(not any(overlaps(m['Destination'],R2) or overlaps(m.get('Source',''),sources) or
+                         m.get('Source','').endswith('-r2.json') for m in row['Mounts']) and
+                 not any(x.startswith('ZOESTORAGE_') for x in row['Config'].get('Env') or []),
+                 'STORAGE_UNKNOWN_CONSUMER')
+            if name in p['companions']:
+                b=p['companions'][name]
+                need(row['Image']==self.ids[b['ref']] and healthy(row,False),'STORAGE_COMPANION_DRIFT')
+                peers[name]=row
+            else:
+                need(pair[0] not in {project for project,_ in allowed} and
+                     not str(pair[0]).startswith('zoemail-') and pair[0]!=GATE,'STORAGE_UNREVIEWED_SERVICE')
+        need(set(peers)==set(p['companions']),'STORAGE_COMPANION_MISSING')
+        self.peers=peers
+        self.networks(p,found,peers)
+        return found
+
+    def networks(self,p,found,peers):
+        for key,n in p['gateway']['spec']['networks'].items():
+            net,=json.loads(self.run(['network','inspect',n['name']]))
+            need(net['Driver']=='bridge' and net['Name']==n['name'],'STORAGE_NETWORK_DRIFT')
+            members=set(net.get('Containers') or {})
+            if key=='private':
+                expected={r['Id'] for name,r in peers.items() if p['companions'][name]['private']}
+                need(expected<=members,'STORAGE_PRIVATE_PEER_MISSING')
+                allowed=expected|{r['Id'] for (proj,_),r in found.items() if proj in (GATE,'zoeai','zoebuild-web')}
+            else:
+                tenant=n['name'].removesuffix('-mail_storage')
+                labels=net.get('Labels') or {}
+                need(net['Internal'] and labels.get('zoemail.scope')=='mail_storage' and
+                     labels.get('zoemail.tenant')==tenant.removeprefix('zoemail-'),'STORAGE_TENANT_NETWORK')
+                allowed={r['Id'] for (project,name),r in found.items()
+                         if project==GATE or project==tenant and name in mail.STORAGE_LANES}
+            need(members<=allowed,'STORAGE_NETWORK_PEERS')
+
+    def accept(self,release):
+        self.plan=p=release['config']
+        remote=release['mode']=='remote'
+        if remote:
+            self.ready(p)
+        for g in p[release['mode']]:
+            self.verify(g,remote)
+        rows=self.inventory(p)
+        if not remote:
+            need(not rows.get((GATE,GATE),{}).get('State',{}).get('Running'),'STORAGE_LEGACY_GATEWAY')
+        return {r['Name'][1:]:r['Id'] for r in [*rows.values(),*self.peers.values()] if r['State']['Running']}
+
+    def stop(self,g):
+        if g['names']==[GATE] and (GATE,GATE) not in self.inventory(self.plan):
+            return
+        self.compose(g,['stop','--timeout','940'])
+
+    def stopped(self,p):
+        need(all(r['State']['Status'] in ('exited','created') for r in self.inventory(p).values()),
+             'STORAGE_STILL_RUNNING')
+
+    def up(self,g):
+        self.compose(g,['up','-d','--no-build','--pull','never','--no-deps','--force-recreate',
+                        '--wait','--wait-timeout','180'])
+
+    def verify(self,g,remote):
+        rows = self.inventory(self.plan)
+        for name in g['names']:
+            row = rows[g['spec']['name'],name]
+            need(healthy(row) and row['Image']==self.ids[g['ref']] and row['Config']['Image']==g['ref']
+                 and not row['HostConfig']['Privileged'], 'STORAGE_CONTAINER')
+            env = row['Config']['Env']
+            mounts = row['Mounts']
+            spec = g['spec']['services'][name]
+            networks=row['NetworkSettings']['Networks']
+            expected={g['spec']['networks'][n]['name'] for n in spec['networks']}
+            need(expected==set(networks),'STORAGE_NETWORK_DRIFT')
+            if name==GATE:
+                hc=row['HostConfig']
+                configured=self.gateway_env|{k+'='+v for k,v in spec['environment'].items()}
+                actual=[x for x in env if x.startswith(('ZOESTORAGE_','HOME=','AWS_','R2_'))]
+                need(set(actual)==configured and len(actual)==len(configured) and
+                     not hc.get('PublishAllPorts') and hc.get('PidMode')!='host' and hc.get('IpcMode')!='host'
+                     and row['Config']['User']=='node' and hc.get('CapDrop')==['ALL'] and not hc.get('CapAdd')
+                     and any(x in hc['SecurityOpt'] for x in ('no-new-privileges','no-new-privileges:true'))
+                     and all(GATE in (n.get('Aliases') or []) for n in networks.values()),
+                     'STORAGE_GATEWAY_PERMISSIONS')
+                need(not row['HostConfig'].get('PortBindings') and row['HostConfig']['ReadonlyRootfs']
+                     and all(m['Type']=='bind' or (m['Type']=='tmpfs' and m['Destination']=='/tmp') for m in mounts)
+                     and {(v['source'],v['target'],False) for v in spec['volumes']}==
+                     {(m.get('Source'),m['Destination'],m['RW']) for m in mounts if m['Type']!='tmpfs'}
+                     and {v['name'] for v in g['spec']['networks'].values()}==
+                     set(row['NetworkSettings']['Networks']), 'STORAGE_GATEWAY_DRIFT')
+                continue
+            need([x for x in env if x.startswith('ZOESTORAGE_INTERNAL_URL=')]==
+                 (['ZOESTORAGE_INTERNAL_URL='+URL] if remote and (name not in AI or name=='media') else []),'STORAGE_CLIENT_MODE')
+            if name in BUILD and remote:
+                need('ZOEBUILD_PUBLICATION_STORAGE_MODE=remote' in env,'STORAGE_PUBLICATION_MODE')
+            if name.startswith('zoemail') and remote:
+                need('ZOEMAIL_STORAGE_MODE=remote' in env and 'ZOEMAIL_STORAGE_NAMESPACE='+self.plan['namespace'] in env,
+                     'STORAGE_MAIL_MODE')
+            if not remote:
+                need(all((m['Type']=='bind' and not m['RW']) if m['Destination'] in R2 else
+                         not overlaps(m.get('Source',''),protected_sources(self.plan)) and
+                         not overlaps(m['Destination'],R2) and not m.get('Source','').endswith('-r2.json')
+                         for m in mounts) and
+                     {(m['Source'],m['Destination'],m['RW']) for m in mounts if m['Destination'] in R2}==
+                     {(m['source'],m['target'],False) for m in spec.get('volumes',[]) if m['target'] in R2} and
+                     not any(x.startswith(('ZOESTORAGE_','ZOEMAIL_STORAGE_MODE=remote',
+                                           'ZOEBUILD_PUBLICATION_STORAGE_MODE=remote')) for x in env),
+                     'STORAGE_LEGACY_DRIFT')
+            if remote:
+                need(not any(overlaps(m.get('Source',''),protected_sources(self.plan)) or
+                             overlaps(m['Destination'],R2) or m['Destination'] in R2 or m.get('Source','').endswith('-r2.json') for m in mounts)
+                     and not any(re.search('(^AWS_|R2_(?!ARCHIVE$)|ZOESTORAGE_DATABASE)',x.split('=',1)[0]) for x in env),
+                     'STORAGE_CLIENT_CREDENTIAL')
+                secrets = {x for x in env if x.startswith('ZOESTORAGE_') and '_SECRET=' in x}
+                expected = {self.keys['zoebuild']} if name in BUILD else {self.keys['zoeai']} if name=='media' else set()
+                need(secrets==expected,'STORAGE_CLIENT_SECRETS')
+                if name in BUILD or name=='media' or name in mail.STORAGE_LANES:
+                    self.probe(row['Id'],URL)
+
+    def probe(self,cid,url):
+        self.run(['exec',cid,'node','-e',
+                  "fetch('"+url+"/ready',{signal:AbortSignal.timeout(5000)}).then(r=>process.exit(r.status===204?0:1))"])
+
+    def ready(self,p):
+        self.plan=p
+        self.verify(p['gateway'],True)
+        self.probe(self.inventory(p)[GATE,GATE]['Id'],'http://127.0.0.1:8078')
+
+
+def main(c,argv):
+    parser=argparse.ArgumentParser(prog='deploy.sh storage')
+    parser.add_argument('action',choices=['plan','reserve','cancel','drain','activate','rollback','legacy','recover'])
+    parser.add_argument('manifest',type=Path)
+    parser.add_argument('--approve-plan')
+    parser.add_argument('--review',type=Path)
+    parser.add_argument('--qualification',type=Path)
+    parser.add_argument('--compatibility',type=Path)
+    args=parser.parse_args(argv)
+    path=c.BASE/'storage-transition.json'
+    if args.action=='plan':
+        plan=proposal(c.read(args.manifest),load_state(c,path))
+        print('STORAGE_PLAN_SHA256='+signature(plan))
+        config=plan['target']['config']
+        print('STORAGE_QUALIFICATION_SCOPE='+(config['qualification'] or {}).get('scope',signature(config)))
+        return
+    # Source integration does not authorize a remote writer. Its candidate
+    # pull/slot handoff and companion lifecycle are not yet unified with HK3C3.
+    need(False,'STORAGE_CANONICAL_ADMISSION_QUALIFICATION_REQUIRED')
+    need(os.geteuid()==0,'STORAGE_OPERATOR_REQUIRED')
+    mail.protected(args.manifest,0)
+    if args.review:
+        mail.protected(args.review,0)
+    fd=c.lock(c.BASE/'deployment.lock',storage=True)
+    try:
+        hk=c.c.host_housekeeper()
+        need(callable(getattr(hk,'storage_state',None)) and
+             {'ghcr.io/jhector1/zoeskoul-'+x for x in ('zoestorage','zoeai')}<=hk.managed_repos('web'),
+             'STORAGE_HOUSEKEEPER_REQUIRED')
+        plan=proposal(c.read(args.manifest),load_state(c,path))
+        need(args.approve_plan==signature(plan),'STORAGE_OPERATOR_APPROVAL')
+        transition(c,plan,args.action,Docker(c,args.qualification,args.compatibility),path,c.read(args.review) if args.review else None)
+        state=load_state(c,path)
+        print('STORAGE_PHASE='+state['phase'])
+        print('STORAGE_RELEASE='+state['seal'])
+    finally:
+        os.close(fd)

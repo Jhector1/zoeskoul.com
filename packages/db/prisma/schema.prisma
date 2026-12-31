@@ -4202,3 +4202,72 @@ model ZoeAiNonce {
   expires DateTime @db.Timestamptz(6)
   @@index([expires])
 }
+
+model ZoeStorageNonce {
+  nonce String @id @db.Uuid
+  expires DateTime @db.Timestamptz(6)
+  @@index([expires])
+}
+
+model ZoeStorageAdoption {
+  fingerprint String @id @db.VarChar(64)
+  family String
+  observed DateTime @default(now()) @db.Timestamptz(6)
+}
+
+// Short-lived transport capabilities; MailPrivateObject remains authoritative.
+model ZoeStorageMailGrant {
+  tokenHash String @id @db.VarChar(64)
+  tenantId String
+  runtimeLogin String @db.VarChar(63)
+  objectKey String
+  namespace String
+  kind String
+  sha256 String
+  byteLength Int
+  operation String
+  expires DateTime @db.Timestamptz(6)
+  claimedAt DateTime? @db.Timestamptz(6)
+  @@index([expires])
+}
+
+// Non-expiring, at-most-once external creation dispatch evidence.
+model ZoeStorageOriginalDispatch {
+  writeId String @id @db.VarChar(32)
+  dispatched DateTime @default(now()) @db.Timestamptz(6)
+}
+
+// Durable at-most-once screenshot write dispatch evidence.
+model ZoeStorageThumbnailDispatch {
+  operationId String @id @db.Uuid
+  dispatched DateTime @default(now()) @db.Timestamptz(6)
+}
+
+model ZoeStorageBufferedDispatch {
+  identity String @id
+  objectKey String @unique
+  byteLength BigInt
+  dispatched DateTime @default(now()) @db.Timestamptz(6)
+  confirmed DateTime? @db.Timestamptz(6)
+}
+
+model ZoeStorageMutation {
+  id String @id @db.Uuid
+  objectKey String
+  action String
+  dispatched DateTime @default(now()) @db.Timestamptz(6)
+  confirmed DateTime? @db.Timestamptz(6)
+  @@index([objectKey])
+}
+
+model ZoeStorageOrphanReview {
+  id String @id @db.Uuid
+  ownerId String
+  buildProjectId String
+  objectKey String @unique
+  operationKey String
+  byteLength BigInt
+  reviewSha256 String
+  eligibleAt DateTime @db.Timestamptz(6)
+  revokedAt DateTime? @db.Timestamptz(6)
+}

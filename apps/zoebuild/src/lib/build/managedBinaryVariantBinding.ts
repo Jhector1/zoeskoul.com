@@ -1,3 +1,4 @@
+import {variantKey} from "@zoeskoul/storage-core/keys";
 import {ZOEBUILD_PROJECT_LIMITS} from "@zoeskoul/build-executor-contracts";
 /** Server-side bridge from an already verified derivative to the existing managed
  * revision manifest. No source mutation, provider dispatch, uploads or journal writes.
@@ -19,7 +20,7 @@ export function managedAssetFromVerifiedVariant(input:Readonly<{
   scope:ManagedBinaryScope;variant:CatalogVariant;bytes:Uint8Array;
 }>):ServerVerifiedBinaryAsset {
   const {scope,variant,bytes}=input;
-  const expectedIdentity=`project-media-variants/${scope.ownerId}/${scope.buildProjectId}/${variant.sourceAssetId}/${variant.sourceSha256}/${variant.profileId}`;
+  const expectedIdentity=variantKey(scope.ownerId,scope.buildProjectId,variant.sourceAssetId,variant.sourceSha256,variant.profileId);
   if (variant.identity!==expectedIdentity || variant.ownerId!==scope.ownerId || variant.buildProjectId!==scope.buildProjectId ||
       !(bytes instanceof Uint8Array) || bytes.byteLength!==variant.byteLength || bytes.byteLength<1 || bytes.byteLength>ZOEBUILD_PROJECT_LIMITS.maxBinaryFileBytes ||
       createHash("sha256").update(bytes).digest("hex")!==variant.sha256) {

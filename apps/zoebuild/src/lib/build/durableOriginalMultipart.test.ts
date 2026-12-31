@@ -141,3 +141,45 @@ it("rejects a recovery result for a different write identity",async()=>{
  await expect(f.service.start(owner,assetId)).rejects.toThrow("BUILD_MEDIA_MULTIPART_RECONCILIATION_REQUIRED");
  expect(f.session()?.phase).toBe("starting");expect(f.reserved()).toBe(bytes.length);
 });
+
+it("delegates completion without local commit or verification and retains the reservation on failure",async()=>{
+ const f=fixture(),assetId=await uploaded(f);
+ let attempts=0;
+ const service=createDurableOriginalMultipart(f.journal,f.store,undefined,async(scope,id,identity)=>{
+  expect(scope).toEqual(owner);expect(id).toBe(assetId);
+  expect(identity.uploadId).toBe("remote-id");expect(f.session()?.phase).toBe("completing");
+  if(++attempts===1)throw Error("remote unavailable");
+ });
+ await expect(service.complete(owner,assetId)).rejects.toThrow("remote unavailable");
+ expect(f.session()?.phase).toBe("completing");expect(f.reserved()).toBe(bytes.length);
+ expect((await service.complete(owner,assetId)).phase).toBe("verified");
+ expect(attempts).toBe(2);expect(f.events.filter(e=>e==="r2-complete")).toEqual([]);
+ expect(f.reserved()).toBe(bytes.length);
+});
+
+it("delegates creation and parts without a local adapter and retains journal authority on failure",async()=>{
+ const f=fixture();let begins=0,parts=0;
+ const service=createDurableOriginalMultipart(f.journal,undefined,undefined,async()=>{}, {
+  async start(s,recover){
+   expect(s.scope).toEqual(owner);expect(f.session()?.phase).toBe("starting");begins++;
+   return recover?f.store.recoverStartedUpload():f.store.begin({key:s.key,writeId:s.writeId,byteLength:s.byteLength,mimeType:s.mimeType});
+  },
+  async part(s,id,n,data,hash){
+   expect(s.scope).toEqual(owner);expect(f.session()?.phase).toBe("uploading");expect(hash).toBe(digest(data));
+   expect(f.events.filter(e=>e==="part-claimed")).toHaveLength(1);parts++;
+   return f.store.putPart(id,n,data);
+  },
+ });
+ const {assetId}=await service.admit(owner,request);f.controls.beginCreatedButFails=true;
+ await expect(service.start(owner,assetId)).rejects.toThrow("lost begin response");
+ expect(f.session()?.phase).toBe("starting");expect(f.reserved()).toBe(bytes.length);
+ expect((await service.start(owner,assetId)).phase).toBe("uploading");expect(begins).toBe(2);
+ f.controls.partFails=true;await expect(service.uploadPart(owner,assetId,1,bytes)).rejects.toThrow("lost part");
+ expect(f.reserved()).toBe(bytes.length);expect((await service.status(owner,assetId)).receivedParts).toEqual([]);
+ const changed=bytes.slice();changed[0]^=1;
+ await expect(service.uploadPart(owner,assetId,1,changed)).rejects.toThrow("BUILD_MEDIA_MULTIPART_CONFLICT");
+ // A retry with the same journaled digest is allowed and records the receipt.
+ f.controls.partFails=false;await service.uploadPart(owner,assetId,1,bytes);
+ expect(parts).toBe(2);expect((await service.status(owner,assetId)).receivedParts).toEqual([1]);
+ expect((await service.complete(owner,assetId)).phase).toBe("verified");expect(f.reserved()).toBe(bytes.length);
+});

@@ -1,3 +1,4 @@
+import {publicationKey} from "@zoeskoul/storage-core/keys";
 import "server-only";
 import {observeHostedRuntimeSubstage} from "./hostedPublicationFailureEvidence";
 import { createHash, randomUUID } from "node:crypto";
@@ -31,7 +32,7 @@ function scopeWhere(s:Scope){
 }
 export function fencedBundleKey(ownerId:string,projectId:string,target:{sourceVersion:number;artifactHash:string;objectSha256:string}){
   need(ID.test(ownerId)&&ID.test(projectId)&&Number.isSafeInteger(target.sourceVersion)&&target.sourceVersion>0&&target.sourceVersion<=2147483647&&HEX.test(target.artifactHash)&&HEX.test(target.objectSha256),"FENCED_BUNDLE_IDENTITY_INVALID");
-  return `published-artifacts/${ownerId}/${projectId}/${target.sourceVersion}/${target.artifactHash}/${target.objectSha256}`;
+  return publicationKey(ownerId,projectId,target.sourceVersion,target.artifactHash,target.objectSha256);
 }
 export function verifyFencedCandidate(s:Scope,ref:TanstackPublishArtifactReference,bytes:HostedBundle){
   const target={sourceVersion:ref.sourceVersion,artifactHash:ref.artifactSha256,objectSha256:ref.objectSha256};

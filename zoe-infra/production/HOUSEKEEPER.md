@@ -18,7 +18,7 @@ retention engine is introduced.
   registry identity, or an unresolved recovery operation remains a reported
   blocker until reconciled. A completed one-shot container does not get a new
   permanent release slot. No container is removed by this controller.
-- Known Web release families: ZoeBuild, shared Web, Accounts, Payments, ZoeMail,
+- Known Web release families include ZoeStorage, ZoeAI, ZoeBuild, shared Web, Accounts, Payments, ZoeMail,
   signer and the audited ZileCommerce release repositories. Known Infra families:
   Runner and the independently pinned thumbnail renderer. The latter is audit
   only pending integration with its executor pin authority. Unknown/third-party
@@ -1080,3 +1080,41 @@ rootless daemon observations, and live student acceptance remain outstanding.
 The old startup reaper is never used as a deployment drain. Neither automatic
 rollback after an uncertain replacement nor runtime/Judge0 image changes are
 included. See `hosts/runner/README.md` for the exact refusal conditions.
+
+## ZoeStorage and ZoeAI
+
+The scheduled Web run consumes the protected storage-transition.json completed head under the deployment lock. Each release track retains the current and last distinct rollback digest. A pending storage reservation blocks eviction. Use the storage controller for recovery and see docs/zoestorage/retention.md for the enrollment, verification and exception policy.
+
+
+### HK3C3K — Manual Learning operator front end (source only)
+
+`learning_release_operator.py` adds the CI-bound local plan and exact
+approval entry point for the existing HK3C3J owner. The common CI job/attempt
+verification, installed module pins, sealed SSH transport and private plan
+persistence are factored into `release_operator_common.py`, reused by Payment
+and Learning. The existing Payment CLI and its product-specific checks remain
+intact; old saved operator approvals cannot be reused after a code-pin change.
+Do not upgrade the installed controller during an incomplete release.
+
+Learning review requires the successful existing Runner-only CI workflow,
+Linux disk acceptance, the exact tested push digest, an immutable registry
+reference, and a clean local/remote main. The plan and recovery are bound to
+its own Infra role and existing Learning scope; the host entry holds the
+canonical deployment lock through the owning controller. The operator front
+end does not create a second retention, workload or recovery mechanism.
+The first fence-capable transition, actual CI API/log format, rootless daemon
+and Compose staging rehearsal, and live student acceptance remain mandatory.
+See the Runner README for the future operator interface. No runtime image,
+Judge0, PostgreSQL, gateway, Build Runner or production mutation is authorized
+by this source checkpoint.
+
+## Integrated Storage release boundary
+
+Receipt-backed Storage and five-lane AI retention on Web is distinct from generic
+release admission. Without complete sealed live receipt evidence both families
+remain deferred. A pending Storage transition blocks image eviction; a remote
+Storage head also fences ordinary direct and native stage writers. Storage
+mutating CLI actions remain disabled in the integrated source until the owning
+Storage transition consumes the canonical slot reservation, reconciles companion
+upgrades and passes external qualification. Planning and offline transition tests
+remain available. Do not bypass the fence or enable reclamation.

@@ -196,6 +196,7 @@ export const ZOEBUILD_MEDIA_LIMITS = Object.freeze({
   optimizationVideoMs: 11_000,
   altTextChars: 300,
   originalPartBytes: 16 * 1024 * 1024,
+  originalRangeBytes: 16 * 1024 * 1024,
   originalMaxParts: 10_000,
   shopifyPublishBytes: 20 * 1024 * 1024,
 } as const);

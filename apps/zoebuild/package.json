@@ -21,6 +21,8 @@
     "generation:worker:check": "NODE_ENV=development node ../../scripts/run-with-shared-env.mjs node scripts/zoebuild-generation-worker.cjs --check"
   },
   "dependencies": {
+    "@zoeskoul/storage-client": "workspace:*",
+    "@zoeskoul/storage-core": "workspace:*",
     "@zoeskoul/ai-json": "workspace:*",
     "@zoeskoul/api-contracts": "workspace:*",
     "@zoeskoul/app-config": "workspace:*",
