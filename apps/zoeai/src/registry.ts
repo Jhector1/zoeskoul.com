@@ -11,7 +11,8 @@ import {readProductionAiBillingRegistry,type TextOperation} from '@zoeskoul/ai-c
 import {validateProductionZoeBuildBillingRegistry} from '@zoeskoul/ai-core/reviewedAiBillingRegistry'
 import {operationCandidate,providerCredential,conversationRoute} from '@zoeskoul/ai-core/zoeProductionBillingGate'
 import {ZOE_EDIT_REQUEST_MAX_BYTES} from '@zoeskoul/ai-core/zoeSourceEditLimits'
-import {requestZoePublicWebSearch,publicWebSearchDecision} from '@zoeskoul/ai-core/zoePublicWebSearch'
+import {publicWebSearchDecision} from '@zoeskoul/ai-core/zoePublicWebSearch'
+import {requestZoePublicWebSearch} from './publicWebSearch'
 import {Refused,providerLimit} from './store'
 import type {Resolve} from './worker'
 

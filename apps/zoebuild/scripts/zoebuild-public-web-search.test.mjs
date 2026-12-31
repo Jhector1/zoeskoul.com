@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {publicWebSearchDecision,renderZoeSearchResponse,requestZoePublicWebSearch} from "@zoeskoul/ai-core/zoePublicWebSearch";
+import {publicWebSearchDecision,renderZoeSearchResponse,ZoeWebSearchFailure} from "@zoeskoul/ai-core/zoePublicWebSearch";
+import {requestZoePublicWebSearch} from "../../zoeai/src/publicWebSearch.ts";
 
 const question="Search the web for the latest React release";
 const url="https://react.dev/blog";
@@ -53,7 +54,7 @@ test("wrong model, private query, provider errors and oversized bodies fail clos
  const notCalled=()=>{assert.fail("unexpected provider call");};
  await assert.rejects(requestZoePublicWebSearch(question,"other","secret",notCalled),/ZOE_WEB_SEARCH_UNAVAILABLE/);
  await assert.rejects(requestZoePublicWebSearch("Search the web for my password","gpt-6-luna","secret",notCalled),/ZOE_WEB_SEARCH_UNAVAILABLE/);
- await assert.rejects(requestZoePublicWebSearch(question,"gpt-6-luna","secret",async()=>new Response("secret provider message",{status:403})),/^Error: ZOE_WEB_SEARCH_UNAVAILABLE$/);
+ await assert.rejects(requestZoePublicWebSearch(question,"gpt-6-luna","secret",async()=>new Response("secret provider message",{status:403})),error=>error instanceof ZoeWebSearchFailure&&error.message==="ZOE_WEB_SEARCH_UNAVAILABLE"&&error.stage==="http"&&error.status===403);
  await assert.rejects(requestZoePublicWebSearch(question,"gpt-6-luna","secret",async()=>new Response("x".repeat(1024*1024+1))),/ZOE_WEB_SEARCH_UNAVAILABLE/);
 });
 

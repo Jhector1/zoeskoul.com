@@ -87,3 +87,5 @@ frames and worker scheduling, but synthetic inference and fixture authority.
 The sample is not a production SLO or a real provider throughput test.
 Performance budgets should be reviewed across repeated runs rather than
 adding host-sensitive hard timing assertions to the functional suite.
+
+V1.2E7A: the public search provider request has moved to ZoeAI; run the existing Build presentation suite and the ZoeAI suite together. The historical operator test remains at its original path and imports the provider implementation for testing only. Run it from the repository with `bash zoe-infra/hosts/zoebuild/deploy.sh live-web-search-self-test`, which uses the ZoeAI package’s installed TypeScript loader. No live request is used by these tests.
