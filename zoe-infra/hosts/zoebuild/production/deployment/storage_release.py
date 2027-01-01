@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import socket
 import subprocess
+import time
 
 import activation as a
 import mail_release as mail
@@ -459,6 +460,74 @@ def proposal(doc,state):
     return plan
 
 
+
+def startup_groups(c,path,state,chosen,engine,admitted):
+    """Resume a first-install startup without reissuing an uncertain Compose up.
+
+    Only the enclosing activation transaction may call transition while the
+    public/private admission and cross-host guards hold. The sealed Storage
+    head records a per-project dispatch and verified container identities.
+    Partial projects or changed verified identities require forward review.
+    """
+    dest=chosen['config']
+    ordered=groups(chosen)
+    need(chosen['mode']=='remote' and state['phase']=='applying',
+         'STORAGE_STARTUP_PHASE')
+    projects=[g['spec']['name'] for g in ordered]
+    need(len(set(projects))==len(projects),'STORAGE_STARTUP_PROJECTS')
+    history=state.get('startup')
+    need(isinstance(history,list) and len(history)<=len(ordered) and
+         all(isinstance(item,dict) and set(item)=={'project','before','verified'}
+             and item['project']==projects[i] and
+             (item['verified'] is not None or i==len(history)-1)
+             for i,item in enumerate(history)), 'STORAGE_STARTUP_HISTORY')
+
+    def verify(g, entry):
+        before=entry['before']
+        live=engine.startup_snapshot(g)
+        names=set(g['names'])
+        need(set(before)==set(live)==names and all(
+            row is not None and row['running'] is True and row['status']=='running' and
+            row['image']==admitted[g['ref']] and row['ref']==g['ref'] and
+            (before[n] is None or before[n]['id']!=row['id'])
+            for n,row in live.items()),'STORAGE_STARTUP_OUTCOME_REVIEW:'+entry['project'])
+        if entry['verified'] is not None:
+            need(live==entry['verified'],'STORAGE_STARTUP_IDENTITY_DRIFT:'+entry['project'])
+        if g['spec']['name']==GATE:
+            engine.ready(dest)
+        else:
+            engine.verify(g,True)
+        need(engine.startup_snapshot(g)==live,'STORAGE_STARTUP_IDENTITY_DRIFT:'+entry['project'])
+        return live
+
+    for i,g in enumerate(ordered):
+        engine.verify_admitted(admitted)
+        history=state['startup']
+        if i<len(history):
+            entry=history[i]
+        else:
+            before=engine.startup_snapshot(g)
+            need(set(before)==set(g['names']) and all(
+                row is None or row['running'] is False and row['status'] in ('exited','created')
+                for row in before.values()),'STORAGE_STARTUP_BASELINE:'+projects[i])
+            entry=dict(project=projects[i],before=before,verified=None)
+            state=save(c,path,state,startup=[*history,entry])
+            need(engine.startup_snapshot(g)==before,'STORAGE_STARTUP_BASELINE_DRIFT:'+projects[i])
+            # The intent is already durable. If Compose fails, reentry may
+            # observe its outcome but never automatically resubmit it.
+            engine.up(g)
+        verified=verify(g,entry)
+        if entry['verified'] is None:
+            state=save(c,path,state,startup=[*state['startup'][:i],dict(entry,verified=verified)])
+    instances=engine.accept(chosen)
+    for g,entry in zip(ordered,state['startup']):
+        verified=entry['verified']
+        need(engine.startup_snapshot(g)==verified and all(
+            instances.get(g['spec']['name']+'-'+n+'-1')==row['id']
+            for n,row in verified.items()),'STORAGE_STARTUP_ACCEPTANCE_DRIFT:'+entry['project'])
+    return state,instances
+
+
 def transition(c,plan,action,engine,path,evidence=None):
     old=load_state(c,path)
     token=signature(plan)
@@ -477,7 +546,7 @@ def transition(c,plan,action,engine,path,evidence=None):
         engine.retained(prior)
         old=save(c,path,old,phase='reserved',instances=instances,current=current,tracks=prior,plan=token,
                  fromRelease=plan['fromRelease'],pending=target,host=config['host'],intent=plan['intent'],
-                 challenge=None,review=None,firstAdmission=None,consumerAdmission=None)
+                 challenge=None,review=None,firstAdmission=None,consumerAdmission=None,startup=None)
     if action=='reserve':
         need(old['phase']=='reserved','STORAGE_ALREADY_DRAINING')
         return
@@ -525,6 +594,7 @@ def transition(c,plan,action,engine,path,evidence=None):
     if admitted is not None:
         engine.verify_admitted(admitted)
     if action=='drain':
+        need(not (first_install and old['phase']=='applying'),'STORAGE_STARTUP_FORWARD_REVIEW_REQUIRED')
         if old['phase']=='reserved':
             engine.retained(prior)
             engine.baseline(current,old.get('instances'))
@@ -537,7 +607,8 @@ def transition(c,plan,action,engine,path,evidence=None):
         engine.stopped(config)
         save(c,path,old,phase='drained',challenge=os.urandom(24).hex())
         return
-    need(old['phase']=='drained' and action in (plan['intent'],'recover'),'STORAGE_DRAIN_REQUIRED')
+    resuming=(first_install and old['phase']=='applying' and action==plan['intent'])
+    need((old['phase']=='drained' or resuming) and action in (plan['intent'],'recover'),'STORAGE_DRAIN_REQUIRED')
     need(evidence and evidence.get('challenge')==old['challenge'] and evidence.get('plan')==token and
          evidence.get('action')==action and type(evidence.get('unresolved')) is int and evidence['unresolved']==0 and
          re.fullmatch(HEX,evidence.get('reviewSha256','')), 'STORAGE_REVIEW_REQUIRED')
@@ -550,25 +621,41 @@ def transition(c,plan,action,engine,path,evidence=None):
         engine.compatible(chosen['config']['compatibility'])
     if remote and chosen['config']['qualification']:
         engine.qualified(chosen['config']['qualification'])
-    engine.stopped(config)
-    engine.settled(config,remote)
-    old=save(c,path,old,phase='applying',action=action,review=evidence)
-    dest=chosen['config']
-    if remote:
-        engine.up(dest['gateway'])
-        engine.ready(dest)
-    for group in dest[chosen['mode']]:
-        engine.up(group)
-        engine.verify(group,remote)
-    instances=engine.accept(chosen)
+    if resuming:
+        need(old['action']==action and old['review']==evidence and isinstance(old.get('startup'),list),
+             'STORAGE_STARTUP_REVIEW_DRIFT')
+    else:
+        engine.stopped(config)
+        engine.settled(config,remote)
+    if first_install and remote and 'hostingCandidate' in config:
+        # The first migration initializes embedded generation 1. The enclosing
+        # fenced transaction must close it before private processes can start.
+        engine.prepare_closed_hosting(config)
+    if not resuming:
+        old=save(c,path,old,phase='applying',action=action,review=evidence,
+                 startup=[] if first_install and remote else None)
+    if first_install and remote:
+        old,instances=startup_groups(c,path,old,chosen,engine,admitted)
+    else:
+        dest=chosen['config']
+        if remote:
+            engine.up(dest['gateway'])
+            engine.ready(dest)
+        for group in dest[chosen['mode']]:
+            engine.up(group)
+            engine.verify(group,remote)
+        instances=engine.accept(chosen)
     save(c,path,old,phase=chosen['mode'],pending=None,current=chosen,instances=instances,
          tracks=tracks(chosen,prior),rollback=old.get('rollback') if action=='recover' else current)
 
 
-def healthy(row,required=True):
+def running(row):
     state=row['State']
-    return (state['Running'] and not state.get('Paused') and not state.get('Restarting') and not state.get('OOMKilled')
-            and state.get('Health',{}).get('Status') in (('healthy',) if required else (None,'healthy')))
+    return (state['Running'] and not state.get('Paused') and not state.get('Restarting') and not state.get('OOMKilled'))
+
+
+def healthy(row,required=True):
+    return running(row) and row['State'].get('Health',{}).get('Status') in (('healthy',) if required else (None,'healthy'))
 
 
 class Docker:
@@ -578,6 +665,7 @@ class Docker:
         self.controller = c
         self.docker = c.c.D
         self.ids = {}
+        self.closed_hosting = None
 
     def run(self,args,body=None):
         try:
@@ -847,15 +935,74 @@ class Docker:
         need(all(r['State']['Status'] in ('exited','created') for r in self.inventory(p).values()),
              'STORAGE_STILL_RUNNING')
 
+    def hosting_snapshot(self):
+        import hosting_transition as hosting
+        raw=self.run(['exec','-i','-u','postgres',DATABASE,'psql','-XwAtq','-v','ON_ERROR_STOP=1',
+                      '-d','zoeskoul'],('BEGIN READ ONLY; SET LOCAL timezone=\'UTC\';'+hosting.SNAPSHOT+'; COMMIT;').encode())
+        return json.loads(raw)
+
+    def prepare_closed_hosting(self,p):
+        snapshot=self.hosting_snapshot()
+        need(snapshot['cluster']==p['cluster'] and snapshot['database']=='zoeskoul' and
+             snapshot['clean'] is True and snapshot['mode']=='closed' and snapshot['generation']==2 and
+             snapshot['tickets']==[] and '20270102040000_zoehosting_delegation' in snapshot['schema'],
+             'STORAGE_FIRST_HOSTING_GATE_NOT_CLOSED')
+        self.closed_hosting=snapshot
+
+    def assert_closed_hosting(self):
+        need(self.closed_hosting is not None and self.hosting_snapshot()==self.closed_hosting,
+             'STORAGE_FIRST_HOSTING_GATE_DRIFT')
+
+    def preflight_hosting(self,cid):
+        self.assert_closed_hosting()
+        self.run(['exec',cid,'node','-e',
+                  "fetch('http://127.0.0.1:8079/preflight',{signal:AbortSignal.timeout(5000)}).then(r=>process.exit(r.status===204?0:1)).catch(()=>process.exit(1))"])
+        self.assert_closed_hosting()
+
+    def startup_snapshot(self,g):
+        rows=self.inventory(self.plan)
+        result={}
+        for name in g['names']:
+            row=rows.get((g['spec']['name'],name))
+            if row is None:
+                result[name]=None
+                continue
+            result[name]=dict(id=row['Id'],image=row['Image'],ref=row['Config']['Image'],
+                              status=row['State']['Status'],running=bool(running(row)),
+                              started=row['State']['StartedAt'],restarts=row['RestartCount'])
+        return result
+
     def up(self,g):
-        self.compose(g,['up','-d','--no-build','--pull','never','--no-deps','--force-recreate',
-                        '--wait','--wait-timeout','180'])
+        args=['up','-d','--no-build','--pull','never','--no-deps','--force-recreate']
+        if g['spec']['name']!='zoehosting' or self.closed_hosting is None:
+            self.compose(g,args+['--wait','--wait-timeout','180'])
+            return
+        # The image's Docker healthcheck is /ready and must fail while closed.
+        # Keep it unchanged, but await both exact private /preflight endpoints.
+        self.assert_closed_hosting()
+        self.compose(g,args)
+        deadline=time.monotonic()+180
+        while True:
+            self.assert_closed_hosting()
+            rows=self.inventory(self.plan)
+            candidates=[rows.get(('zoehosting',n)) for n in g['names']]
+            if all(row and row['Image']==self.ids[g['ref']] and row['Config']['Image']==g['ref']
+                   and running(row) for row in candidates):
+                try:
+                    for row in candidates:self.preflight_hosting(row['Id'])
+                except RuntimeError:
+                    self.assert_closed_hosting()
+                else:
+                    return
+            need(time.monotonic()<deadline,'STORAGE_FIRST_HOSTING_PREFLIGHT_TIMEOUT')
+            time.sleep(2)
 
     def verify(self,g,remote):
         rows = self.inventory(self.plan)
         for name in g['names']:
             row = rows[g['spec']['name'],name]
-            need(healthy(row) and row['Image']==self.ids[g['ref']] and row['Config']['Image']==g['ref']
+            closed=name in HOSTING and self.closed_hosting is not None
+            need((running(row) if closed else healthy(row)) and row['Image']==self.ids[g['ref']] and row['Config']['Image']==g['ref']
                  and not row['HostConfig']['Privileged'], 'STORAGE_CONTAINER')
             env = row['Config']['Env']
             mounts = row['Mounts']
@@ -920,6 +1067,7 @@ class Docker:
                          and {(m['Source'],m['Destination'],m['RW']) for m in mounts if m['Type']!='tmpfs'}==
                              {(v['source'],v['target'],False) for v in spec['volumes']},'STORAGE_HOSTING_CONTAINER')
                 need(secrets==expected,'STORAGE_CLIENT_SECRETS')
+                if closed:self.preflight_hosting(row['Id'])
                 if name in HOSTING or name in BUILD or name=='media' or name in mail.STORAGE_LANES:
                     self.probe(row['Id'],URL)
 

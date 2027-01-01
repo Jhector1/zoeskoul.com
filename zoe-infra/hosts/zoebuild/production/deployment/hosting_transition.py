@@ -177,6 +177,41 @@ def plan(engine,ctx,state,doc,query):
     return dict(doc,snapshot=snapshot,host=host,housekeeper=digest(config))
 
 
+def verify_open(engine, review, query):
+    """Require the actual reopened generation and private /ready, not preflight.
+
+    A failure after a committed transition is an acceptance failure, not
+    permission to replay or reverse the authority change. The enclosing
+    rollout must keep its external admission fence until acceptance passes.
+    """
+    need(review['action']=='open','HOSTING_OPEN_ACCEPTANCE_SCOPE')
+    expected=dict(review['snapshot'],mode=review['target'],generation=review['generation']+1)
+    def assert_open():
+        current=query("SET timezone='UTC';"+SNAPSHOT)
+        lanes={'private-api':'zoehosting_api','private-worker':'zoehosting_worker'} if review['target']=='private' else {
+            'embedded-web':'zoeskoul_app','embedded-worker':'zoeskoul_app'}
+        # New-generation admissions may begin immediately after open, even
+        # while external HTTP admission remains closed (background polling).
+        # Compare all other fields and reject any legacy-generation ticket.
+        need(isinstance(current,dict) and dict(current,tickets=[])==dict(expected,tickets=[]) and
+             isinstance(current.get('tickets'),list) and all(
+                isinstance(t,dict) and t.get('generation')==expected['generation'] and
+                lanes.get(t.get('lane')) is not None and lanes[t['lane']]==t.get('actor')
+                for t in current['tickets']), 'HOSTING_OPEN_ACCEPTANCE_DRIFT')
+    assert_open()
+    if review['target']=='private':
+        for name in PRIVATE:
+            row=review['instances'][name]
+            live,=json.loads(engine.run(['container','inspect',row['container']]))
+            need(live['Name']=='/'+name and live['Id']==row['container'] and
+                 live['Image']==row['imageId'] and live['Config']['Image']==row['image'] and
+                 live['RestartCount']==row['restarts'] and storage.running(live),
+                 'HOSTING_OPEN_INSTANCE_DRIFT')
+            engine.run(['exec',row['container'],'node','-e',
+                        "fetch('http://127.0.0.1:8079/ready',{signal:AbortSignal.timeout(5000)}).then(r=>process.exit(r.status===204?0:1)).catch(()=>process.exit(1))"])
+            assert_open()
+
+
 def attestations(hk,folder,doc,host):
     """Read immutable, protected review evidence. No shell or operator-provided URLs."""
     need(folder.is_dir() and not folder.is_symlink(), 'HOSTING_ATTESTATION_DIRECTORY')
@@ -228,6 +263,8 @@ def main(c,argv):
             need(args.sha256==digest(review) and time.time()<review['expires'] and
                  state==storage.load_state(c,c.BASE/'storage-transition.json'),'HOSTING_REVIEW_CHANGED')
             sql(transaction(review))
+            if review['action']=='open':
+                verify_open(engine,review,lambda s:json.loads(sql(s)))
         print('HOSTING_'+args.action.upper()+'_SHA256='+digest(review))
     finally:
         os.close(fd)

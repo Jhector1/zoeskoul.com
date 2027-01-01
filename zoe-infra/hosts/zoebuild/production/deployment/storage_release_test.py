@@ -436,6 +436,16 @@ class StorageRelease(TestCase):
         self.engine.stage_consumers.return_value={ref:ids[ref] for ref in consumers}
         self.step('stage-first')
         self.step('stage-consumers')
+        self.started={}
+        self.engine.startup_snapshot.side_effect=lambda g:copy.deepcopy(self.started.get(
+            g['spec']['name'],{n:None for n in g['names']}))
+        def up(g):
+            project=g['spec']['name']
+            self.started[project]={n:dict(id=st.signature(project+'-'+n),image=ids[g['ref']],ref=g['ref'],
+                status='running',running=True,started='fixture',restarts=0) for n in g['names']}
+        self.engine.up.side_effect=up
+        self.engine.accept.side_effect=lambda release:{project+'-'+n+'-1':row['id']
+            for project,rows in self.started.items() for n,row in rows.items()}
         return ids
 
     def test_first_install_drain_requires_both_admission_receipts(self):
@@ -468,6 +478,86 @@ class StorageRelease(TestCase):
         self.step('activate',proof)
         self.assertEqual(self.state()['phase'],'remote')
         self.engine.verify_admitted.assert_called_with(ids)
+
+    def test_first_startup_lost_reply_reconciles_without_recreating(self):
+        self.first_ai();self.stage_first_install();proof=self.drained()
+        actual=self.engine.up.side_effect
+        def lost(g):
+            actual(g)
+            raise RuntimeError('lost reply')
+        self.engine.up.side_effect=lost
+        with self.assertRaisesRegex(RuntimeError,'lost reply'):self.step('activate',proof)
+        self.assertEqual(self.state()['phase'],'applying')
+        self.assertIsNone(self.state()['startup'][0]['verified'])
+        self.engine.up.side_effect=actual
+        self.step('activate',proof)
+        self.assertEqual(self.state()['phase'],'remote')
+        self.assertEqual([x.args[0]['spec']['name'] for x in self.engine.up.call_args_list],
+                         [g['spec']['name'] for g in st.groups(self.state()['current'])])
+
+    def test_first_startup_missing_or_partial_outcome_never_retries(self):
+        self.first_ai();self.stage_first_install();proof=self.drained()
+        self.engine.up.side_effect=RuntimeError('no reply')
+        with self.assertRaisesRegex(RuntimeError,'no reply'):self.step('activate',proof)
+        with self.assertRaisesRegex(RuntimeError,'OUTCOME_REVIEW'):self.step('activate',proof)
+        with self.assertRaisesRegex(RuntimeError,'FORWARD_REVIEW'):self.step('drain')
+        self.assertEqual(self.engine.up.call_count,1)
+        self.assertEqual(self.state()['phase'],'applying')
+
+    def test_first_startup_partial_ai_group_never_recreates(self):
+        self.first_ai();self.stage_first_install();proof=self.drained()
+        actual=self.engine.up.side_effect
+        def partial(g):
+            actual(g)
+            if g['spec']['name']=='zoeai':
+                self.started['zoeai']['media']=None
+                raise RuntimeError('partial group')
+        self.engine.up.side_effect=partial
+        with self.assertRaisesRegex(RuntimeError,'partial group'):self.step('activate',proof)
+        with self.assertRaisesRegex(RuntimeError,'OUTCOME_REVIEW:zoeai'):self.step('activate',proof)
+        self.assertEqual(self.engine.up.call_count,2)
+        self.assertIsNone(self.state()['startup'][1]['verified'])
+
+    def test_first_startup_observation_binds_running_container_identity(self):
+        self.first_ai();p=self.plan()['target']['config']
+        g=next(g for g in p['remote'] if g['spec']['name']=='zoeai')
+        engine=st.Docker(deploy);engine.plan=p
+        row=dict(Id='a'*64,Image='sha256:'+'b'*64,Config=dict(Image=g['ref']),RestartCount=0,
+                 State=dict(Status='running',Running=True,StartedAt='fixture'))
+        engine.inventory=Mock(return_value={('zoeai','media'):row})
+        live=engine.startup_snapshot(g)
+        self.assertEqual(set(live),set(st.AI));self.assertIsNone(live['interactive'])
+        self.assertEqual(live['media'],dict(id=row['Id'],image=row['Image'],ref=g['ref'],status='running',
+                                          running=True,started='fixture',restarts=0))
+        row['State']['Paused']=True
+        self.assertFalse(engine.startup_snapshot(g)['media']['running'])
+
+    def test_first_startup_completed_identity_cannot_change(self):
+        self.first_ai();self.stage_first_install();proof=self.drained()
+        actual=self.engine.up.side_effect
+        def fail_second(g):
+            if g['spec']['name']!=st.GATE:raise RuntimeError('failed second')
+            actual(g)
+        self.engine.up.side_effect=fail_second
+        with self.assertRaisesRegex(RuntimeError,'failed second'):self.step('activate',proof)
+        self.started[st.GATE][st.GATE]['id']='9'*64
+        with self.assertRaisesRegex(RuntimeError,'IDENTITY_DRIFT'):self.step('activate',proof)
+        self.assertEqual(self.engine.up.call_count,2)
+
+    def test_first_startup_receipt_drift_denied(self):
+        self.first_ai();self.stage_first_install();proof=self.drained()
+        self.engine.up.side_effect=RuntimeError('no reply')
+        with self.assertRaisesRegex(RuntimeError,'no reply'):self.step('activate',proof)
+        with self.assertRaisesRegex(RuntimeError,'REVIEW_DRIFT'):
+            self.step('activate',dict(proof,reviewSha256='8'*64))
+        self.assertEqual(self.engine.up.call_count,1)
+
+    def test_first_startup_final_acceptance_drift_denied(self):
+        self.first_ai();self.stage_first_install();proof=self.drained()
+        self.engine.accept.side_effect=None
+        self.engine.accept.return_value={}
+        with self.assertRaisesRegex(RuntimeError,'ACCEPTANCE_DRIFT'):self.step('activate',proof)
+        self.assertEqual(self.state()['phase'],'applying')
 
     def test_first_install_rejects_wrong_receipt_roster_and_duplicate_ids(self):
         self.first_ai();self.stage_first_install()
@@ -663,3 +753,69 @@ class HostingCohort(TestCase):
         self.doc.update(intent='legacy',legacyReviewSha256='c'*64,fromRelease='a'*64)
         with self.assertRaisesRegex(RuntimeError,'STORAGE_HOSTING_DRAIN_REQUIRED'):
             st.proposal(self.doc,dict(current=current,phase='remote',seal=self.doc['fromRelease']))
+
+
+    def closed_engine(self):
+        release=st.proposal(self.doc,{})['target']
+        engine=st.Docker(deploy);engine.plan=release['config']
+        snapshot=dict(cluster=engine.plan['cluster'],database='zoeskoul',clean=True,mode='closed',generation=2,
+                      tickets=[],schema={'20270102040000_zoehosting_delegation':'a'*64})
+        engine.hosting_snapshot=Mock(side_effect=lambda:copy.deepcopy(snapshot))
+        group=next(g for g in st.groups(release) if g['spec']['name']=='zoehosting')
+        engine.ids[group['ref']]='sha256:'+'f'*64
+        rows={('zoehosting',n):dict(Id=n,Image=engine.ids[group['ref']],Config=dict(Image=group['ref']),
+                                   State=dict(Running=True,Health=dict(Status='unhealthy'))) for n in group['names']}
+        engine.inventory=Mock(return_value=rows)
+        engine.compose=Mock();engine.run=Mock()
+        return engine,group,snapshot
+
+    def test_closed_hosting_start_uses_preflight_not_readiness(self):
+        engine,group,snapshot=self.closed_engine()
+        engine.prepare_closed_hosting(engine.plan);engine.up(group)
+        self.assertNotIn('--wait',engine.compose.call_args.args[1])
+        calls=[c.args[0] for c in engine.run.call_args_list]
+        self.assertEqual({c[1] for c in calls},set(st.HOSTING))
+        self.assertTrue(all('/preflight' in c[-1] and '/ready' not in c[-1] for c in calls))
+        # Unrelated groups and later ordinary updates still wait for health.
+        engine.up(engine.plan['gateway'])
+        self.assertIn('--wait',engine.compose.call_args.args[1])
+        engine.closed_hosting=None;engine.up(group)
+        self.assertIn('--wait',engine.compose.call_args.args[1])
+
+    def test_closed_hosting_gate_drift_and_pending_ticket_deny(self):
+        engine,group,snapshot=self.closed_engine()
+        snapshot['tickets']=[{'ticket':'unresolved'}]
+        with self.assertRaisesRegex(RuntimeError,'GATE_NOT_CLOSED'):engine.prepare_closed_hosting(engine.plan)
+        snapshot['tickets']=[];engine.prepare_closed_hosting(engine.plan)
+        snapshot['generation']=3
+        with self.assertRaisesRegex(RuntimeError,'GATE_DRIFT'):engine.up(group)
+        engine.compose.assert_not_called()
+
+    def test_closed_hosting_wait_requires_exact_candidate_and_preflight(self):
+        engine,group,snapshot=self.closed_engine();engine.prepare_closed_hosting(engine.plan)
+        engine.run.side_effect=RuntimeError('not ready')
+        with patch.object(st.time,'monotonic',side_effect=[0,181]):
+            with self.assertRaisesRegex(RuntimeError,'PREFLIGHT_TIMEOUT'):engine.up(group)
+        engine.run.reset_mock();engine.run.side_effect=None
+        engine.inventory.return_value[('zoehosting',st.HOSTING[0])]['Image']='wrong'
+        with patch.object(st.time,'monotonic',side_effect=[0,181]):
+            with self.assertRaisesRegex(RuntimeError,'PREFLIGHT_TIMEOUT'):engine.up(group)
+        engine.run.assert_not_called()
+
+
+    def test_closed_hosting_verification_preserves_config_and_normal_health_checks(self):
+        engine,group,snapshot=self.closed_engine()
+        engine.keys={'source':'ZOESTORAGE_SOURCE_SECRET=test','hosting':'ZOESTORAGE_HOSTING_SECRET=test'}
+        for name in group['names']:
+            spec=group['spec']['services'][name]
+            row=engine.inventory.return_value[('zoehosting',name)]
+            row['HostConfig']=dict(Privileged=False,ReadonlyRootfs=True,CapDrop=['ALL'],SecurityOpt=['no-new-privileges:true'])
+            row['Config'].update(User='node',Env=[k+'='+v for k,v in spec['environment'].items()]+
+                                 [engine.keys[k] for k in st.client_keys(name)]+(['ZOEHOSTING_DELEGATE_SECRET=test'] if name==st.HOSTING[1] else []))
+            row['Mounts']=[dict(Type='bind',Source=v['source'],Destination=v['target'],RW=False) for v in spec['volumes']]
+            row['NetworkSettings']=dict(Networks={group['spec']['networks'][n]['name']:{} for n in spec['networks']})
+        with self.assertRaisesRegex(RuntimeError,'STORAGE_CONTAINER'):engine.verify(group,True)
+        engine.prepare_closed_hosting(engine.plan);engine.verify(group,True)
+        self.assertEqual(len([c for c in engine.run.call_args_list if '/preflight' in c.args[0][-1]]),2)
+        engine.inventory.return_value[('zoehosting',st.HOSTING[0])]['HostConfig']['Privileged']=True
+        with self.assertRaisesRegex(RuntimeError,'STORAGE_CONTAINER'):engine.verify(group,True)

@@ -13,6 +13,7 @@ import checks
 import coordinated_database as database
 import coordinated_host_review as review
 import cutover_operations as operations
+import hosting_transition as hosting
 import migration_authority as authority
 from coordinated_journal import private
 from deploy import require as need
@@ -189,3 +190,50 @@ def provision(root, db, *, assert_fenced, record, events, query=database.query,
              'PLATFORM_RUNTIME_LOGIN_FAILED:'+role)
     if 'platform-grants-applied' not in events:
         assert_fenced();record('platform-grants-applied',{'roles':list(ROLES)})
+
+
+def close_initial_hosting(root, db, *, assert_fenced, record, events, query=database.query,
+                          psql=database.psql):
+    """Close the migration-created embedded gate before first private startup.
+
+    This is an internal phase, not permission to close a live authority.
+    The enclosing transaction must prove all legacy writers and peer paths
+    are fenced before each SQL operation. Never reconcile an unknown ticket.
+    """
+    source=inventory(root)
+    need(db.image==IMAGE and db.inventory==source,'PLATFORM_CANDIDATE_IMAGE_DRIFT')
+    assert_fenced();db.verify_source()
+    need('platform-grants-applied' in events and ledger(query(review.DB_SQL),source)=='applied',
+         'PLATFORM_HOSTING_SCHEMA_OR_GRANTS_REQUIRED')
+    def snapshot():
+        value=query("SET timezone='UTC';"+hosting.SNAPSHOT)
+        need(isinstance(value,dict) and value['cluster']==database.SYSTEM and
+             value['database']=='zoeskoul' and value['schema']==source and
+             value['clean'] is True and value['tickets']==[] and
+             (value['mode'],value['generation']) in (('embedded',1),('closed',2)),
+             'PLATFORM_HOSTING_FIRST_GATE_DRIFT')
+        return value
+    current=snapshot()
+    plan=dict(action='close',target='closed',ticket=None,
+              snapshot=dict(current,mode='embedded',generation=1),
+              kind='platform-first-enrollment',release=RELEASE,inventory=INVENTORY_SHA,image=IMAGE)
+    pin=hosting.digest(plan)
+    def receipt():
+        return query("SELECT COALESCE((SELECT json_build_object('action',action,'generation',generation,"
+                     "'evidence',evidence) FROM public.\"ZoeHostingTransition\" WHERE digest='"+pin+"'),'null'::json)")
+    if current['mode']=='embedded':
+        need('platform-hosting-close-intent' not in events and
+             'platform-hosting-closed' not in events and receipt() is None,
+             'PLATFORM_HOSTING_CLOSE_DISPATCHED_FORWARD_REVIEW_REQUIRED')
+        record('platform-hosting-close-intent',{'plan':pin})
+        assert_fenced()
+        try:psql(hosting.transaction(plan),write=True)
+        except Exception:raise RuntimeError('PLATFORM_HOSTING_CLOSE_FAILED_FORWARD_REVIEW_REQUIRED') from None
+    else:
+        need('platform-hosting-close-intent' in events,'PLATFORM_HOSTING_UNEXPECTED_CLOSED')
+    assert_fenced()
+    need(snapshot()==dict(plan['snapshot'],mode='closed',generation=2) and
+         receipt()==dict(action='close',generation=1,evidence=plan),
+         'PLATFORM_HOSTING_CLOSE_POSTCONDITION')
+    if 'platform-hosting-closed' not in events:
+        record('platform-hosting-closed',{'plan':pin,'generation':2})

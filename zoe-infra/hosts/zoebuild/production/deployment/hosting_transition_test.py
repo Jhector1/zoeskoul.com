@@ -1,4 +1,5 @@
 import copy
+import json
 import time
 import unittest
 from unittest.mock import Mock, patch
@@ -86,3 +87,38 @@ class Transition(unittest.TestCase):
     def test_no_release_changes_during_storage_work(self):
         self.state['pending']=copy.deepcopy(self.state['current'])
         with self.assertRaisesRegex(RuntimeError,'BUSY'):self.review()
+
+
+    def test_open_acceptance_uses_actual_ready_and_exact_instances(self):
+        review=self.review()
+        for n in gate.PRIVATE:
+            review['instances'][n].update(imageId='sha256:'+'a'*64,restarts=0)
+        live=dict(self.snapshot,mode='private',generation=7)
+        engine=Mock()
+        def run(args):
+            if args[0]=='container':
+                name,row=next((n,r) for n,r in review['instances'].items() if r['container']==args[-1])
+                return json.dumps([dict(Name='/'+name,Id=row['container'],Image=row['imageId'],
+                     Config=dict(Image=row['image']),RestartCount=0,State=dict(Running=True))]).encode()
+            self.assertEqual(args[0],'exec');self.assertIn('/ready',args[-1]);self.assertNotIn('/preflight',args[-1])
+            return b''
+        engine.run.side_effect=run
+        gate.verify_open(engine,review,lambda _:live)
+        self.assertEqual(len([c for c in engine.run.call_args_list if c.args[0][0]=='exec']),2)
+        live['tickets']=[dict(generation=7,lane='private-worker',actor='zoehosting_worker')]
+        gate.verify_open(engine,review,lambda _:live)
+        live['tickets'][0]['generation']=6
+        with self.assertRaisesRegex(RuntimeError,'ACCEPTANCE_DRIFT'):gate.verify_open(engine,review,lambda _:live)
+        live['tickets']=[]
+        live['generation']=8
+        with self.assertRaisesRegex(RuntimeError,'ACCEPTANCE_DRIFT'):gate.verify_open(engine,review,lambda _:live)
+
+    def test_open_acceptance_failure_never_runs_a_transition(self):
+        review=self.review()
+        row=review['instances'][gate.PRIVATE[0]]
+        row.update(imageId='sha256:'+'a'*64,restarts=0)
+        engine=Mock();engine.run.side_effect=[json.dumps([dict(Name='/'+gate.PRIVATE[0],Id=row['container'],
+              Image=row['imageId'],Config=dict(Image=row['image']),RestartCount=0,State=dict(Running=True))]).encode(),RuntimeError('not ready')]
+        with self.assertRaisesRegex(RuntimeError,'not ready'):
+            gate.verify_open(engine,review,lambda _:dict(self.snapshot,mode='private',generation=7))
+        self.assertEqual(engine.run.call_count,2)
