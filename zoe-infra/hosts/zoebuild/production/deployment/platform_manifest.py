@@ -10,6 +10,7 @@ import coordinated_database as database
 import coordinated_services as services
 import platform_replacement as replacement
 import platform_schema as schema
+from platform_contract import PHASES
 import storage_release as storage
 from coordinated_journal import digest
 from deploy import require as need, sha
@@ -30,9 +31,6 @@ ROSTER = {
     'hosted-runtime': ['publish-pilot'],
     'learning-admin': ['learning-admin'],
 }
-PHASES = ('admission','maintenance','infra-fence','shutdown','schema','adoption',
-          'payment-fence','infra-replace','peers','storage','shell','signer','hosting',
-          'acceptance','payment-open','infra-open','traffic','schedulers')
 INPUTS = ('scope.json','storage.json','compatibility.json','original.Caddyfile',
           'closed.Caddyfile','migration.url','operator.url','qualification.json')
 

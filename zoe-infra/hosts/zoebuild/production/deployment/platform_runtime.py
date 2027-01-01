@@ -48,38 +48,48 @@ def discovery(rows):
     return found
 
 
+def admission_targets(cfg,release):
+    # One projection per repository. The shell shares Mail's release image,
+    # while unchanged companions retain both of their existing slots.
+    targets={n:peers.reference(n) for n in peers.ORDER}
+    targets[SHELL]=release['images']['zoemail']['image']
+    local=storage.tracks(dict(mode='local',config=cfg),{})
+    remote=storage.tracks(dict(mode='remote',config=cfg),{})
+    for name in local:
+        need(name not in targets and name in remote,'PLATFORM_TRACK_SCOPE')
+        targets[name]=remote[name]['current']
+    return targets
+
+
 def project(hk,ctx,targets):
     role,host,config=ctx
     hk.require_no_native_recovery(deploy.BASE,role,host)
     need(not hk.stage_reservations(deploy.BASE,role,host) and
          hk.engine.pending_release_admission(deploy.BASE) is None,'PLATFORM_OTHER_ADMISSION')
     report=hk.collect(deploy.BASE,role,host,dict(config,mode='audit'),checks.D)
-    reasons={r['reason'] for r in report['operation_protection']}
-    need(not report['execution_blocked'] or ('STORAGE_TRANSITION_PENDING' in reasons
-         and 'COORDINATED_RECOVERY_REVIEW_REQUIRED' not in reasons),'PLATFORM_RECOVERY_REQUIRED')
+    need(not report['execution_blocked'],'PLATFORM_RECOVERY_REQUIRED')
     projections={}
     for repo in {hk.engine.repo_of(ref) for ref in targets.values()}:
         requested={n:ref for n,ref in targets.items() if hk.engine.repo_of(ref)==repo}
         need(repo in config['enabled'] and all(hk.belongs(role,repo,n) for n in requested),
              'PLATFORM_UNENROLLED_TRACK')
         review=report['families'][repo]
-        projection=hk.engine.release_slot_review(review,requested)
-        need(projection['ready_without_eviction'],'PLATFORM_OCCUPIED_SLOT:'+repo)
-        projections.update({n:projection['track_slots'][n] for n in requested})
+        projections[repo]=hk.platform_projection(review,requested)
     return projections
 
 
-def stage(hk,ctx,plan,record,events):
+def stage(hk,ctx,plan,record,events,slots):
     targets={n:p['candidate'] for n,p in plan['services'].items()}
     ids={}
     for ref in sorted(set(targets.values())):
         event='platform-pull:'+ref
         def verify():
-            slots=project(hk,ctx,targets)
             images,rows=hk.snapshot(checks.D)
+            hk.platform_slot_inventory(slots,images,rows,free=True)
             for n,p in plan['services'].items():
+                pair=slots[hk.engine.repo_of(p['candidate'])]['projection']['track_slots'][n]
                 need(writers.identity(rows[n])==p['identity'] and services.healthy(rows[n]) and
-                     slots[n][-1]==rows[n]['Image'] and len(slots[n])==2,'PLATFORM_SLOT_DRIFT:'+n)
+                     pair[-1]==rows[n]['Image'] and len(pair)==2,'PLATFORM_SLOT_DRIFT:'+n)
             return hk.controller_candidate_ids(images,{ref},plan['revision'])
         local=verify()
         hk.engine.registry_digest_proof(checks.D,ref)
@@ -89,6 +99,7 @@ def stage(hk,ctx,plan,record,events):
             if not verify():db.command(checks.D+['pull','--platform','linux/amd64',ref],timeout=1200)
         ids.update(verify())
         need(ref in ids,'PLATFORM_PULL_UNVERIFIED')
+    hk.platform_slot_inventory(slots,*hk.snapshot(checks.D),pulled=True)
     return ids
 
 

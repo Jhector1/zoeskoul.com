@@ -51,12 +51,12 @@ def code_pins(root=None, *, product_modules):
     names=(*product_modules,'release_operator_common.py','coordinated_database.py','coordinated_services.py','coordinated_evidence.py','coordinated_host_review.py','application_update.py','checks.py','cutover_operations.py','release_build.py','deploy.py','activation.py','catalog.py','coordinated_contracts.py','coordinated_journal.py','migration_authority.py','rehearsal.py','runner_admission.py','coordinated_activation.py','coordinated_candidate.py','coordinated_fence.py','corrective_release.py','release_preflight.py')
     if root is None:
         paths={f'deployment/{n}':LIB/'deployment'/n for n in names}
-        paths.update({n:LIB/n for n in ('housekeeper.py','image_retention.py','housekeeper_recovery.py','release-v1.json','release_retained_policy.py')})
+        paths.update({n:LIB/n for n in ('housekeeper.py','image_retention.py','housekeeper_recovery.py','release-v1.json','release_retained_policy.py','platform_contract.py')})
         return {name:release.sha(path.read_bytes()) for name,path in paths.items()}
     paths={f'deployment/{n}':root/DEPLOYMENT/n for n in names}
     paths.update({n:root/'zoe-infra/production'/n for n in ('housekeeper.py','image_retention.py','housekeeper_recovery.py')})
     paths['release-v1.json']=root/DEPLOYMENT/'release-v1.json'
-    paths['release_retained_policy.py']=root/DEPLOYMENT/'release_retained_policy.py'
+    for name in ('release_retained_policy.py','platform_contract.py'):paths[name]=root/DEPLOYMENT/name
     return {name:release.sha(path.read_bytes()) for name,path in paths.items()}
 
 

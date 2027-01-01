@@ -82,7 +82,7 @@ class Host:
         self.ctx=self.hk.admission_context()
         role,host,config=self.ctx
         need(role=='web' and all(callable(getattr(self.hk,n,None)) for n in
-             ('storage_first_admission','storage_consumer_admission','storage_state')),
+             ('storage_first_admission','storage_consumer_admission','storage_state','platform_release_slots','platform_projection','platform_slot_inventory')),
              'PLATFORM_INSTALL_MATCHING_HOUSEKEEPER')
         private(INPUT,True)
         files={name:deploy.sha(evidence.protected_bytes(INPUT/name)) for name in spec.INPUTS}
@@ -140,7 +140,7 @@ class Host:
             w['database_networks']=sorted(set(w['database_networks'])|{self.cfg['network']})
             observed=runtime.discovery(live)
             project=peers.build_plan(DIRECTORY,observed)
-            slots=runtime.project(self.hk,self.ctx,{n:peers.reference(n) for n in peers.ORDER})
+            slots=runtime.project(self.hk,self.ctx,runtime.admission_targets(self.cfg,release))
             shell=live[writers.SHELL]
             runtime.shell(shell,shell['Config']['Image'])
             self.review=dict(binding=self.binding,edge=self.edge.plan,writers=w,jobs=self.jobs.state(),
@@ -251,13 +251,20 @@ class Host:
         need(self.w==writers.capture(self.mail,services.rows(),self.m,self.peer),'PLATFORM_WRITER_BASELINE')
         self.infra_status('new')
         self.work()
-        for action in ('reserve','stage-first','stage-consumers'):
+        for action in ('reserve','stage-first'):
             storage.transition(deploy,self.plan,action,self.engine,self.path)
+        slots=self.review['slots']
+        need({n:ref for f in slots.values() for n,ref in f['projection']['requested'].items()}
+             ==runtime.admission_targets(self.cfg,self.release),'PLATFORM_ADMISSION_TARGET_DRIFT')
+        self.hk.platform_release_slots(deploy.BASE,*self.ctx,self.release['revision'],self.approval,
+                                       slots,self.binding['storage'],checks.D)
+        self.engine.platform_slots=slots
+        storage.transition(deploy,self.plan,'stage-consumers',self.engine,self.path)
         state=self.state()
         self.engine.preflight(state['current'],state['pending'])
         self.engine.verify_admitted(storage.first_admission_ids(state,self.cfg))
         self.database.verify_source()
-        ids=runtime.stage(self.hk,self.ctx,self.review['peers'],self.record,self.events)
+        ids=runtime.stage(self.hk,self.ctx,self.review['peers'],self.record,self.events,slots)
         if 'platform-admitted' not in self.events:self.record('platform-admitted',ids)
         need(ids==self.proofs['platform-admitted'],'PLATFORM_ADMISSION_DRIFT')
         return ids

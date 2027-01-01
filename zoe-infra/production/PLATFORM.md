@@ -18,6 +18,41 @@ outside and inside the extracted archive. Inspect the source inventory with
 bash zoe-infra/hosts/zoebuild/deploy.sh platform plan --offline
 ```
 
+## Housekeeper installation by the operator
+
+Verify the outer archive against the separately delivered hash first. From
+the verified extracted root or a clean main checkout, run the transport check
+locally. Only the operator should run the remaining SSH commands. Each host
+uses its own interactive sudo session. Installation returns the timer to
+audit mode and leaves application containers and journals alone.
+
+```sh
+bash zoe-infra/production/housekeeper-hosts.sh check
+bash zoe-infra/production/housekeeper-hosts.sh install both
+bash zoe-infra/production/housekeeper-hosts.sh status both
+bash zoe-infra/production/housekeeper-hosts.sh enrollment-plan both
+bash zoe-infra/production/housekeeper-hosts.sh plan both
+```
+
+Resolve missing ownership evidence with the product owner using HOUSEKEEPER.md.
+Only after reviewing the current pairs on each host, use its own fresh
+HOUSEKEEPER_PLAN_SHA. These approvals do not grant application deployment.
+
+```sh
+ssh -tt web sudo /usr/bin/python3 -I -B /usr/local/lib/zoe-housekeeper/housekeeper.py enable --plan-sha "${WEB_HK_SHA:?}"
+ssh -tt infra sudo /usr/bin/python3 -I -B /usr/local/lib/zoe-housekeeper/housekeeper.py enable --plan-sha "${INFRA_HK_SHA:?}"
+```
+
+The combined admission records exact target and predecessor image IDs for
+each existing logical service in the approved Web journal. Before pulling
+into an occupied slot it verifies the remote digests, the Storage reservation,
+all consumers and the current Housekeeper review. Only one superseded,
+unreferenced rollback per family can be displaced. A lost response is
+reconciled against that same review. Independent tracks sharing a repository
+keep their own pairs. A third unassigned image, external pin, concurrent
+stage, missing pair or drift requires reconciliation. The new AI, Storage
+and Hosting families use first-install admission with no eviction.
+
 ## Preconditions for a live review
 
 * Web must run the matching Housekeeper in enforce mode with all affected
@@ -87,12 +122,40 @@ paths that assume local Storage remain fenced.
 
 Use `bash scripts/acceptance/platform-postgres.sh` with the intended disposable
 PostgreSQL toolchain on PATH. It uses a fresh loopback data directory and
-synthetic credentials. The Docker rehearsal is
-`python3 -B scripts/acceptance/platform-docker.py` on the isolated web-stage
-VirtualBox target only. Its scope is Storage, AI, the Hosting API and PostgreSQL.
-The private worker, complete two-host transaction, traffic recovery and
-provider authorization need additional runtime evidence. Neither harness
-writes production receipts.
+synthetic credentials. The Docker rehearsal uses two disposable Linux/amd64 guests with Docker's
+containerd image store, local SSH configurations named ssh-web and ssh-infra,
+host aliases and hostnames zlab-web and zlab-infra, and UID 1000 for the lab
+operator. Use only disposable guests with empty Docker stores. The Runner
+probes require separate empty rootless daemons and dedicated workspaces
+under /var/lib/learnlab and /var/lib/buildlab. Build requires the retained
+runtime pin on its executor. Do not mount a system Docker socket.
+
+```sh
+cache=.cache/zoe-platform-oci
+lab=.cache/zoe-platform-lab
+python3 -B scripts/acceptance/platform-oci.py "$cache"
+python3 -B scripts/acceptance/platform-oci.py "$cache" --offline --export "$lab/infra.tar" \
+  --service runner --service hosted-runtime --service learning-admin
+python3 -B scripts/acceptance/platform-oci.py "$cache" --offline --export "$lab/web.tar" \
+  --service accounts --service payment --service web --service zoebuild --service zoehosting \
+  --service zoeai --service zoestorage --service zoemail --service ingress-signer
+(cd "$lab" && shasum -a 256 web.tar infra.tar)
+```
+
+Transfer only the corresponding archive over authenticated SSH or attach it
+as read-only media. Verify the SHA-256 inside each guest against the
+independent host output before running `sudo docker image load -i /mnt/web.tar`
+on lab Web or `sudo docker image load -i /mnt/infra.tar` on lab Infra.
+The following commands verify original references, architecture and revision
+labels and then exercise the configured subsets. Use `--verify-only` to
+stop after inspection. The harness creates temporary, internal networks
+with synthetic keys and no provider access. Neither harness issues a
+qualification receipt.
+
+```sh
+python3 -B scripts/acceptance/platform-docker.py --lab-dir "$lab" --role infra
+python3 -B scripts/acceptance/platform-docker.py --lab-dir "$lab" --role web
+```
 
 ## AI capability scope
 

@@ -96,6 +96,7 @@ retained_path = HERE / 'release_retained_policy.py'
 if not retained_path.is_file():
     retained_path = HERE.parent / 'hosts/zoebuild/production/deployment/release_retained_policy.py'
 engine._retained_policy = load_module('release_retained_policy', retained_path)
+contract = load_module('platform_contract',retained_path.with_name('platform_contract.py'))
 need = engine.require
 STAGE_KEYS = engine.STAGE_KEYS
 STAGE_DIRECTORY = engine.STAGE_DIRECTORY
@@ -276,6 +277,49 @@ def storage_state(base,role,host):
     return dict(state,seal=seal)
 
 
+def platform_head(base,role):
+    if role!='web':return None
+    folder=base/('platform-'+contract.RELEASE)
+    path=folder/'journal.json'
+    if not os.path.lexists(path):return None
+    engine.safe_dir(folder)
+    doc=engine.safe_json(path)
+    seal=doc.pop('checksum')
+    phases=list(contract.PHASES)
+    done=doc['done']
+    need(engine.digest(doc)==seal and doc['schema']==1 and doc['phases']==phases and
+         doc['plan_hash']==engine.digest(doc['plan']) and
+         [r['phase'] for r in done]==phases[:len(done)] and
+         all(engine.digest(r['evidence'])==r['proof'] for r in done) and
+         (doc['pending'] is None or (len(done)<len(phases) and doc['pending']['phase']==phases[len(done)])),
+         'HOUSEKEEPER_PLATFORM_JOURNAL')
+    return doc
+
+
+def platform_pairs(base,role,repo,images,rows):
+    doc=platform_head(base,role)
+    if not doc or len(doc['done'])!=len(contract.PHASES):return {}
+    completed={r['phase']:r['evidence'] for r in doc['done']}
+    plan=doc['plan']
+    pairs={}
+    for name,p in plan['peers']['services'].items():
+        if engine.repo_of(p['candidate'])!=repo:continue
+        r=rows.get(name)
+        proof=completed['peers'][name]
+        # A later independent deployment owns its own live container.
+        if not r or r['Id']!=proof['id']:continue
+        labels=r['Config']['Labels']
+        old=p['baseline']
+        need(r['Config']['Image']==p['candidate'] and r['Image']==proof['image']
+             and labels.get('com.docker.compose.config-hash')==p['candidate_hash']
+             and labels.get('com.docker.compose.project.config_files','').split(',')[-1]==p['overlay']
+             and engine.resolve(images,p['candidate'])==proof['image']
+             and engine.resolve(images,old['image'])==old['image_id'],
+             'HOUSEKEEPER_PLATFORM_PEER_DRIFT')
+        pairs[name]=dict(current=p['candidate'],rollback=old['image'])
+    return pairs
+
+
 def storage_pairs(base,role,host,repo,images,rows):
     state=storage_state(base,role,host)
     if not state or state['pending'] is not None:
@@ -331,6 +375,12 @@ def operation_protection(base, role, host, images, rows, routines, *, retry_unve
     # it releases them only on an exact current/predecessor pair handoff.
     stage_reservations(base,role,host)
     storage=storage_state(base,role,host)
+    head=platform_head(base,role)
+    if head and len(head['done'])<len(contract.PHASES):
+        # The obsolete rollback is deliberately absent from these live pins.
+        # The approved review still records its original digest and aliases.
+        pin([f['projection']['track_slots'] for f in head['plan']['slots'].values()],
+            'PLATFORM_RESERVED_TRACKS')
     if storage and storage['pending'] is not None:
         held=engine.reference_ids([storage['tracks'],storage['pending']],images)
         pins.update(held)
@@ -439,9 +489,15 @@ def review_family(base, role, host, repo, config, images, rows, pins, web_accept
         if role!='web' or set(storage)!=expected or set(names)!=expected:
             reason='ZOEAI_RELEASE_WRITER_NOT_QUALIFIED' if repo==ZOEAI else 'HOUSEKEEPER_STORAGE_RELEASE_NOT_QUALIFIED'
             return dict(summary,missing_pairs=[{'reason':reason}],eligible_count=0,images=[])
-    overrides=dict(storage);mail_proofs={}
+    platform=platform_pairs(base,role,repo,images,rows)
+    need(not set(platform).intersection(storage),'HOUSEKEEPER_PLATFORM_PAIR_CONFLICT')
+    overrides={**storage,**platform};mail_proofs={}
     for name in names:
         configured=config['pairs'].get(name)
+        if name in platform:
+            if configured and configured['current']==platform[name]['current'] and configured['rollback'] is not None:
+                need(configured==platform[name],'HOUSEKEEPER_PLATFORM_PAIR_CONFLICT')
+            continue
         if name in storage:
             if configured and configured['current']==storage[name]['current'] and configured['rollback'] is not None:
                 need(configured==storage[name],'HOUSEKEEPER_STORAGE_PAIR_CONFLICT')
@@ -471,6 +527,9 @@ def review_family(base, role, host, repo, config, images, rows, pins, web_accept
     # The retention engine has already checked live identities, references,
     # operator-pair consistency and independent journal evidence. Only mark
     # receipt provenance when that exact pair survived its review.
+    for name,pair in platform.items():
+        if review.get('track_pairs',{}).get(name)==[engine.resolve(images,pair[k]) for k in ('current','rollback')]:
+            review['pair_sources'][name]='completed-platform-release'
     for name,pair in storage.items():
         ids=[engine.resolve(images,pair[k]) for k in ('current','rollback') if pair[k] is not None]
         if review.get('track_pairs',{}).get(name)==ids:
@@ -717,15 +776,38 @@ stage_discard_intent = engine.stage_discard_intent
 
 
 def require_storage_unowned(base,role,host):
+    head=platform_head(base,role)
+    need(not head or len(head['done'])==len(contract.PHASES),'HOUSEKEEPER_PLATFORM_IN_PROGRESS')
     state=storage_state(base,role,host)
     need(state is None or state['phase']=='local','HOUSEKEEPER_STORAGE_CONTROLLED')
 
 def require_admission_owner(base,role,host,owner,targets):
     if not isinstance(owner,dict) or owner.get('kind')!='hosting-companions':
-        return require_storage_unowned(base,role,host)
+        state=storage_state(base,role,host)
+        if state is None or state['phase']=='local':return require_storage_unowned(base,role,host)
+        # Existing independent controllers retain their normal source, health,
+        # schema and financial checks. No Storage consumer can take this path.
+        doc=platform_head(base,role)
+        need(state['phase']=='remote' and doc and len(doc['done'])==len(contract.PHASES)
+             and not state['current']['config'].get('qualification') and len(targets)==1,
+             'HOUSEKEEPER_STORAGE_CONTROLLED')
+        name,project,service,ref,repo=targets[0]
+        allowed={'zoeskoul-accounts':('zoeskoul-accounts','accounts','zoeskoul-accounts',None),
+                 'zoeskoul-payment':('zoeskoul-payment','payment','zoeskoul-payment','payment-release'),
+                 'zoeskoul-web':('web','web','zoeskoul-web',None)}
+        kind=owner.get('kind') if isinstance(owner,dict) else None
+        need(name in allowed and allowed[name]==(project,service,repo.removeprefix(PREFIX),kind)
+             and name not in state['tracks'] and name not in state.get('companionTracks',{})
+             and name in doc['plan']['peers']['services'],'HOUSEKEEPER_STORAGE_CONTROLLED')
+        return
     state=storage_state(base,role,host)
     need(role=='web' and state and state['phase']=='remote' and state['seal']==owner['storage_seal']
          and not state['current']['config'].get('qualification'),'HOUSEKEEPER_COMPANION_HEAD')
+    head=platform_head(base,role)
+    if head and len(head['done'])<len(contract.PHASES):
+        need((head.get('pending') or {}).get('phase')=='signer'
+             and [r['proof']['approval'] for r in head.get('events',[]) if r['event']=='platform-signer-intent']
+                 ==[owner['plan_sha256']],'HOUSEKEEPER_PLATFORM_IN_PROGRESS')
     peers=state['current']['config']['companions']
     for name,_,_,ref,repo in targets:
         need(name in peers and peers[name]['ref'].split('@')[0]==repo
@@ -2106,7 +2188,97 @@ ACCOUNTS_DIRECT_ENV = {'NODE_ENV':'production','ZOESKOUL_ACCOUNTS_ENTRY_ENABLED'
                        'AUTH_URL':'https://accounts.zoeskoul.com','NEXTAUTH_URL':'https://accounts.zoeskoul.com'}
 
 
-def storage_consumer_admission(base,role,host,config,plan,docker=engine.D):
+def platform_projection(review,requested):
+    """The approved plan binds every track, including unchanged dependencies."""
+    projection,_=admission_projected_review(review,requested)
+    pairs=review['track_pairs']
+    need(all(len(projection['track_slots'][n])==2 and
+             projection['track_slots'][n][-1]==pairs[n][0] for n in requested),
+         'HOUSEKEEPER_PLATFORM_FORWARD_REQUIRED')
+    return dict(review=review,projection=projection)
+
+
+def platform_slot_inventory(families,images,rows,*,pulled=False,free=False):
+    """Reconcile a torn remove/pull using the original sealed track assignments."""
+    admission_inventory({'families':families},images,pulled=pulled)
+    for repo,f in families.items():
+        review=f['review'];projection=f['projection']
+        need(review['repository']==repo and platform_projection(review,projection['requested'])==f,
+             'HOUSEKEEPER_PLATFORM_PROJECTION_DRIFT')
+        local={im['Id']:im for im in images if repo in image_repos(im)}
+        actual={n:r['Id'] for n,r in rows.items() if r['Image'] in local}
+        need(actual==review['live_containers'] and all(
+             n in rows and rows[n]['Image']==pair[0] for n,pair in review['track_pairs'].items()),
+             'HOUSEKEEPER_PLATFORM_CONSUMER_DRIFT')
+        displaced={r['image_id'] for r in projection['evict_before_pull']}
+        need(not free or not displaced.intersection(local),'HOUSEKEEPER_PLATFORM_SLOT_OCCUPIED')
+        for r in review['images']:
+            i=r['image_id']
+            if i in displaced and i not in local:continue
+            need(i in local and set(r['registry_refs'])==set(registry_refs(local[i],repo)),
+                 'HOUSEKEEPER_PLATFORM_REFERENCE_DRIFT')
+        for ref in set(projection['requested'].values()):
+            found=[im for im in images if ref in (im.get('RepoDigests') or [])]
+            need(len(found)<=1 and all(image_repos(im)=={repo} and im['Id'] not in review['current']
+                                       for im in found),'HOUSEKEEPER_PLATFORM_ALIAS')
+
+
+def platform_release_slots(base,role,host,config,revision,approval,families,storage_plan,docker=engine.D):
+    """Only the pending combined admission may displace a reviewed rollback.
+
+    The existing durable Web journal owns the exact before and after sets.
+    Storage's pending seal holds the global lock across interrupted attempts.
+    """
+    need(role=='web' and config['mode']=='enforce' and config['role']==role and config['host']==host
+         and re.fullmatch('[0-9a-f]{40}',revision) and engine.HEX.fullmatch(approval)
+         and families and set(families)<=set(config['enabled']),'HOUSEKEEPER_PLATFORM_SCOPE')
+    folder=base/('platform-'+revision)
+    def inspect():
+        engine.safe_dir(folder)
+        doc=platform_head(base,role)
+        need(revision==contract.RELEASE and doc and approval==doc['plan_hash']
+             and doc['pending']['phase']=='admission' and not doc['done']
+             and doc['plan']['slots']==families and doc['plan']['binding']['config']==engine.digest(config)
+             and doc['plan']['binding']['storage']==storage_plan,'HOUSEKEEPER_PLATFORM_APPROVAL')
+        state=storage_state(base,role,host)
+        need(state and state['phase']=='reserved' and state['plan']==storage_plan and state['firstAdmission']
+             and state['intent']=='activate' and state['current']['mode']=='local'
+             and state['pending']['mode']=='remote','HOUSEKEEPER_PLATFORM_STORAGE_OWNER')
+        require_no_native_recovery(base,role,host)
+        need(engine.pending_release_admission(base) is None and not stage_reservations(base,role,host),
+             'HOUSEKEEPER_PLATFORM_OTHER_ADMISSION')
+        report=collect(base,role,host,dict(config,mode='audit'),docker)
+        reasons={r['reason'] for r in report['operation_protection']}
+        need(report['execution_blocked'] and 'STORAGE_TRANSITION_PENDING' in reasons
+             and 'COORDINATED_RECOVERY_REVIEW_REQUIRED' not in reasons,'HOUSEKEEPER_PLATFORM_OPERATION')
+        images,rows=snapshot(docker)
+        platform_slot_inventory(families,images,rows)
+        return report,{im['Id'] for im in images}
+    inspect()
+    refs=set()
+    for repo,f in families.items():
+        targets=f['projection']['requested']
+        need(all(belongs(role,repo,n) for n in targets),'HOUSEKEEPER_PLATFORM_TARGET')
+        refs.update(targets.values())
+        for item in f['projection']['evict_before_pull']:refs.update(item['registry_refs'])
+    for ref in sorted(refs):engine.registry_digest_proof(docker,ref)
+    for repo,f in families.items():
+        for item in f['projection']['evict_before_pull']:
+            i=item['image_id']
+            if i not in inspect()[1]:continue
+            def refresh():
+                review=inspect()[0]['families'][repo]
+                projection,projected=admission_projected_review(review,f['projection']['requested'])
+                need(projection==f['projection'],'HOUSEKEEPER_PLATFORM_SLOT_DRIFT')
+                return projected
+            _,original=admission_projected_review(f['review'],f['projection']['requested'])
+            need(engine.apply_platform_review(base,role,repo,original,refresh,docker)==[i],
+                 'HOUSEKEEPER_PLATFORM_REMOVAL_REFUSED')
+    inspect()
+    platform_slot_inventory(families,*snapshot(docker),free=True)
+
+
+def storage_consumer_admission(base,role,host,config,plan,docker=engine.D,*,platform_slots=None):
     """Free-slot staging of existing Build/Mail consumers under Storage ownership.
 
     No eviction: a projection requiring displacement must be reconciled by a
@@ -2180,8 +2352,19 @@ def storage_consumer_admission(base,role,host,config,plan,docker=engine.D):
             result.update(local)
         for repo in sorted({v[2] for v in wanted.values()}):
             review=report['families'][repo]
-            need(not review['missing_pairs'],'HOUSEKEEPER_STORAGE_CONSUMER_PAIR')
             requested={n:v[3] for n,v in wanted.items() if v[2]==repo}
+            if platform_slots is not None:
+                head=platform_head(base,role)
+                need(head and (head.get('pending') or {}).get('phase')=='admission'
+                     and head['plan']['slots']==platform_slots and head['plan']['binding']['storage']==state['plan']
+                     and head['plan']['binding']['config']==engine.digest(config),
+                     'HOUSEKEEPER_STORAGE_PLATFORM_APPROVAL')
+                family=platform_slots[repo]
+                need(all(family['projection']['requested'].get(n)==ref for n,ref in requested.items()),
+                     'HOUSEKEEPER_STORAGE_PLATFORM_TARGETS')
+                platform_slot_inventory({repo:family},images,rows,free=True)
+                continue
+            need(not review['missing_pairs'],'HOUSEKEEPER_STORAGE_CONSUMER_PAIR')
             pairs=review['track_pairs']
             for n in requested:
                 track=state['tracks'][n]

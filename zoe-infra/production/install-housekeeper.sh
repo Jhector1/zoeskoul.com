@@ -49,7 +49,7 @@ fi
 install -d -o root -g root -m 0755 "$lib" "$lib/deployment"
 install -d -o root -g root -m 0700 "$conf"
 install -o root -g root -m 0644 "$here/image_retention.py" "$here/housekeeper.py" "$here/housekeeper_recovery.py" "$lib/"
-install -o root -g root -m 0644 "$deployment/release_retained_policy.py" "$lib/"
+install -o root -g root -m 0644 "$deployment/release_retained_policy.py" "$deployment/platform_contract.py" "$lib/"
 install -o root -g root -m 0600 "$deployment/release-v1.json" "$lib/release-v1.json"
 # Canonical closure helper and its import dependencies; source is copied,
 # not reimplemented. No historical controller is executed as a CLI.

@@ -819,7 +819,8 @@ class Docker:
         need(callable(getattr(hk,'storage_consumer_admission',None)),
              'STORAGE_CONSUMER_ADMISSION_HOUSEKEEPER_REQUIRED')
         role,host,config=hk.admission_context()
-        return hk.storage_consumer_admission(self.controller.BASE,role,host,config,plan,self.docker)
+        kwargs={'platform_slots':self.platform_slots} if hasattr(self,'platform_slots') else {}
+        return hk.storage_consumer_admission(self.controller.BASE,role,host,config,plan,self.docker,**kwargs)
 
     def retained(self,prior):
         for ref,rev in {(t['rollback'],t['rollbackRevision']) for t in prior.values() if t['rollback']}:

@@ -469,6 +469,86 @@ class HousekeeperTests(unittest.TestCase):
                 hk.admission_prepare_and_pull(self.base,'web','fixture',self.config,'a'*40,targets,baseline)
             reserve.assert_not_called();pull.assert_not_called()
 
+    def test_platform_handoff_requires_complete_receipt_and_disjoint_targets(self):
+        name,_,_=self.admission_fixture()
+        rev=hk.contract.RELEASE
+        folder=self.base/('platform-'+rev)
+        folder.mkdir(mode=0o700)
+        approval=REPO+'@'+IDS[3]
+        previous=REPO+'@'+IDS[0]
+        service=dict(candidate=approval,baseline=dict(image=previous,image_id=IDS[0]),
+                     candidate_hash='3'*64,overlay=str(folder/(name+'.image.json')))
+        plan=dict(peers=dict(services={name:service}))
+        target=[[name,name,'payment',approval,REPO]]
+        def check(targets=target):
+            hk.require_admission_owner(self.base,'web','fixture',dict(kind='payment-release'),targets)
+        cfg=dict(remote=[],gateway=dict(spec=dict(name='zoestorage'),ref=hk.STORAGE+'@'+IDS[4],
+                 revision=rev,names=['zoestorage']))
+        state=dict(schema=2,phase='remote',host='fixture',pending=None,
+                   instances={'zoestorage-zoestorage-1':'a'*64},current=dict(mode='remote',config=cfg),
+                   tracks={'zoestorage-zoestorage-1':dict(current=cfg['gateway']['ref'],revision=rev)})
+        hk.atomic_config(self.base/'storage-transition.json',dict(state,seal=e.digest(state)))
+        doc=dict(schema=1,phases=list(hk.contract.PHASES),plan=plan,plan_hash=e.digest(plan),done=[],pending=None)
+        def write():hk.atomic_config(folder/'journal.json',dict(doc,checksum=e.digest(doc)))
+        write()
+        with self.assertRaisesRegex(RuntimeError,'STORAGE_CONTROLLED'):check()
+        for phase in hk.contract.PHASES:
+            value={name:dict(id='4'*64,image=IDS[3])} if phase=='peers' else 'ok'
+            doc['done'].append(dict(phase=phase,evidence=value,proof=e.digest(value)))
+        write()
+        check()
+        with self.assertRaisesRegex(RuntimeError,'STORAGE_CONTROLLED'):check(target+target)
+        with self.assertRaisesRegex(RuntimeError,'STORAGE_CONTROLLED'):check([['zoestorage-zoestorage-1','zoestorage','zoestorage',approval,hk.STORAGE]])
+        self.images.append(im(IDS[3]))
+        r=row(name,IDS[3],'4'*64)
+        r['Config']['Labels']={'com.docker.compose.config-hash':service['candidate_hash'],
+                              'com.docker.compose.project.config_files':service['overlay']}
+        self.assertEqual(hk.platform_pairs(self.base,'web',REPO,self.images,{name:r}),
+                         {name:dict(current=approval,rollback=previous)})
+        doc['done'][-1]['evidence']='changed'
+        write()
+        with self.assertRaisesRegex(RuntimeError,'PLATFORM_JOURNAL'):check()
+
+    def test_platform_slots_bound_to_pending_journal_and_exact_retry(self):
+        name,targets,_=self.admission_fixture()
+        revision=hk.contract.RELEASE
+        folder=self.base/('platform-'+revision)
+        folder.mkdir(mode=0o700)
+        with self.mocks(),patch.object(e,'registry_digest_proof') as proof:
+            review=hk.collect(self.base,'web','fixture',self.config)['families'][REPO]
+            families={REPO:hk.platform_projection(review,{name:targets[0][3]})}
+            plan=dict(slots=families,binding=dict(config=e.digest(self.config),storage='a'*64))
+            approval=e.digest(plan)
+            doc=dict(schema=1,phases=list(hk.contract.PHASES),plan=plan,plan_hash=approval,done=[],pending=dict(phase='admission'))
+            hk.atomic_config(folder/'journal.json',dict(doc,checksum=e.digest(doc)))
+            state=dict(schema=2,phase='reserved',intent='activate',host='fixture',tracks={},
+                       pending=dict(mode='remote'),current=dict(mode='local'),plan='a'*64,firstAdmission={'ref':IDS[4]})
+            hk.atomic_config(self.base/'storage-transition.json',dict(state,seal=e.digest(state)))
+            def remove(base,role,repo,review,refresh,docker):
+                self.assertEqual(refresh()['track_pairs'],review['track_pairs'])
+                self.images.pop(1)
+                return [IDS[1]]
+            def stage(token=approval):
+                hk.platform_release_slots(self.base,'web','fixture',self.config,revision,token,families,'a'*64)
+            with patch.object(e,'apply_platform_review',side_effect=remove) as eviction:
+                with self.assertRaisesRegex(RuntimeError,'PLATFORM_APPROVAL'):stage('c'*64)
+                eviction.assert_not_called()
+                with patch.object(e,'registry_digest_proof',side_effect=RuntimeError('offline')):
+                    with self.assertRaisesRegex(RuntimeError,'offline'):stage()
+                eviction.assert_not_called()
+                stage()
+                self.assertEqual({call.args[1] for call in proof.call_args_list},{REPO+'@'+IDS[i] for i in (1,3)})
+                stage()
+                self.images.append(im(IDS[3]))
+                stage()
+                eviction.assert_called_once()
+                hk.platform_slot_inventory(families,self.images,self.rows,pulled=True)
+                self.images.append(im(IDS[1]))
+                with self.assertRaisesRegex(RuntimeError,'INVENTORY_DRIFT'):stage()
+                self.images.pop()
+                self.rows[name]['Id']='f'*64
+                with self.assertRaisesRegex(RuntimeError,'CONSUMER_DRIFT'):stage()
+
     def test_admission_durable_before_eviction_and_exact_retry(self):
         name,targets,baseline=self.admission_fixture()
         with self.mocks(),patch.object(e,'registry_digest_proof') as proof,patch.object(hk,'disk_status',return_value={'admission_block_recommended':False}),patch.object(e,'apply_platform_review',side_effect=self.admission_remove) as remove:

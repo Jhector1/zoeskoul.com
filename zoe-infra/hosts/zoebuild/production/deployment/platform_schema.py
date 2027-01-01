@@ -18,7 +18,8 @@ import migration_authority as authority
 from coordinated_journal import private
 from deploy import require as need
 
-RELEASE = '5e2cf00959a7cc9d093cc79cc5479e810899bc14'
+from platform_contract import RELEASE
+
 IMAGE = 'ghcr.io/jhector1/zoeskoul-zoebuild@sha256:a37170e31af4558a29db3233d17fee08eccd85765412f267d8eb4e6b7c346e88'
 INVENTORY_SHA = '26dbdb5bfb7913a26724ea6069416939bd94410e296d824ba5a55795d1aa3d5c'
 FIRST = '20261230160000_zoemail_project_catalog'
