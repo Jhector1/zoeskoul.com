@@ -237,3 +237,43 @@ def close_initial_hosting(root, db, *, assert_fenced, record, events, query=data
          'PLATFORM_HOSTING_CLOSE_POSTCONDITION')
     if 'platform-hosting-closed' not in events:
         record('platform-hosting-closed',{'plan':pin,'generation':2})
+
+
+def adoption(root, expected, *, assert_fenced, record, events, proofs=None, psql=database.psql):
+    """Bounded, idempotent metadata adoption. No object writes or deletion."""
+    raw=(root/'scripts/zoestorage/inventory.sql').read_bytes()
+    need(a.sha(raw)==expected and 'platform-hosting-closed' in events,
+         'PLATFORM_ADOPTION_SOURCE_OR_GATE')
+    def observe(apply=False):
+        assert_fenced()
+        out=psql(('\\set apply true\n' if apply else '')+raw.decode(),write=apply)
+        assert_fenced()
+        report={}
+        tail=[]
+        for line in out.splitlines():
+            fields=line.split('|')
+            if fields[0] in ('original','variant','mail'):
+                need(not tail and fields[0] not in report and len(fields)==6+int(apply)
+                     and all(n.isdigit() for n in fields[1:]),'PLATFORM_ADOPTION_REPORT')
+                report[fields[0]]=list(map(int,fields[1:6]))
+            else:
+                tail.append(line)
+        need(tail and re.fullmatch(r'\d+(\|\d+){5}',tail[-1]) and int(tail[-1].split('|')[3])==0
+             and all(v[2:4]==[0,0] for v in report.values()),'PLATFORM_STORAGE_UNRESOLVED')
+        return (sum(v[4] for v in report.values()),
+                a.sha(a.canonical([sorted(tail),{k:v[:4] for k,v in report.items()}])))
+    count,pin=observe()
+    if 'platform-adoption-intent' not in events:
+        record('platform-adoption-intent',dict(conservation=pin,unrecorded=count))
+    else:
+        need(proofs and proofs['platform-adoption-intent']['conservation']==pin,
+             'PLATFORM_ADOPTION_BASELINE_DRIFT')
+    while count:
+        need('platform-adoption-applied' not in events,'PLATFORM_ADOPTION_DRIFT')
+        observe(True)
+        after,proof=observe()
+        need(proof==pin and 0<count-after<=1000,'PLATFORM_ADOPTION_NO_PROGRESS')
+        count=after
+    if 'platform-adoption-applied' not in events:
+        record('platform-adoption-applied',dict(conservation=pin))
+    return pin

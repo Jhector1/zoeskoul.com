@@ -1360,8 +1360,27 @@ def routine_static_switch(d,m,cfg,pins,doc,v,binding,c,co,admission,a,new,svc,re
     record('hosted-runtime-selected',{'planSha256':digest,'snapshotSha256':sha(canonical(selected))})
 
 
+def platform_retained_learning(c,cfg):
+    # This release shares the Runner image across separate deployment tracks.
+    # A routine Build update may never silently stand in for Learning enrollment.
+    if (cfg.get('release')!='5e2cf00959a7cc9d093cc79cc5479e810899bc14'
+            or not (cfg.get('runtime_policy') or {}).get('retain_published_runtimes')):
+        return
+    row=c.inspect(c.D,'container','zoeskoul-learning-runner-1')
+    mounts=[m for m in row['Mounts'] if m['Destination']=='/run/learning-release-admission']
+    need(len(mounts)==1 and mounts[0]['Type']=='bind' and not mounts[0]['RW']
+         and mounts[0]['Source']=='/etc/zoe-housekeeper/learning-runner-admission'
+         and row['Config']['Image']==cfg['runner'] and routine_healthy(row),
+         'PLATFORM_LEARNING_ENROLLMENT_REQUIRED')
+    image=c.inspect(c.D,'image',cfg['runner'])
+    need(image['Id']==row['Image'] and cfg['runner'] in image['RepoDigests'] and
+         image['Config']['Labels']['org.opencontainers.image.revision']==cfg['release'],
+         'PLATFORM_LEARNING_CANDIDATE_DRIFT')
+
+
 def routine_infra_proof(d,m,cfg,pins,role,s,doc,v):
     engine,c,co,admission,a,app=routine_modules();new=routine_current(d,m,cfg,pins,role,s,doc)
+    platform_retained_learning(c,cfg)
     status=v['status'];phase=v.get('phase');active=bool(phase and co.unit_active(routine_unit(s,role,phase)))
     handoff=v.get('renewal_handoff');binding=routine_hosted_binding(cfg,pins)
     if handoff and handoff.get('phase')!='independent-proved':return 'blocked',False,False

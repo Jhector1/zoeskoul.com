@@ -58,7 +58,7 @@ class OwnerTransition(unittest.TestCase):
         cases.extend({**v,'customHostnames':v.get('customHostnames',[]),'redirectCustomHostname':v.get('redirectCustomHostname'),'showZoeBuildBranding':branding} for v in list(cases) for branding in (True,False))
         cases.extend({**v,'customHostnames':v.get('customHostnames',[]),'redirectCustomHostname':v.get('redirectCustomHostname'),'socialImagePath':'/images/share.png'} for v in list(cases))
         rows=[{**v,'projectId':'project-fixture','databaseRequired':False,'customHostnames':list(reversed(v.get('customHostnames',[])))} for v in cases]
-        root=pathlib.Path(__file__).resolve().parents[5];source=root/'apps/zoebuild/src/lib/build/hostedRenewalCoverage.ts'
+        root=pathlib.Path(__file__).resolve().parents[5];source=root/'apps/zoehosting/src/renewal/hostedRenewalCoverage.ts'
         js="import {hostedRouteCoverage} from "+json.dumps(source.as_uri())+";console.log(JSON.stringify(JSON.parse(process.argv[1]).map(g=>hostedRouteCoverage([g]))));"
         result=json.loads(subprocess.check_output(['node','--experimental-strip-types','--input-type=module','-e',js,json.dumps(rows)],stderr=subprocess.DEVNULL,timeout=20))
         self.assertEqual(result,[t.route_coverage({'project-fixture':v}) for v in cases]);self.assertEqual(len(set(result)),len(cases))
@@ -69,7 +69,7 @@ class OwnerTransition(unittest.TestCase):
         identity={'operationId':'operation','deploymentId':'deployment','fence':'1','sourceVersion':1,'artifactHash':'a'*64,'objectSha256':'b'*64,'activatedAt':'now','hostname':'fixture.sites.zoebuild.test'}
         routes={'project-app':identity,'project-db':{**identity,'customHostnames':[],'redirectCustomHostname':None,'showZoeBuildBranding':False,'socialImagePath':'/share.webp'}}
         rows=[{**v,'projectId':k,'databaseRequired':k=='project-db','customHostnames':v.get('customHostnames',[])} for k,v in routes.items()]
-        source=pathlib.Path(__file__).resolve().parents[5]/'apps/zoebuild/src/lib/build/hostedRenewalCoverage.ts'
+        source=pathlib.Path(__file__).resolve().parents[5]/'apps/zoehosting/src/renewal/hostedRenewalCoverage.ts'
         js='import {hostedRouteCoverage} from '+json.dumps(source.as_uri())+';console.log(hostedRouteCoverage(JSON.parse(process.argv[1])));'
         actual=subprocess.check_output(['node','--experimental-strip-types','--input-type=module','-e',js,json.dumps(rows)],stderr=subprocess.DEVNULL,timeout=20).decode().strip()
         digest=t.route_coverage(routes,database_projects=['project-db']);self.assertEqual(digest,actual);self.assertNotEqual(digest,t.route_coverage(routes));self.assertNotEqual(digest,t.route_coverage(routes,database_projects=['project-app']))
@@ -91,7 +91,7 @@ class OwnerTransition(unittest.TestCase):
     def test_cross_language_database_coverage(self):
         g={'projectId':'project-db','operationId':'operation-db','sourceOperationId':'source-db','fence':'2','deploymentId':'deployment-db','sourceVersion':4,'artifactHash':'a'*64,'objectSha256':'b'*64,'snapshotSha256':'c'*64,'phase':'committed','activationToken':'2026-12-15T12:00:00.000000+00:00','resourceId':'resource-db','allocationId':'d'*32,'database':'zb_'+'e'*40,'clusterSystemId':'1234','ownerId':'owner-db','hostname':'db.sites.zoebuild.test','issuedAtMs':100,'expiresAtMs':10100}
         cases=[[],[g],[dict(g,allocationId='f'*32)],[dict(g,sourceOperationId='source-other')],[dict(g,activationToken='2026-12-15T12:00:01.000000+00:00')],[g,dict(g,projectId='project-other')],[dict(g,projectId='project-other'),g],[dict(g,issuedAtMs=200,expiresAtMs=10200)]]
-        root=pathlib.Path(__file__).resolve().parents[5];source=root/'apps/zoebuild/src/lib/build/hostedRenewalCoverage.ts'
+        root=pathlib.Path(__file__).resolve().parents[5];source=root/'apps/zoehosting/src/renewal/hostedRenewalCoverage.ts'
         result=json.loads(subprocess.check_output(['node','--experimental-strip-types','--input-type=module','-e','import {hostedDatabaseCoverage} from '+json.dumps(source.as_uri())+';let raw="";for await(const chunk of process.stdin)raw+=chunk;console.log(JSON.stringify(JSON.parse(raw).map(hostedDatabaseCoverage)));'],input=json.dumps(cases).encode()))
         self.assertEqual(result,[t.control.database_coverage(v) for v in cases]);self.assertEqual(result[5],result[6]);self.assertEqual(result[1],result[7]);self.assertEqual(len(set(result[:6])),6)
         for bad in ([dict(g,phase='pending',activationToken=None)],[g,g],[dict(g,resourceId=None)]):

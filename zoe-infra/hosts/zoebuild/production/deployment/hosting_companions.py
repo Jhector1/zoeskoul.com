@@ -95,8 +95,12 @@ def group(name,change,ref):
     service=name[len('zoebuild-web-'):-2]
     need(spec['name']=='zoebuild-web' and set(spec['services'])=={service},'COMPANION_PROJECT')
     svc=spec['services'][service]
+    if svc.get('ports'):
+        import coordinated_services as services
+        need(name==services.SIGNER and svc['ports']==services.expected_ports(name),
+             'COMPANION_PRIVATE_TRANSPORT')
     need(svc['image']==change['ref'] and not any(svc.get(k) for k in
-         ('privileged','build','network_mode','pid','ipc','ports','use_api_socket','volumes_from','devices','cap_add'))
+         ('privileged','build','network_mode','pid','ipc','use_api_socket','volumes_from','devices','cap_add'))
          and not any('docker.sock' in str(m) or not isinstance(m,dict) or not m.get('read_only')
                      for m in svc.get('volumes',[])),'COMPANION_PRIVILEGES')
     svc['image']=ref
@@ -139,13 +143,19 @@ def plan(hk,ctx,state,req,engine):
                 revision=req['revision'],baseline=baseline,targets=targets,hashes=hashes,instances=state['instances'])
 
 
-def observe(plan,rows,images,hk):
+def observe(plan,rows,images,hk,*,engine=None):
     states={}
     for name,ident in plan['instances'].items():
         row=rows.get(name)
         need(row is not None,'COMPANION_MISSING')
         if name not in plan['baseline']:
-            need(row['Id']==ident and storage.healthy(row,False),'COMPANION_RETAINED_DRIFT')
+            need(row['Id']==ident,'COMPANION_RETAINED_DRIFT')
+            if (engine is not None and getattr(engine,'closed_hosting',None) is not None
+                    and name in {'zoehosting-'+lane+'-1' for lane in storage.HOSTING}):
+                need(storage.running(row),'COMPANION_RETAINED_DRIFT')
+                engine.preflight_hosting(ident)
+            else:
+                need(storage.healthy(row,False),'COMPANION_RETAINED_DRIFT')
             continue
         old=plan['baseline'][name]
         ref=next(t[3] for t in plan['targets'] if t[0]==name)
@@ -159,7 +169,7 @@ def observe(plan,rows,images,hk):
     return states
 
 
-def execute(c,hk,ctx,engine,request,approved,receipt):
+def execute(c,hk,ctx,engine,request,approved,receipt,*,guard=None):
     """Caller holds the canonical deployment lock through the final handoff."""
     role,host,config=ctx
     path=c.BASE/'storage-transition.json'
@@ -199,7 +209,7 @@ def execute(c,hk,ctx,engine,request,approved,receipt):
         images,rows=hk.snapshot(engine.docker)
         hk.admission_inventory(active,images,pulled=True)
         hk.controller_candidate_ids(images,{t[3] for t in p['targets']},p['revision'],complete=True)
-        return observe(p,rows,images,hk)
+        return observe(p,rows,images,hk,engine=engine)
     for name,_,_,ref,_ in p['targets']:
         status=live()[name]
         if status=='candidate':
@@ -212,6 +222,7 @@ def execute(c,hk,ctx,engine,request,approved,receipt):
         need(compose_hash(engine,g)==p['hashes'][name],'COMPANION_COMPOSE_DRIFT')
         event['attempted'].append(name)
         c.atomic(journal,event)
+        if guard:guard()
         engine.up(g)
         need(live()[name]=='candidate','COMPANION_UNCONFIRMED')
     need(all(v=='candidate' for v in live().values()) and schema(engine,target['config'])==p['schema'],
@@ -220,7 +231,7 @@ def execute(c,hk,ctx,engine,request,approved,receipt):
     # Close the interval between the last snapshot and Storage acceptance.
     images,rows=hk.snapshot(engine.docker)
     need(set(instances)==set(p['instances']) and all(rows[n]['Id']==i for n,i in instances.items())
-         and all(v=='candidate' for v in observe(p,rows,images,hk).values()),'COMPANION_FINAL_INVENTORY')
+         and all(v=='candidate' for v in observe(p,rows,images,hk,engine=engine).values()),'COMPANION_FINAL_INVENTORY')
     need(storage.load_state(c,path)==state,'COMPANION_HEAD_DRIFT')
     # Old Storage rollback proposals may not silently downgrade companions.
     # Preserve their original seal and require a separate compatibility review.

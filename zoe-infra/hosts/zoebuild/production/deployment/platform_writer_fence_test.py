@@ -153,7 +153,7 @@ class WriterShutdownTests(TestCase):
         self.assertEqual(len(self.commands),2*len(order))
         self.assertEqual([cmd[-1] for cmd in self.commands if 'kill' in cmd],
                          [self.rows[n]['Id'] for n in order])
-        self.assertEqual(order[-2:],(f.services.PAYMENT,f.UPSTASH))
+        self.assertEqual(order[-3:],(f.services.PAYMENT,f.services.RELAY,f.UPSTASH))
         self.verify();self.shutdown();self.assertEqual(len(self.commands),2*len(order))
 
     def test_relay_is_required_and_stopped_after_payment(self):

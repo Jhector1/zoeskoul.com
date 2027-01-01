@@ -22,8 +22,9 @@ from deploy import atomic, require as need
 UPSTASH = writers.UPSTASH
 # Authorities and their relay before their callers. These are image-only peers;
 # Build, Mail, Runner and signer have separate authority/release contracts.
-ORDER = (UPSTASH, services.PAYMENT, services.ACCOUNTS, services.WEB, services.SOCIAL)
+ORDER = (UPSTASH, services.RELAY, services.PAYMENT, services.ACCOUNTS, services.WEB, services.SOCIAL)
 SCOPE = {
+    services.RELAY: (*services.AUXILIARY_IDENTITIES[services.RELAY][:2], 'payment'),
     UPSTASH: ('zoeskoul-payment', 'payment-upstash-relay', 'payment'),
     services.PAYMENT: ('zoeskoul-payment', 'payment', 'payment'),
     services.ACCOUNTS: ('zoeskoul-accounts', 'accounts', 'accounts'),
@@ -92,7 +93,7 @@ def validate_delta(name,before,after):
          and not any('docker.sock' in str(v) for v in before.get('volumes',[]))
          and not before.get('ports') and before.get('container_name',name)==name,
          'PLATFORM_REPLACEMENT_COMPOSE_DELTA:'+name)
-    if name!=services.SOCIAL:
+    if name not in (services.SOCIAL,services.RELAY):
         need(before.get('healthcheck',{}).get('test') and not before['healthcheck'].get('disable'),
              'PLATFORM_REPLACEMENT_HEALTHCHECK:'+name)
 

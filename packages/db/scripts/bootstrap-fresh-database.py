@@ -327,7 +327,8 @@ def bootstrap(root,db,url,psql,expected_system_id):
         need(query(db,f"SELECT (to_regclass('public.\"{OLD}\"') IS NULL), (to_regclass('public.\"{NEW}\"') IS NOT NULL)")== 't|t','Historical rename postcondition failed')
         materialize(set(names[46:191]));prisma('pre-mail-191','migrate','deploy');ledger(names[:191])
         materialize(set(names[191:202]));prisma('mail-202','migrate','deploy');ledger(names[:202])
-        materialize(set(names[202:]));prisma('mail-candidate','migrate','deploy');ledger(names)
+        materialize(set(names[202:203]));prisma('platform-baseline-203','migrate','deploy');ledger(names[:203])
+        materialize(set(names[203:]));prisma('platform-candidate','migrate','deploy');ledger(names)
         index_sql=f'''SELECT count(*) FROM pg_index i JOIN pg_class c ON c.oid=i.indexrelid JOIN pg_class t ON t.oid=i.indrelid JOIN pg_namespace n ON n.oid=t.relnamespace WHERE n.nspname='public' AND t.relname='TutoringSessionDocument' AND c.relname='{NEW}' AND i.indisunique AND i.indisvalid AND i.indisready AND i.indpred IS NULL AND i.indexprs IS NULL AND i.indnkeyatts=5 AND (SELECT array_agg(a.attname::text ORDER BY k.ord) FROM unnest(i.indkey) WITH ORDINALITY k(attnum,ord) JOIN pg_attribute a ON a.attrelid=t.oid AND a.attnum=k.attnum WHERE k.ord<=i.indnkeyatts)=ARRAY['sessionId','ownerKey','moduleKey','cardKey','toolId'];'''
         need(query(db,index_sql)=='1','Final unique index invalid')
         prisma('migration-status','migrate','status');prisma('schema-diff','migrate','diff','--from-config-datasource','--to-schema',str(cfgdir/'schema.prisma'),'--exit-code');prisma('repeat-deploy','migrate','deploy');ledger(names)

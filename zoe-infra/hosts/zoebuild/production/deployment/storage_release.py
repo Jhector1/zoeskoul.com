@@ -916,6 +916,15 @@ class Docker:
                          m.get('Source','').endswith('-r2.json') for m in row['Mounts']) and
                  not any(x.startswith('ZOESTORAGE_') for x in row['Config'].get('Env') or []),
                  'STORAGE_UNKNOWN_CONSUMER')
+            if (p.get('firstAIEnrollment') and 'hostingCandidate' in p and
+                    name=='zoebuild-web-zoebuild-fly-receiver-1' and
+                    pair==('zoebuild-web','zoebuild-fly-receiver')):
+                # The combined writer fence owns this process, including its
+                # stopped interval. It has no DB, Storage or tenant membership.
+                need(set(row['NetworkSettings']['Networks'])=={
+                    'zoebuild-editor-ingress','zoebuild-web_zoebuild_receiver_authority'} and
+                    not row['HostConfig']['Privileged'],'STORAGE_RECEIVER_SCOPE')
+                continue
             if name in p['companions']:
                 b=p['companions'][name]
                 need(row['Image']==self.ids[b['ref']] and healthy(row,False),'STORAGE_COMPANION_DRIFT')
@@ -1151,24 +1160,13 @@ def main(c,argv):
         config=plan['target']['config']
         print('STORAGE_QUALIFICATION_SCOPE='+(config['qualification'] or {}).get('scope',signature(config)))
         return
-    # Source integration does not authorize a remote writer. Its candidate
-    # pull/slot handoff and companion lifecycle are not yet unified with HK3C3.
-    need(False,'STORAGE_CANONICAL_ADMISSION_QUALIFICATION_REQUIRED')
-    need(os.geteuid()==0,'STORAGE_OPERATOR_REQUIRED')
-    mail.protected(args.manifest,0)
-    if args.review:
-        mail.protected(args.review,0)
-    fd=c.lock(c.BASE/'deployment.lock',storage=True)
-    try:
-        hk=c.c.host_housekeeper()
-        need(callable(getattr(hk,'storage_state',None)) and
-             {'ghcr.io/jhector1/zoeskoul-'+x for x in ('zoestorage','zoeai')}<=hk.managed_repos('web'),
-             'STORAGE_HOUSEKEEPER_REQUIRED')
-        plan=proposal(c.read(args.manifest),load_state(c,path))
-        need(args.approve_plan==signature(plan),'STORAGE_OPERATOR_APPROVAL')
-        transition(c,plan,args.action,Docker(c,args.qualification,args.compatibility),path,c.read(args.review) if args.review else None)
-        state=load_state(c,path)
-        print('STORAGE_PHASE='+state['phase'])
-        print('STORAGE_RELEASE='+state['seal'])
-    finally:
-        os.close(fd)
+    # The first install is a combined transaction. The standalone CLI has
+    # no authority to bypass ingress, financial drain or release admission.
+    # An exact approved combined plan may enter via the legacy command.
+    need(args.action=='activate' and args.approve_plan and
+         re.fullmatch(HEX,args.approve_plan) and not any(
+             (args.review,args.qualification,args.compatibility)),
+         'STORAGE_CANONICAL_ADMISSION_QUALIFICATION_REQUIRED')
+    import platform_release as platform
+    need(args.manifest==platform.INPUT/'storage.json','STORAGE_PLATFORM_MANIFEST')
+    return platform.main(['activate','--approve-plan',args.approve_plan])

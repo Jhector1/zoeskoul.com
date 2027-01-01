@@ -33,7 +33,7 @@ class PreviewToolchains(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "TOOLCHAIN_DRIFT"):
                     checks.check_runner_toolchains(values, TOOLS)
 
-    @unittest.skipUnless(shutil.which("docker"), "Requires Compose CLI only")
+    @unittest.skipUnless(shutil.which("docker") or os.getenv("ZOEMAIL_COMPOSE"), "Requires Compose CLI only")
     def test_render_before_after_image_refresh_candidate_and_rollback(self):
         write_pins = runpy.run_path(str(RUNNER / "shared/latest-zoebuild-images.py"))["write_pins"]
         verify = runpy.run_path(str(RUNNER / "shared/verify-image-pins.py"))["verify"]
@@ -50,7 +50,9 @@ class PreviewToolchains(unittest.TestCase):
                             RUNNER_DOCKER_SOCKET_HOST="/fixture/docker.sock", RUNNER_WORKSPACE_HOST_ROOT="/fixture/work",
                             RUNNER_SERVICE_IMAGE_REF=ref("runner", "a"), RUNNER_IMAGE_REF=ref("runtime", "b"))
             def render(overlay=None):
-                cmd = ["docker", "compose", "--env-file", ".env", "-f", "compose.yml"]
+                standalone = os.getenv("ZOEMAIL_COMPOSE")
+                cmd = [standalone] if standalone else ["docker", "compose"]
+                cmd += ["--env-file", ".env", "-f", "compose.yml"]
                 if overlay:
                     (base / "overlay.json").write_text(json.dumps(overlay))
                     cmd += ["-f", "overlay.json"]

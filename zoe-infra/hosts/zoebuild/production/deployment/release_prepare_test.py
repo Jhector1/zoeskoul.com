@@ -337,7 +337,8 @@ class ReconciliationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             base=Path(tmp);root=base/'runs'/r.SUPERSEDED_RUN;root.mkdir(parents=True);path=root/'routine-journal.json';path.write_bytes(raw)
             pins={**r.SUPERSEDED_PINS,'web':('blocked',r.digest(raw))}
-            with patch.object(r,'SUPERSEDED_PINS',pins),patch.object(r,'safe',side_effect=lambda path,directory=False:path.lstat()),patch.object(tx,'safe'),patch.object(r,'static_reconciliation',return_value=({}, {'scope':proofs['web']['historical_scope']}, BUNDLE)),patch.object(r,'assert_old_inactive') as inactive:
+            # The guard imports the policy lazily after other suites reload it.
+            with patch.dict('sys.modules',release_retained_policy=r),patch.object(r,'SUPERSEDED_PINS',pins),patch.object(r,'safe',side_effect=lambda path,directory=False:path.lstat()),patch.object(tx,'safe'),patch.object(r,'static_reconciliation',return_value=({}, {'scope':proofs['web']['historical_scope']}, BUNDLE)),patch.object(r,'assert_old_inactive') as inactive:
                 proofs=self.proofs();value=r.reconciliation_value(proofs);engine=Mock(BASE=base,read=lambda p:json.loads(p.read_text()))
                 with self.assertRaisesRegex(RuntimeError,'OTHER_UPDATE'):tx.routine_assert_no_other(engine,base/'new')
                 (root/r.RECOVERY_FILE).write_bytes(r.canonical(value));tx.routine_assert_no_other(engine,base/'new');inactive.assert_called_once()
