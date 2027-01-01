@@ -151,7 +151,7 @@ def local(engine,m,receipt,web,infra,revision,reference):
 
 # Routine staging uses the same engine, checks and overlay planner. It is
 # deliberately separate from activation authorization, not a second deployer.
-STAGE_MODULES=('application_update.py','deploy.py','checks.py','catalog.py','activation.py','runner_admission.py')
+STAGE_MODULES=('application_update.py','deploy.py','checks.py','catalog.py','activation.py','runner_admission.py','platform_contract.py','platform_peer_schema_contract.py')
 PREPARE_MODULES=STAGE_MODULES+('cutover_coordinator.py','coordinator_peer.py','cutover_operations.py','hosting_upgrade.py','hosting_static_rollout.py','migration_authority.py','rehearsal.py','pre_migration_recovery.py','application_update_activation.py','renewal_enrollment.py','renewal_control_transition.py','renewal_owner_transition.py','renewal_web_proof.py','renewal_coordinator.py','renewal_gateway_transition.py','release_retained_policy.py')
 STAGE_BOOTSTRAP=r'''import base64,hashlib,io,json,os,pathlib,pwd,re,stat,sys,tempfile,zipfile
 role,encoded,pin,manifest_json,release_json,operation,stage_json=sys.argv[1:]
@@ -167,7 +167,7 @@ if operation in ('stage','prepare','bind','retire-ingress','stage-hosted-runtime
  assert len(raw)<=2097152
 else:raise AssertionError('UPDATE_OPERATION_SCOPE')
 assert hashlib.sha256(raw).hexdigest()==pin
-names={'application_update.py','deploy.py','checks.py','catalog.py','activation.py','runner_admission.py'}
+names={'application_update.py','deploy.py','checks.py','catalog.py','activation.py','runner_admission.py','platform_contract.py','platform_peer_schema_contract.py'}
 assert operation in ('stage','prepare','bind','retire-ingress','stage-hosted-runtime')
 cfg=json.loads(release_json);renewal=cfg.get('runtime_policy',{}).get('hosted_renewal')
 if (operation in ('prepare','bind') or operation=='stage-hosted-runtime' and (cfg.get('runtime_policy') or {}).get('redirect_transition')) and (cfg.get('hosting_plan') or renewal):names.add('hosting.tar.gz')
@@ -476,11 +476,34 @@ def git_migration_inventory(root,revision):
     return result
 
 
+def combined_peer_schema(cfg):
+    # Old, already-bound packages did not ship the combined contract. They
+    # retain their historical behavior and cannot opt into this new path.
+    if not (HERE/'platform_peer_schema_contract.py').is_file():return False
+    import platform_peer_schema_contract as contract
+    return contract.peer_schema_scope(cfg)
+
+
 def schema_contract(c,a,cfg,ref,plans):
     candidate=schema_hash(c,ref);need(HEX.fullmatch(candidate),'UPDATE_PRISMA_FINGERPRINT')
     refs={x['rollback_image'] for x in plans if x.get('name')!='zoebuild-web-zoebuild-ingress-signer-1'};need(bool(refs),'UPDATE_PRISMA_BASELINE_IMAGES')
     old_hashes={schema_hash(c,r) for r in refs}
     plan=cfg.get('migration_plan') or cfg.get('post_schema_plan')
+    if combined_peer_schema(cfg):
+        import platform_peer_schema_contract as contract
+        need(ref==contract.APP_IMAGE and len(refs)==1 and len(old_hashes)==1
+             and candidate not in old_hashes and all(HEX.fullmatch(x) for x in old_hashes),
+             'PLATFORM_PEER_SCHEMA_BASELINE')
+        oldref=next(iter(refs));image=c.inspect(c.D,'image',oldref)
+        need(oldref in image.get('RepoDigests',[]) and image['Os']=='linux'
+             and image['Architecture']=='amd64' and APP_REF.fullmatch(oldref)
+             and REV.fullmatch((image.get('Config',{}).get('Labels') or {}).get('org.opencontainers.image.revision','')),
+             'PLATFORM_PEER_BASELINE_IMAGE')
+        old,pending=contract.partition(a.migration_inventory(c,ref))
+        need(a.migration_inventory(c,oldref)==old,'PLATFORM_PEER_BASELINE_INVENTORY')
+        return {'prisma_schema_and_migrations_sha256':candidate,
+                'baseline_prisma_schema_and_migrations_sha256':next(iter(old_hashes)),
+                'platform_pending_inventory_sha256':contract.PENDING_SHA}
     if not plan:
         need(old_hashes=={candidate},'UPDATE_PRISMA_SCHEMA_OR_MIGRATIONS_CHANGED');return {'prisma_schema_and_migrations_sha256':candidate}
     need(len(refs)==1 and len(old_hashes)==1 and candidate not in old_hashes and all(HEX.fullmatch(x) for x in old_hashes),'UPDATE_MIGRATION_BASELINE_SCHEMA')
@@ -1080,7 +1103,14 @@ def prepare_web(c,a,co,new,selected,configs,plans,cfg=None):
     except (ValueError,TypeError):raise RuntimeError('UPDATE_LEDGER_SQL_OUTPUT') from None
     need(isinstance(snapshot,dict) and set(snapshot)=={'identity','read_only','ledger','sample'} and isinstance(snapshot['ledger'],list) and isinstance(snapshot['sample'],dict),'UPDATE_LEDGER_SQL_OUTPUT')
     ident=snapshot['identity'];need(ident=={'db':'zoeskoul','major':17,'system_id':new['PLATFORM_SYSTEM_ID'],'primary':True} and snapshot['read_only']=='on','UPDATE_PLATFORM_DATABASE_IDENTITY')
-    ledger=a.ledger_compare(expected,snapshot['ledger'],pending_names(cfg or {}))
+    allowed=pending_names(cfg or {})
+    if combined_peer_schema(cfg or {}):
+        import platform_peer_schema_contract as contract
+        _,pending_platform=contract.partition(expected)
+        allowed=sorted(pending_platform)
+    ledger=a.ledger_compare(expected,snapshot['ledger'],allowed)
+    if combined_peer_schema(cfg or {}):
+        contract.verify_peer_ledger(ledger,sha(a.canonical(expected)))
     if cfg and cfg.get('migration_plan'):
         need(ledger['pending']==cfg['migration_plan']['pending'],'UPDATE_PENDING_SQL_DRIFT')
     if cfg and cfg.get('post_schema_plan'):

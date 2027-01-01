@@ -536,7 +536,14 @@ def routine_prepared(m,cfg,pins,role):
         if a.ingress_ref(cfg.get('runtime_policy')):need(type(e.get('ingress_enrolled')) is bool,'ROUTINE_INGRESS_PREPARE_EVIDENCE')
         if a.retained_ingress_ref(cfg.get('runtime_policy')):
             need(e.get('ingress_enrolled') is True and a.INGRESS_NAME in doc['retained'] and a.INGRESS_NAME not in names,'ROUTINE_RETAINED_INGRESS_EVIDENCE')
-        need(e['platform_system_id']==m['PLATFORM_SYSTEM_ID'] and e['receiver_source_parity'] is True and e['candidate_worker_release_check']==('passed' if selected else 'not-selected') and set(e['ledger'])=={'applied','pending'} and type(e['ledger']['applied']) is int and e['ledger']['applied']>0 and e['ledger']['pending']==cfg.get('migration_plan',{}).get('pending',[]) and HEX.fullmatch(e['migration_manifest_sha256']),'ROUTINE_PREPARE_WEB_EVIDENCE')
+        need(e['platform_system_id']==m['PLATFORM_SYSTEM_ID'] and e['receiver_source_parity'] is True and e['candidate_worker_release_check']==('passed' if selected else 'not-selected') and set(e['ledger'])=={'applied','pending'} and type(e['ledger']['applied']) is int and e['ledger']['applied']>0 and HEX.fullmatch(e['migration_manifest_sha256']),'ROUTINE_PREPARE_WEB_EVIDENCE')
+        if app.combined_peer_schema(cfg):
+            import platform_peer_schema_contract as contract
+            contract.verify_peer_ledger(e['ledger'],e['migration_manifest_sha256'])
+            need(doc['retained'].get('platform_pending_inventory_sha256')==contract.PENDING_SHA,
+                 'PLATFORM_PEER_PREPARED_INVENTORY')
+        else:
+            need(e['ledger']['pending']==cfg.get('migration_plan',{}).get('pending',[]),'ROUTINE_PREPARE_WEB_EVIDENCE')
         if cfg.get('migration_plan'):
             import rehearsal
             need(e['migration_manifest_sha256']==cfg['migration_plan']['candidate_inventory_sha256'],'ROUTINE_MIGRATION_MANIFEST_DRIFT')
@@ -623,10 +630,10 @@ def routine_live(m,cfg,role,doc):
                 a.verify_retained_ingress(c,cfg.get('runtime_policy'),configs[a.INGRESS_NAME][0])
                 observed=app.ingress_evidence(a,c,configs,doc['baseline'])['ingress_enrolled']
                 need(observed==doc['evidence'].get('ingress_enrolled',False),'ROUTINE_INGRESS_ENROLLMENT_DRIFT')
-            if cfg.get('migration_plan') or cfg.get('post_schema_plan'):
+            if cfg.get('migration_plan') or cfg.get('post_schema_plan') or app.combined_peer_schema(cfg):
                 contract=app.schema_contract(c,a,cfg,ref,plans);need(all(doc['retained'][k]==v for k,v in contract.items()),'ROUTINE_SCHEMA_DRIFT')
-                roles=app.runtime_database_roles(configs,plans)
                 if cfg.get('migration_plan'):
+                    roles=app.runtime_database_roles(configs,plans)
                     need(roles==doc['evidence']['runtime_database_roles'],'ROUTINE_RUNTIME_DB_ROLE_DRIFT');co.routine_migration_authority(new,cfg['migration_plan'],roles)
                 evidence=app.prepare_web(c,a,co,new,False,configs,plans,cfg)
             else:
@@ -773,6 +780,9 @@ def routine_verify_package(code,tool):
     # package before importing any of its modules at the restricted endpoint.
     names={'application_update.py','deploy.py','checks.py','catalog.py','activation.py','runner_admission.py','cutover_coordinator.py','coordinator_peer.py','cutover_operations.py','hosting_upgrade.py','hosting_static_rollout.py','migration_authority.py','rehearsal.py','pre_migration_recovery.py','application_update_activation.py','renewal_enrollment.py','renewal_control_transition.py','renewal_owner_transition.py','renewal_web_proof.py','renewal_coordinator.py','renewal_gateway_transition.py','release_retained_policy.py'}
     with zipfile.ZipFile(io.BytesIO(raw)) as z:
+        if 'platform_contract.py' in z.namelist():names.add('platform_contract.py')
+        if 'platform_peer_schema_contract.py' in z.namelist():
+            need('platform_contract.py' in names,'ROUTINE_PLATFORM_CONTRACT_INVENTORY');names.add('platform_peer_schema_contract.py')
         if 'hosting.tar.gz' in z.namelist():names.add('hosting.tar.gz')
         if 'redirect-hosting.tar.gz' in z.namelist():names.add('redirect-hosting.tar.gz')
         if 'v154-hosting.tar.gz' in z.namelist():names.add('v154-hosting.tar.gz')
@@ -2163,6 +2173,9 @@ def routine_recovery_peer_proof(d,m,cfg,pins,role,s,doc):
 
 def routine_transaction_entry(mode,extra=''):
     d,m,cfg,pins,role,s,doc=routine_context();engine,c,co,admission,a,app=routine_modules()
+    if app.combined_peer_schema(cfg):
+        import platform_peer_schema_contract as contract
+        contract.web_dispatch_guard(cfg,role,mode)
     import coordinator_peer as peer,fcntl
     if mode in ('transaction-recovery-peer-fence','transaction-recovery-peer-release'):
         need(role=='web' and isinstance(extra,str) and HEX.fullmatch(extra),'ROUTINE_RECOVERY_PEER_ARGUMENTS')

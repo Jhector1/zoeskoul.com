@@ -11,6 +11,7 @@ import coordinated_services as services
 import platform_replacement as replacement
 import platform_schema as schema
 from platform_contract import PHASES
+from platform_peer_schema_contract import peer_schema_scope
 import storage_release as storage
 from coordinated_journal import digest
 from deploy import require as need, sha
@@ -143,6 +144,7 @@ def peer(data,release):
          and cfg['runtime_policy'].get('shared_web',{}).get('image')==release['images']['web']['image']
          and not cfg.get('hosting_plan') and cfg.get('runtime_policy',{}).get('retain_published_runtimes') is True,
          'PLATFORM_RUNNER_AUTHORIZATION_SCOPE')
+    need(peer_schema_scope(cfg),'PLATFORM_PEER_PENDING_SCHEMA_CONTRACT')
     routine.routine_approval(scope,cfg)
     return scope
 

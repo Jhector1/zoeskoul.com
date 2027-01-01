@@ -104,8 +104,9 @@ class Host:
              'PLATFORM_PEER_HOST')
         code=self.peer_dir/('routine-code-'+peer['tool_sha256'])
         routine.routine_verify_package(code,peer['tool_sha256'])
-        need((code/'application_update_activation.py').read_bytes()==Path(routine.__file__).read_bytes(),
-             'PLATFORM_PEER_CONTROLLER_DRIFT')
+        for name in ('application_update_activation.py','application_update.py','platform_contract.py','platform_peer_schema_contract.py'):
+            need((code/name).read_bytes()==(Path(routine.__file__).resolve().parent/name).read_bytes(),
+                 'PLATFORM_PEER_CONTROLLER_DRIFT:'+name)
         binding=routine.routine_hosted_binding_value(peer['release'],peer['prepared'],
             evidence.read(code/'hosted-stage-binding.json'))
         need(binding['request']['image']==release['images']['hosted-runtime']['image'],

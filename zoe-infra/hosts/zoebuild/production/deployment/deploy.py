@@ -763,6 +763,9 @@ def verify_bound_package(code,tool,prefix):
         # original digest. New routine bind/bootstrap requires this module.
         if 'hosting_static_rollout.py' in z.namelist():names.add('hosting_static_rollout.py')
         if 'release_retained_policy.py' in z.namelist():names.add('release_retained_policy.py')
+        if 'platform_contract.py' in z.namelist():names.add('platform_contract.py')
+        if 'platform_peer_schema_contract.py' in z.namelist():
+            need('platform_contract.py' in names,'ROUTINE_PLATFORM_CONTRACT_INVENTORY');names.add('platform_peer_schema_contract.py')
         if 'v154-hosting.tar.gz' in z.namelist():
             need('hosting.tar.gz' in z.namelist(),prefix+'_PACKAGE_INVENTORY');names.add('v154-hosting.tar.gz')
         if 'hosted-stage-binding.json' in z.namelist():names.add('hosted-stage-binding.json')
