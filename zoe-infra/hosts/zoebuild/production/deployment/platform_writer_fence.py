@@ -17,6 +17,8 @@ import coordinated_services as services
 import mail_release as mail
 import platform_schema as schema
 import platform_infra as infra
+import storage_release as storage
+import deploy
 from deploy import require as need
 from coordinated_journal import digest
 
@@ -237,7 +239,8 @@ def assert_infra(d, manifest, scope):
 
 
 def run_schema(root, db, *, plan, mail_manifest, peer_directory, peer_manifest,
-               peer_scope, assert_ingress, assert_jobs, assert_renewal,
+               peer_scope, storage_plan, storage_engine, storage_path,
+               assert_ingress, assert_jobs, assert_renewal,
                assert_workload, record, events):
     """Connect the three database operations to repeated live fence checks.
 
@@ -256,6 +259,9 @@ def run_schema(root, db, *, plan, mail_manifest, peer_directory, peer_manifest,
         assert_infra(peer_directory,peer_manifest,peer_scope)
         assert_ingress();assert_jobs();assert_renewal();assert_workload()
     fenced()
+    state=storage.adopt_combined_drain(deploy,storage_plan,storage_engine,storage_path,assert_fenced=fenced)
+    need(state['phase']=='drained' and state['combinedDrain']==storage.signature(storage_plan),
+         'PLATFORM_STORAGE_DRAIN_NOT_ADOPTED')
     schema.migrate(root,db,assert_fenced=fenced,record=record,events=events)
     schema.provision(root,db,assert_fenced=fenced,record=record,events=events)
     schema.close_initial_hosting(root,db,assert_fenced=fenced,record=record,events=events)

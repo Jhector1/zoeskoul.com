@@ -88,6 +88,7 @@ class WriterFenceTests(TestCase):
 
     def run_phase(self,**extra):
         kwargs=dict(plan=self.plan,mail_manifest=self.mail,peer_directory=Path('/fixture'),peer_manifest=self.peer_manifest,peer_scope=self.peer_scope,
+                    storage_plan={'fixture':True},storage_engine=Mock(),storage_path=Path('/fixture/storage'),
                     assert_ingress=Mock(),assert_jobs=Mock(),assert_renewal=Mock(),assert_workload=Mock(),record=Mock(),events=[])
         kwargs.update(extra)
         f.run_schema(Path('/fixture'),Mock(),**kwargs)
@@ -97,9 +98,11 @@ class WriterFenceTests(TestCase):
         def phase(name):
             def run(*args,**kwargs):kwargs['assert_fenced']();calls.append(name)
             return run
-        with patch.object(f,'assert_infra') as infra,patch.object(f.services,'rows',return_value=self.rows),patch.object(f.database,'query',return_value=self.sessions),patch.object(f.schema,'migrate',side_effect=phase('migrate')),patch.object(f.schema,'provision',side_effect=phase('grants')),patch.object(f.schema,'close_initial_hosting',side_effect=phase('close')):
-            self.run_phase();self.assertEqual(calls,['migrate','grants','close'])
-            self.assertEqual(infra.call_count,10)
+        def adopt(c,plan,engine,path,*,assert_fenced):
+            assert_fenced();calls.append('adopt');return dict(phase='drained',combinedDrain=f.storage.signature(plan))
+        with patch.object(f,'assert_infra') as infra,patch.object(f.services,'rows',return_value=self.rows),patch.object(f.database,'query',return_value=self.sessions),patch.object(f.storage,'adopt_combined_drain',side_effect=adopt),patch.object(f.schema,'migrate',side_effect=phase('migrate')),patch.object(f.schema,'provision',side_effect=phase('grants')),patch.object(f.schema,'close_initial_hosting',side_effect=phase('close')):
+            self.run_phase();self.assertEqual(calls,['adopt','migrate','grants','close'])
+            self.assertEqual(infra.call_count,12)
             calls.clear();infra.side_effect=[None,None,None,RuntimeError('peer lost')]
             with self.assertRaisesRegex(RuntimeError,'peer lost'):self.run_phase()
             self.assertEqual(calls,[])

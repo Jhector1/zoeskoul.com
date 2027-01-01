@@ -191,3 +191,21 @@ non-first-install recovery is unchanged. This is not a new operator entry
 point: the enclosing controller must still supply the real ingress, workload,
 financial, renewal, and cross-host guards. The production CLI mutation fence
 remains in place. Tests use fixtures, not live Docker startup.
+
+### Adopt the combined drain before migrations
+
+Reserve and admit Storage and its consumer cohort while the legacy services
+are healthy. After the enclosing writer shutdown has completed, the combined
+schema guard adopts that already-stopped roster using the sealed Storage
+reservation. Both admission receipts and the exact original container and
+retained companion identities are rechecked, and all first-enrollment
+containers must still be absent. The ordinary Storage drain is not invoked a
+second time. The adopted challenge is durable and reused only for the same
+plan and live fence; an ordinary drain receipt cannot impersonate it.
+
+The `run_schema` adapter now requires the exact Storage plan, engine and
+state path and performs this adoption before invoking Prisma. This does not
+qualify the production entry point. Live manifest preparation, canonical
+peer admission, public-shell replacement, Runner authorization and complete
+cross-host transaction integration are still required. Tests simulate host
+operations; no production service or database was modified.

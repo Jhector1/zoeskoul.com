@@ -533,6 +533,38 @@ def startup_groups(c,path,state,chosen,engine,admitted):
     return state,instances
 
 
+def adopt_combined_drain(c,plan,engine,path,*,assert_fenced):
+    """Adopt the already stopped cohort in the combined transaction.
+
+    The enclosing transaction holds deployment.lock, has reserved and admitted
+    the exact Storage cohort while healthy, and has stopped the original writers
+    using the combined writer shutdown. Its live guard must independently prove
+    the ingress, jobs, workloads, retained renewal, Web and Infra fences. This
+    internal operation never stops/restarts containers or authorizes a release.
+    """
+    state=load_state(c,path)
+    target=plan['target'];config=target['config'];token=signature(plan)
+    need(state.get('phase') in ('reserved','drained') and
+         state.get('plan')==token and state.get('pending')==target and
+         state.get('current',{}).get('mode')=='local' and target['mode']=='remote' and
+         config.get('firstAIEnrollment') is True and plan['intent']=='activate',
+         'STORAGE_COMBINED_DRAIN_RESERVATION')
+    admitted=first_admission_ids(state,config)
+    def prove():
+        assert_fenced()
+        engine.preflight(state['current'],target)
+        engine.verify_admitted(admitted)
+        engine.verify_combined_drain(state['current'],config,state['instances'])
+        assert_fenced()
+        need(load_state(c,path)==state,'STORAGE_COMBINED_DRAIN_STATE_DRIFT')
+    prove()
+    if state['phase']=='drained':
+        need(state.get('combinedDrain')==token and re.fullmatch(r'[a-f0-9]{48}',state.get('challenge','')),
+             'STORAGE_COMBINED_DRAIN_ORIGIN')
+        return state
+    return save(c,path,state,phase='drained',challenge=os.urandom(24).hex(),combinedDrain=token)
+
+
 def transition(c,plan,action,engine,path,evidence=None):
     old=load_state(c,path)
     token=signature(plan)
@@ -935,6 +967,23 @@ class Docker:
         names=[n for n in g['names'] if (g['spec']['name'],n) in rows]
         if names:
             self.compose(dict(g,names=names),['stop','--timeout','940'])
+
+    def verify_combined_drain(self,current,p,expected):
+        """No synthetic new-service identities and no replaced old writers."""
+        from platform_writer_fence import verify_stopped
+        expected_pairs={(g['spec']['name'],n):g for g in groups(current) for n in g['names']}
+        names={'-'.join([*pair,'1']) for pair in expected_pairs}
+        need(set(expected)==names|set(p['companions']),'STORAGE_COMBINED_BASELINE_ROSTER')
+        rows=self.inventory(p)
+        need(set(rows)==set(expected_pairs),'STORAGE_COMBINED_STOPPED_ROSTER')
+        for pair,g in expected_pairs.items():
+            name='-'.join([*pair,'1']);row=rows[pair]
+            need(row['Id']==expected[name] and row['Image']==self.ids[g['ref']] and
+                 row['Config']['Image']==g['ref'],'STORAGE_COMBINED_STOPPED_IDENTITY:'+name)
+            verify_stopped(name,row)
+        need(set(self.peers)==set(p['companions']) and all(
+            r['Id']==expected[n] and healthy(r,False) for n,r in self.peers.items()),
+             'STORAGE_COMBINED_COMPANION_DRIFT')
 
     def stopped(self,p):
         need(all(r['State']['Status'] in ('exited','created') for r in self.inventory(p).values()),

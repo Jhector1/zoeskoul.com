@@ -463,6 +463,66 @@ class StorageRelease(TestCase):
         self.engine.verify_admitted.assert_called_once_with(ids)
         self.assertEqual(self.state()['phase'],'drained')
 
+    def test_combined_drain_adopts_exact_reserved_cohort_without_stopping(self):
+        self.first_ai();ids=self.stage_first_install();plan=self.plan();guard=Mock()
+        before=self.state()
+        result=st.adopt_combined_drain(deploy,plan,self.engine,self.path,assert_fenced=guard)
+        self.assertEqual(result['phase'],'drained')
+        self.assertEqual(result['combinedDrain'],st.signature(plan))
+        self.engine.verify_admitted.assert_called_once_with(ids)
+        self.engine.verify_combined_drain.assert_called_once_with(before['current'],plan['target']['config'],before['instances'])
+        self.engine.stop.assert_not_called();self.engine.up.assert_not_called()
+        self.assertEqual(st.adopt_combined_drain(deploy,plan,self.engine,self.path,assert_fenced=guard),result)
+        self.assertEqual(self.state(),result)
+
+    def test_combined_drain_requires_real_guard_and_admission(self):
+        self.first_ai();self.step('reserve');plan=self.plan();before=self.state()
+        guard=Mock()
+        with self.assertRaisesRegex(RuntimeError,'ADMISSION_REQUIRED'):
+            st.adopt_combined_drain(deploy,plan,self.engine,self.path,assert_fenced=guard)
+        self.assertEqual(self.state(),before);guard.assert_not_called()
+        self.stage_first_install();plan=self.plan();before=self.state()
+        guard.side_effect=RuntimeError('fence lost')
+        with self.assertRaisesRegex(RuntimeError,'fence lost'):
+            st.adopt_combined_drain(deploy,plan,self.engine,self.path,assert_fenced=guard)
+        self.assertEqual(self.state(),before);self.engine.stop.assert_not_called()
+        guard.side_effect=None
+        self.engine.verify_combined_drain.side_effect=RuntimeError('container drift')
+        with self.assertRaisesRegex(RuntimeError,'container drift'):
+            st.adopt_combined_drain(deploy,plan,self.engine,self.path,assert_fenced=guard)
+        self.assertEqual(self.state(),before)
+
+    def test_combined_docker_drain_rejects_changed_original_or_new_container(self):
+        self.first_ai();plan=self.plan();config=plan['target']['config'];current=dict(mode='local',config=config)
+        engine=st.Docker(Mock());rows={};expected={};peers={}
+        for g in st.groups(current):
+            ref=g['ref'];engine.ids[ref]='sha256:'+st.signature(ref)
+            for n in g['names']:
+                pair=(g['spec']['name'],n);name='-'.join([*pair,'1']);cid=st.signature(name)
+                expected[name]=cid
+                rows[pair]=dict(Id=cid,Image=engine.ids[ref],Config=dict(Image=ref),
+                    State=dict(Status='exited',Running=False,Restarting=False,OOMKilled=False,ExitCode=0),
+                    HostConfig=dict(RestartPolicy=dict(Name='no',MaximumRetryCount=0)))
+        for name in config['companions']:
+            cid=st.signature(name);expected[name]=cid
+            peers[name]=dict(Id=cid,State=dict(Status='running',Running=True,Restarting=False,OOMKilled=False))
+        engine.inventory=Mock(return_value=rows);engine.peers=peers
+        engine.verify_combined_drain(current,config,expected)
+        pair=next(iter(rows));original=copy.deepcopy(rows[pair]);rows[pair]['Id']='f'*64
+        with self.assertRaisesRegex(RuntimeError,'STOPPED_IDENTITY'):engine.verify_combined_drain(current,config,expected)
+        rows[pair]=original;rows[pair]['State']['Running']=True
+        with self.assertRaisesRegex(RuntimeError,'WRITER_NOT_STOPPED'):engine.verify_combined_drain(current,config,expected)
+        rows[pair]['State']['Running']=False;rows[(st.GATE,st.GATE)]=original
+        with self.assertRaisesRegex(RuntimeError,'STOPPED_ROSTER'):engine.verify_combined_drain(current,config,expected)
+        del rows[(st.GATE,st.GATE)];peers[next(iter(peers))]['Id']='e'*64
+        with self.assertRaisesRegex(RuntimeError,'COMPANION_DRIFT'):engine.verify_combined_drain(current,config,expected)
+
+    def test_combined_drain_rejects_ordinary_drain_receipt(self):
+        self.first_ai();self.stage_first_install();self.step('drain');before=self.state()
+        with self.assertRaisesRegex(RuntimeError,'DRAIN_ORIGIN'):
+            st.adopt_combined_drain(deploy,self.plan(),self.engine,self.path,assert_fenced=Mock())
+        self.assertEqual(self.state(),before)
+
     def test_first_install_revalidates_ids_before_apply_and_retry(self):
         self.first_ai();ids=self.stage_first_install()
         self.engine.verify_admitted.side_effect=RuntimeError('STORAGE_ADMITTED_IMAGE_DRIFT')
