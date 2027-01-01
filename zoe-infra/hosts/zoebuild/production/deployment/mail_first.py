@@ -234,18 +234,7 @@ def workspace_spec(req,tenant,binary):
     m.update(cluster=platform.SYSTEM,tenants=[tenant])
     mail.validate(m)
     spec=mail.compose(m,tenant,binary)
-    keep={'zoemail','zoemail-archive','zoemail-projection','listmonk','clamd'}
-    spec['services']={n:s for n,s in spec['services'].items() if n in keep}
-    need(set(spec['services'])==keep,'FIRST_SERVICES')
-    for n,s in spec['services'].items():
-        if n.startswith('zoemail'):
-            env=s['environment']
-            for flag in ('SEND_ENABLED','TEST_SEND_ENABLED','DELIVERY_ENABLED','RECEIPTS_ENABLED','CAMPAIGNS_ENABLED',
-                         'AI_ENABLED','FORMS_ENABLED','DNS_READ','MAILBOX_ENABLED','SYNC_ENABLED','PUBLICATION'):
-                env['ZOEMAIL_'+flag]='0'
-            need(env['ZOEMAIL_LANE'] in ('','projection','archive'),'NO_DISPATCH')
-    networks={k for s in spec['services'].values() for k in s.get('networks',{})}
-    spec['networks']={k:v for k,v in spec['networks'].items() if k in networks}
+    spec=mail.workspace_spec(spec,tenant)
     return m,spec
 
 

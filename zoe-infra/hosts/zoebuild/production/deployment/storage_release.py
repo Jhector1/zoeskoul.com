@@ -191,7 +191,7 @@ def render(doc):
     need(re.fullmatch('[a-z0-9][a-z0-9_-]{3,80}', net) and net not in ('bridge','host','none'),
          'STORAGE_NETWORK')
     if d.get('mail'):
-        mail.validate(d['mail'])
+        mail.validate(d['mail'],allow_workspace=True)
         need(d['mail']['cluster']==d['cluster'],'STORAGE_MAIL_CLUSTER')
     tenants = sorted(d['mail']['tenants'],key=mail.route) if d.get('mail') else []
     overlay = mail.storage_overlay(tenants)
@@ -294,6 +294,11 @@ def render(doc):
         for t in tenants:
             p = bundle['tenants'][mail.route(t)]
             rev=d['mail']['source' if remote else 'rollbackSource']
+            if 'deploymentProfile' in t:
+                need(set(p['services'])==set(mail.WORKSPACE_LANES) and all(
+                    p['services'][n]['environment'].get('ZOEMAIL_'+flag)=='0'
+                    for n in mail.WORKSPACE_LANES if n.startswith('zoemail')
+                    for flag in mail.WORKSPACE_DISABLED),'STORAGE_MAIL_WORKSPACE_DRIFT')
             for n in set(mail.active(t)) & {'clamd','listmonk'}:
                 companion=companions[p['name']+'-'+n+'-1']
                 need(companion['ref']==p['services'][n]['image'] and

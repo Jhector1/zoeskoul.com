@@ -23,7 +23,7 @@ OPTIONAL = frozenset({'www.zoeskoul.com'})
 
 
 def scope(manifest):
-    mail.validate(manifest)
+    mail.validate(manifest,allow_workspace=True)
     need(manifest['cluster'] == database.SYSTEM, 'PLATFORM_INGRESS_MAIL_CLUSTER')
     # A customer site is not a platform vhost. Its form path needs its own
     # scoped fence; never replace the entire customer site with maintenance.

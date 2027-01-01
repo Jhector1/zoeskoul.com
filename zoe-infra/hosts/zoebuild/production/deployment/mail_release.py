@@ -22,6 +22,34 @@ CAPABILITIES = {'mailbox','forms','marketing','studio','ai','campaigns','send','
 ID = r'[A-Za-z0-9_-]{1,128}'
 HOST = r'(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}'
 MAIL = 'mail.zoeskoul.com'
+WORKSPACE_PROFILE = 'first-workspace-v1'
+WORKSPACE_LANES = ('zoemail','clamd','zoemail-archive','listmonk','zoemail-projection')
+WORKSPACE_DISABLED = ('SEND_ENABLED','TEST_SEND_ENABLED','DELIVERY_ENABLED','RECEIPTS_ENABLED',
+                      'CAMPAIGNS_ENABLED','AI_ENABLED','FORMS_ENABLED','DNS_READ','MAILBOX_ENABLED',
+                      'SYNC_ENABLED','PUBLICATION')
+
+
+def workspace_profile(t):
+    require(t.get('deploymentProfile') == WORKSPACE_PROFILE and not t['suspended'] and
+            set(t['features']) == {'workspace','marketing','projection'} and not t['sites'] and
+            len(t['projects']) == 1, 'MAIL_FIRST_WORKSPACE_SCOPE')
+
+
+def workspace_spec(spec,t):
+    # Shared with original first enrollment. Marketing entitlement alone does
+    # not authorize DNS or delivery workers in this workspace-only cohort.
+    workspace_profile({"deploymentProfile":WORKSPACE_PROFILE,**t})
+    require(set(WORKSPACE_LANES) <= set(spec['services']), 'FIRST_SERVICES')
+    spec['services']={n:s for n,s in spec['services'].items() if n in WORKSPACE_LANES}
+    for n,s in spec['services'].items():
+        if n.startswith('zoemail'):
+            env=s['environment']
+            for flag in WORKSPACE_DISABLED:env['ZOEMAIL_'+flag]='0'
+            require(env['ZOEMAIL_LANE']=={'zoemail':'','zoemail-archive':'archive',
+                    'zoemail-projection':'projection'}[n], 'NO_DISPATCH')
+    networks={k for s in spec['services'].values() for k in s.get('networks',{})}
+    spec['networks']={k:v for k,v in spec['networks'].items() if k in networks}
+    return spec
 
 def require(ok,reason):
     if not ok:
@@ -30,7 +58,7 @@ def require(ok,reason):
 def route(tenant):
     return hashlib.sha256(tenant['business'].encode()).hexdigest()[:32]
 
-def validate(m):
+def validate(m, *, allow_workspace=False):
     require(set(m)=={'source','rollbackSource','mail','previous','clamd','listmonk','cluster','tenants'},'MAIL_FIELDS')
     for k in ('source','rollbackSource','mail','previous','clamd','listmonk'):
         require(re.fullmatch('[0-9a-f]{40}' if k.endswith(('source','Source')) else '[0-9a-f]{64}',m[k]),'MAIL_PIN')
@@ -38,7 +66,8 @@ def validate(m):
     require(isinstance(m['tenants'],list) and 1<=len(m['tenants'])<=128,'TENANT_COUNT')
     routes,projects,hosts,sources=set(),set(),set(),set()
     for t in m['tenants']:
-        require(set(t)=={'business','owner','projects','sources','features','sites','suspended'},'TENANT_FIELDS')
+        fields={'business','owner','projects','sources','features','sites','suspended'}
+        require(set(t)==fields or (allow_workspace and set(t)==fields|{'deploymentProfile'}),'TENANT_FIELDS')
         require(type(t['suspended']) is bool and all(isinstance(t[k],list) for k in ('projects','features','sources')),'TENANT_TYPE')
         require(1<=len(t['projects'])<=512 and all(re.fullmatch(ID,x) for x in [t['business'],t['owner'],*t['projects']]),'TENANT_SCOPE')
         require(route(t) not in routes,'TENANT_COLLISION')
@@ -60,6 +89,7 @@ def validate(m):
             require('forms' in f and project in t['projects'] and host not in hosts and len(host)<=253 and
                     re.fullmatch(HOST,host) and not (host=='zoeskoul.com' or host.endswith('.zoeskoul.com')),'SITE_SCOPE')
             hosts.add(host)
+        if 'deploymentProfile' in t:workspace_profile(t)
 
 def compose(m,t,binary,rollback=False):
     key=route(t)
@@ -121,7 +151,7 @@ def compose(m,t,binary,rollback=False):
         s['environment'].update({'ZOEMAIL_'+k:str(int(v)) for k,v in flags.items()})
         s['environment'].update(ZOEMAIL_BUSINESS=t['business'],ZOEMAIL_RUNTIME_LOGIN='zoe_mail_tenant_'+key,
                                 ZOEMAIL_DB_SYSTEM_ID=m['cluster'],ZOEMAIL_LANE='' if web else lane)
-    return spec
+    return workspace_spec(spec,t) if 'deploymentProfile' in t else spec
 
 # Plan-only candidate: keep the existing activation/rollback controller on
 # its reviewed local mode until the storage network and rollback are accepted.
@@ -141,7 +171,11 @@ def remote_storage_plan(spec,t,namespace):
     namespace=storage_namespace(namespace)
     require(spec.get('name')=='zoemail-'+route(t),'MAIL_STORAGE_PROJECT')
     require('mail_storage' not in spec['networks'],'MAIL_STORAGE_NETWORK_DRIFT')
-    require(set(spec['services'])=={'zoemail','clamd','listmonk',*('zoemail-'+lane for lane in LANES)},'LANE_DRIFT')
+    lanes={'zoemail','clamd','listmonk',*('zoemail-'+lane for lane in LANES)}
+    if 'deploymentProfile' in t:
+        workspace_profile(t)
+        lanes=set(WORKSPACE_LANES)
+    require(set(spec['services'])==lanes,'LANE_DRIFT')
     spec['networks']['mail_storage']={'external':True,'name':storage_network(t)}
     for name,s in spec['services'].items():
         if not name.startswith('zoemail'):
@@ -276,6 +310,9 @@ def storage_plan_check(c,m,plan,binary,namespace):
 
 
 def active(t):
+    if 'deploymentProfile' in t:
+        workspace_profile(t)
+        return list(WORKSPACE_LANES)
     if t['suspended']:
         return ['zoemail']
     selected=['zoemail','clamd','zoemail-archive']

@@ -30,7 +30,7 @@ RETAINED = frozenset((services.PG, services.RENEWAL))
 
 
 def roster(mail_manifest):
-    mail.validate(mail_manifest)
+    mail.validate(mail_manifest,allow_workspace=True)
     need(mail_manifest['cluster']==database.SYSTEM,'PLATFORM_FENCE_MAIL_CLUSTER')
     writers=set(WRITERS);retained=set(RETAINED)
     for tenant in mail_manifest['tenants']:
