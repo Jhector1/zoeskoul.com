@@ -57,6 +57,20 @@ describe("ZoeBuild rootless shared-group workspace filesystem policy", () => {
       "UMASK=007",
     ]);
 
+    // Production provisions the workspace root for the executor's primary GID.
+    // mkdtemp can inherit the parent directory's group (notably on macOS),
+    // so establish that same ownership explicitly on this disposable fixture.
+    if (typeof process.getuid !== "function" || typeof process.getgid !== "function") {
+      throw new Error("The shared-group fixture requires POSIX host identity APIs.");
+    }
+    const uid = process.getuid();
+    const gid = process.getgid();
+    const initial = await fs.lstat(root);
+    if (initial.uid !== uid || initial.gid !== gid) {
+      await fs.chown(root, uid, gid);
+    }
+    expect((await fs.lstat(root)).gid).toBe(gid);
+
     await ensureManagedWorkspaceDirectory(root);
     // Linux requires setgid. macOS may retain or clear it.
     const assertManagedDirectoryMode = async (directory: string) => {
