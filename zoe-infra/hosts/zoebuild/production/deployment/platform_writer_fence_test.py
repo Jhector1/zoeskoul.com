@@ -150,8 +150,18 @@ class WriterShutdownTests(TestCase):
         self.assertEqual(len(self.commands),2*len(order))
         self.assertEqual([cmd[-1] for cmd in self.commands if 'kill' in cmd],
                          [self.rows[n]['Id'] for n in order])
-        self.assertEqual(order[-1],f.services.PAYMENT)
+        self.assertEqual(order[-2:],(f.services.PAYMENT,f.UPSTASH))
         self.verify();self.shutdown();self.assertEqual(len(self.commands),2*len(order))
+
+    def test_relay_is_required_and_stopped_after_payment(self):
+        self.assertIn(f.UPSTASH,self.plan['writers'])
+        self.assertIn(f.UPSTASH,self.plan['restart_policies'])
+        self.shutdown()
+        self.assertLess(self.events.index('platform-writer-stopped:'+f.services.PAYMENT),
+                        self.events.index('platform-term-intent:'+f.UPSTASH))
+        self.verify()
+        self.rows[f.UPSTASH]['State'].update(Running=True,Status='running')
+        with self.assertRaisesRegex(RuntimeError,'WRITER_NOT_STOPPED'):self.verify()
 
     def test_uncertain_term_never_resent(self):
         def fail(cmd,timeout):

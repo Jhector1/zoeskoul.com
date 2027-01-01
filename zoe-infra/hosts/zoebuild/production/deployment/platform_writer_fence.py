@@ -22,9 +22,10 @@ from coordinated_journal import digest
 
 RECEIVER = 'zoebuild-web-zoebuild-fly-receiver-1'
 SHELL = 'zoemail-public-shell'
+UPSTASH = 'zoeskoul-payment-payment-upstash-relay-1'
 WRITERS = frozenset((services.WEB, services.SOCIAL, services.ACCOUNTS,
                      services.PAYMENT, services.APP, services.WORKER,
-                     services.AUTH, RECEIVER, SHELL))
+                     services.AUTH, RECEIVER, SHELL, UPSTASH))
 RETAINED = frozenset((services.PG, services.RENEWAL))
 
 
@@ -97,7 +98,7 @@ def shutdown_order(mail_manifest):
             elif lane.startswith('zoemail-'):tenant_workers.append(project+'-'+lane+'-1')
     order=(services.SOCIAL,services.WEB,services.APP,SHELL,*sorted(tenant_web),
            *sorted(tenant_workers),services.WORKER,RECEIVER,services.AUTH,
-           services.ACCOUNTS,services.PAYMENT)
+           services.ACCOUNTS,services.PAYMENT,UPSTASH)
     need(len(order)==len(writers) and set(order)==writers,'PLATFORM_FENCE_SHUTDOWN_ORDER')
     return order
 
