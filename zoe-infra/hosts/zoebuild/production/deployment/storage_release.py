@@ -240,14 +240,24 @@ def render(doc):
     if include_hosting:
         need(not d.get('qualification') and not any(n.startswith('zoehosting-') for n in companions),
              'STORAGE_HOSTING_SCOPE')
+    # First AI enrollment has no local AI service or rollback image.
+    # Keep the explicit declaration in the sealed config; never synthesize
+    # a previous deployment from the new candidate. Mutation remains gated
+    # until canonical admission and live absence/recovery are qualified.
+    first_ai = d.get('firstAIEnrollment', False)
+    need(type(first_ai) is bool,'STORAGE_AI_ENROLLMENT')
     plans = {}
     for mode in ('local','remote'):
         bundle = d[mode]
         remote = mode=='remote'
         versions=bundle['versions']
-        need(set(bundle)<={'zoeai','zoebuild','versions','tenants'} and set(versions)=={'zoeai','zoebuild'},'STORAGE_PRODUCT_VERSIONS')
+        products={'zoebuild'} if first_ai and not remote else {'zoeai','zoebuild'}
+        need(set(bundle)<=products|{'versions','tenants'} and set(versions)==products,
+             'STORAGE_PRODUCT_VERSIONS')
+        need(products<=set(bundle),'STORAGE_CLIENT_PROJECT')
         groups = []
         for product, names, project in [('zoeai',AI,'zoeai'),('zoebuild',BUILD,'zoebuild-web')]:
+            if product not in products:continue
             p = bundle[product]
             need(p['name']==project and set(p['services'])==set(names),'STORAGE_CLIENT_PROJECT')
             rev=versions[product]
@@ -326,6 +336,7 @@ def render(doc):
            cluster=d['cluster'], mail=d.get('mail'), namespace=d.get('namespace'), companions=companions,
            compatibility=compat, qualification=d.get('qualification'), source=d['fromRelease'])
     if include_hosting:p['hostingCandidate']=d['hostingCandidate']
+    if first_ai:p['firstAIEnrollment']=True
     validate_scope(p)
     if p['qualification']:
         q=p['qualification']
@@ -346,6 +357,34 @@ def groups(release):
     if release['mode']=='remote':
         return [config['gateway'],*config['remote']]
     return config['local']
+
+
+def first_only_projects(config):
+    # The gateway has a separate legacy rollback contract. AI and Hosting
+    # cannot be silently adopted as existing services during first enrollment.
+    return {g['spec']['name'] for g in config['remote']}-{g['spec']['name'] for g in config['local']}
+
+
+def first_admission_refs(config):
+    """Partition the first remote cohort by its actual prior release roster."""
+    new=first_only_projects(config)|{GATE}
+    groups_=[config['gateway'],*config['remote']]
+    return ({g['ref'] for g in groups_ if g['spec']['name'] in new},
+            {g['ref'] for g in groups_ if g['spec']['name'] not in new})
+
+
+def first_admission_ids(state,config):
+    first,consumers=first_admission_refs(config)
+    need(not first.intersection(consumers),'STORAGE_ADMISSION_SCOPE')
+    result={}
+    for key,expected in (('firstAdmission',first),('consumerAdmission',consumers)):
+        ids=state.get(key)
+        need(isinstance(ids,dict) and set(ids)==expected and
+             all(isinstance(v,str) and re.fullmatch(r'sha256:[a-f0-9]{64}',v) for v in ids.values()),
+             'STORAGE_FIRST_INSTALL_ADMISSION_REQUIRED')
+        result.update(ids)
+    need(len(set(result.values()))==len(result),'STORAGE_ADMISSION_IDENTITIES')
+    return result
 
 
 def tracks(release, prior):
@@ -407,10 +446,14 @@ def proposal(doc,state):
     config=target['config']
     if state:
         old=state['current']['config']
+        need(old.get('firstAIEnrollment',False)==config.get('firstAIEnrollment',False),
+             'STORAGE_AI_ENROLLMENT_CHANGE')
         need(all(old[k]==config[k] for k in ('host','cluster','companions','network','keys','local','namespace')),
              'STORAGE_SCOPE_CHANGE')
-        need(set(tracks(target,{}))-{GATE+'-'+GATE+'-1'}==
-             set(state['tracks'])-{GATE+'-'+GATE+'-1'},'STORAGE_ROSTER_CHANGE')
+        # A cancelled first enrollment has a local head without new tracks.
+        # Bind the immutable intended remote roster, not the active subset.
+        need(set(tracks(dict(mode='remote',config=config),{}))==
+             set(tracks(dict(mode='remote',config=old),{})), 'STORAGE_ROSTER_CHANGE')
         if state['phase'] not in ('remote','local'):
             need(signature(plan)==state['plan'],'STORAGE_UNRECONCILED_PLAN')
     return plan
@@ -434,16 +477,53 @@ def transition(c,plan,action,engine,path,evidence=None):
         engine.retained(prior)
         old=save(c,path,old,phase='reserved',instances=instances,current=current,tracks=prior,plan=token,
                  fromRelease=plan['fromRelease'],pending=target,host=config['host'],intent=plan['intent'],
-                 challenge=None,review=None)
+                 challenge=None,review=None,firstAdmission=None,consumerAdmission=None)
     if action=='reserve':
         need(old['phase']=='reserved','STORAGE_ALREADY_DRAINING')
+        return
+    if action=='stage-first':
+        need(old['phase']=='reserved' and config.get('firstAIEnrollment') is True,
+             'STORAGE_FIRST_ADMISSION_RESERVATION')
+        engine.baseline(current,old['instances'])
+        engine.retained(prior)
+        ids=engine.stage_first(plan)
+        expected,_=first_admission_refs(config)
+        need(isinstance(ids,dict) and set(ids)==expected and len(set(ids.values()))==len(expected)
+             and all(re.fullmatch(r'sha256:[a-f0-9]{64}',v) for v in ids.values()),
+             'STORAGE_FIRST_ADMISSION_IDENTITIES')
+        need(not old.get('firstAdmission') or old['firstAdmission']==ids,'STORAGE_FIRST_ADMISSION_DRIFT')
+        if old.get('firstAdmission')!=ids:
+            save(c,path,old,firstAdmission=ids)
+        return
+    if action=='stage-consumers':
+        need(old['phase']=='reserved' and config.get('firstAIEnrollment') is True
+             and old.get('firstAdmission'),'STORAGE_CONSUMER_ADMISSION_RESERVATION')
+        engine.baseline(current,old['instances'])
+        engine.retained(prior)
+        ids=engine.stage_consumers(plan)
+        _,expected=first_admission_refs(config)
+        need(isinstance(ids,dict) and set(ids)==expected and len(set(ids.values()))==len(expected)
+             and all(re.fullmatch(r'sha256:[a-f0-9]{64}',v) for v in ids.values()),
+             'STORAGE_CONSUMER_ADMISSION_IDENTITIES')
+        need(not old.get('consumerAdmission') or old['consumerAdmission']==ids,'STORAGE_CONSUMER_ADMISSION_DRIFT')
+        if old.get('consumerAdmission')!=ids:
+            save(c,path,old,consumerAdmission=ids)
         return
     if action=='cancel':
         need(old['phase']=='reserved','STORAGE_ALREADY_DRAINING')
         engine.baseline(current,old['instances'])
         save(c,path,old,phase=current['mode'],pending=None,action='cancel')
         return
+    # First enrollment may never drain a healthy legacy cohort merely
+    # because the candidate happens to exist locally. Both independently
+    # sealed admission receipts must bind the same exact remote image IDs.
+    # Revalidate on interrupted drains and apply/recovery as well.
+    first_install=(current['mode']=='local' and target['mode']=='remote'
+                   and config.get('firstAIEnrollment') is True)
+    admitted=first_admission_ids(old,config) if first_install else None
     engine.preflight(current,target)
+    if admitted is not None:
+        engine.verify_admitted(admitted)
     if action=='drain':
         if old['phase']=='reserved':
             engine.retained(prior)
@@ -495,6 +575,7 @@ class Docker:
     def __init__(self,c,qualification=None,compatibility=None):
         self.compatibility=compatibility
         self.qualification=qualification
+        self.controller = c
         self.docker = c.c.D
         self.ids = {}
 
@@ -601,6 +682,20 @@ class Docker:
 
         return received
 
+    def stage_first(self,plan):
+        hk=self.controller.c.host_housekeeper()
+        need(callable(getattr(hk,'storage_first_admission',None)),
+             'STORAGE_FIRST_ADMISSION_HOUSEKEEPER_REQUIRED')
+        role,host,config=hk.admission_context()
+        return hk.storage_first_admission(self.controller.BASE,role,host,config,plan,self.docker)
+
+    def stage_consumers(self,plan):
+        hk=self.controller.c.host_housekeeper()
+        need(callable(getattr(hk,'storage_consumer_admission',None)),
+             'STORAGE_CONSUMER_ADMISSION_HOUSEKEEPER_REQUIRED')
+        role,host,config=hk.admission_context()
+        return hk.storage_consumer_admission(self.controller.BASE,role,host,config,plan,self.docker)
+
     def retained(self,prior):
         for ref,rev in {(t['rollback'],t['rollbackRevision']) for t in prior.values() if t['rollback']}:
             image,=json.loads(self.run(['image','inspect',ref]))
@@ -613,6 +708,13 @@ class Docker:
             self.inspect_release(release)
         self.plan=target['config']
         self.inventory(self.plan)
+
+    def verify_admitted(self,expected):
+        # preflight has inspected every immutable digest, checked revision
+        # labels, and resolved each local Docker ID. Do not substitute a tag
+        # or infer identity from the registry digest.
+        need(all(self.ids.get(ref)==identity for ref,identity in expected.items()),
+             'STORAGE_ADMITTED_IMAGE_DRIFT')
 
     def compatible(self,expected):
         path=self.compatibility
@@ -662,10 +764,18 @@ class Docker:
         found={}
         peers={}
         sources=protected_sources(p)
+        # Baseline inspection has only the accepted local release in scope.
+        # During an interrupted apply both releases are in scope, so exact
+        # candidate containers can be identified and stopped for recovery.
+        absent=first_only_projects(p) if all(r['mode']=='local' for r in self.releases) else set()
         for row in rows:
             labels=row['Config'].get('Labels') or {}
             pair=tuple(labels.get('com.docker.compose.'+x) for x in ('project','service'))
             name=row['Name'].lstrip('/')
+            need(not any(pair[0]==project or name==project or name.startswith(project+'-')
+                         or row['Config']['Image'].startswith('ghcr.io/jhector1/zoeskoul-'+project+'@')
+                         or row['Config']['Image'].startswith('ghcr.io/jhector1/zoeskoul-'+project+':')
+                         for project in absent),'STORAGE_FIRST_ENROLLMENT_ALREADY_PRESENT')
             if pair in allowed:
                 need(name=='-'.join([*pair,'1']) and pair not in found and row['Image'] in allowed[pair],
                      'STORAGE_CONTAINER_DRIFT')
@@ -721,12 +831,17 @@ class Docker:
         rows=self.inventory(p)
         if not remote:
             need(not rows.get((GATE,GATE),{}).get('State',{}).get('Running'),'STORAGE_LEGACY_GATEWAY')
+            need(not any(row['State']['Running'] for (project,_),row in rows.items()
+                         if project in first_only_projects(p)), 'STORAGE_FIRST_ENROLLMENT_STILL_RUNNING')
         return {r['Name'][1:]:r['Id'] for r in [*rows.values(),*self.peers.values()] if r['State']['Running']}
 
     def stop(self,g):
-        if g['names']==[GATE] and (GATE,GATE) not in self.inventory(self.plan):
-            return
-        self.compose(g,['stop','--timeout','940'])
+        # Partial first installation may have created only some lanes, or
+        # none. Never invoke Compose against absent or unrelated services.
+        rows=self.inventory(self.plan)
+        names=[n for n in g['names'] if (g['spec']['name'],n) in rows]
+        if names:
+            self.compose(dict(g,names=names),['stop','--timeout','940'])
 
     def stopped(self,p):
         need(all(r['State']['Status'] in ('exited','created') for r in self.inventory(p).values()),
@@ -820,7 +935,7 @@ class Docker:
 
 def main(c,argv):
     parser=argparse.ArgumentParser(prog='deploy.sh storage')
-    parser.add_argument('action',choices=['plan','reserve','cancel','drain','activate','rollback','legacy','recover'])
+    parser.add_argument('action',choices=['plan','reserve','stage-first','stage-consumers','cancel','drain','activate','rollback','legacy','recover'])
     parser.add_argument('manifest',type=Path)
     parser.add_argument('--approve-plan')
     parser.add_argument('--review',type=Path)

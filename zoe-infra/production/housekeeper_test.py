@@ -142,6 +142,199 @@ class HousekeeperTests(unittest.TestCase):
             self.receipt.write_text(json.dumps(dict(state,seal='f'*64)))
             self.assertTrue(self.scheduled()['execution_blocked'])
 
+    def first_install_fixture(self):
+        uid=patch.object(e,'EVIDENCE_UID',__import__('os').getuid());uid.start();self.addCleanup(uid.stop)
+        self.images=[];self.rows={};self.config.update(mode='enforce',enabled=[],pairs={})
+        groups=[];candidates={}
+        for i,(project,names) in enumerate((('zoestorage',['zoestorage']),
+                     ('zoeai',['zoeai','interactive','generation','media','research']),
+                     ('zoehosting',['zoehosting','zoehosting-worker']))):
+            repo=hk.PREFIX+'zoeskoul-'+project;ref=repo+'@'+IDS[i];rev=str(i+1)*40
+            groups.append(dict(spec=dict(name=project,services={n:dict(image=ref) for n in names}),
+                               names=names,ref=ref,revision=rev))
+            img=im(IDS[i],repo);img.update(Os='linux',Architecture='amd64')
+            img['Config'].update(User='node',Labels={'org.opencontainers.image.revision':rev,
+                'org.zoeskoul.'+project.removeprefix('zoe')+'.protocol':'1','org.zoeskoul.node-base':'9'*64})
+            candidates[ref]=img
+        cfg=dict(firstAIEnrollment=True,local=[],remote=groups[1:],gateway=groups[0],
+                 candidate=dict(ref=groups[0]['ref'],revision=groups[0]['revision'],base='9'*64),
+                 hostingCandidate=dict(ref=groups[2]['ref'],revision=groups[2]['revision'],base='9'*64))
+        plan=dict(intent='activate',target=dict(mode='remote',config=cfg))
+        state=dict(schema=2,host='fixture',phase='reserved',intent='activate',plan=e.digest(plan),
+                   pending=plan['target'],current=dict(mode='local',config=cfg),tracks={},instances={})
+        self.receipt=self.base/'storage-transition.json';self.write_state(state)
+        return plan,state,candidates
+
+    def first_install(self,plan):
+        return hk.storage_first_admission(self.base,'web','fixture',self.config,plan)
+
+    def consumer_fixture(self):
+        plan,state,first=self.first_install_fixture()
+        self.images=list(first.values());state['firstAdmission']={r:i['Id'] for r,i in first.items()}
+        cfg=plan['target']['config'];repo=hk.PREFIX+'zoeskoul-zoebuild'
+        names=['zoebuild','zoebuild-generation-worker','zoebuild-private-authority']
+        def group(identity,rev):
+            ref=repo+'@'+identity
+            return dict(spec=dict(name='zoebuild-web',services={n:dict(image=ref) for n in names}),names=names,ref=ref,revision=rev)
+        old=group(IDS[3],'a'*40);new=group(IDS[4],'b'*40)
+        cfg['local'].append(old);cfg['remote'].append(new)
+        self.images.append(im(IDS[3],repo))
+        self.config['enabled']=[repo]
+        for i,svc in enumerate(names):
+            n='zoebuild-web-'+svc+'-1';r=row(n,IDS[3],str(i+4)*64,repo=repo)
+            r['Config']['Labels']={'com.docker.compose.project':'zoebuild-web','com.docker.compose.service':svc}
+            self.rows[n]=r;state['instances'][n]=r['Id']
+            state['tracks'][n]=dict(current=old['ref'],revision=old['revision'],rollback=None,rollbackRevision=None)
+            self.config['pairs'][n]=dict(current=old['ref'],rollback=None)
+        state['plan']=e.digest(plan);self.write_state(state)
+        candidate=im(IDS[4],repo);candidate.update(Os='linux',Architecture='amd64');candidate['Config']['Labels']['org.opencontainers.image.revision']='b'*40
+        return plan,state,new['ref'],candidate
+
+    def consumer_admission(self,plan):
+        return hk.storage_consumer_admission(self.base,'web','fixture',self.config,plan)
+
+    def test_storage_consumer_free_slot_exact_retry(self):
+        plan,state,ref,candidate=self.consumer_fixture()
+        def pull(args,**kw):
+            self.assertEqual(args,e.D+['pull','--platform','linux/amd64',ref]);self.images.append(candidate)
+        with self.mocks(),patch.object(e,'registry_digest_proof'),patch.object(hk,'disk_status',return_value={'admission_block_recommended':False}),patch.object(e.subprocess,'run',side_effect=pull) as run:
+            self.assertEqual(self.consumer_admission(plan),{ref:candidate['Id']})
+            self.assertEqual(self.consumer_admission(plan),{ref:candidate['Id']})
+            self.assertEqual(run.call_count,1)
+
+    def test_storage_consumer_mail_shared_shell_preserved(self):
+        plan,state,buildref,buildimage=self.consumer_fixture()
+        project='zoemail-'+'a'*32;repo=hk.MAIL;names=['zoemail','zoemail-archive']
+        oldid='sha256:'+'8'*64;newid='sha256:'+'9'*64;shellid='sha256:'+'a'*64
+        old=repo+'@'+oldid;new=repo+'@'+newid;shell=repo+'@'+shellid
+        cfg=plan['target']['config']
+        for mode,ref,rev in [('local',old,'a'*40),('remote',new,'b'*40)]:
+            cfg[mode].append(dict(spec=dict(name=project,services={n:dict(image=ref) for n in names}),names=names,ref=ref,revision=rev))
+        self.images.extend([im(oldid,repo),im(shellid,repo)])
+        self.config['enabled'].append(repo)
+        for i,svc in enumerate(names):
+            n=project+'-'+svc+'-1';r=row(n,oldid,str(i+7)*64,repo=repo)
+            r['Config']['Labels']={'com.docker.compose.project':project,'com.docker.compose.service':svc}
+            self.rows[n]=r;state['instances'][n]=r['Id'];state['tracks'][n]=dict(current=old,revision='a'*40,rollback=None,rollbackRevision=None)
+            self.config['pairs'][n]=dict(current=old,rollback=None)
+        self.rows['zoemail-public-shell']=row('zoemail-public-shell',shellid,'f'*64,repo=repo)
+        self.config['pairs']['zoemail-public-shell']=dict(current=shell,rollback=None)
+        state['plan']=e.digest(plan);self.write_state(state)
+        candidate=im(newid,repo);candidate.update(Os='linux',Architecture='amd64');candidate['Config']['Labels']['org.opencontainers.image.revision']='b'*40
+        incoming={buildref:buildimage,new:candidate}
+        def pull(args,**kw):self.images.append(incoming[args[-1]])
+        with self.mocks(),patch.object(e,'registry_digest_proof'),patch.object(hk,'disk_status',return_value={'admission_block_recommended':False}),patch.object(e.subprocess,'run',side_effect=pull) as run:
+            self.assertEqual(self.consumer_admission(plan),{r:i['Id'] for r,i in incoming.items()})
+            self.assertEqual(run.call_count,2)
+            self.assertEqual(self.rows['zoemail-public-shell']['Image'],shellid)
+            self.assertIn(shellid,{i['Id'] for i in self.images})
+
+    def test_storage_consumer_refuses_unassigned_and_baseline_drift(self):
+        plan,state,ref,candidate=self.consumer_fixture()
+        with self.mocks(),patch.object(e,'registry_digest_proof'),patch.object(e.subprocess,'run') as run:
+            self.images.append(im(IDS[5],e.repo_of(ref)))
+            with self.assertRaisesRegex(RuntimeError,'SLOT_RECONCILIATION_REQUIRED|UNASSIGNED_IMAGE'):self.consumer_admission(plan)
+            self.images.pop();next(iter(self.rows.values()))['Id']='9'*64
+            with self.assertRaisesRegex(RuntimeError,'CONSUMER_BASELINE'):self.consumer_admission(plan)
+            run.assert_not_called()
+
+    def test_storage_consumer_refuses_prior_rollback_and_first_drift(self):
+        plan,state,ref,candidate=self.consumer_fixture()
+        with self.mocks(),patch.object(e,'registry_digest_proof'),patch.object(e.subprocess,'run') as run:
+            repo=e.repo_of(ref);self.images.append(im(IDS[5],repo))
+            for n in state['tracks']:
+                self.config['pairs'][n]['rollback']=repo+'@'+IDS[5]
+                state['tracks'][n].update(rollback=repo+'@'+IDS[5],rollbackRevision='a'*40)
+            self.write_state(state)
+            with self.assertRaisesRegex(RuntimeError,'SLOT_RECONCILIATION_REQUIRED'):self.consumer_admission(plan)
+            self.images.pop(0)
+            with self.assertRaisesRegex(RuntimeError,'CANDIDATE_MISSING'):self.consumer_admission(plan)
+            run.assert_not_called()
+
+    def test_first_install_reservation_exact_pull_and_retry(self):
+        plan,state,candidates=self.first_install_fixture()
+        def pull(args,**kw):
+            self.assertEqual(args[:-1],e.D+['pull','--platform','linux/amd64'])
+            self.assertEqual(hk.storage_state(self.base,'web','fixture')['plan'],e.digest(plan))
+            self.images.append(candidates[args[-1]])
+        with self.mocks(),patch.object(e,'registry_digest_proof') as proof,patch.object(hk,'disk_status',return_value={'admission_block_recommended':False}),patch.object(e.subprocess,'run',side_effect=pull) as run:
+            expected={ref:img['Id'] for ref,img in candidates.items()}
+            self.assertEqual(self.first_install(plan),expected)
+            self.assertEqual(run.call_count,3)
+            self.assertEqual(self.first_install(plan),expected)
+            self.assertEqual(run.call_count,3)
+            self.assertTrue(self.scheduled()['execution_blocked'])
+            self.assertEqual(set(self.scheduled()['operation_protection'][0]['images']),set(expected.values()))
+            self.assertGreaterEqual(proof.call_count,6)
+
+    def test_first_install_failed_registry_no_pull(self):
+        plan,state,candidates=self.first_install_fixture()
+        with self.mocks(),patch.object(e,'registry_digest_proof',side_effect=RuntimeError('registry')),patch.object(e.subprocess,'run') as run:
+            with self.assertRaisesRegex(RuntimeError,'registry'):self.first_install(plan)
+            run.assert_not_called()
+            self.assertEqual(hk.storage_state(self.base,'web','fixture')['plan'],e.digest(plan))
+
+    def test_first_install_partial_pull_resume(self):
+        plan,state,candidates=self.first_install_fixture()
+        calls=[]
+        def pull(args,**kw):
+            calls.append(args[-1])
+            self.images.append(candidates[args[-1]])
+            if len(calls)==1:raise RuntimeError('lost reply')
+        with self.mocks(),patch.object(e,'registry_digest_proof'),patch.object(hk,'disk_status',return_value={'admission_block_recommended':False}),patch.object(e.subprocess,'run',side_effect=pull):
+            with self.assertRaisesRegex(RuntimeError,'lost reply'):self.first_install(plan)
+            self.assertEqual(len(self.images),1)
+            self.assertEqual(self.first_install(plan),{r:i['Id'] for r,i in candidates.items()})
+            self.assertEqual(len(set(calls)),3)
+            self.assertEqual(len(calls),3)
+
+    def test_first_install_rejects_old_image_stopped_consumer_wrong_metadata(self):
+        import copy
+        plan,state,candidates=self.first_install_fixture()
+        ref=next(iter(candidates));repo=e.repo_of(ref);candidate=candidates[ref]
+        with self.mocks(),patch.object(e,'registry_digest_proof'),patch.object(e.subprocess,'run') as run:
+            self.images=[im(IDS[5],repo)]
+            with self.assertRaisesRegex(RuntimeError,'FIRST_ENROLLMENT_SLOT'):self.first_install(plan)
+            self.images=[candidate];self.rows={'unrelated':row('unrelated',candidate['Id'],running=False,repo=repo)}
+            with self.assertRaisesRegex(RuntimeError,'FIRST_ENROLLMENT_CONSUMER'):self.first_install(plan)
+            self.rows={};self.images=[copy.deepcopy(candidate)]
+            self.images[0]['Architecture']='arm64'
+            with self.assertRaisesRegex(RuntimeError,'CANDIDATE_IDENTITY'):self.first_install(plan)
+            self.images[0]['Architecture']='amd64';self.images[0]['Config']['Labels']['org.zoeskoul.storage.protocol']='2'
+            with self.assertRaisesRegex(RuntimeError,'FIRST_ENROLLMENT_PROTOCOL'):self.first_install(plan)
+            run.assert_not_called()
+
+    def test_first_install_rejects_unbound_plan_and_other_operation(self):
+        plan,state,candidates=self.first_install_fixture()
+        with self.mocks(),patch.object(e,'registry_digest_proof'),patch.object(e.subprocess,'run') as run:
+            with self.assertRaisesRegex(RuntimeError,'FIRST_ENROLLMENT_RESERVATION'):
+                self.first_install(dict(plan,extra=True))
+            with patch.object(hk,'collect',return_value={'execution_blocked':True,'operation_protection':[{'reason':'STORAGE_TRANSITION_PENDING'},{'reason':'COORDINATED_RECOVERY_REVIEW_REQUIRED'}]}):
+                with self.assertRaisesRegex(RuntimeError,'FIRST_ENROLLMENT_OTHER_OPERATION'):self.first_install(plan)
+            run.assert_not_called()
+
+    def test_first_install_wrong_pull_result_and_disk_pressure(self):
+        plan,state,candidates=self.first_install_fixture()
+        with self.mocks(),patch.object(e,'registry_digest_proof'),patch.object(hk,'disk_status',return_value={'admission_block_recommended':True}) as disk,patch.object(e.subprocess,'run') as run:
+            with self.assertRaisesRegex(RuntimeError,'DISK_PRESSURE'):self.first_install(plan)
+            run.assert_not_called()
+            disk.return_value={'admission_block_recommended':False}
+            with self.assertRaisesRegex(RuntimeError,'FIRST_ENROLLMENT_PULL_RESULT'):self.first_install(plan)
+            self.assertEqual(run.call_count,1)
+            self.assertEqual(hk.storage_state(self.base,'web','fixture')['plan'],e.digest(plan))
+
+    def test_first_install_rejects_roster_and_other_stage_reservation(self):
+        plan,state,candidates=self.first_install_fixture()
+        with self.mocks(),patch.object(e,'registry_digest_proof'),patch.object(e.subprocess,'run') as run:
+            with patch.object(hk,'stage_reservations',return_value={'other':{}}):
+                with self.assertRaisesRegex(RuntimeError,'FIRST_ENROLLMENT_OTHER_ADMISSION'):self.first_install(plan)
+            group=plan['target']['config']['remote'][0]
+            group['names'].remove('media')
+            state['plan']=e.digest(plan)
+            self.write_state(state)
+            with self.assertRaisesRegex(RuntimeError,'FIRST_ENROLLMENT_ROSTER'):self.first_install(plan)
+            run.assert_not_called()
+
     def admission_fixture(self):
         uid=patch.object(e,'EVIDENCE_UID',__import__('os').getuid());uid.start();self.addCleanup(uid.stop)
         self.images=self.images[:3]

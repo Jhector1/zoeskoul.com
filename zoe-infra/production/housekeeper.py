@@ -2004,6 +2004,98 @@ def admission_prepare_and_pull(base,role,host,config,revision,targets,baseline,d
     return doc,controller_candidate_ids(images,refs,revision,complete=True)
 
 
+# First install is a separate ownership case, not a synthetic running pair.
+# The Storage journal already fences all other release writers and pins its
+# pending references. Reuse it rather than inventing another reservation.
+def storage_first_admission(base,role,host,config,plan,docker=engine.D):
+    """Stage the genuinely new service families under a reserved Storage plan.
+
+    Caller owns deployment.lock and has revalidated the existing local
+    baseline. No starts, evictions, generic enrollment or qualification.
+    A failed pull leaves the same sealed plan pending for exact retry.
+    """
+    need(role=='web' and config['role']==role and config['host']==host
+         and config['mode']=='enforce','HOUSEKEEPER_FIRST_ENROLLMENT_SCOPE')
+    state=storage_state(base,role,host)
+    need(state and state['phase']=='reserved' and state['current']['mode']=='local'
+         and plan['intent']=='activate' and state['intent']=='activate'
+         and engine.digest(plan)==state['plan'] and plan['target']==state['pending'],
+         'HOUSEKEEPER_FIRST_ENROLLMENT_RESERVATION')
+    target=state['pending']['config']
+    need(target==state['current']['config'] and target.get('firstAIEnrollment') is True
+         and state['pending']['mode']=='remote','HOUSEKEEPER_FIRST_ENROLLMENT_SCOPE')
+    roster={'zoestorage':{'zoestorage'},'zoeai':{'zoeai','interactive','generation','media','research'}}
+    if 'hostingCandidate' in target:
+        roster['zoehosting']={'zoehosting','zoehosting-worker'}
+    local={g['spec']['name'] for g in target['local']}
+    need(not local.intersection(roster),'HOUSEKEEPER_FIRST_ENROLLMENT_BASELINE')
+    groups=[g for g in [target['gateway'],*target['remote']] if g['spec']['name'] in roster]
+    need(len(groups)==len(roster) and {g['spec']['name'] for g in groups}==set(roster),
+         'HOUSEKEEPER_FIRST_ENROLLMENT_ROSTER')
+    wanted={}
+    for g in groups:
+        project=g['spec']['name'];repo=PREFIX+'zoeskoul-'+project;ref=g['ref']
+        names=roster[project]
+        need(set(g['names'])==names and len(g['names'])==len(names)
+             and set(g['spec']['services'])==names
+             and all(g['spec']['services'][n]['image']==ref and belongs(role,repo,project+'-'+n+'-1') for n in names)
+             and re.fullmatch(re.escape(repo)+r'@sha256:[a-f0-9]{64}',ref)
+             and re.fullmatch('[a-f0-9]{40}',g['revision']), 'HOUSEKEEPER_FIRST_ENROLLMENT_ROSTER')
+        wanted[repo]=g
+    need(not any(engine.repo_of(t['current']) in wanted for t in state['tracks'].values()),
+         'HOUSEKEEPER_FIRST_ENROLLMENT_BASELINE')
+
+    def inspect():
+        need(storage_state(base,role,host)==state,'HOUSEKEEPER_FIRST_ENROLLMENT_DRIFT')
+        require_no_native_recovery(base,role,host)
+        need(engine.pending_release_admission(base) is None and not stage_reservations(base,role,host),
+             'HOUSEKEEPER_FIRST_ENROLLMENT_OTHER_ADMISSION')
+        # The sole global blocker permitted here is this exact Storage intent.
+        # In particular, a corrupted evidence or coordinated recovery blocker
+        # cannot be interpreted as first-enrollment ownership.
+        report=collect(base,role,host,dict(config,mode='audit'),docker)
+        reasons={r['reason'] for r in report['operation_protection']}
+        need('STORAGE_TRANSITION_PENDING' in reasons and 'COORDINATED_RECOVERY_REVIEW_REQUIRED' not in reasons
+             and report['execution_blocked'],'HOUSEKEEPER_FIRST_ENROLLMENT_OTHER_OPERATION')
+        images,rows=snapshot(docker);result={}
+        for repo,g in wanted.items():
+            project=g['spec']['name'];ref=g['ref']
+            family=[im for im in images if repo in image_repos(im)]
+            ids={im['Id'] for im in family}
+            need(not any(n==project or n.startswith(project+'-') or r['Image'] in ids
+                         or (r['Config'].get('Labels') or {}).get('com.docker.compose.project')==project
+                         or engine.repo_of(r['Config']['Image'])==repo for n,r in rows.items()),
+                 'HOUSEKEEPER_FIRST_ENROLLMENT_CONSUMER')
+            # First-install scope has no old rollback to displace. An unrelated
+            # local version, cross-repository alias, or wrong metadata blocks.
+            need(len(family)<=1 and all(image_repos(im)=={repo} and ref in (im.get('RepoDigests') or [])
+                                        for im in family),'HOUSEKEEPER_FIRST_ENROLLMENT_SLOT')
+            result.update(controller_candidate_ids(family,{ref},g['revision']))
+            if family and project!='zoeai':
+                proof=target['candidate' if project=='zoestorage' else 'hostingCandidate']
+                labels=family[0]['Config']['Labels']
+                need(proof['ref']==ref and proof['revision']==g['revision'] and family[0]['Config'].get('User')=='node'
+                     and labels.get('org.zoeskoul.'+project.removeprefix('zoe')+'.protocol')=='1'
+                     and labels.get('org.zoeskoul.node-base')==proof['base'],
+                     'HOUSEKEEPER_FIRST_ENROLLMENT_PROTOCOL')
+        return result
+
+    inspect()
+    # All manifests must resolve before any pull. Check again immediately
+    # before each missing candidate, preserving the existing admission policy.
+    for ref in sorted(g['ref'] for g in groups):engine.registry_digest_proof(docker,ref)
+    for ref in sorted(g['ref'] for g in groups):
+        if ref not in inspect():
+            engine.registry_digest_proof(docker,ref)
+            need(not disk_status(docker)['admission_block_recommended'],'HOUSEKEEPER_ADMISSION_DISK_PRESSURE')
+            need(ref not in inspect(),'HOUSEKEEPER_FIRST_ENROLLMENT_DRIFT')
+            subprocess.run(docker+['pull','--platform','linux/amd64',ref],check=True,stdin=subprocess.DEVNULL,timeout=1200)
+            need(ref in inspect(),'HOUSEKEEPER_FIRST_ENROLLMENT_PULL_RESULT')
+    result=inspect()
+    need(set(result)=={g['ref'] for g in groups},'HOUSEKEEPER_FIRST_ENROLLMENT_INCOMPLETE')
+    return result
+
+
 ACCOUNTS_DIRECT_NETWORKS = frozenset({'zoeskoul-accounts-ingress-private','zoeskoul-accounts-egress',
                                      'zoeskoul_db_private','zoeskoul-build-handoff-private'})
 ACCOUNTS_DIRECT_ENV = {'NODE_ENV':'production','ZOESKOUL_ACCOUNTS_ENTRY_ENABLED':'true',
@@ -2012,6 +2104,108 @@ ACCOUNTS_DIRECT_ENV = {'NODE_ENV':'production','ZOESKOUL_ACCOUNTS_ENTRY_ENABLED'
                        'ZOESKOUL_ACCOUNTS_WEBSITE_ORIGIN':'https://zoeskoul.com',
                        'ZOESKOUL_ACCOUNTS_ORIGIN':'https://accounts.zoeskoul.com',
                        'AUTH_URL':'https://accounts.zoeskoul.com','NEXTAUTH_URL':'https://accounts.zoeskoul.com'}
+
+
+def storage_consumer_admission(base,role,host,config,plan,docker=engine.D):
+    """Free-slot staging of existing Build/Mail consumers under Storage ownership.
+
+    No eviction: a projection requiring displacement must be reconciled by a
+    separate qualified transaction. Each inspection rechecks live identities,
+    the sealed reservation and all shared repository tracks. The pending Storage
+    journal pins the candidate even if a pull succeeds but its reply is lost.
+    """
+    need(role=='web' and config['role']==role and config['host']==host
+         and config['mode']=='enforce','HOUSEKEEPER_STORAGE_CONSUMER_SCOPE')
+    state=storage_state(base,role,host)
+    need(state and state['phase']=='reserved' and state['current']['mode']=='local'
+         and state['intent']=='activate' and plan['intent']=='activate'
+         and engine.digest(plan)==state['plan'] and plan['target']==state['pending']
+         and state['pending']['mode']=='remote','HOUSEKEEPER_STORAGE_CONSUMER_RESERVATION')
+    target=state['pending']['config']
+    need(target==state['current']['config'] and target.get('firstAIEnrollment') is True
+         and state.get('firstAdmission'),'HOUSEKEEPER_STORAGE_CONSUMER_FIRST_REQUIRED')
+    def roster(groups):
+        result={}
+        for g in groups:
+            project=g['spec']['name']
+            if project=='zoebuild-web':repo=PREFIX+'zoeskoul-zoebuild'
+            elif re.fullmatch('zoemail-[a-f0-9]{32}',project):repo=MAIL
+            else:continue
+            need(repo in config['enabled'] and re.fullmatch(re.escape(repo)+r'@sha256:[a-f0-9]{64}',g['ref'])
+                 and re.fullmatch('[a-f0-9]{40}',g['revision']),'HOUSEKEEPER_STORAGE_CONSUMER_SCOPE')
+            for svc in g['names']:
+                name=project+'-'+svc+'-1'
+                need(name not in result and belongs(role,repo,name)
+                     and g['spec']['services'][svc]['image']==g['ref'],'HOUSEKEEPER_STORAGE_CONSUMER_ROSTER')
+                result[name]=(project,svc,repo,g['ref'],g['revision'])
+        return result
+    current=roster(target['local']);wanted=roster(target['remote'])
+    need(current and set(current)==set(wanted)==set(state['tracks'])
+         and {'zoebuild-web-'+n+'-1' for n in ('zoebuild','zoebuild-generation-worker','zoebuild-private-authority')}<=set(current),
+         'HOUSEKEEPER_STORAGE_CONSUMER_ROSTER')
+    refs={v[3]:v[4] for v in wanted.values()}
+    need(all(refs[v[3]]==v[4] for v in wanted.values()),'HOUSEKEEPER_STORAGE_CONSUMER_REVISION')
+    def inspect():
+        need(storage_state(base,role,host)==state,'HOUSEKEEPER_STORAGE_CONSUMER_DRIFT')
+        require_no_native_recovery(base,role,host)
+        need(engine.pending_release_admission(base) is None and not stage_reservations(base,role,host),
+             'HOUSEKEEPER_STORAGE_CONSUMER_OTHER_ADMISSION')
+        report=collect(base,role,host,dict(config,mode='audit'),docker)
+        reasons={r['reason'] for r in report['operation_protection']}
+        need(report['execution_blocked'] and 'STORAGE_TRANSITION_PENDING' in reasons
+             and 'COORDINATED_RECOVERY_REVIEW_REQUIRED' not in reasons,'HOUSEKEEPER_STORAGE_CONSUMER_OTHER_OPERATION')
+        images,rows=snapshot(docker);byid={im['Id']:im for im in images}
+        first=[g for g in [target['gateway'],*target['remote']] if g['spec']['name'] not in {v[0] for v in current.values()}]
+        first_ids={}
+        for g in first:
+            first_ids.update(controller_candidate_ids(images,{g['ref']},g['revision'],complete=True))
+        need(first_ids==state['firstAdmission'] and not any(r['Image'] in first_ids.values() for r in rows.values()),
+             'HOUSEKEEPER_STORAGE_CONSUMER_FIRST_DRIFT')
+        for name,(project,svc,repo,ref,rev) in current.items():
+            r=rows.get(name);track=state['tracks'][name]
+            need(r and r['Id']==state['instances'].get(name) and r['State']['Running']
+                 and r['State'].get('Health',{}).get('Status') in (None,'healthy')
+                 and r['Config']['Image']==ref and track['current']==ref and track['revision']==rev
+                 and engine.resolve(images,ref)==r['Image']
+                 and (byid[r['Image']]['Config'].get('Labels') or {}).get('org.opencontainers.image.revision')==rev,
+                 'HOUSEKEEPER_STORAGE_CONSUMER_BASELINE')
+            labels=r['Config'].get('Labels') or {}
+            need(labels.get('com.docker.compose.project')==project and labels.get('com.docker.compose.service')==svc,
+                 'HOUSEKEEPER_STORAGE_CONSUMER_IDENTITY')
+        result={}
+        for ref,rev in refs.items():
+            local=controller_candidate_ids(images,{ref},rev)
+            if local:
+                need(image_repos(byid[local[ref]])=={engine.repo_of(ref)},'HOUSEKEEPER_STORAGE_CONSUMER_ALIAS')
+            result.update(local)
+        for repo in sorted({v[2] for v in wanted.values()}):
+            review=report['families'][repo]
+            need(not review['missing_pairs'],'HOUSEKEEPER_STORAGE_CONSUMER_PAIR')
+            requested={n:v[3] for n,v in wanted.items() if v[2]==repo}
+            pairs=review['track_pairs']
+            for n in requested:
+                track=state['tracks'][n]
+                expected=[engine.resolve(images,track[k]) for k in ('current','rollback') if track[k] is not None]
+                need(pairs.get(n)==expected,'HOUSEKEEPER_STORAGE_CONSUMER_PAIR_DRIFT')
+            projection=engine.release_slot_review(review,requested)
+            need(projection['ready_without_eviction'],'HOUSEKEEPER_STORAGE_CONSUMER_SLOT_RECONCILIATION_REQUIRED')
+            # Reject unassigned images even on retry, except this exact incoming candidate.
+            allowed={i for pair in pairs.values() for i in pair}|{i for ref,i in result.items() if engine.repo_of(ref)==repo}
+            need({im['Id'] for im in images if repo in image_repos(im)}==allowed,
+                 'HOUSEKEEPER_STORAGE_CONSUMER_UNASSIGNED_IMAGE')
+        return result
+    inspect()
+    for ref in sorted(refs):engine.registry_digest_proof(docker,ref)
+    for ref in sorted(refs):
+        if ref not in inspect():
+            engine.registry_digest_proof(docker,ref)
+            need(not disk_status(docker)['admission_block_recommended'],'HOUSEKEEPER_ADMISSION_DISK_PRESSURE')
+            need(ref not in inspect(),'HOUSEKEEPER_STORAGE_CONSUMER_DRIFT')
+            subprocess.run(docker+['pull','--platform','linux/amd64',ref],check=True,stdin=subprocess.DEVNULL,timeout=1200)
+            need(ref in inspect(),'HOUSEKEEPER_STORAGE_CONSUMER_PULL_RESULT')
+    result=inspect()
+    need(set(result)==set(refs),'HOUSEKEEPER_STORAGE_CONSUMER_INCOMPLETE')
+    return result
 
 
 def accounts_direct_health(row,docker=engine.D):

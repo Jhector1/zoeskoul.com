@@ -30,6 +30,45 @@ Use zoe-infra/hosts/zoebuild/deploy.sh storage on the reviewed Web controller wi
 | companions | Map exact container names to ref, revision for first-party images, and private boolean for membership of the storage bridge. Include zoeskoul-postgres17, zoebuild-web-zoebuild-ingress-signer-1, zoebuild-web-zoebuild-hosted-renewal-1, any enabled receiver, all other live services in these projects, every private peer and active clamd/listmonk engine. They stay running and keep their independent pins. |
 | compatibility | Supply images keyed by Compose project name, each with exactly ref and revision, and protocols keyed by the same projects, all integer 1. Supply reviewSha256 for the exact protected JSON report containing those two maps, branch main and passed true. This report records separate testing of the mixed cohort. A matching protocol number alone cannot qualify it. |
 
+### First AI enrollment (planning only)
+
+For a host that has never deployed ZoeAI, an explicit boolean `firstAIEnrollment: true`
+allows the read-only Storage plan to omit `local.zoeai` and `local.versions.zoeai`.
+The remote bundle still requires the full five-service AI roster and exact revision.
+The resulting initial AI tracks have no fabricated prior image. The declaration
+is bound into the plan digest and cannot change on an existing release head.
+This does not establish live absence, drain, image admission, client authority
+or recovery qualification. The mutation gate remains unchanged; do not treat a
+successful plan as authorization to activate.
+
+The local baseline must prove first-only AI and Hosting projects absent, including
+stopped containers identified by name, Compose project or image reference. A
+cancelled reservation can be planned again without inventing prior tracks. During
+interrupted apply recovery, stop only observed services from the exact approved
+roster; local acceptance rejects any still-running first-only service. Stopped
+candidate containers must be reconciled separately before another first enrollment.
+These contracts remain offline-tested and do not lift the production mutation gate.
+
+First-install admission now has a separate `stage-first` transition backed by the
+existing sealed `reserved` journal and installed housekeeper. It accepts only
+the new Storage and complete AI families, plus Hosting when present in the
+reviewed plan. All three repositories must be empty or contain only their exact
+reviewed candidate. Mixed revisions are bound individually. Registry proof and
+Linux/amd64 revision metadata are checked, including Storage and Hosting protocol
+and base labels. Existing running or stopped consumers, other operations,
+unexpected local versions and changed reservations block the stage. The stage
+never evicts an image or starts a container; a lost pull response is retried
+against the same immutable reservation. A completed stage records exact local
+image IDs in the sealed Storage head. The scheduled housekeeper continues to
+fence pending Storage operations and preserve those candidate references.
+The production mutation gate remains in place for all non-plan commands,
+including `stage-first`: existing Build/Mail slot displacement, compatibility
+evidence, credential provisioning and full live transition are not qualified.
+A canceled reservation does not delete staged images; a different candidate
+requires separate reconciliation. Do not invoke this internal path to bypass
+the production gate.
+
+
 Build holds the Build key. Only the AI media lane gets the AI key. Mail uses tenant grants. Remote clients have no R2 credential bind. A new product can change its own reference, source and reviewed environment while the other versions stay pinned. The immutable legacy snapshot, companion inventory, private network, host, cluster, keys and active service roster stay fixed across this sequence. This is a coordinated single-host stop and restart even for an independent version change. Plan topology changes separately.
 
 ## Operation and recovery
@@ -55,3 +94,7 @@ Omit qualification by default. The controller sets reclamation to zero. Keep del
 * Provider evidence must establish a terminal outcome and exclude delayed writes. For a proven success, independently verify the full object or part identity and finish the normal product journal. If acknowledgement is missing, an authorized database owner may record the terminal confirmation only for that exact reviewed mutation ID and key, with the external evidence retained. Review a buffered claim separately. If no durable terminal evidence exists, keep it fenced. Never clear uncertain rows in bulk, remove tombstones, or turn evidence into a second accounting ledger.
 * Reissue a lost DELETE only through the same authorized journal. The object remains fenced against recreation. Check the existing absence and multipart postconditions before product settlement. Retain prior trash, variant and historic reference checks. Project deletion resumes at its journal cursor. Released, unreferenced variant and publication orphans require independent review, explicit eligibility and exact digest/size verification. There is no automatic collectible age for retained releases, catalog variants or historical manifests.
 * A failed cleanup is an operator incident, never a reason to reset used bytes. Compare reservations, settled units, used and reserved account totals and the immutable source/deployment references after each recovery. Preserve operator evidence and rollback dependencies for independent review.
+
+### First-enrollment drain binding
+
+A first local-to-remote enrollment must have both sealed `stage-first` and `stage-consumers` receipts before drain. The receipts cover the complete remote cohort and distinct inspected image IDs. Preflight revalidates those IDs before each drain, activation and recovery attempt; missing or changed identity blocks the operation before stopping or starting services. This offline-tested binding does not qualify the production mutation gate, credential provisioning or workload drain.

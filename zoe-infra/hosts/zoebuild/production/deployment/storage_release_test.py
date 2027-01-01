@@ -372,6 +372,187 @@ class StorageRelease(TestCase):
             expected['images']['zoeai']['revision']='f'*40
             with self.assertRaisesRegex(RuntimeError,'SCOPE'):engine.compatible(expected)
 
+    def first_ai(self):
+        self.doc['firstAIEnrollment']=True
+        del self.doc['local']['zoeai']
+        del self.doc['local']['versions']['zoeai']
+
+    def test_first_ai_enrollment_plan_no_synthetic_baseline_or_rollback(self):
+        self.first_ai()
+        plan=self.plan()
+        cfg=plan['target']['config']
+        self.assertTrue(cfg['firstAIEnrollment'])
+        self.assertNotIn('zoeai', {g['spec']['name'] for g in cfg['local']})
+        local=st.tracks(dict(mode='local',config=cfg),{})
+        self.assertFalse(any(n.startswith('zoeai-') for n in local))
+        remote=st.tracks(plan['target'],local)
+        for name in st.AI:
+            pair=remote['zoeai-'+name+'-1']
+            self.assertEqual(pair['current'],self.doc['remote']['zoeai']['services'][name]['image'])
+            self.assertIsNone(pair['rollback'])
+            self.assertIsNone(pair['rollbackRevision'])
+        # Planning is deterministic and does not write a journal or call Docker.
+        self.assertEqual(plan,self.plan())
+        self.assertFalse(self.path.exists())
+        self.assertEqual(self.engine.mock_calls,[])
+
+    def test_first_install_stage_bound_to_reservation_and_exact_retry(self):
+        self.first_ai()
+        with self.assertRaisesRegex(RuntimeError,'DRAIN_REQUIRED'):self.step('stage-first')
+        self.step('reserve')
+        plan=self.plan()
+        refs=[plan['target']['config']['gateway']['ref'],self.doc['remote']['zoeai']['services']['zoeai']['image']]
+        self.engine.stage_first.return_value={ref:'sha256:'+str(i+1)*64 for i,ref in enumerate(refs)}
+        self.step('stage-first')
+        state=self.state()
+        self.assertEqual(state['phase'],'reserved')
+        self.assertEqual(state['firstAdmission'],self.engine.stage_first.return_value)
+        self.engine.stage_first.assert_called_once_with(plan)
+        self.engine.stop.assert_not_called()
+        self.engine.up.assert_not_called()
+        self.step('stage-first')
+        self.assertEqual(self.state(),state)
+        self.engine.stage_first.return_value={ref:'sha256:'+str(i+3)*64 for i,ref in enumerate(refs)}
+        with self.assertRaisesRegex(RuntimeError,'FIRST_ADMISSION_DRIFT'):self.step('stage-first')
+        self.assertEqual(self.state(),state)
+
+    def test_first_install_consumer_stage_requires_first_receipt_and_exact_retry(self):
+        self.first_ai();self.step('reserve')
+        with self.assertRaisesRegex(RuntimeError,'CONSUMER_ADMISSION_RESERVATION'):self.step('stage-consumers')
+        cfg=self.plan()['target']['config']
+        self.engine.stage_first.return_value={g['ref']:'sha256:'+str(i+1)*64 for i,g in enumerate([cfg['gateway'],* [g for g in cfg['remote'] if g['spec']['name']=='zoeai']])}
+        self.step('stage-first')
+        self.engine.stage_consumers.return_value={g['ref']:'sha256:'+str(i+4)*64 for i,g in enumerate(g for g in cfg['remote'] if g['spec']['name'] not in st.first_only_projects(cfg))}
+        self.step('stage-consumers');state=self.state()
+        self.assertEqual(state['consumerAdmission'],self.engine.stage_consumers.return_value)
+        self.step('stage-consumers');self.assertEqual(state,self.state())
+        self.engine.stop.assert_not_called();self.engine.up.assert_not_called()
+
+    def stage_first_install(self):
+        self.step('reserve')
+        first,consumers=st.first_admission_refs(self.plan()['target']['config'])
+        ids={ref:'sha256:'+format(i+1,'064x') for i,ref in enumerate(sorted(first|consumers))}
+        self.engine.stage_first.return_value={ref:ids[ref] for ref in first}
+        self.engine.stage_consumers.return_value={ref:ids[ref] for ref in consumers}
+        self.step('stage-first')
+        self.step('stage-consumers')
+        return ids
+
+    def test_first_install_drain_requires_both_admission_receipts(self):
+        self.first_ai()
+        with self.assertRaisesRegex(RuntimeError,'FIRST_INSTALL_ADMISSION_REQUIRED'):self.step('drain')
+        self.assertEqual(self.state()['phase'],'reserved')
+        self.engine.stop.assert_not_called()
+        first,consumers=st.first_admission_refs(self.plan()['target']['config'])
+        self.engine.stage_first.return_value={ref:'sha256:'+format(i+1,'064x') for i,ref in enumerate(sorted(first|consumers)) if ref in first}
+        self.step('stage-first')
+        with self.assertRaisesRegex(RuntimeError,'FIRST_INSTALL_ADMISSION_REQUIRED'):self.step('drain')
+        self.engine.stop.assert_not_called()
+        ids=self.stage_first_install()
+        self.step('drain')
+        self.engine.verify_admitted.assert_called_once_with(ids)
+        self.assertEqual(self.state()['phase'],'drained')
+
+    def test_first_install_revalidates_ids_before_apply_and_retry(self):
+        self.first_ai();ids=self.stage_first_install()
+        self.engine.verify_admitted.side_effect=RuntimeError('STORAGE_ADMITTED_IMAGE_DRIFT')
+        with self.assertRaisesRegex(RuntimeError,'ADMITTED_IMAGE_DRIFT'):self.step('drain')
+        self.engine.stop.assert_not_called()
+        self.engine.verify_admitted.side_effect=None
+        proof=self.drained()
+        self.engine.verify_admitted.side_effect=RuntimeError('STORAGE_ADMITTED_IMAGE_DRIFT')
+        with self.assertRaisesRegex(RuntimeError,'ADMITTED_IMAGE_DRIFT'):self.step('activate',proof)
+        self.engine.up.assert_not_called()
+        self.assertEqual(self.state()['phase'],'drained')
+        self.engine.verify_admitted.side_effect=None
+        self.step('activate',proof)
+        self.assertEqual(self.state()['phase'],'remote')
+        self.engine.verify_admitted.assert_called_with(ids)
+
+    def test_first_install_rejects_wrong_receipt_roster_and_duplicate_ids(self):
+        self.first_ai();self.stage_first_install()
+        cfg=self.plan()['target']['config'];state=self.state()
+        for bad in (dict(state,firstAdmission={}),dict(state,consumerAdmission={'wrong':'sha256:'+'1'*64}),
+                    dict(state,consumerAdmission={ref:next(iter(state['firstAdmission'].values())) for ref in state['consumerAdmission']})):
+            with self.assertRaisesRegex(RuntimeError,'ADMISSION'):st.first_admission_ids(bad,cfg)
+
+    def test_admitted_docker_ids_must_match_inspected_images(self):
+        engine=st.Docker(deploy);ref='ghcr.io/jhector1/zoeskoul-zoeai@sha256:'+'a'*64
+        expected={ref:'sha256:'+'b'*64}
+        with self.assertRaisesRegex(RuntimeError,'ADMITTED_IMAGE_DRIFT'):engine.verify_admitted(expected)
+        engine.ids[ref]='sha256:'+'c'*64
+        with self.assertRaisesRegex(RuntimeError,'ADMITTED_IMAGE_DRIFT'):engine.verify_admitted(expected)
+        engine.ids.update(expected);engine.verify_admitted(expected)
+
+    def test_first_enrollment_cancel_and_retry(self):
+        self.first_ai()
+        self.step('reserve')
+        self.step('cancel')
+        self.assertEqual(self.state()['phase'],'local')
+        self.assertFalse(any(n.startswith('zoeai-') for n in self.state()['tracks']))
+        self.doc['fromRelease']=self.state()['seal']
+        self.stage_first_install()
+        self.deploy()
+        for name in st.AI:
+            self.assertIsNone(self.state()['tracks']['zoeai-'+name+'-1']['rollback'])
+
+    def test_first_enrollment_live_baseline_rejects_existing_ai_even_stopped(self):
+        self.first_ai()
+        p=self.plan()['target']['config']
+        engine=st.Docker(deploy)
+        engine.releases=[dict(mode='local',config=p)]
+        engine.ids={g['ref']:st.signature(g['ref']) for g in p['local']}
+        row=dict(Name='/zoeai-media-1',Id='id',Image='image',State=dict(Running=False),
+                 Config=dict(Image='sha256:'+'8'*64,Labels={}),Mounts=[])
+        for variant in (
+            row,
+            dict(row,Name='/renamed',Config=dict(Image='sha256:'+'8'*64,
+                Labels={'com.docker.compose.project':'zoeai'})),
+            dict(row,Name='/renamed',Config=dict(Image='ghcr.io/jhector1/zoeskoul-zoeai:old',Labels={})),
+        ):
+            engine.run=Mock(side_effect=[b'id',json.dumps([variant]).encode()])
+            with self.assertRaisesRegex(RuntimeError,'FIRST_ENROLLMENT_ALREADY_PRESENT'):
+                engine.inventory(p)
+
+    def test_first_enrollment_partial_stop_and_local_acceptance(self):
+        self.first_ai()
+        target=self.plan()['target']; p=target['config']
+        engine=st.Docker(deploy);engine.plan=p
+        ai=next(g for g in p['remote'] if g['spec']['name']=='zoeai')
+        engine.inventory=Mock(return_value={})
+        engine.compose=Mock()
+        engine.stop(ai)
+        engine.compose.assert_not_called()
+        engine.inventory.return_value={('zoeai','media'):dict(State=dict(Running=True))}
+        engine.stop(ai)
+        engine.compose.assert_called_once_with(dict(ai,names=['media']),['stop','--timeout','940'])
+        engine.verify=Mock()
+        engine.peers={}
+        with self.assertRaisesRegex(RuntimeError,'FIRST_ENROLLMENT_STILL_RUNNING'):
+            engine.accept(dict(mode='local',config=p))
+        engine.inventory.return_value[('zoeai','media')]=dict(Id='id',Name='/zoeai-media-1',State=dict(Running=False))
+        self.assertEqual(engine.accept(dict(mode='local',config=p)),{})
+
+    def test_first_ai_enrollment_requires_explicit_complete_asymmetric_roster(self):
+        baseline=copy.deepcopy(self.doc)
+        for change in (
+            lambda d:d.update(firstAIEnrollment=True),
+            lambda d:d.update(firstAIEnrollment='true'),
+            lambda d:d['local'].pop('zoeai'),
+            lambda d:d['remote']['zoeai']['services'].pop('media'),
+        ):
+            d=copy.deepcopy(baseline)
+            change(d)
+            with self.assertRaises(RuntimeError):st.proposal(d,{})
+        self.first_ai()
+        self.doc['remote']['versions'].pop('zoeai')
+        with self.assertRaisesRegex(RuntimeError,'PRODUCT_VERSIONS'):self.plan()
+
+    def test_first_ai_enrollment_cannot_rewrite_existing_baseline(self):
+        self.deploy()
+        self.first_ai()
+        with self.assertRaisesRegex(RuntimeError,'AI_ENROLLMENT_CHANGE'):self.plan()
+
     def test_integrated_cli_mutation_requires_canonical_admission(self):
         for action in ('reserve','cancel','drain','activate','rollback','legacy','recover'):
             with patch.object(deploy,'lock') as lock:
@@ -444,6 +625,21 @@ class HostingCohort(TestCase):
         self.assertEqual(api['env_file'],['/etc/zoehosting/api.env','/private/source'])
         self.assertEqual(worker['env_file'],['/etc/zoehosting/worker.env','/private/hosting','/private/source'])
         for n in st.HOSTING:self.assertIsNone(st.tracks(release,{})['zoehosting-'+n+'-1']['rollback'])
+
+    def test_first_ai_and_hosting_have_no_prior_release_tracks(self):
+        self.doc['firstAIEnrollment']=True
+        del self.doc['local']['zoeai']
+        del self.doc['local']['versions']['zoeai']
+        release=st.proposal(self.doc,{})['target']
+        cfg=release['config']
+        local=st.tracks(dict(mode='local',config=cfg),{})
+        expected={'zoeai','zoebuild-web','zoehosting'}|{p['name'] for p in self.doc['remote']['tenants'].values()}
+        self.assertEqual({g['spec']['name'] for g in cfg['remote']},expected)
+        remote=st.tracks(release,local)
+        names=['zoeai-'+n+'-1' for n in st.AI]+['zoehosting-'+n+'-1' for n in st.HOSTING]+['zoestorage-zoestorage-1']
+        for name in names:
+            self.assertNotIn(name,local)
+            self.assertIsNone(remote[name]['rollback'])
 
     def test_no_silent_enrollment_on_legacy_head(self):
         current=st.proposal(fixture(),{})['target']
