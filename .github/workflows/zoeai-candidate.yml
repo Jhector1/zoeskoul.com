@@ -1,4 +1,4 @@
-name: ZoeAI manual candidate validation
+name: ZoeAI manual candidate validation and publication
 on:
   workflow_dispatch:
     inputs:
@@ -6,9 +6,14 @@ on:
         description: Approved bare SHA-256 digest for the Node 22 base
         required: true
         type: string
+      publish_candidate:
+        description: Publish the validated image as an immutable candidate (never activate)
+        required: false
+        default: false
+        type: boolean
 permissions:
   contents: read
-  packages: read
+  packages: write
 jobs:
   validate:
     if: github.ref == 'refs/heads/main'
@@ -18,19 +23,65 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Verify source and build without publication
+      - name: Verify source and build candidate
         env:
           NODE_DIGEST: ${{ inputs.node_digest }}
-          REGISTRY_READ: ${{ github.token }}
+          REGISTRY_TOKEN: ${{ github.token }}
+          PUBLISH_CANDIDATE: ${{ inputs.publish_candidate }}
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test "$(git rev-parse origin/main)" = "$GITHUB_SHA"
           test -z "$(git status --porcelain)"
           [[ "$NODE_DIGEST" =~ ^[a-f0-9]{64}$ ]]
-          printf '%s' "$REGISTRY_READ" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          printf '%s' "$REGISTRY_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           trap 'docker logout ghcr.io' EXIT
-          git archive HEAD | docker build -f apps/zoeai/Dockerfile \
+          git archive HEAD | docker build --platform linux/amd64 -f apps/zoeai/Dockerfile \
             --build-arg NODE_BASE_DIGEST="$NODE_DIGEST" --build-arg SOURCE_REVISION="$GITHUB_SHA" \
             --iidfile "$RUNNER_TEMP/zoeai-id" -
           cat "$RUNNER_TEMP/zoeai-id"
+          image_id="$(cat "$RUNNER_TEMP/zoeai-id")"
+          [[ "$image_id" =~ ^sha256:[a-f0-9]{64}$ ]]
+          test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image_id")" = linux/amd64
+          test "$(docker image inspect --format '{{.Config.User}}' "$image_id")" = node
+          test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image_id")" = "$GITHUB_SHA"
+          # Missing configuration must fail closed; no database or provider access.
+          set +e
+          offline_log="$(timeout 30s docker run --rm --network none "$image_id" 2>&1)"
+          offline_status=$?
+          set -e
+          test "$offline_status" = 1
+          grep -Fq ZOEAI_CONFIGURATION_REQUIRED <<< "$offline_log"
+          echo ZOEAI_OFFLINE_CONFIGURATION_GUARD=PASS
+          if [[ "$PUBLISH_CANDIDATE" == false ]]; then
+            echo ZOEAI_PUBLICATION=NOT_REQUESTED
+            exit 0
+          fi
+          test "$PUBLISH_CANDIDATE" = true
+          test "$GITHUB_EVENT_NAME" = workflow_dispatch
+          test "$GITHUB_REF" = refs/heads/main
+          repo="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/zoeskoul-zoeai"
+          tag="$GITHUB_SHA-candidate-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          image="$repo:$tag"
+          docker tag "$image_id" "$image"
+          docker push "$image" | tee "$RUNNER_TEMP/zoeai-push.log"
+          published="$(awk '/digest: sha256:/ {for (i=1;i<NF;i++) if ($i=="digest:") print $(i+1)}' "$RUNNER_TEMP/zoeai-push.log")"
+          [[ "$published" =~ ^sha256:[a-f0-9]{64}$ ]]
+          pinned="$repo@$published"
+          docker pull --platform linux/amd64 "$pinned"
+          test "$(docker image inspect --format '{{.Id}}' "$pinned")" = "$image_id"
+          mkdir -m 700 "$RUNNER_TEMP/zoeai-evidence"
+          jq -n --arg revision "$GITHUB_SHA" --arg ref "$pinned" --arg base "$NODE_DIGEST" \
+            --arg tag "$tag" --arg config "$image_id" --argjson run "$GITHUB_RUN_ID" \
+            --argjson attempt "$GITHUB_RUN_ATTEMPT" \
+            '{protocol:1,revision:$revision,ref:$ref,base:$base,tag:$tag,config:$config,run:$run,attempt:$attempt,branch:"main",platform:"linux/amd64",smoke:"offline-configuration-guard-pass"}' \
+            > "$RUNNER_TEMP/zoeai-evidence/zoeai-candidate.json"
+          echo "ZOEAI_IMAGE=$pinned"
+          echo ZOEAI_PUBLICATION=PASS
+      - name: Upload immutable candidate evidence
+        if: inputs.publish_candidate == true
+        uses: actions/upload-artifact@v4
+        with:
+          name: zoeai-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/zoeai-evidence/zoeai-candidate.json
+          if-no-files-found: error
