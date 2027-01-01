@@ -7,6 +7,7 @@ export PAYMENT_DB_SYSTEM_ID=$(cat "$lab/system") PAYMENT_PLATFORM_GENERATION=2 P
 export ZOEBUILD_APP_DB_PLATFORM_SYSTEM_ID=$PAYMENT_DB_SYSTEM_ID
 export ZOESKOUL_ACCOUNTS_CENTRAL_PROD=true ZOESKOUL_ACCOUNTS_ORIGIN=https://accounts.zoeskoul.com ZOESKOUL_ACCOUNTS_WEBSITE_ORIGIN=https://zoeskoul.com
 export NEXT_PUBLIC_WEBSITE_ORIGIN=https://zoeskoul.com NEXT_PUBLIC_ZOEBUILD_ORIGIN=https://build.zoeskoul.com
+export APP_ORIGIN="$NEXT_PUBLIC_WEBSITE_ORIGIN"
 test "$(PGPASSWORD=$(cat "$lab/pw") psql -XAt -U labroot -h 127.0.0.2 -p 5432 -d zoeskoul -c 'show data_directory')" = "$lab/data"
 test "$(redis-cli -h 127.0.0.1 -p 16522 info server | tr -d '\r' | sed -n 's/^process_id://p')" = "$(cat "$lab/redis.pid")"
 export PAYMENT_KEY_WEB=$(openssl rand -hex 32)

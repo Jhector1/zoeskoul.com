@@ -65,6 +65,7 @@ describe.runIf(process.env.PAYMENT_TEST_DATABASE === "payment_v18")("isolated Po
       PAYMENT_INTERNAL_ORIGIN: "https://payment.internal",
       PAYMENT_KEY_WEB: "11".repeat(32),
       PAYMENT_PUBLIC_ORIGIN: "https://payments.zoeskoul.test",
+      APP_ORIGIN: "https://zoeskoul.test",
       NEXT_PUBLIC_WEBSITE_ORIGIN: "https://zoeskoul.test",
       NEXT_PUBLIC_ZOEBUILD_ORIGIN: "https://zoebuild.test",
       PAYMENT_VAULT_ACTIVE: "blue",

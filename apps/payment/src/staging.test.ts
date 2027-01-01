@@ -17,6 +17,7 @@ const accounts = {
 const env = {
   KEYCLOAK_ISSUER: origins.issuer,
   ZOESKOUL_ACCOUNTS_ORIGIN: origins.accounts,
+  APP_ORIGIN: origins.website,
   NEXT_PUBLIC_WEBSITE_ORIGIN: origins.website,
   NEXT_PUBLIC_ZOEBUILD_ORIGIN: origins.builder,
   PAYMENT_ENVIRONMENT: "test",
@@ -38,6 +39,11 @@ test("staging pins the Accounts cluster and distinct Payment login", () => {
 test.each([
   { DATABASE_URL: accounts.DATABASE_URL },
   { PAYMENT_PUBLIC_ORIGIN: "https://payments.zoeskoul.com" },
+  { APP_ORIGIN: undefined },
+  { APP_ORIGIN: "" },
+  { APP_ORIGIN: "https://zoeskoul.com" },
+  { APP_ORIGIN: origins.builder },
+  { APP_ORIGIN: origins.website + "/" },
   { NEXT_PUBLIC_ZOEBUILD_ORIGIN: "https://zoebuild.test/" },
   { PAYMENT_DB_SYSTEM_ID: "1" },
   { PAYMENT_MERCHANT_GENERATION: "" },

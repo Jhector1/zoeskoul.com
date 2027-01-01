@@ -103,7 +103,12 @@ export function validateRuntime() {
   const testing = mode() === "test";
   const website = testing ? accountsStagingOrigins.website : getProductionAppOrigin("website");
   const builder = testing ? accountsStagingOrigins.builder : getProductionAppOrigin("zoebuild");
-  check(process.env.NEXT_PUBLIC_WEBSITE_ORIGIN === website && process.env.NEXT_PUBLIC_ZOEBUILD_ORIGIN === builder);
+  // Shared Web subscription handlers enforce APP_ORIGIN in production.
+  check(
+    process.env.APP_ORIGIN === website &&
+      process.env.NEXT_PUBLIC_WEBSITE_ORIGIN === website &&
+      process.env.NEXT_PUBLIC_ZOEBUILD_ORIGIN === builder,
+  );
   check(!process.env.PAYMENT_DELEGATION && !process.env.PAYMENT_STORE_DELEGATION);
   // Only synthetic loopback fixtures with a dedicated database and login are exempt from hosted policy.
   if (

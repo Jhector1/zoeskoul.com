@@ -18,6 +18,7 @@ export function checkPayment(env: Env, expectedCluster: string) {
     env.ZOESKOUL_ACCOUNTS_STAGING_DB_SYSTEM_ID !== expectedCluster ||
     env.PAYMENT_ENVIRONMENT !== "test" ||
     env.PAYMENT_PUBLIC_ORIGIN !== "https://payments.zoeskoul.test" ||
+    env.APP_ORIGIN !== accountsStagingOrigins.website ||
     env.NEXT_PUBLIC_WEBSITE_ORIGIN !== accountsStagingOrigins.website ||
     env.NEXT_PUBLIC_ZOEBUILD_ORIGIN !== accountsStagingOrigins.builder ||
     env.ZOESKOUL_ACCOUNTS_ORIGIN !== accountsStagingOrigins.accounts ||

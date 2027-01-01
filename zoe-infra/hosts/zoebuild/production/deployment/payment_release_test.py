@@ -186,7 +186,8 @@ class PaymentReleaseTest(unittest.TestCase):
         b=self.baseline[payment.PAYMENT];s=payment.services
         env={'PAYMENT_RUNTIME':'canonical','PAYMENT_ENVIRONMENT':'live','PAYMENT_RUN_WORKER':'0',
             'PAYMENT_DB_SYSTEM_ID':self.plan['database']['system_id'],'PAYMENT_DATABASE':'zoeskoul',
-            'PAYMENT_PLATFORM_GENERATION':'3','PAYMENT_MERCHANT_GENERATION':'4','PAYMENT_PUBLIC_ORIGIN':'https://payments.zoeskoul.com','PAYMENT_INTERNAL_ORIGIN':s.ORIGIN}
+            'PAYMENT_PLATFORM_GENERATION':'3','PAYMENT_MERCHANT_GENERATION':'4','APP_ORIGIN':'https://zoeskoul.com',
+            'PAYMENT_PUBLIC_ORIGIN':'https://payments.zoeskoul.com','PAYMENT_INTERNAL_ORIGIN':s.ORIGIN}
         rows[payment.PAYMENT]={'Name':'/'+payment.PAYMENT,'Id':b['container_id'],'Image':b['image_id'],
             'State':{'Running':True,'Restarting':False,'OOMKilled':False,'Health':{'Status':'healthy'}},
             'Config':{'Image':b['image'],'Env':[k+'='+v for k,v in env.items()],'Labels':{'com.docker.compose.project':'zoeskoul-payment','com.docker.compose.service':'payment','com.docker.compose.config-hash':'c'*64}},
@@ -195,6 +196,12 @@ class PaymentReleaseTest(unittest.TestCase):
         actual=REAL_CONTINUITY
         with patch.object(payment.checks,'inspect',side_effect=lambda d,k,v:rows[v] if k=='container' else {'Id':rows[s.APP]['Image'],'RepoDigests':[self.plan['database_image']]}),patch.object(payment.subprocess,'run') as health,patch.object(payment.db,'command') as tls,patch.object(s,'stripe_endpoint') as stripe:
             actual(h,self.plan,e.D);health.assert_called_once();self.assertIn('/health',health.call_args.args[0][-1]);self.assertNotIn('/ready',health.call_args.args[0][-1]);tls.assert_called_once();stripe.assert_called_once()
+            original_env=rows[payment.PAYMENT]['Config']['Env']
+            for wrong in ([], ['APP_ORIGIN=https://payments.zoeskoul.com'], ['APP_ORIGIN=https://zoeskoul.test']):
+                with self.subTest(origin=wrong):
+                    rows[payment.PAYMENT]['Config']['Env']=[x for x in original_env if not x.startswith('APP_ORIGIN=')]+wrong
+                    with self.assertRaisesRegex(RuntimeError,'PAYMENT_RELEASE_LIVE_SCOPE'):actual(h,self.plan,e.D)
+            rows[payment.PAYMENT]['Config']['Env']=original_env
             rows[s.RELAY]['NetworkSettings']['Networks'][s.STRIPE]['IPAddress']='192.0.2.2'
             with self.assertRaisesRegex(RuntimeError,'PAYMENT_RELEASE_RELAY_ADDRESS_DRIFT'):actual(h,self.plan,e.D)
 

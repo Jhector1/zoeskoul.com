@@ -33,6 +33,7 @@ async function main() {
       STRIPE_WEBHOOK_SECRET: "whsec_synthetic",
       LEARNOIR_STRIPE_SECRET_KEY: "sk_test_synthetic",
       NEXT_PUBLIC_ZOEBUILD_ORIGIN: "https://zoebuild.test",
+      APP_ORIGIN: "https://zoeskoul.test",
       NEXT_PUBLIC_WEBSITE_ORIGIN: "https://zoeskoul.test",
     },
   });

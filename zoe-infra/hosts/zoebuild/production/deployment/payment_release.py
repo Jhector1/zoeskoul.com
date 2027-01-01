@@ -137,6 +137,7 @@ def continuity(hk, plan, docker):
     required={'PAYMENT_RUNTIME':'canonical','PAYMENT_ENVIRONMENT':'live','PAYMENT_RUN_WORKER':'0',
               'PAYMENT_DB_SYSTEM_ID':d['system_id'],'PAYMENT_DATABASE':'zoeskoul',
               'PAYMENT_PLATFORM_GENERATION':str(d['platform_generation']),'PAYMENT_MERCHANT_GENERATION':str(d['merchant_generation']),
+              'APP_ORIGIN':'https://zoeskoul.com',
               'PAYMENT_PUBLIC_ORIGIN':'https://payments.zoeskoul.com','PAYMENT_INTERNAL_ORIGIN':services.ORIGIN}
     hk.need(services.healthy(r) and r['State'].get('Health',{}).get('Status')=='healthy'
             and all([x for x in env if x.startswith(k+'=')]==[k+'='+v] for k,v in required.items())

@@ -6,6 +6,7 @@ services:
     environment:
       PAYMENT_ENVIRONMENT: live
       PAYMENT_PUBLIC_ORIGIN: https://payments.zoeskoul.com
+      APP_ORIGIN: https://zoeskoul.com
       NEXT_PUBLIC_WEBSITE_ORIGIN: https://zoeskoul.com
       NEXT_PUBLIC_ZOEBUILD_ORIGIN: https://build.zoeskoul.com
       PAYMENT_INTERNAL_ORIGIN: https://payment-internal.zoeskoul.com:8443

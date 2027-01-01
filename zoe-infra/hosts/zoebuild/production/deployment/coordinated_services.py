@@ -218,6 +218,7 @@ def check_env(envs, urls, source):
         )
     need(
         pay['PAYMENT_PUBLIC_ORIGIN'] == 'https://payments.zoeskoul.com'
+        and pay.get('APP_ORIGIN') == 'https://zoeskoul.com'
         and pay['NEXT_PUBLIC_WEBSITE_ORIGIN'] == 'https://zoeskoul.com'
         and pay['NEXT_PUBLIC_ZOEBUILD_ORIGIN'] == 'https://build.zoeskoul.com',
         'PAYMENT_ORIGINS',
