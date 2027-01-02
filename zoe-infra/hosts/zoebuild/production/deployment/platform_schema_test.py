@@ -1,18 +1,20 @@
 import copy
 import unittest
-from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import platform_schema as s
 
-ROOT=Path(__file__).resolve().parents[5]
 
 
 class SchemaTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.source=s.inventory(ROOT)
+        from platform_inventory_test import historical_source
+        context = historical_source()
+        cls.root = context.__enter__()
+        cls.addClassCleanup(context.__exit__, None, None, None)
+        cls.source=s.inventory(cls.root)
 
     def setUp(self):
         self.events=[]
@@ -62,11 +64,11 @@ class SchemaTests(unittest.TestCase):
         return [dict(actor=role,login=role,db='zoeskoul',ip=self.db.ip,primary_db=True,major=17)]
 
     def migrate(self):
-        s.migrate(ROOT,self.db,assert_fenced=self.fence,record=self.record,events=self.events,
+        s.migrate(self.root,self.db,assert_fenced=self.fence,record=self.record,events=self.events,
                   query=self.query,command=self.command)
 
     def provision(self):
-        s.provision(ROOT,self.db,assert_fenced=self.fence,record=self.record,events=self.events,
+        s.provision(self.root,self.db,assert_fenced=self.fence,record=self.record,events=self.events,
                     query=self.query,psql=self.psql,read_passwords=lambda:self.secrets)
 
     def test_exact_203_to_224_and_grants(self):
@@ -165,7 +167,7 @@ class SchemaTests(unittest.TestCase):
         self.psql=Mock(side_effect=close)
 
     def close_hosting(self):
-        s.close_initial_hosting(ROOT,self.db,assert_fenced=self.fence,record=self.record,events=self.events,
+        s.close_initial_hosting(self.root,self.db,assert_fenced=self.fence,record=self.record,events=self.events,
                                 query=self.query,psql=self.psql)
 
     def test_initial_hosting_close_once_and_exact_receipt(self):

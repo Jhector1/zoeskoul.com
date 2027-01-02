@@ -228,8 +228,15 @@ def network(c,route):
             continue
         require(entry['Name'] in {'zoemail-'+route,'zoemail-'+route+'-worker','zoemail-'+route+'-probe'})
         state=inspect_container(identity)
-        require(state['Config']['Image']==IMAGE+c['digest'] and state['Id']==identity and
-                state['Config']['Labels'].get('zoemail.route')==route)
+        require(state['Config']['Image']==IMAGE+c['digest'] and state['Id']==identity)
+        labels=state['Config']['Labels']
+        if labels.get('zoemail.route')!=route:
+            # V2G web has only the revision label. Prove custody before adoption.
+            env=ROOT/route/'web.env'
+            require('zoemail.route' not in labels and entry['Name']=='zoemail-'+route and
+                    labels.get('zoemail.revision')==hashlib.sha256(env.read_bytes()).hexdigest() and
+                    any(m['Type']=='bind' and m['Source']==str(env) and m['Destination']=='/run/mail.env'
+                        and not m['RW'] for m in state['Mounts']))
         owned.add(identity)
     # Validate the complete desired roster before touching the old one.
     for alias,identity in peers.items():
@@ -297,6 +304,23 @@ def fingerprint(c,grant):
     # never changes a tenant credential, route or storage namespace.
     config={k:v for k,v in c.items() if k not in ('peers','peerServices','capacity')}
     return hashlib.sha256(json.dumps([config,grant],sort_keys=True,separators=(',',':')).encode()).hexdigest()
+
+def adopt(c,route):
+    # Adopt once using the original pinned peers, before swapping the roster.
+    # The activation role still has to confirm durable readiness to publish.
+    d=ROOT/route
+    require('peers' in c and not (d/'active').exists())
+    grant=engine_grant(c,route)
+    legacy={k:v for k,v in c.items() if k!='capacity'}
+    previous=hashlib.sha256(json.dumps([legacy,grant],sort_keys=True,separators=(',',':')).encode()).hexdigest()
+    require(read(d/'ready')==previous)
+    require(all(re.fullmatch(HEX,read(d/key)) for key in ('database','vault-v1')))
+    network(c,route)
+    with tempfile.NamedTemporaryFile(dir=d,mode='w',delete=False) as marker:
+        marker.write(fingerprint(c,grant))
+        marker.flush()
+        os.fsync(marker.fileno())
+    os.replace(marker.name,d/'prepared')
 
 def capacity(c,route,root=ROOT,meminfo=Path('/proc/meminfo'),disk=None):
     # All limits are mandatory. A failed attempt retains its slot for recovery.
@@ -378,13 +402,15 @@ if __name__=='__main__':
         operation,route,value=sys.argv[1:]
         require(os.getuid()==0 and re.fullmatch(ROUTE,route))
         c=json.loads(read(CONFIG))
-        if operation in ('reconcile','prepare','run'):
+        if operation in ('reconcile','prepare','run','adopt'):
             guard=(ROOT/route/'network.lock').open('a')
             fcntl.flock(guard,fcntl.LOCK_EX|fcntl.LOCK_NB)
         if operation=='reconcile':
             d=ROOT/route
             require((d/'active').is_file() and read(d/'active')==fingerprint(c,engine_grant(c,route)))
             network(c,route)
+        elif operation=='adopt':
+            adopt(c,route)
         elif operation=='capacity':
             capacity(c,route)
         elif operation=='prepare':

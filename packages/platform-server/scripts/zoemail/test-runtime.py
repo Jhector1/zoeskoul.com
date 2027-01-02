@@ -169,6 +169,23 @@ class Isolation(unittest.TestCase):
             mem.write_text('MemAvailable: 500 kB')
             with self.assertRaises(ValueError):
                 capacity(self.c,self.route,root,mem,101)
+    def test_legacy_adoption(self):
+        from runtime import adopt
+        self.c['peers']={'web':'a'*64}
+        old=hashlib.sha256(json.dumps([self.c,{}],sort_keys=True,separators=(',',':')).encode()).hexdigest()
+        self.c['capacity']={}
+        with tempfile.TemporaryDirectory() as root, patch('runtime.ROOT',Path(root)), patch('runtime.network'), patch('runtime.read',lambda path:path.read_text()):
+            d=Path(root)/self.route
+            d.mkdir()
+            for name in ('database','vault-v1'):
+                (d/name).write_text('b'*64)
+            (d/'ready').write_text('invalid')
+            with self.assertRaises(ValueError):
+                adopt(self.c,self.route)
+            (d/'ready').write_text(old)
+            adopt(self.c,self.route)
+            self.assertEqual((d/'prepared').read_text(),fingerprint(self.c,{}))
+            self.assertFalse((d/'active').exists())
     def test_drift(self):
         with self.assertRaises(ValueError):
             command(self.c,'../other','sync')

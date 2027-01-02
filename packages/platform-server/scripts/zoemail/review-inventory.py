@@ -18,7 +18,7 @@ def verify(rows):
     prior={key:value for key,value in rows.items() if key not in new}
     if len(prior)!=224 or digest(prior)!=baseline or rows!={**prior,**new}:
         raise ValueError('Mail inventory drift')
-if __name__=='__main__':
+def source():
     manifest=runpy.run_path(str(db/'scripts/bootstrap-fresh-database.py'))['MANIFEST']
     files=[*migrations.glob('*/migration.sql'),migrations/'migration_lock.toml']
     actual={str(f.relative_to(migrations)):hashlib.sha256(f.read_bytes()).hexdigest() for f in files}
@@ -26,6 +26,36 @@ if __name__=='__main__':
         raise ValueError('Canonical manifest mismatch')
     rows={key.split('/')[0]:value for key,value in actual.items() if key.endswith('/migration.sql')}
     verify(rows)
+    return rows
+
+
+def successor(rows, ledger):
+    """Compare an offline list of applied migration records. Never mutate a database."""
+    verify(rows)
+    seen = {}
+    for row in ledger:
+        name = row["name"]
+        if row["state"] != "applied" or name in seen or rows.get(name) != row["checksum"]:
+            raise ValueError("Unexpected migration record")
+        seen[name] = row["checksum"]
+    allowed = {
+        224: baseline,
+        226: "c083eee88ed370a16f98f4ff24210e803daf2bb39b7fd1735a2bdf4566e48fb1",
+        228: "7be5b377c9b0d070ca31c5a84c88775363ac921279a20debd3fee68dca73a409",
+    }
+    if digest(seen) != allowed.get(len(seen)):
+        raise ValueError("Partial or unrecognized migration history")
+    return sorted(rows.keys() - seen.keys())
+
+
+if __name__=='__main__':
+    import argparse
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--ledger", type=Path)
+    args = parser.parse_args()
+    rows = source()
+    if args.ledger:
+        print(json.dumps({"pending": successor(rows, json.loads(args.ledger.read_text()))}))
     for candidate in [dict(rows,unknown=''),{**rows,next(iter(rows)):''},{**rows,next(iter(new)):''},dict(list(rows.items())[1:])]:
         try:
             verify(candidate)

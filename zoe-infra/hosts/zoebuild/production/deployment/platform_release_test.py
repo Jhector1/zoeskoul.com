@@ -15,6 +15,18 @@ import storage_release as storage
 from coordinated_journal import Journal, digest
 
 
+def setUpModule():
+    from unittest import addModuleCleanup
+    from platform_inventory_test import historical_source
+    fixture = historical_source()
+    root = fixture.__enter__()
+    addModuleCleanup(fixture.__exit__, None, None, None)
+    original = spec.manifest
+    override = patch.object(spec, 'manifest', lambda root=root: original(root))
+    override.start()
+    addModuleCleanup(override.stop)
+
+
 class SimulatedHost:
     def __init__(self,fail):
         self.fail=fail

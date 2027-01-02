@@ -16,8 +16,10 @@ ROOT=Path(__file__).resolve().parents[5]
 class PeerSchemaTests(TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.inventory={p.parent.name:hashlib.sha256(p.read_bytes()).hexdigest()
-                       for p in (ROOT/'packages/db/prisma/migrations').glob('*/migration.sql')}
+        from platform_inventory_test import historical_source
+        import platform_schema
+        with historical_source() as fixture:
+            cls.inventory=platform_schema.inventory(fixture)
         cls.old,cls.pending=contract.partition(cls.inventory)
 
     def setUp(self):

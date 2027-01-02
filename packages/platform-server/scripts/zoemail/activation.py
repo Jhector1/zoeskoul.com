@@ -126,7 +126,16 @@ if __name__=='__main__':
         if sql("SELECT session_user,current_database(),system_identifier FROM pg_control_system()")!='zoemail_activation|zoeskoul|'+os.environ['ZOEMAIL_DB_SYSTEM_ID']:
             raise ValueError()
         root=Path('/var/lib/zoemail/credentials')
-        if sys.argv[1:]:
+        if len(sys.argv)==3 and sys.argv[1]=='adopt' and re.fullmatch('[0-9a-f]{32}',sys.argv[2]):
+            route=sys.argv[2]
+            with (root/'activation.lock').open('a') as lock:
+                fcntl.flock(lock,fcntl.LOCK_EX)
+                if not sql(f"SELECT public.mail_active_runtime('{route}')"):
+                    raise ValueError()
+                runtime('adopt',route,'private')
+                if not publish(root,route):
+                    raise ValueError()
+        elif sys.argv[1:]:
             if len(sys.argv)!=3 or sys.argv[1]!='retry' or not re.fullmatch('mail-[A-Za-z0-9_-]{1,123}',sys.argv[2]):
                 raise ValueError()
             b=sys.argv[2]

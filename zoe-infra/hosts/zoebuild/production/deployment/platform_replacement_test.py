@@ -110,6 +110,7 @@ class ReplacementTests(unittest.TestCase):
 class PlanTests(unittest.TestCase):
     def test_build_and_revalidate_actual_overlay_and_input_pins(self):
         with tempfile.TemporaryDirectory() as tmp:
+            tmp=str(Path(tmp).resolve())
             d=Path(tmp);observed={};rows={};old_images={};original={}
             for i,name in enumerate(p.ORDER,1):
                 project,lane,product=p.SCOPE[name]
@@ -146,5 +147,6 @@ class PlanTests(unittest.TestCase):
 
     def test_exact_discovery_target_required(self):
         with tempfile.TemporaryDirectory() as tmp:
+            tmp=str(Path(tmp).resolve())
             with self.assertRaisesRegex(RuntimeError,'DISCOVERY_SCOPE'):
                 p.build_plan(Path(tmp),{},rows=lambda:{})
