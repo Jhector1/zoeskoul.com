@@ -12,6 +12,7 @@ export PGPASSFILE="$scratch/empty"
 touch "$PGPASSFILE"
 export PGPORT=55437 PGHOST="$scratch" PGUSER=fixture PGDATABASE=zoe_fresh_mail_test
 cleanup_first_tenant(){
+ if [[ -n "${redis_pid:-}" ]]; then kill "$redis_pid" 2>/dev/null || true; wait "$redis_pid" || true; fi
  if [[ -f "$scratch/db/postmaster.pid" ]]; then pg_ctl -D "$scratch/db" -w -m fast stop >/dev/null; fi
  [[ "$scratch" == /tmp/zoemail-first.???????? ]] && rm -rf -- "$scratch"
 }
@@ -35,3 +36,22 @@ psql -Xwq -v ON_ERROR_STOP=1 -f packages/platform-server/scripts/zoemail/roles.s
 python3 -B packages/platform-server/scripts/zoemail/test-activation.py
 DATABASE_URL="postgresql://fixture:$(cat "$scratch/pw")@127.0.0.1:$PGPORT/$PGDATABASE" \
   node --import ./apps/zoemail/node_modules/tsx/dist/loader.mjs apps/payment/acceptance/mailResources.ts
+
+if [[ "${ZOEMAIL_BROWSER:-}" == 1 ]]; then
+  test -x "$ZOEMAIL_CHROMIUM"
+  redis-server --bind 127.0.0.1 --port 55441 --dir "$scratch" --save "" --appendonly no >"$scratch/redis" 2>&1 &
+  redis_pid=$!
+  for i in {1..50}; do
+    kill -0 "$redis_pid"
+    if grep -q "Ready to accept connections" "$scratch/redis"; then break; fi
+    sleep 0.1
+  done
+  grep -q "Ready to accept connections" "$scratch/redis"
+  (
+    cd apps/zoemail
+    env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" PGUSER="$PGUSER" PGHOST="$PGHOST" \
+      PGPORT="$PGPORT" PGDATABASE="$PGDATABASE" PGPASSFILE="$PGPASSFILE" ZOEMAIL_CHROMIUM="$ZOEMAIL_CHROMIUM" \
+      ZOEMAIL_SCREENSHOTS="${ZOEMAIL_SCREENSHOTS:-}" ZOESKOUL_BUILD_HANDOFF_REDIS_URL=redis://127.0.0.1:55441/0 \
+      node --import tsx tests/tenantFixture.mjs
+  )
+fi
