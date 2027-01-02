@@ -2,7 +2,9 @@ import "server-only";
 import {mailApplicationGateway,mailApplicationServicePath} from "@zoeskoul/app-config/mail";
 import {readBoundedRequestBody} from "../commerce/readBoundedRequestBody";
 export async function forwardApplicationMail(projectId:string,owner:string,input:unknown,privateApp=false){
- const gateway=mailApplicationGateway(process.env,projectId);
+ const gateway=process.env.ZOEMAIL_DIRECTORY_ENABLED==="1" ?
+   await (await import("@zoeskoul/platform-server/mail/directory")).projectPeer("GATEWAY",projectId):
+   mailApplicationGateway(process.env,projectId);
  if(!gateway || (gateway.staging && privateApp))throw Error("MAIL_DISABLED");
  if(gateway.staging){
    const {assertAccountsStagingDatabase}=await import("@zoeskoul/platform-server/auth/accountsStagingDatabaseRuntime");

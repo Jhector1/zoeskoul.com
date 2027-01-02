@@ -136,7 +136,7 @@ export async function serveNativePreviewApplication(request:Request,buildProject
   const authorizationMs=started-gatewayStarted;
   try{
     if(pathname===applicationMailPath&&search===""){
-      if(!mailApplicationGateway(process.env,buildProjectId))return new Response(null,{status:403,headers:{"Cache-Control":"no-store"}});
+      if(process.env.ZOEMAIL_DIRECTORY_ENABLED!=="1" && !mailApplicationGateway(process.env,buildProjectId))return new Response(null,{status:403,headers:{"Cache-Control":"no-store"}});
       const {previewMail}=await import("./applicationMail");
       return previewMail(request,buildProjectId,grant.userId,async()=>{await exactProject(identity);await checkDurablePreviewGrant(token,identity);budget.assert();});
     }

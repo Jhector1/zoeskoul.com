@@ -72,3 +72,19 @@ it("stops on central pricing rejection and refuses an executable proposal",async
   m.provider.mockResolvedValue({text:JSON.stringify({action:"send",fields:"{}"})});
   expect((await POST(request())).status).toBe(403);
 });
+
+it("rejects dynamic workspace substitution and a route that changes before metering",async()=>{
+  const {createHash}=await import("node:crypto");
+  const match=createHash("sha256").update("workspace").digest("hex").slice(0,32);
+  const current={route:match,origin:"http://zoebuild:3004",secret,staging:false};
+  const lookup=vi.fn().mockResolvedValueOnce({...current,route}).mockResolvedValueOnce(current).mockResolvedValue(null);
+  vi.doMock("@zoeskoul/platform-server/mail/directory",()=>({projectPeer:lookup}));
+  vi.stubEnv("ZOEMAIL_DIRECTORY_ENABLED","1");
+  try{
+    expect((await POST(request())).status).toBe(403);
+    expect((await POST(request())).status).toBe(403);
+    expect(lookup).toHaveBeenCalledTimes(3);
+    expect(m.reserve).not.toHaveBeenCalled();
+    expect(m.provider).not.toHaveBeenCalled();
+  }finally{vi.doUnmock("@zoeskoul/platform-server/mail/directory");}
+});

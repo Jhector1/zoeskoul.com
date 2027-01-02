@@ -4,7 +4,7 @@ import {mailDesignLimits,parseMailAiRequest} from "@zoeskoul/platform-server/mai
 import {mailAiGateway,mailAiServicePath,mailApplicationRequestAllowed} from "@zoeskoul/app-config/mail";
 import {activeAccountsSessionProof} from "@zoeskoul/platform-server/auth/accountsSessionProof";
 import {mailOperationId} from "@zoeskoul/ai-core/generationFundingIdentity";
-import {timingSafeEqual} from "node:crypto";
+import {createHash,timingSafeEqual} from "node:crypto";
 import {getBuildProjectCommand,resolveBuildAccess} from "@zoeskoul/build-application";
 import {prisma} from "@zoeskoul/platform-server/prisma";
 import {verifyAccountsSessionAuthority} from "@zoeskoul/platform-server/auth/accountsSessionAuthority";
@@ -19,7 +19,10 @@ export async function POST(req:Request){
  const production=process.env.NODE_ENV==="production";
  if(!production && process.env.NODE_ENV!=="development")throw Error();
  const requestedProject=req.headers.get("x-zoemail-project")??"";
- const gateway=mailAiGateway(process.env,requestedProject);
+ const directory=process.env.ZOEMAIL_DIRECTORY_ENABLED==="1" ?
+   await import("@zoeskoul/platform-server/mail/directory"):null;
+ const gateway=directory?await directory.projectPeer("AI",requestedProject):mailAiGateway(process.env,requestedProject);
+ if(directory && (!gateway?.route || createHash("sha256").update(req.headers.get("x-zoemail-workspace")??"").digest("hex").slice(0,32)!==gateway.route))throw Error();
  if(!gateway||!mailApplicationRequestAllowed(req,gateway,mailAiServicePath))throw Error();
  const secret=Buffer.from(gateway.secret),proof=Buffer.from(req.headers.get("x-zoemail-ai")??"");
  if(proof.length!==secret.length||!timingSafeEqual(secret,proof))throw Error();
@@ -32,6 +35,7 @@ export async function POST(req:Request){
  if(!session || (production && !session.browser))throw Error();
  const userId=identity.userId;
  const check=async()=>{
+ if(directory && (await directory.projectPeer("AI",projectId))?.route!==gateway.route)throw Error();
  if(!await verifyAccountsSessionAuthority(userId,identity.authority))throw Error();
  const access=await loadBuildAccessSnapshot(userId);
  if(!resolveBuildAccess(access).canEditWithAi)throw Error();
