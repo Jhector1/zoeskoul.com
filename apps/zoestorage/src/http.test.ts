@@ -162,3 +162,24 @@ it('shares the background limit across Mail and multipart requests',async()=>{
     for(const job of reads)expect(await (await job).text()).toBe('mail')
   }finally{held.resolve();await Promise.allSettled(jobs);await f.api.drain()}
 })
+
+it('shares in-flight readiness without caching success after authority loss',async()=>{
+  const entered=deferred(),finish=deferred()
+  let live=true,checks=0
+  const mail={async ready(){checks++;entered.resolve();await finish.promise;return live}} as NonNullable<Parameters<typeof gateway>[3]>
+  const f=await fixture({async image(){return Buffer.alloc(0)},async verify(){return {sha256:digest,byteLength:1}}},mail)
+  try{
+    const get=()=>fetch(f.base+'/ready').then(r=>r.status)
+    const first=get()
+    await entered.promise
+    const overlapping=get()
+    await new Promise(r=>setTimeout(r,50))
+    finish.resolve()
+    expect(await Promise.all([first,overlapping])).toEqual([204,204])
+    expect(checks).toBe(1)
+    live=false
+    expect(await get()).toBe(503)
+    live=true
+    expect(await get()).toBe(204)
+  }finally{finish.resolve();await f.api.drain()}
+})

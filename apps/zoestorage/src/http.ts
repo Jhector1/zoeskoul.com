@@ -22,10 +22,24 @@ export function gateway(db:Pool,keys:Record<Exclude<Peer,'hosting'|'source'>,str
   // when long multipart verification is saturated. One separate readiness
   // probe fits alongside the eight data handlers and maintenance in the pool.
   const dataLimit=8,verificationLimit=6,mailMax=Math.max(...Object.values(MAIL_PAYLOAD_LIMITS))
-  let active=0,verifications=0,publicationActive=0,checkingReady=false,draining=false
+  let active=0,verifications=0,publicationActive=0,checkingReady=0,draining=false
   let drainPromise:Promise<void>|undefined
   let handlersDrained:(()=>void)|undefined
   const publicationRequestMs=ZOEBUILD_TIMING.storage.r2MaximumRequestMs+10_000
+  let readiness:Promise<number>|undefined
+  async function checkReady(){
+    await db.query('SELECT 1 FROM "ZoeStorageMultipart","ZoeStorageImage","ZoeAiFundedMedia","ZoeStorageNonce" LIMIT 0')
+    if(service.catalogRead)await db.query('SELECT 1 FROM "ZoeStorageCatalogRead" LIMIT 0')
+    if(service.inspect)await db.query('SELECT 1 FROM "ZoeStorageOriginalInspection","ZoeStorageOriginalDelivery" LIMIT 0')
+    if(service.complete)await db.query('SELECT 1 FROM "ZoeStorageCompletionPart" LIMIT 0')
+    const access=await db.query(`SELECT 1 WHERE current_user='zoestorage_runtime'
+      AND has_table_privilege('"ZoeStorageNonce"','INSERT')
+      AND has_table_privilege('"ZoeStorageNonce"','DELETE')
+      AND NOT has_table_privilege('"BuildMediaAsset"','UPDATE,DELETE,INSERT')
+      AND NOT has_table_privilege('"MailPrivateObject"','SELECT')
+      AND NOT has_table_privilege('"PlatformResourceAccount"','UPDATE')`)
+    return (access.rowCount===1&&(!mail||await mail.ready())&&(!writes||await writes.ready())&&(!thumbnail||await thumbnail.ready())&&(!publication||await publication.ready())&&(!objects||await objects.ready())&&(!retirement||await retirement.ready())?204:503)
+  }
   const server=createServer({requestTimeout:publication?publicationRequestMs:10_000,headersTimeout:5000,maxHeaderSize:4096},async(req,res)=>{
     res.setHeader('cache-control','no-store')
     const end=(status:number)=>{res.statusCode=status;res.end()}
@@ -51,8 +65,8 @@ export function gateway(db:Pool,keys:Record<Exclude<Peer,'hosting'|'source'>,str
     const operation=mail&&(req.url===mailRoutes.read?'read':req.url===mailRoutes.put?'put':req.url===mailRoutes.inventory?'inventory':req.url===mailRoutes.audit?'audit':null)
     const background=pub||peer==='source'||peer==='build'||!!operation
     if(!ready&&(req.method!=='POST'||(!peer&&!operation)||req.headers['content-type']!==(operation||part||thumbWrite||pubWrite||buffered?'application/octet-stream':'application/json')))return end(404)
-    if(ready?checkingReady:active>=dataLimit||(background&&verifications>=verificationLimit)||(pub&&publicationActive>=2))return end(503)
-    if(ready)checkingReady=true
+    if(ready?checkingReady>=8:active>=dataLimit||(background&&verifications>=verificationLimit)||(pub&&publicationActive>=2))return end(503)
+    if(ready)checkingReady++
     else{
       active++
       if(background)verifications++
@@ -71,7 +85,7 @@ export function gateway(db:Pool,keys:Record<Exclude<Peer,'hosting'|'source'>,str
     const release=()=>{
       if(released||!workDone||(!res.writableFinished&&!res.destroyed))return
       released=true
-      if(ready)checkingReady=false
+      if(ready)checkingReady--
       else{
         active--
         if(background)verifications--
@@ -83,17 +97,11 @@ export function gateway(db:Pool,keys:Record<Exclude<Peer,'hosting'|'source'>,str
     res.once('close',()=>{abort.abort();release()})
     try{
       if(ready){
-        await db.query('SELECT 1 FROM "ZoeStorageMultipart","ZoeStorageImage","ZoeAiFundedMedia","ZoeStorageNonce" LIMIT 0')
-        if(service.catalogRead)await db.query('SELECT 1 FROM "ZoeStorageCatalogRead" LIMIT 0')
-        if(service.inspect)await db.query('SELECT 1 FROM "ZoeStorageOriginalInspection","ZoeStorageOriginalDelivery" LIMIT 0')
-        if(service.complete)await db.query('SELECT 1 FROM "ZoeStorageCompletionPart" LIMIT 0')
-        const access=await db.query(`SELECT 1 WHERE current_user='zoestorage_runtime'
-          AND has_table_privilege('"ZoeStorageNonce"','INSERT')
-          AND has_table_privilege('"ZoeStorageNonce"','DELETE')
-          AND NOT has_table_privilege('"BuildMediaAsset"','UPDATE,DELETE,INSERT')
-          AND NOT has_table_privilege('"MailPrivateObject"','SELECT')
-          AND NOT has_table_privilege('"PlatformResourceAccount"','UPDATE')`)
-        return end(access.rowCount===1&&(!mail||await mail.ready())&&(!writes||await writes.ready())&&(!thumbnail||await thumbnail.ready())&&(!publication||await publication.ready())&&(!objects||await objects.ready())&&(!retirement||await retirement.ready())?204:503)
+        // Overlapping health checks share only the in-flight query. Never
+        // cache success across probes or hide an authority failure.
+        readiness??=checkReady().finally(()=>{readiness=undefined})
+        const status=await readiness
+        return end(draining?503:status)
       }
       if(operation&&mail){
         const token=req.headers[mailGrantHeader]
