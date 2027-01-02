@@ -1,0 +1,119 @@
+{
+  "schemaVersion": 1,
+  "rules": [
+    {
+      "plan": "builder.basic",
+      "limits": {
+        "contacts": "500",
+        "subscribers": "0",
+        "audiences": "0",
+        "mailboxes": "1",
+        "syncMessages": "50",
+        "historyMessages": "500",
+        "attachmentBytes": "3000000",
+        "storageBytes": "1000000000",
+        "businessSends": "100",
+        "transactionalSends": "0",
+        "marketingSends": "0",
+        "campaignConcurrency": "0",
+        "automations": "0",
+        "providerConnections": "1"
+      }
+    },
+    {
+      "plan": "builder.intermediate",
+      "limits": {
+        "contacts": "500",
+        "subscribers": "0",
+        "audiences": "0",
+        "mailboxes": "1",
+        "syncMessages": "50",
+        "historyMessages": "500",
+        "attachmentBytes": "3000000",
+        "storageBytes": "1000000000",
+        "businessSends": "100",
+        "transactionalSends": "0",
+        "marketingSends": "0",
+        "campaignConcurrency": "0",
+        "automations": "0",
+        "providerConnections": "1"
+      }
+    },
+    {
+      "plan": "builder.advanced",
+      "limits": {
+        "contacts": "500",
+        "subscribers": "0",
+        "audiences": "0",
+        "mailboxes": "1",
+        "syncMessages": "50",
+        "historyMessages": "500",
+        "attachmentBytes": "3000000",
+        "storageBytes": "1000000000",
+        "businessSends": "100",
+        "transactionalSends": "0",
+        "marketingSends": "0",
+        "campaignConcurrency": "0",
+        "automations": "0",
+        "providerConnections": "1"
+      }
+    },
+    {
+      "plan": "learning.monthly",
+      "limits": {
+        "contacts": "500",
+        "subscribers": "0",
+        "audiences": "0",
+        "mailboxes": "1",
+        "syncMessages": "50",
+        "historyMessages": "500",
+        "attachmentBytes": "3000000",
+        "storageBytes": "1000000000",
+        "businessSends": "100",
+        "transactionalSends": "0",
+        "marketingSends": "0",
+        "campaignConcurrency": "0",
+        "automations": "0",
+        "providerConnections": "1"
+      }
+    },
+    {
+      "plan": "learning.yearly",
+      "limits": {
+        "contacts": "500",
+        "subscribers": "0",
+        "audiences": "0",
+        "mailboxes": "1",
+        "syncMessages": "50",
+        "historyMessages": "500",
+        "attachmentBytes": "3000000",
+        "storageBytes": "1000000000",
+        "businessSends": "100",
+        "transactionalSends": "0",
+        "marketingSends": "0",
+        "campaignConcurrency": "0",
+        "automations": "0",
+        "providerConnections": "1"
+      }
+    },
+    {
+      "plan": "builder.free",
+      "limits": {
+        "contacts": "500",
+        "subscribers": "0",
+        "audiences": "0",
+        "mailboxes": "1",
+        "syncMessages": "50",
+        "historyMessages": "500",
+        "attachmentBytes": "3000000",
+        "storageBytes": "1000000000",
+        "businessSends": "100",
+        "transactionalSends": "0",
+        "marketingSends": "0",
+        "campaignConcurrency": "0",
+        "automations": "0",
+        "providerConnections": "1"
+      }
+    }
+  ]
+}
