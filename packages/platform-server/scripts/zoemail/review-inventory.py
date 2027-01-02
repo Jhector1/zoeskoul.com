@@ -52,10 +52,17 @@ if __name__=='__main__':
     import argparse
     parser = argparse.ArgumentParser()
     parser.add_argument("--ledger", type=Path)
+    parser.add_argument("--expect-count", type=int, choices=(224, 226, 228))
     args = parser.parse_args()
     rows = source()
+    if args.expect_count and not args.ledger:
+        parser.error("--expect-count requires --ledger")
     if args.ledger:
-        print(json.dumps({"pending": successor(rows, json.loads(args.ledger.read_text()))}))
+        ledger = json.loads(args.ledger.read_text())
+        pending = successor(rows, ledger)
+        if args.expect_count and len(ledger) != args.expect_count:
+            raise ValueError("Unexpected release boundary")
+        print(json.dumps({"pending": pending, "checksums": {name: rows[name] for name in pending}}))
     for candidate in [dict(rows,unknown=''),{**rows,next(iter(rows)):''},{**rows,next(iter(new)):''},dict(list(rows.items())[1:])]:
         try:
             verify(candidate)

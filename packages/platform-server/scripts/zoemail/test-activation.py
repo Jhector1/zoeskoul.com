@@ -1,5 +1,6 @@
 import concurrent.futures
 import os
+from time import perf_counter
 from pathlib import Path
 import subprocess
 from activation import step, sql, publish
@@ -66,10 +67,14 @@ def staged(route,b):
     prepare(route,b)
     (root/route/'prepared').write_text('synthetic')
     assert not publish(root,route) and not (root/route/'active').exists()
+started=perf_counter()
 assert step(root,staged,lambda *_:True)
+print(f"METRIC provisioning with role and readiness, synthetic publication {(perf_counter()-started)*1000:.1f} ms")
 active=next(root.glob("*/active"))
 active.rename(active.with_name('prepared')) # crash immediately after durable commit
+started=perf_counter()
 assert step(root,staged,lambda *_:True)
+print(f"METRIC provisioning with role and readiness, synthetic publication {(perf_counter()-started)*1000:.1f} ms")
 assert active.is_file() and len(list(root.glob('*/active')))==2
 assert not step(root,prepare)
 assert sql("SELECT public.mail_retry_activation('mail-alpha')")=='f'
