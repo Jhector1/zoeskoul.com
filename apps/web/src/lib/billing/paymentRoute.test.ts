@@ -5,9 +5,19 @@ vi.mock("@zoeskoul/platform-server/payment",()=>({platformRoute:m.delegate,unava
 vi.mock("@/lib/access/currentUserAccess",()=>({getCurrentUserAccess:m.access}));
 vi.mock("@/lib/http/appCors",()=>({isAppOriginAllowed:m.allowed,appCorsJson:(_r:Request,b:unknown,i:ResponseInit)=>Response.json(b,i)}));
 import {platformRoute} from "./paymentRoute";
+import {GET as status} from "@/app/api/billing/status/route";
+import {GET as sync} from "@/app/api/billing/platform-sync/route";
 const req=()=>new Request("https://zoeskoul.com/api/admin/builder-plans",{headers:{"x-payment-web-user":"forged"}});
 beforeEach(()=>{vi.resetAllMocks();m.allowed.mockReturnValue(true);m.delegate.mockResolvedValue(Response.json({ok:true}));});
 describe("Web payment gateway",()=>{
+  it("forwards the incoming request from both Next billing routes",async()=>{
+    m.access.mockResolvedValue({authenticated:true,user:{id:"verified"}});
+    for(const [path,get] of [["billing/status",status],["billing/platform-sync",sync]] as const){
+      const request=new Request("https://zoeskoul.com/api/"+path);
+      await get(request);
+      expect(m.delegate).toHaveBeenCalledWith("web",path,request,undefined,"verified");
+    }
+  });
   it("fails closed without a request before reading a session or delegating",async()=>{
     for(const path of ["billing/status","billing/platform-sync"] as const){
       const result=await platformRoute("web",path,undefined);
