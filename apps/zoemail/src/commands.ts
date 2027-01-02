@@ -107,6 +107,7 @@ export function snapshot(actor: Actor, input: Input) {
       projects:catalog.slice(0,500),
       moreProjects:catalog.length>500,
       capabilities,
+      ...(process.env.ZOEMAIL_DIRECTORY_PEER==="1"?{directory:true}:{}),
       boxes: boxes.map((b) => ({
         ...b,
         permissions: ctx.rights.filter(([k, r]) => k === "mailbox" && r === b.id).map((x) => x[2]),
@@ -331,6 +332,10 @@ async function performSend(actor: Actor, input: Input) {
       },
       envelope,
     );
+    if(actor.identity.authority.browser){
+      const {browserActive}=await import("@zoeskoul/platform-server/auth/browserAuthority");
+      need(await browserActive(actor.identity.userId,actor.identity.authority),"MAIL_SESSION_EXPIRED");
+    }
     // Committed before SMTP. A crash after this point cannot automatically re-enter sending.
     await db().$transaction(async (tx) => {
       const ctx = await w.fence(tx);

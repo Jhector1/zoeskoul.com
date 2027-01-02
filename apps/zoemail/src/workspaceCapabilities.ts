@@ -6,16 +6,18 @@ import {mailActionEnabled} from "./runtimePolicy";
 export function workspaceCapabilities(ctx:Context,env:Readonly<Record<string,string|undefined>>=process.env){
   const has=(permission:string)=>ctx.rights.some(([kind,id,p])=>kind==="workspace" && id===ctx.businessId && p===permission);
   const allowed=(action:string,...permissions:string[])=>mailActionEnabled(action,env) && permissions.every(has);
+  const dispatchBudget=(ctx.limits.marketingSends??0n)>0n && (ctx.limits.campaignConcurrency??0n)>0n;
   return {
-    connect:allowed("connect","mail.connect"),
+    send:mailActionEnabled("send",env) && (ctx.limits.businessSends??0n)>0n,
+    connectionAllowance:(ctx.limits.providerConnections??0n)>0n,
+    connect:allowed("connect","mail.connect") && (ctx.limits.providerConnections??0n)>0n,
     studio:allowed("design.preview","mail.studio"),
     ai:allowed("design.ai","mail.studio"),
     publication:allowed("design.publishImage","mail.studio"),
     testSend:allowed("design.test","mail.studio"),
     campaigns:allowed("campaign.list","mail.marketing"),
-    campaignDraft:allowed("campaign.create","mail.marketing","mail.studio","mail.contacts") &&
-      (ctx.limits.marketingSends??0n)>0n && (ctx.limits.campaignConcurrency??0n)>0n,
-    campaignDispatch:allowed("campaign.schedule","mail.marketing","mail.studio","mail.contacts","mail.approve"),
+    campaignDraft:allowed("campaign.create","mail.marketing","mail.studio","mail.contacts") && dispatchBudget,
+    campaignDispatch:dispatchBudget && allowed("campaign.schedule","mail.marketing","mail.studio","mail.contacts","mail.approve"),
     subscribers:allowed("subscribers.list","mail.marketing","mail.contacts"),
     forms:allowed("form.list","mail.forms"),
     domains:allowed("sender.list","mail.domain"),

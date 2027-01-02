@@ -489,7 +489,7 @@ function MailApp({projectId,endpoint="/api/mail",proposal,onProposalConsumed}:Ma
         </button>
         {projectId && data.mailRoute && /^[0-9a-f]{32}$/.test(data.mailRoute) && (
           <button type="button" onClick={() => window.open(
-            mailApplication.productionOrigin + "/t/" + data.mailRoute, "_blank", "noopener,noreferrer",
+            mailApplication.productionOrigin + (data.directory ? "/" : "/t/" + data.mailRoute), "_blank", "noopener,noreferrer",
           )}>
             <ExternalLink />
             Open ZoeMail
@@ -664,7 +664,9 @@ function MailApp({projectId,endpoint="/api/mail",proposal,onProposalConsumed}:Ma
                 Connect your first mailbox
               </button>
             ) : (
-              <p>Ask the business owner for mailbox access.</p>
+              <p>{data.capabilities?.connectionAllowance===false
+                ? "Connecting a mailbox requires a provider connection allowance. Check your ZoePayment plan."
+                : "Ask the business owner for mailbox access."}</p>
             )}
           </section>
         ) : (
@@ -860,7 +862,7 @@ function MailApp({projectId,endpoint="/api/mail",proposal,onProposalConsumed}:Ma
         />
       )}
       {compose && (
-        <Compose
+        <Compose sendEnabled={data.capabilities?.send!==false}
           boxes={active.filter((b) => b.permissions.includes("mail.send"))}
           initial={compose}
           call={call}

@@ -254,7 +254,12 @@ export function recipients(text: unknown) {
 export async function prepare(box: Box, mail: SendMailOptions, to: string[]) {
   need(mailActionEnabled("send") && mailProviderEnabled(box.tenantId), "SEND_DISABLED");
   const allowed = (process.env.ZOEMAIL_APPROVED_RECIPIENTS ?? "").split(",");
-  need(to.length > 0 && to.length <= 10 && to.every((a) => allowed.includes(a)), "SEND_DISABLED");
+  // The sender is the authenticated mailbox. The caller must still commit
+  // suppression, allowance and submission records before invoking submit().
+  const admitted=selfService() && process.env.NODE_ENV==="production" &&
+    process.env.ZOEMAIL_CORRESPONDENCE_POLICY==="metered" && process.env.ZOEMAIL_STORAGE_MODE==="remote" &&
+    process.env.ZOEMAIL_R2_ARCHIVE==="1" && !process.env.ZOEMAIL_APPROVED_RECIPIENTS && reviewedProvider(box);
+  need(to.length > 0 && to.length <= 10 && (admitted || to.every((a) => allowed.includes(a))), "SEND_DISABLED");
   const { message } = await createTransport({
     streamTransport: true,
     buffer: true,

@@ -43,7 +43,8 @@ try {
       }
       if (process.env.ZOEMAIL_LANE === "projection") {
         const { projectWithdrawal } = await import("./projection");
-        if(!single)await sleep((await projectWithdrawal(tenantId)) ? 1000 : 5000);
+        const changed=await projectWithdrawal(tenantId);
+        if(!single)await sleep(changed ? 1000 : 5000);
         continue;
       }
       if (process.env.ZOEMAIL_LANE === "marketing") {

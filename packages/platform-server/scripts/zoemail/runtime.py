@@ -89,6 +89,8 @@ def settings(c,business,route,lane,password,vault):
                     env['ZOEMAIL_'+p+'_'+field]=c['oauth'][p][field]
         if not web:
             env['ZOEMAIL_SYNC_ENABLED']='1'
+    if web and mailbox and c.get('correspondencePolicy')=='metered':
+        env.update(ZOEMAIL_CORRESPONDENCE_POLICY='metered',ZOEMAIL_SEND_ENABLED='1',ZOEMAIL_SENT_ARCHIVE='1')
     if lane=='dns':
         env['ZOEMAIL_DNS_READ']='1'
     require(all(isinstance(v,str) and v and not re.search(r"[\r\n\x00']",v) for v in env.values()))

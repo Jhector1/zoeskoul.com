@@ -117,7 +117,7 @@ export function Connect({ call, close, done, rotate }: Props & {rotate?:Box}) {
         <fieldset disabled={busy}>
           <label>
             Provider
-            <select disabled={!!rotate} value={provider} onChange={(e) => {rev.current++;choose(e.target.value);set(empty);warn("");hint("");}}>
+            <select aria-label="Provider" disabled={!!rotate} value={provider} onChange={(e) => {rev.current++;choose(e.target.value);set(empty);warn("");hint("");}}>
               <option value="network-solutions">Network Solutions · Professional Email</option>
               <option value="google">Gmail and Google Workspace</option>
               <option value="microsoft">Outlook and Microsoft 365</option>
@@ -229,8 +229,9 @@ export function Compose({
   close,
   done,
   boxes,
+  sendEnabled,
   initial,
-}: Props & { boxes: Box[]; initial: Composition }) {
+}: Props & { boxes: Box[]; initial: Composition; sendEnabled:boolean }) {
   const [fields, set] = useState(initial),
     [busy, working] = useState(false),
     [error, warn] = useState("");
@@ -241,7 +242,7 @@ export function Compose({
     if (locked || (fields === initial && !file) || confirm("Close and discard unsaved changes?")) close();
   };
   async function submit(action: "draft" | "discard" | "send") {
-    if (busy || locked) return;
+    if (busy || locked || (action==="send" && !sendEnabled)) return;
     working(true);
     warn("");
     try {
@@ -352,7 +353,8 @@ export function Compose({
             onChange={(e) => attach(e.target.files?.[0])}
           />
           <div className="tools">
-            <button className="primary" disabled={!boxes.some((b) => b.id === fields.boxId)}>
+            {!sendEnabled && <p>Sending needs an active sending allowance and delivery approval. You can still save a draft.</p>}
+            <button className="primary" disabled={!sendEnabled || !boxes.some((b) => b.id === fields.boxId)}>
               <Send />
               {busy ? "Working…" : "Send"}
             </button>

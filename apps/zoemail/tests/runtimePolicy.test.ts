@@ -184,3 +184,13 @@ describe("production Mail capability boundaries",()=>{
    }finally{vi.unstubAllEnvs();}
  });
 });
+
+it("does not advertise dispatch, provider sessions or SMTP without a positive allowance",async()=>{
+ const {workspaceCapabilities}=await import("../src/workspaceCapabilities");
+ const env={NODE_ENV:"test",ZOEMAIL_LOCAL:"1"};
+ const rights=["mail.open","mail.marketing","mail.studio","mail.contacts","mail.approve","mail.connect"].map(p=>["workspace","business",p] as [string,string,string]);
+ const ctx={businessId:"business",userId:"alice",rights,limits:{mailboxes:1n,storageBytes:100n}};
+ expect(workspaceCapabilities(ctx,env)).toMatchObject({connect:false,send:false,campaignDispatch:false,campaignDraft:false});
+ expect(workspaceCapabilities({...ctx,limits:{...ctx.limits,marketingSends:1n,campaignConcurrency:1n,providerConnections:1n,businessSends:1n}},env))
+   .toMatchObject({connect:true,send:true,campaignDispatch:true,campaignDraft:true});
+});
