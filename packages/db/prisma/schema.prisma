@@ -4302,3 +4302,12 @@ model ZoeHostingTransition {
   evidence   Json
   recordedAt DateTime @default(now()) @db.Timestamptz(6)
 }
+
+model MailActivation {
+  business String @id
+  state String
+  lease String? @db.Uuid
+  due DateTime @default(now()) @db.Timestamptz(3)
+  attempts Int @default(0)
+  @@index([state, due])
+}
