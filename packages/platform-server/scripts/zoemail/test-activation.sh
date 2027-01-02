@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
-# Only first-tenant enrollment. Bootstrap an empty disposable canonical PostgreSQL cluster once.
+# Concurrent self-service activation and runtime isolation. Bootstrap an empty disposable canonical PostgreSQL cluster once.
 set -euo pipefail
 umask 077
 cd "$(dirname "$0")/../../../.."
 source packages/db/scripts/postgres-toolchain.sh
 zoe_postgres_local_toolchain
 unset PGHOSTADDR PGOPTIONS PGPASSWORD PGSERVICE PGSERVICEFILE DATABASE_URL ADMIN_DATABASE_URL WEB_DATABASE_URL
-export PGPASSFILE=/dev/null
+unset PGPASSFILE
 scratch=$(mktemp -d /tmp/zoemail-first.XXXXXXXX)
+export PGPASSFILE="$scratch/empty"
+touch "$PGPASSFILE"
 export PGPORT=55437 PGHOST="$scratch" PGUSER=fixture PGDATABASE=zoe_fresh_mail_test
 cleanup_first_tenant(){
  if [[ -f "$scratch/db/postmaster.pid" ]]; then pg_ctl -D "$scratch/db" -w -m fast stop >/dev/null; fi

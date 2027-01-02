@@ -17,7 +17,8 @@ HEX=r'[0-9a-f]{64}'
 ROUTE=r'[0-9a-f]{32}'
 POSTGRES='zoeskoul-postgres17'
 IMAGE='ghcr.io/jhector1/zoeskoul-zoemail@sha256:'
-LANES=('web','sync','archive','dns')
+ENGINES=('transactional','marketing','projection')
+LANES=('web','sync','archive','dns',*ENGINES)
 PROBE="""const {Client}=require('/app/packages/db/node_modules/pg');
 const db=new Client({connectionString:process.env.DATABASE_URL});
 (async()=>{await db.connect();
@@ -44,16 +45,68 @@ def derive(key,channel,route):
     require(re.fullmatch(HEX,key) and re.fullmatch(ROUTE,route))
     return hmac.digest(bytes.fromhex(key),f'mail:v2:{channel}:{route}'.encode(),'sha256').hex()
 
-def settings(c,business,route,lane,password,vault):
+def engine_grant(c,route):
+    # This is an optional export from private engine custody. It is never
+    # supplied by the directory, a browser or a Mail container.
+    path=ROOT/route/'engines.json'
+    if c.get('deliveryPolicy')!='metered' or not path.exists():
+        return {}
+    grant=json.loads(read(path))
+    require(grant['route']==route and set(grant)<={'route',*ENGINES,'publicKey','unsubscribe','senderRecords'})
+    require('marketing' not in grant or 'campaigns' in c['features'])
+    require('projection' not in grant or 'marketing' in grant)
+    require('transactional' in grant or 'marketing' in grant)
+    return grant
+
+def engine_settings(env,grant,route,business,lane,keys):
+    require(grant['route']==route and re.fullmatch(HEX,grant['unsubscribe']))
+    require(re.fullmatch(r'-----BEGIN PUBLIC KEY-----\n[A-Za-z0-9+/=\n]+\n-----END PUBLIC KEY-----\n?',grant['publicKey']))
+    seen=set(keys)
+    for engine in ENGINES:
+        if engine not in grant:
+            continue
+        item=grant[engine]
+        require(re.fullmatch(HEX,item['container']) and re.fullmatch('[A-Za-z0-9_-]{24,128}',item['key']))
+        require(item['key'] not in seen and item['key']!=grant['unsubscribe'])
+        seen.add(item['key'])
+    require(grant['unsubscribe'] not in seen)
+    if lane in ('web','dns') and 'senderRecords' in grant:
+        # Public DNS material exported by the authenticated tenant's Postal service.
+        records=grant['senderRecords']
+        require(set(records)=={'spf','dkim','selector','dmarc','returnPath'})
+        require(all(isinstance(x,str) and 0<len(x)<=4096 for x in records.values()))
+        require(re.fullmatch('[a-z0-9-]{1,63}',records['selector']))
+        env['ZOEMAIL_SENDER_DNS']=json.dumps(records,separators=(',',':'))
+    if lane=='projection':
+        env.update(ZOEMAIL_PROJECTION_ENABLED='1',ZOEMAIL_LIST_ENGINES=json.dumps({business:dict(
+            tenant=business,passive=True,url='http://listmonk:9000',user='zoemail',
+            database='listmonk_'+route,token=grant[lane]['key'])},separators=(',',':')))
+        return
+    if lane in ('web','transactional','marketing'):
+        env.update(ZOEMAIL_RECEIPTS_ENABLED='1',ZOEMAIL_UNSUBSCRIBE_SECRET=grant['unsubscribe'],
+                   ZOEMAIL_POSTAL_PUBLIC_KEY=grant['publicKey'])
+        if lane!='web' or 'marketing' in grant:
+            env.update(ZOEMAIL_DELIVERY_ENABLED='1',ZOEMAIL_DELIVERY_ARCHIVE='1')
+        if lane!='web':
+            env['ZOEMAIL_POSTAL_CHANNEL_KEY']=grant[lane]['key']
+        if lane=='transactional':
+            sender=grant[lane]['sender']
+            require(re.fullmatch(r'[^\s<>@]+@[^\s<>@]+\.[^\s<>@]+',sender))
+            env['ZOEMAIL_POSTAL_SENDER']=sender
+
+def settings(c,business,route,lane,password,vault,grant=None):
     require(lane in LANES and re.fullmatch('mail-[A-Za-z0-9_-]{1,123}',business))
     require(hashlib.sha256(business.encode()).hexdigest()[:32]==route)
     require(re.fullmatch(HEX,password) and re.fullmatch(HEX,vault) and password!=vault)
     require(re.fullmatch('[1-9][0-9]{15,19}',c['cluster']))
+    require(re.fullmatch(r'redis://[A-Za-z0-9_-]*:[^/@?#\s]+@zoebuild-handoff-redis:6379/0',c['redis']))
     features=set(c['features'])
-    require(features<={'mailbox','forms','studio','ai','marketing','campaigns'} and
+    require(features<={'mailbox','forms','studio','ai','marketing','campaigns','publication'} and
+            ('publication' not in features or {'studio','mailbox'}<=features) and
             ('ai' not in features or 'studio' in features) and
             ('campaigns' not in features or {'studio','marketing'}<=features))
     keys=c['channelKeys']
+    require(set(keys)=={'WORKSPACE','AI','GATEWAY'} and all(re.fullmatch(HEX,key) for key in keys.values()))
     require(len(set([*keys.values(),password,vault]))==len(keys)+2)
     login='zoe_mail_tenant_'+route
     origin='https://mail.zoeskoul.com'
@@ -72,7 +125,7 @@ def settings(c,business,route,lane,password,vault):
     if web:
         env.update(ZOEMAIL_WORKSPACE_ENABLED='1',ZOEMAIL_WORKSPACE_SECRET=derive(keys['WORKSPACE'],'WORKSPACE',route))
         for feature,flag in [('studio','PRODUCTION_STUDIO'),('marketing','MARKETING_ENABLED'),('campaigns','CAMPAIGNS_ENABLED'),
-                             ('forms','FORMS_ENABLED'),('ai','AI_ENABLED')]:
+                             ('publication','PUBLICATION'),('forms','FORMS_ENABLED'),('ai','AI_ENABLED')]:
             if feature in features:
                 env['ZOEMAIL_'+flag]='1'
         for feature,channel in [('forms','GATEWAY'),('ai','AI')]:
@@ -93,7 +146,12 @@ def settings(c,business,route,lane,password,vault):
         env.update(ZOEMAIL_CORRESPONDENCE_POLICY='metered',ZOEMAIL_SEND_ENABLED='1',ZOEMAIL_SENT_ARCHIVE='1')
     if lane=='dns':
         env['ZOEMAIL_DNS_READ']='1'
-    require(all(isinstance(v,str) and v and not re.search(r"[\r\n\x00']",v) for v in env.values()))
+    if lane in ENGINES:
+        require(grant and lane in grant and c.get('deliveryPolicy')=='metered')
+    if grant:
+        require(c.get('deliveryPolicy')=='metered')
+        engine_settings(env,grant,route,business,lane,[password,vault,*keys.values()])
+    require(all(isinstance(v,str) and v and not re.search(r"[\r\n\x00']",v) for k,v in env.items() if k!='ZOEMAIL_POSTAL_PUBLIC_KEY'))
     return env
 
 def docker(*args,optional=False):
@@ -109,14 +167,34 @@ def network(c,route):
     info=json.loads(docker('network','inspect',name))[0]
     require(info['Internal'] and info['Labels']['zoemail.route']==route)
     peers=c['peers']
-    require(set(peers)=={POSTGRES,'zoebuild-handoff-redis','zoestorage','zoebuild','web','zoemail-directory'})
+    required={POSTGRES,'zoebuild-handoff-redis','zoestorage','zoebuild','web','zoemail-directory'}
+    if 'publication' in c['features'] or c.get('deliveryPolicy')=='metered':
+        required.add('zoemail-ingress')
+    require(set(peers)==required)
+    require(len(set(peers.values()))==len(peers))
+    require(all(identity in peers.values() or entry['Name']=='zoemail-'+route
+                for identity,entry in info['Containers'].items()))
     for alias,identity in peers.items():
         require(re.fullmatch(HEX,identity))
         if identity not in info['Containers']:
             docker('network','connect','--alias',alias,name,identity)
+        state=json.loads(docker('container','inspect',identity))[0]
+        require(state['Id']==identity and state['State']['Running'] and
+                alias in state['NetworkSettings']['Networks'][name]['Aliases'])
     return name
 
-def command(c,route,lane,probe=False):
+def isolated_engine(route,lane,grant):
+    name='zoemail-'+lane+'-'+route
+    if not docker('network','inspect',name,optional=True):
+        docker('network','create','--internal','--label','zoemail.route='+route,name)
+    info=json.loads(docker('network','inspect',name))[0]
+    target=grant[lane]['container']
+    require(info['Internal'] and info['Labels']['zoemail.route']==route and not set(info['Containers'])-{target})
+    if target not in info['Containers']:
+        alias='listmonk' if lane=='projection' else 'postal-'+lane
+        docker('network','connect','--alias',alias,name,target)
+
+def command(c,route,lane,probe=False,revision=''):
     require(re.fullmatch(HEX,c['digest']) and re.fullmatch(ROUTE,route) and lane in LANES)
     name='zoemail-'+route
     worker=lane!='web'
@@ -127,30 +205,47 @@ def command(c,route,lane,probe=False):
     if probe or worker:
         args+=['--rm','--name',name+('-probe' if probe else '-worker')]
     else:
+        require(re.fullmatch(HEX,revision))
+        args+=['--label','zoemail.revision='+revision]
         args+=['--detach','--restart=unless-stopped','--name',name]
+    if lane=='archive':
+        args+=['--mount',f'type=bind,src={ROOT/route/"archive-state"},dst=/run/mail-archive']
     if lane in ('sync','web') and 'mailbox' in c['features']:
         args+=['--mount','type=bind,src=/run/zoemail/clamd.sock,dst=/run/zoemail/clamd.sock,readonly']
     if not probe and (lane=='dns' or ('mailbox' in c['features'] and lane in ('sync','web'))):
         args+=['--network=zoemail-filtered-egress']
+    if lane in ENGINES:
+        args+=['--network=zoemail-'+lane+'-'+route]
     args+=[IMAGE+c['digest'],'node','--env-file=/run/mail.env']
     if probe:
         return args+['-e',PROBE]
     return args+(['--import','tsx','src/worker.ts'] if worker else
         ['node_modules/next/dist/bin/next','start','--hostname','0.0.0.0','--port','3006'])
 
+def fingerprint(c,grant):
+    return hashlib.sha256(json.dumps([c,grant],sort_keys=True,separators=(',',':')).encode()).hexdigest()
+
 def prepare(c,route,business):
     d=ROOT/route
-    lanes=['web','archive']
+    cursor=d/'archive-state'
+    if not cursor.exists():
+        cursor.mkdir(mode=0o700)
+        os.chown(cursor,1000,1000)
+    require(stat.S_ISDIR(cursor.lstat().st_mode) and cursor.lstat().st_uid==1000)
+    grant=engine_grant(c,route)
+    lanes=['web','archive',*(lane for lane in ENGINES if lane in grant)]
     if 'mailbox' in c['features']:
         lanes.append('sync')
         require(stat.S_ISSOCK(Path('/run/zoemail/clamd.sock').lstat().st_mode))
     if 'marketing' in c['features']:
         lanes.append('dns')
-    if len(lanes)>2:
+    if 'sync' in lanes or 'dns' in lanes:
         net=json.loads(docker('network','inspect','zoemail-filtered-egress'))[0]
         require(net['Id']==c['egressNetwork'] and net['Options']['com.docker.network.bridge.enable_icc']=='false')
     for lane in lanes:
-        env=settings(c,business,route,lane,read(d/'database'),read(d/'vault-v1'))
+        env=settings(c,business,route,lane,read(d/'database'),read(d/'vault-v1'),grant)
+        if lane in ENGINES:
+            isolated_engine(route,lane,grant)
         with tempfile.NamedTemporaryFile(dir=d,mode='w',delete=False) as f:
             for key,value in env.items():
                 f.write(f"{key}='{value}'\n")
@@ -164,11 +259,26 @@ def prepare(c,route,business):
     current=docker('container','inspect',name,optional=True)
     if current:
         state=json.loads(current)[0]
-        require(state['Config']['Image']==IMAGE+c['digest'] and state['State']['Running'] and
+        require(state['Config']['Labels']['zoemail.revision']==hashlib.sha256((d/'web.env').read_bytes()).hexdigest()
+                and state['Config']['Image']==IMAGE+c['digest'] and state['State']['Running'] and
                 'zoemail-private-'+route in state['NetworkSettings']['Networks'])
     else:
-        docker(*command(c,route,'web'))
-    (d/'ready').touch(mode=0o600)
+        docker(*command(c,route,'web',revision=hashlib.sha256((d/'web.env').read_bytes()).hexdigest()))
+    # The tenant must still be disabled here. Test process liveness before
+    # SQL promotion, never treat a disabled tenant as a healthy user session.
+    docker('exec',name,'node','-e',"""(async()=>{
+        for(let i=0;i<25;i++){
+          try{if((await fetch('http://127.0.0.1:3006/api/live',
+             {redirect:'error',signal:AbortSignal.timeout(1000)})).status===204)return;}catch{}
+          await new Promise(r=>setTimeout(r,500));
+        }
+        process.exit(1)
+    })()""")
+    with tempfile.NamedTemporaryFile(dir=d,mode='w',delete=False) as ready:
+        ready.write(fingerprint(c,grant))
+        ready.flush()
+        os.fsync(ready.fileno())
+    os.replace(ready.name,d/'ready')
 
 if __name__=='__main__':
     try:
@@ -179,6 +289,13 @@ if __name__=='__main__':
             prepare(c,route,value)
         else:
             require(operation=='run' and value in LANES[1:] and (ROOT/route/'ready').is_file())
+            grant=engine_grant(c,route)
+            require(read(ROOT/route/'ready')==fingerprint(c,grant))
+            require(value!='sync' or 'mailbox' in c['features'])
+            require(value!='dns' or 'marketing' in c['features'])
+            if value in ENGINES:
+                require(value in grant)
+                isolated_engine(route,value,grant)
             docker(*command(c,route,value))
     except Exception:
         raise SystemExit('Mail runtime deferred')

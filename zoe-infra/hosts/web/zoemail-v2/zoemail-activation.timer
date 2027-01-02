@@ -1,0 +1,11 @@
+[Unit]
+Description=Private ZoeMail activation cycle
+
+[Timer]
+OnBootSec=30s
+OnUnitInactiveSec=5s
+AccuracySec=1s
+Unit=zoemail-activation.service
+
+[Install]
+WantedBy=timers.target

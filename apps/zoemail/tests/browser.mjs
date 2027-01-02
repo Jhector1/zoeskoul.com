@@ -66,6 +66,10 @@ try {
     });
     await page.reload();
     await button("Connect your first mailbox").click();
+    await page.getByRole("combobox",{name:"Provider",exact:true}).selectOption("google");
+    await expect(page.getByLabel("Mailbox password")).toHaveCount(0);
+    await page.getByRole("combobox",{name:"Provider",exact:true}).selectOption("network-solutions");
+    if(process.env.ZOEMAIL_SCREENSHOTS)await page.screenshot({path:process.env.ZOEMAIL_SCREENSHOTS+"/connect-"+width+".png"});
     await page.getByLabel("Business email").fill(box.email);
     await page.getByLabel("Mailbox password").fill("ui-fixture");
     await button("Verify and connect").click();

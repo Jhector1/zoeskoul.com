@@ -76,7 +76,7 @@ export function Connect({ call, close, done, rotate }: Props & {rotate?:Box}) {
     if (!domain) return;
     const id = ++rev.current;
     try {
-      const profile = await call<Servers | null>("profile", { domain });
+      const profile = await call<Servers | null>("profile", { domain,provider });
       if (id !== rev.current) return;
       if (profile) set(profile);
       expand(!profile);

@@ -14,7 +14,7 @@ BEGIN
  END LOOP;
 END $$;
 GRANT USAGE ON SCHEMA public TO zoemail_activation,zoemail_directory;
-GRANT EXECUTE ON FUNCTION pg_catalog.pg_control_system() TO zoemail_activation,zoemail_directory;
+GRANT EXECUTE ON FUNCTION pg_catalog.pg_control_system() TO zoemail_activation,zoemail_directory,zoe_mail_runtime;
 GRANT EXECUTE ON FUNCTION public.mail_request_workspace(text,uuid,text,text) TO zoemail_directory,:"web_login";
 GRANT EXECUTE ON FUNCTION public.mail_directory_active(text,uuid),public.mail_directory_logout(text,uuid,jsonb) TO zoemail_directory;
 GRANT EXECUTE ON FUNCTION public.mail_project_route(text) TO :"build_login";

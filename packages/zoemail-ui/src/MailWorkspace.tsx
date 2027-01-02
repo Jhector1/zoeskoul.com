@@ -156,8 +156,11 @@ function MailApp({projectId,endpoint="/api/mail",proposal,onProposalConsumed}:Ma
       return blob as T;
     }
     const json = await res.json();
+    if (version !== generation.current) throw Error("Session changed.");
     if (!res.ok) {
       if(["MAIL_SUBSCRIPTION_REQUIRED","MAIL_PROVISIONING","MAIL_SETUP_FAILED"].includes(json.error)){
+        generation.current++; read.current++;
+        setOfferEnrollment(false); setNeedsWorkspace(false); selectProject("");
         setData(undefined); setCompose(undefined); setConnect(false); select(undefined); setReviewDraft(undefined);
         stamp.current="";
       }
@@ -180,7 +183,7 @@ function MailApp({projectId,endpoint="/api/mail",proposal,onProposalConsumed}:Ma
       if (n === serial.current) {
         setNeedsWorkspace(false);
         setData(next);
-        setError(previous=>previous===errors.MAIL_PROVISIONING || previous===errors.MAIL_SERVICE_UNAVAILABLE || previous===errors.MAIL_SUBSCRIPTION_REQUIRED ? "" : previous);
+        setError(previous=>previous===errors.MAIL_SETUP_FAILED || previous===errors.MAIL_PROVISIONING || previous===errors.MAIL_SERVICE_UNAVAILABLE || previous===errors.MAIL_SUBSCRIPTION_REQUIRED ? "" : previous);
         if(!projectId && next.projects) selectProject(previous=>next.projects!.some(p=>p.id===previous)?previous:next.projects![0]?.id??"");
         setOfferEnrollment(false);
         setLogin(false);

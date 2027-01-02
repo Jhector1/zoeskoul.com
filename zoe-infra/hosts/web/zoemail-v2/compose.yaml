@@ -1,0 +1,42 @@
+# Reviewed overlay only. Never join a public network or publish a host port.
+services:
+  zoemail-directory:
+    image: ghcr.io/jhector1/zoeskoul-zoemail@sha256:${MAIL_IMAGE_SHA256:?verified main image digest required}
+    pull_policy: never
+    restart: unless-stopped
+    user: "1000:1000"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: ["/tmp:rw,noexec,nosuid,size=32m"]
+    pids_limit: 192
+    mem_limit: 768m
+    command: ["node","--env-file=/run/mail.env","node_modules/next/dist/bin/next","start","--hostname","0.0.0.0","--port","3006"]
+    volumes:
+      - type: bind
+        source: /etc/zoemail/directory.env
+        target: /run/mail.env
+        read_only: true
+        bind:
+          create_host_path: false
+    networks: [ingress,control]
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - |
+          require('http').get({host:'127.0.0.1',port:3006,path:'/api/health',
+            headers:{host:'mail.zoeskoul.com','x-forwarded-host':'mail.zoeskoul.com',
+            'x-forwarded-proto':'https','x-forwarded-port':'443'}},
+            r=>process.exit(r.statusCode===200?0:1)).on('error',()=>process.exit(1))
+      interval: 30s
+      timeout: 8s
+      retries: 3
+networks:
+  ingress:
+    external: true
+    name: ${MAIL_INGRESS_NETWORK:?private Caddy network required}
+  control:
+    external: true
+    name: ${MAIL_CONTROL_NETWORK:?private database and handoff network required}

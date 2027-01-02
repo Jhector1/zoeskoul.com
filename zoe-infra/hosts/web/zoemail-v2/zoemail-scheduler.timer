@@ -1,0 +1,11 @@
+[Unit]
+Description=Private ZoeMail scheduler cycle
+
+[Timer]
+OnBootSec=30s
+OnUnitInactiveSec=5s
+AccuracySec=1s
+Unit=zoemail-scheduler.service
+
+[Install]
+WantedBy=timers.target

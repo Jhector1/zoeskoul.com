@@ -1,0 +1,34 @@
+"""Offline release check. Does not widen the historical combined-release controller."""
+from pathlib import Path
+import hashlib
+import json
+import runpy
+
+root=Path(__file__).resolve().parents[4]
+db=root/'packages/db'
+migrations=db/'prisma/migrations'
+new={'20270102050000_zoemail_activation':'2075011f445e481b52fc59ef5bc61582f484ec2e80aff8cf93ed8da49cc27916',
+     '20270102060000_zoemail_directory':'96f4b86ad457d91922dc6666ee59716ed42877e5354400f034188372860649bf'}
+baseline='26dbdb5bfb7913a26724ea6069416939bd94410e296d824ba5a55795d1aa3d5c'
+def digest(rows):
+    return hashlib.sha256(json.dumps(rows,sort_keys=True,separators=(',',':')).encode()).hexdigest()
+def verify(rows):
+    prior={key:value for key,value in rows.items() if key not in new}
+    if len(prior)!=224 or digest(prior)!=baseline or rows!={**prior,**new}:
+        raise ValueError('Mail inventory drift')
+if __name__=='__main__':
+    manifest=runpy.run_path(str(db/'scripts/bootstrap-fresh-database.py'))['MANIFEST']
+    files=[*migrations.glob('*/migration.sql'),migrations/'migration_lock.toml']
+    actual={str(f.relative_to(migrations)):hashlib.sha256(f.read_bytes()).hexdigest() for f in files}
+    if actual!=manifest:
+        raise ValueError('Canonical manifest mismatch')
+    rows={key.split('/')[0]:value for key,value in actual.items() if key.endswith('/migration.sql')}
+    verify(rows)
+    for candidate in [dict(rows,unknown=''),{**rows,next(iter(rows)):''},{**rows,next(iter(new)):''},dict(list(rows.items())[1:])]:
+        try:
+            verify(candidate)
+        except ValueError:
+            continue
+        raise ValueError('Mutation escaped validation')
+    print('V2_OFFLINE_INVENTORY=PASS historical=224 added=2 total=226 negative_controls=4')
+    print('canonical_inventory_sha256='+digest(rows))

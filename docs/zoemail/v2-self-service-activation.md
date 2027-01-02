@@ -55,9 +55,9 @@ quota, provider allowlist, storage gateway, delivery or worker settings change.
    or rolled back by a configuration switch. Do not change the first-workspace
    release profile without a separately reviewed rollout.
 
-## Remaining implementation for all eligible users
+## Original V2A.1 requirements for later milestones
 
-The following are design and acceptance requirements, not implemented features.
+For subsequent implementation, evidence and launch restrictions, see [V2 review](v2-review.md) and [V2 operations](v2-operations.md). The following requirements record the scope at V2A.1.
 The current first-workspace profile restricts features, and the operator-only
 provisioning and complimentary approval are not suitable for public requests.
 

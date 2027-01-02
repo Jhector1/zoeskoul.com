@@ -34,7 +34,17 @@ export function displayError(e: unknown) {
 }
 
 // Only operator-reviewed domain profiles are suggested. No credential-bearing autodiscovery.
-export function profile(domain: string) {
+export function profile(domain: string,provider?:unknown) {
+  if(selfService()){
+    if(provider!=="network-solutions" && provider!=="generic")return null;
+    const catalog=JSON.parse(process.env.ZOEMAIL_PROVIDER_CATALOG??"[]");
+    if(!Array.isArray(catalog) || catalog.length>128)return null;
+    const matches=catalog.filter(p=>p?.provider===provider);
+    if(matches.length!==1)return null;
+    const p=matches[0];
+    need(p.port===465 || p.port===587);
+    return {imap:hostname(p.imap),smtp:hostname(p.smtp),port:p.port as number};
+  }
   const entries = JSON.parse(process.env.ZOEMAIL_PROFILES ?? "{}");
   if (!Object.hasOwn(entries, domain)) return null;
   const p = entries[domain];

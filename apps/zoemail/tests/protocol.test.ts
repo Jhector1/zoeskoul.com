@@ -308,6 +308,7 @@ describe.skipIf(!dir)("TLS IMAP and SMTP", () => {
                 actor.identity.userId,
                 checkGrant,
               );
+              process.stdout.write("SITE_FORM_STATUS="+res.status+"\n");
               return route.fulfill({ status: res.status, body: await res.text() });
             });
             await page.addInitScript(
@@ -332,6 +333,7 @@ describe.skipIf(!dir)("TLS IMAP and SMTP", () => {
                 { timeout: 4000 },
               );
             }
+            if(process.env.ZOEMAIL_SCREENSHOTS)await page.screenshot({path:process.env.ZOEMAIL_SCREENSHOTS+"/site.png"});
             expect(await db().mailInquiry.count()).toBe(1);
           } finally {
             await browser.close();

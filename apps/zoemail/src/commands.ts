@@ -501,7 +501,7 @@ export async function execute(actor: Actor, input: Input) {
     case "profile":
       return db().$transaction(async (tx) => {
         permit(await access(tx, actor), "mail.connect");
-        return profile(header(input.domain, 253));
+        return profile(header(input.domain, 253),input.provider);
       });
     case "signature":
       return db().$transaction(async (tx) => {

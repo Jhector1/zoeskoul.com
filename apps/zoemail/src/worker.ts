@@ -1,3 +1,4 @@
+import {loadPosition,savePosition} from "./archiveCursor";
 import { db } from "./store";
 import {writeFile} from "node:fs/promises";
 import {attestMailWorker,publicSelector} from "./runtime";
@@ -90,8 +91,11 @@ try {
       }
       if (!stopping && (lane==="archive" || process.env.NODE_ENV!=="production") && process.env.ZOEMAIL_R2_ARCHIVE === "1") {
         const { archiveMailPayloads } = await import("./payloadStorage");
+        const persistent=single && lane==="archive" && process.env.ZOEMAIL_DIRECTORY_PEER==="1";
+        if(persistent)archiveCursor=await loadPosition("/run/mail-archive",tenantId);
         const result = await archiveMailPayloads(tenantId, archiveCursor);
         archiveCursor = result.cursor;
+        if(persistent)await savePosition("/run/mail-archive",tenantId,archiveCursor);
         if (result.deferred) console.warn("Mail payload archival deferred");
       }
     } catch {

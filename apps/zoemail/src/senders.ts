@@ -6,7 +6,9 @@ import { need } from "./provider";
 
 type Sender = { domain: string; challenge: string; tenantId: string; email: string };
 export function instructions(s: Sender) {
-  const cfg = JSON.parse(process.env.ZOEMAIL_SENDER_PROFILES ?? "{}")[s.tenantId]?.[s.email];
+  const cfg = process.env.ZOEMAIL_DIRECTORY_PEER==="1" && s.tenantId===process.env.ZOEMAIL_BUSINESS
+    ? JSON.parse(process.env.ZOEMAIL_SENDER_DNS??"null")
+    : JSON.parse(process.env.ZOEMAIL_SENDER_PROFILES ?? "{}")[s.tenantId]?.[s.email];
   return [
     { host: "_zoemail." + s.domain, type: "TXT", value: "zoemail=" + s.challenge },
     { host: s.domain, type: "TXT", value: cfg?.spf ?? "" },

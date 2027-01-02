@@ -91,6 +91,7 @@ it.skipIf(!process.env.ZOEMAIL_SSO_FIXTURE)(
       expect((await previewRequest).status()).toBe(200);
       const preview = page.frameLocator('iframe[title="Email preview"]');
       await preview.getByText("Explore the collection").first().waitFor({ timeout: 16000 });
+      if(process.env.ZOEMAIL_SCREENSHOTS)await page.screenshot({path:process.env.ZOEMAIL_SCREENSHOTS+"/studio.png"});
       await button("Mobile preview").click();
       await page.locator('iframe[title="Email preview"][style*="390px"]').waitFor();
       await button("Visual editor").click();
@@ -118,9 +119,11 @@ it.skipIf(!process.env.ZOEMAIL_SSO_FIXTURE)(
         .getByText(/accepted by transport/)
         .first()
         .waitFor();
+      if(process.env.ZOEMAIL_SCREENSHOTS)await page.screenshot({path:process.env.ZOEMAIL_SCREENSHOTS+"/campaigns.png"});
       await button("Website").click();
       await button("Refresh forms and inquiries").click();
       await page.getByText("Need a quote", { exact: false }).first().waitFor({ timeout: 11000 });
+      if(process.env.ZOEMAIL_SCREENSHOTS)await page.screenshot({path:process.env.ZOEMAIL_SCREENSHOTS+"/inquiries.png"});
       await button("Assistant").click();
       await page.getByLabel("Review or paste a ZoeBuild proposal").fill(
         JSON.stringify({
@@ -137,6 +140,7 @@ it.skipIf(!process.env.ZOEMAIL_SSO_FIXTURE)(
       await button("Administration").click();
       await button("Refresh usage").click();
       await page.getByText("marketingSends", { exact: true }).waitFor({ timeout: 9000 });
+      if(process.env.ZOEMAIL_SCREENSHOTS)await page.screenshot({path:process.env.ZOEMAIL_SCREENSHOTS+"/administration.png"});
       const stale = await browser.newContext({ storageState: await page.context().storageState() });
       const logout = page.waitForResponse((r) => r.url() === origin + "/api/auth/logout");
       await button("Sign out of Zoe apps").click({ noWaitAfter: true });

@@ -1,0 +1,21 @@
+# Import inside an authenticated hosted site route before application handlers.
+(zoemail_inquiry) {
+    @inquiry {
+        method POST
+        path /.well-known/zoemail/v1
+    }
+    handle @inquiry {
+        request_body {
+            max_size 760000
+        }
+        rewrite * /api/zoemail/site
+        reverse_proxy zoebuild:3004 {
+            header_up -Cookie
+            header_up -Authorization
+            header_up -Forwarded
+            header_up Host build.zoeskoul.com
+            header_up X-ZoeMail-Site {http.request.host}
+            header_up X-ZoeMail-Site-Proof {env.ZOEMAIL_SITE_INGRESS_KEY}
+        }
+    }
+}

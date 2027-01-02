@@ -1,0 +1,57 @@
+# Integrate only after the private topology, proof injection and prior links pass.
+mail.zoeskoul.com {
+    log {
+        output discard
+    }
+    header Referrer-Policy no-referrer
+    header X-Content-Type-Options nosniff
+    request_body {
+        max_size 6000000
+    }
+    route {
+        # Old personal bookmarks return to Accounts-scoped discovery.
+        @bookmark {
+            method GET
+            path_regexp bookmark ^/t/[a-f0-9]{32}$
+        }
+        redir @bookmark / 303
+        @shell path / /_next/static/* /api/mail /api/mail/oauth /api/auth/start /api/auth/logout /api/auth/accounts-session/exchange
+        handle @shell {
+            reverse_proxy zoemail-directory:3006 {
+                header_up -Forwarded
+                header_up -X-ZoeMail-*
+                header_up Host mail.zoeskoul.com
+                header_up X-Forwarded-Proto https
+                header_up X-Forwarded-Host mail.zoeskoul.com
+                header_up X-Forwarded-Port 443
+            }
+        }
+        # Public links use only a validated fixed-format selector. Attach the
+        # private ingress relay to these peers before admitting publication.
+        @pin {
+            method GET HEAD
+            path_regexp pin ^/images/([a-f0-9]{32})-[a-f0-9-]{36}\.png$
+        }
+        handle @pin {
+            reverse_proxy zoemail-{re.pin.1}:3006 {
+                header_up -Cookie
+                header_up -Authorization
+                header_up -X-ZoeMail-*
+                header_up Host mail.zoeskoul.com
+            }
+        }
+        @withdraw {
+            method GET POST
+            path /api/unsubscribe
+            expression `{query.route}.matches("^[a-f0-9]{32}$")`
+        }
+        handle @withdraw {
+            reverse_proxy zoemail-{query.route}:3006 {
+                header_up -Cookie
+                header_up -Authorization
+                header_up -X-ZoeMail-*
+            }
+        }
+        respond 404
+    }
+}
