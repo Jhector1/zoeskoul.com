@@ -9,6 +9,7 @@ db=root/'packages/db'
 migrations=db/'prisma/migrations'
 new={'20270102050000_zoemail_activation':'2075011f445e481b52fc59ef5bc61582f484ec2e80aff8cf93ed8da49cc27916',
      '20270102060000_zoemail_directory':'96f4b86ad457d91922dc6666ee59716ed42877e5354400f034188372860649bf'}
+new['20270102070000_mail_plan_fence']='09dd1315ad7f228c4c64b76ae92b767b639870d17543b1f26d02292794181920'
 baseline='26dbdb5bfb7913a26724ea6069416939bd94410e296d824ba5a55795d1aa3d5c'
 def digest(rows):
     return hashlib.sha256(json.dumps(rows,sort_keys=True,separators=(',',':')).encode()).hexdigest()
@@ -30,5 +31,5 @@ if __name__=='__main__':
         except ValueError:
             continue
         raise ValueError('Mutation escaped validation')
-    print('V2_OFFLINE_INVENTORY=PASS historical=224 added=2 total=226 negative_controls=4')
+    print(f'V2_OFFLINE_INVENTORY=PASS historical=224 added={len(new)} total={len(rows)} negative_controls=4')
     print('canonical_inventory_sha256='+digest(rows))

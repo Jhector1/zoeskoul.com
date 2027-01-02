@@ -33,3 +33,5 @@ grep -Fx "MIGRATION_CHECKSUMS=PASS ($count/$count)" "$scratch/bootstrap"
 test "$(psql -XAtw postgres -c "SELECT current_setting('server_version_num')::int/10000")" = "$ZOE_POSTGRES_MAJOR"
 psql -Xwq -v ON_ERROR_STOP=1 -f packages/platform-server/scripts/zoemail/roles.sql
 python3 -B packages/platform-server/scripts/zoemail/test-activation.py
+DATABASE_URL="postgresql://fixture:$(cat "$scratch/pw")@127.0.0.1:$PGPORT/$PGDATABASE" \
+  node --import ./apps/zoemail/node_modules/tsx/dist/loader.mjs apps/payment/acceptance/mailResources.ts

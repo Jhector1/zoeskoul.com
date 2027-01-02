@@ -234,6 +234,19 @@ async function assertFreeStorage(tx:Tx,userId:string,now:Date,account:{meteredAt
     ) AS blocked`;
     if(rows.length!==1||rows[0]?.blocked!==false)throw new AiCreditError("V1_FREE_STORAGE_CONFLICT");
 }
+/** Reuse the canonical free admission checks without funding a credit lot. */
+export async function builderFreeEligibleInTransaction(tx:Tx,userId:string,now:Date){
+  try {
+    await assertEligibleFreeUser(tx,userId,now);
+    await assertFreeFunding(tx,userId,now);
+    const key={userId,resource:MANAGED_BINARY_RESOURCE};
+    await assertFreeStorage(tx,userId,now,await tx.platformResourceAccount.findUnique({where:{userId_resource:key}}));
+    return true;
+  } catch(error){
+    if(error instanceof AiCreditError && error.code.startsWith("V1_FREE_"))return false;
+    throw error;
+  }
+}
 async function lockEligibleFreeOwner(tx:Tx,userId:string,now:Date,retireEnded=false) {
     const owners=await tx.$queryRaw<Array<{id:string}>>`SELECT id FROM "User" WHERE id=${userId} FOR UPDATE`;
     if(owners.length!==1)throw new AiCreditError("V1_FREE_ELIGIBILITY_REQUIRED");

@@ -31,6 +31,12 @@ export function schedule() {
   const run = async () => {
     if (stopping) return;
     const start = Date.now();
+    if(process.env.PAYMENT_MAIL_RECONCILE==="1"){
+      try{
+        const {reconcileMailPlans}=await import("./platform/mailResources");
+        await paymentWork("platform",()=>reconcileMailPlans(prisma));
+      }catch{console.warn(JSON.stringify({event:"payment.mail_reconciliation_deferred"}));}
+    }
     try {
       const counts = await tick();
       failures = 0;

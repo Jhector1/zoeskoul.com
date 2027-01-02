@@ -83,6 +83,7 @@
     "./access/business": "./src/access/business.ts",
     "./server/readBoundedRequestBody": "./src/server/readBoundedRequestBody.ts",
     "./mail/directory": "./src/mail/directory.ts",
+    "./mail/resources": "./src/mail/resources.ts",
     "./mail/policy": "./src/mail/policy.ts",
     "./mail/workspaceTransport": "./src/mail/workspaceTransport.ts",
     "./mail/sdk": "./src/mail/sdk.ts",
