@@ -73,7 +73,7 @@ def step(root, prepare):
     return True
 
 def prepare_runtime(route,business):
-    subprocess.run(['/usr/local/libexec/zoemail-prepare',route,business],env={'PATH':'/usr/local/bin:/usr/bin:/bin'},
+    subprocess.run(['/usr/local/libexec/zoemail-runtime','prepare',route,business],env={'PATH':'/usr/local/bin:/usr/bin:/bin'},
                    stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=90,check=True)
 
 if __name__=='__main__':

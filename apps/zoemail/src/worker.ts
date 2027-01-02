@@ -11,6 +11,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 const tenantId = process.env.ZOEMAIL_BUSINESS;
 const lane = process.env.ZOEMAIL_LANE;
 if (!tenantId || !lane || !["sync","archive","inventory","projection","marketing","transactional","dns"].includes(lane)) throw Error("MAIL_DISABLED");
+const single=process.env.ZOEMAIL_WORKER_ONCE==="1";
 let stopping = false;
 let archiveCursor: MailPayloadCursor = {};
 for (const signal of ["SIGTERM", "SIGINT"])
@@ -32,7 +33,9 @@ try {
     await projectCampaign(tenantId, process.env.ZOEMAIL_REVIEW_ID ?? "");
     stopping = true;
   }
-  while (!stopping) {
+  let started=false;
+  while (!stopping && !(started && single)) {
+    started=true;
     try {
       await attestMailWorker(tenantId);
       if (process.env.ZOEMAIL_PRODUCTION_ENABLED==="1" && process.env.NODE_ENV==="production"){
@@ -40,7 +43,7 @@ try {
       }
       if (process.env.ZOEMAIL_LANE === "projection") {
         const { projectWithdrawal } = await import("./projection");
-        await sleep((await projectWithdrawal(tenantId)) ? 1000 : 5000);
+        if(!single)await sleep((await projectWithdrawal(tenantId)) ? 1000 : 5000);
         continue;
       }
       if (process.env.ZOEMAIL_LANE === "marketing") {
@@ -48,17 +51,17 @@ try {
         await reconcile(tenantId);
         await schedule(tenantId).catch(() => console.warn("Campaign registration deferred"));
         if (!stopping && (process.env.ZOEMAIL_POSTAL || process.env.ZOEMAIL_POSTAL_CHANNEL_KEY)) await deliver(tenantId, "marketing", postal);
-        await sleep(1000);
+        if(!single)await sleep(1000);
         continue;
       }
       if (process.env.ZOEMAIL_LANE === "dns") {
         await recheck(tenantId);
-        await sleep(5000);
+        if(!single)await sleep(5000);
         continue;
       }
       if (process.env.ZOEMAIL_LANE === "transactional") {
         if (process.env.ZOEMAIL_POSTAL || process.env.ZOEMAIL_POSTAL_CHANNEL_KEY) await deliver(tenantId, "transactional", postal);
-        await sleep(1000);
+        if(!single)await sleep(1000);
         continue;
       }
       const due = lane === "archive" ? [] : await db().mailBox.findMany({
@@ -70,7 +73,7 @@ try {
           OR: [{ lease: null }, { leaseUntil: { lt: new Date() } }],
         },
         orderBy: { nextSync: "asc" },
-        take: 8,
+        take: single?1:8,
         select: { id: true },
       });
       for (const { id } of due) {
@@ -91,9 +94,10 @@ try {
         if (result.deferred) console.warn("Mail payload archival deferred");
       }
     } catch {
+      if(single)process.exitCode=1;
       console.warn("Mail worker cycle deferred");
     }
-    if (!stopping) await sleep(3000);
+    if (!single && !stopping) await sleep(3000);
   }
 } finally {
   await db().$disconnect();
