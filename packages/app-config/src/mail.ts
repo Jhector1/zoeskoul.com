@@ -7,7 +7,9 @@ type Channel = "WORKSPACE" | "GATEWAY" | "AI";
 type MailPeer = { origin:string; secret:string; staging:boolean; route?:string };
 const routeId = /^[0-9a-f]{32}$/;
 const privateKey = /^[a-f0-9]{64}$/;
-function productionPeer(env:Env, channel:Channel, project?:string): MailPeer | null {
+function productionPeer(env:Env, channel:Channel, project?:string, ownerRoute?:string): MailPeer | null {
+  if(ownerRoute!==undefined && (channel!=="WORKSPACE" || !routeId.test(ownerRoute) ||
+     env.ZOEMAIL_WORKSPACE_OWNER_ROUTING_ENABLED!=="1" || env.ZOEMAIL_RUNTIME_LOGIN || env.ZOEMAIL_BUSINESS))return null;
   if(!accountsProductionMailEnabled(env) || env.ZOEMAIL_RETENTION_ONLY==="1" ||
      env[channel==="GATEWAY"?"ZOEMAIL_FORMS_ENABLED":"ZOEMAIL_"+channel+"_ENABLED"]!=="1") return null;
   const forbidden = [env.AUTH_SECRET,env.NEXTAUTH_SECRET,env.ZOESKOUL_BUILD_HANDOFF_SECRET,
@@ -31,6 +33,7 @@ function productionPeer(env:Env, channel:Channel, project?:string): MailPeer | n
     if(!Array.isArray(rows) || rows.length>1024)return null;
     const projects=new Set<string>(), routes=new Set<string>(), secrets=new Set<string>();
     let result: MailPeer | null=null;
+    let ownerPeer: MailPeer | null=null;
     for(const row of rows) {
       if(!row || Object.keys(row).sort().join(",")!=="projects,route,secret" ||
         typeof row.route!=="string" || !routeId.test(row.route) || typeof row.secret!=="string" ||
@@ -38,13 +41,15 @@ function productionPeer(env:Env, channel:Channel, project?:string): MailPeer | n
         row.projects.length<1 || row.projects.length>512 || routes.has(row.route) || secrets.has(row.secret))return null;
       routes.add(row.route);
       secrets.add(row.secret);
+      if(row.route===ownerRoute)ownerPeer=peer(row.route,row.secret);
       for(const id of row.projects) {
         if(typeof id!=="string" || !/^[a-zA-Z0-9_-]{1,128}$/.test(id) || projects.has(id))return null;
         projects.add(id);
         if(project===id)result=peer(row.route,row.secret);
       }
     }
-    return result;
+    // An explicitly mapped project never falls back to another tenant.
+    return ownerRoute!==undefined ? (result ? null : ownerPeer) : result;
   } catch { return null; }
 }
 export function mailProductionFormsEnabled(env:Env=process.env) {
@@ -90,6 +95,13 @@ export function mailWorkspaceGateway(env:Env=process.env,project?:string):MailPe
   if(env.NODE_ENV==="development")return {origin:localOrigin,secret:secret!,staging:false};
   if(accountsStagingMailEnabled(env))return {origin:stagingOrigin,secret:secret!,staging:true};
   return null;
+}
+/** Server-only caller supplies a route derived from a verified personal business.
+ * Never pass a browser-supplied route. The tenant still authorizes every action.
+ * This is not tenant provisioning: only preconfigured peers can be selected. */
+export function mailWorkspaceOwnerGateway(env:Env,project:string,ownerRoute:string):MailPeer|null {
+  if(!/^[A-Za-z0-9_-]{1,128}$/.test(project))return null;
+  return productionPeer(env,"WORKSPACE",project,ownerRoute);
 }
 export function mailApplicationRequestAllowed(req:Request,gateway:NonNullable<ReturnType<typeof mailApplicationGateway>>,path=mailApplicationServicePath) {
   const u=new URL(gateway.origin),requested=new URL(req.url);

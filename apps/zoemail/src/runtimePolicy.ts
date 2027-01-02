@@ -1,4 +1,4 @@
-import {mailProductionFormsEnabled,mailAiGateway,mailStagingFormsEnabled,mailManualStudioEnabled} from "@zoeskoul/app-config/mail";
+import {mailProductionFormsEnabled,mailWorkspaceGateway,mailAiGateway,mailStagingFormsEnabled,mailManualStudioEnabled} from "@zoeskoul/app-config/mail";
 import {mailStagingRuntimeConfigured,mailProductionRuntimeConfigured} from "@zoeskoul/app-config/accounts";
 type Env = Readonly<Record<string,string|undefined>>;
 export function localMailEnabled(env:Env=process.env) {
@@ -44,6 +44,9 @@ export function mailActionEnabled(action:unknown,env:Env=process.env) {
   if(localMailEnabled(env))return true;
   if(mailProductionRuntimeConfigured(env)){
     if(env.ZOEMAIL_RETENTION_ONLY==="1")return false;
+    // Enrollment binds an owned project to an existing workspace, not an IMAP
+    // account. The workspace command still checks browser, entitlement and DB ownership.
+    if(action==="project.enroll" && !!mailWorkspaceGateway(env))return true;
     if(action==="list" || stagingStudioActionEnabled(action,env) || stagingFormActionEnabled(action,env))return true;
     if(action==="administration")return productionMarketingEnabled(env);
     if(marketingActions.has(action))return productionMarketingEnabled(env);

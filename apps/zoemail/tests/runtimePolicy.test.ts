@@ -80,6 +80,16 @@ describe("production Mail capability boundaries",()=>{
     {ZOEMAIL_HOOK_SECRET:key},{ZOEMAIL_DELIVERY_ARCHIVE:"0"},{ZOEMAIL_R2_ARCHIVE:"0"}])
      expect(mailWorkerEnabled({...worker,...change})).toBe(false);
  });
+ it("admits project enrollment without provider credentials only for an enabled workspace",()=>{
+   const workspace={...live,ZOEMAIL_WORKSPACE_ENABLED:"1",ZOEMAIL_WORKSPACE_SECRET:"d".repeat(64),ZOEMAIL_MAILBOX_ENABLED:"0"};
+   expect(mailActionEnabled("project.enroll",workspace)).toBe(true);
+   for(const action of ["profile","connect","sync","send","design.ai","form.save"])
+     expect(mailActionEnabled(action,workspace)).toBe(false);
+   expect(mailProviderEnabled("fixture",workspace)).toBe(false);
+   expect(mailActionEnabled("project.enroll",{...workspace,ZOEMAIL_WORKSPACE_ENABLED:"0"})).toBe(false);
+   expect(mailActionEnabled("project.enroll",{...workspace,ZOEMAIL_RETENTION_ONLY:"1"})).toBe(false);
+   expect(mailActionEnabled("project.enroll",{...workspace,ZOEMAIL_WORKSPACE_SECRET:workspace.AUTH_SECRET})).toBe(false);
+ });
  it("keeps sending and projection closed by default",()=>{
    expect(mailActionEnabled("list",live)).toBe(true);
    for(const action of ["send","design.save","design.publishImage","campaign.schedule","design.ai"])expect(mailActionEnabled(action,live)).toBe(false);
