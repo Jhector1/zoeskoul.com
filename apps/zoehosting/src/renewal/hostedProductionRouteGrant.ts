@@ -32,7 +32,7 @@ export function validateHostedRouteGrant(row:Row,issuedAtMs:number,now:number,en
 }
 /** Exact committed deployment, not a route derived from a reservation. One
  * platform snapshot, followed by current paid access checks. No vault reads. */
-export async function projectHostedProductionRouteGrants(client:PrismaClient,env:HostedEnv=process.env,observeSelected?:(selected:number)=>void):Promise<HostedProductionRouteGrant[]>{
+export async function projectHostedProductionRouteGrants(client:PrismaClient,env:HostedEnv=process.env,observeSelected?:(selected:number)=>void,onlyProject?:string):Promise<HostedProductionRouteGrant[]>{
  if(!productionHostedConfig(env)){observeSelected?.(0);return [];}
  const started=Date.now(),identity=resolveHostedGrantPlatformIdentity(env),platform=env.ZOEBUILD_APP_DB_PLATFORM_SYSTEM_ID??"";
  need(identity?.database==="zoeskoul"&&identity.role&&/^\d{1,20}$/.test(platform));
@@ -67,6 +67,7 @@ export async function projectHostedProductionRouteGrants(client:PrismaClient,env
  AND q.meta->'receipt'=jsonb_build_object('state','private-runtime-ready','projectId',p.id,'operationId',source.id,'objectSha256',d."providerRef",'publicRouting',false,'databaseAdmitted',m.meta->'databaseRequired')
  AND ((m.meta->'databaseRequired'='false'::jsonb AND q.meta->'databaseRequired' IS NULL AND q.meta->'binding' IS NULL AND m.meta->'binding'='null'::jsonb AND m.meta->'history'='[]'::jsonb) OR (m.meta->'databaseRequired'='true'::jsonb AND q.meta->'databaseRequired'='true'::jsonb AND q.meta->'binding'=m.meta->'binding'))
  AND (o.action='publish' OR m.meta->'databaseRequired'='false'::jsonb OR EXISTS(SELECT 1 FROM "BuildRun" proof WHERE proof.id=('hosted-rollback:'||o.id) AND proof."buildProjectId"=p.id AND proof.provider='zoebuild-hosted-rollback-proof-v1' AND proof.operation='deploy' AND proof.status='succeeded' AND proof."completedAt" IS NOT NULL AND proof."errorCode" IS NULL AND proof."sourceVersion"=d."sourceVersion" AND proof.meta->>'kind'=proof.provider AND proof.meta->>'ownerId'=c."ownerId" AND proof.meta->>'operationId'=o.id AND proof.meta->>'expectedGeneration'=o."expectedGeneration"::text AND proof.meta->>'sourceOperationId'=source.id AND proof.meta->>'hostname'=h.hostname AND proof.meta->>'deploymentId'=d.id AND proof.meta->>'artifactHash'=d."artifactHash" AND proof.meta->>'objectSha256'=d."providerRef" AND proof.meta->>'snapshotSha256'=m.meta->>'snapshotSha256' AND proof.meta->'binding'=m.meta->'binding'))
+ ${onlyProject===undefined?Prisma.empty:Prisma.sql`AND p.id=${onlyProject}`}
  ORDER BY p.id LIMIT 17`;
  need(rows.length<=16&&new Set(rows.map(r=>r.projectId)).size===rows.length&&new Set(rows.map(r=>r.hostname)).size===rows.length);
  const grants=await Promise.all(rows.map(async row=>{
