@@ -482,6 +482,17 @@ export async function execute(actor: Actor, input: Input) {
       return website(actor, input);
     case "list":
       return snapshot(actor, input);
+    case "oauth.begin":
+      await db().$transaction(async tx=>{
+        await lock(tx,actor.tenantId);
+        const ctx=await access(tx,actor);
+        permit(ctx,"mail.connect");
+        allowance(ctx,"providerConnections");
+        const recent=await tx.mailAction.count({where:{tenantId:actor.tenantId,kind:"oauth",createdAt:{gt:until(-600)}}});
+        need(recent<12,"RATE_LIMIT");
+        await audit(tx,ctx,randomUUID(),"oauth");
+      });
+      return (await import("./oauth")).begin(actor,input.provider,input.email);
     case "profile":
       return db().$transaction(async (tx) => {
         permit(await access(tx, actor), "mail.connect");

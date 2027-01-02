@@ -1,5 +1,6 @@
 "use client";
 import { useRef, useEffect, useState, type ReactNode } from "react";
+import {mailApplication} from "@zoeskoul/app-config/mail-application";
 import { X, Send, LockKeyhole } from "lucide-react";
 import type { Call, Box } from "./types";
 
@@ -42,13 +43,33 @@ function Modal({
 }
 type Servers = { imap: string; smtp: string; port: number };
 const empty = { imap: "", smtp: "", port: 587 };
-export function Connect({ call, close, done }: Props) {
-  const [provider, choose] = useState("network-solutions"),
-    [servers, set] = useState<Servers>(empty),
+async function authorize(call:Call,provider:string,email:string){
+  const popup=window.open("about:blank","_blank","width=520,height=720");
+  if(!popup)throw Error("Allow pop-ups to authorize your mailbox.");
+  try{
+    const {url,state}=await call<{url:string;state:string}>("oauth.begin",{provider,email});
+    const ticket=await new Promise<string>((resolve,reject)=>{
+      const cleanup=()=>{window.removeEventListener("message",receive);clearTimeout(timer);};
+      const receive=(event:MessageEvent)=>{
+        if(event.origin!==mailApplication.productionOrigin || event.source!==popup || event.data?.state!==state ||
+           !/^[0-9a-f]{64}$/.test(event.data?.ticket))return;
+        cleanup();resolve(event.data.ticket);
+      };
+      const timer=setTimeout(()=>{cleanup();reject(Error("Authorization expired. Please try again."));},300000);
+      window.addEventListener("message",receive);
+      popup.location.replace(url);
+    });
+    return {ticket,state};
+  }finally{popup.close();}
+}
+export function Connect({ call, close, done, rotate }: Props & {rotate?:Box}) {
+  const [provider, choose] = useState(rotate?.provider??"network-solutions"),
+    [servers, set] = useState<Servers>(rotate?{imap:rotate.imap,smtp:rotate.smtp,port:rotate.port}:empty),
     [busy, check] = useState(false);
   const [error, warn] = useState(""),
     [tip, hint] = useState(""),
     [open, expand] = useState(false);
+  const oauth=provider==="google" || provider==="microsoft";
   const rev = useRef(0);
   async function suggest(email: string) {
     const domain = email.split("@")[1]?.toLowerCase();
@@ -62,7 +83,7 @@ export function Connect({ call, close, done }: Props) {
       hint(
         profile
           ? "Review the suggested settings below."
-          : "Ask your operator to approve your domain and server settings.",
+          : "Enter the supported servers shown by your provider.",
       );
     } catch (e) {
       if (id === rev.current) warn((e as Error).message);
@@ -78,11 +99,11 @@ export function Connect({ call, close, done }: Props) {
           check(true);
           try {
             const result = await call<{ id: string }>("connect", {
-              provider,
-              ...servers,
+              provider,rotate:rotate?.id,
+              ...(oauth?await authorize(call,provider,String(form.get("email"))):{...servers,password:form.get("password")}),
               email: form.get("email"),
-              password: form.get("password"),
-              saveSent: form.has("saveSent"),
+
+              saveSent: rotate?.saveSent??form.has("saveSent"),
             });
             done(result.id);
           } catch (e) {
@@ -96,8 +117,10 @@ export function Connect({ call, close, done }: Props) {
         <fieldset disabled={busy}>
           <label>
             Provider
-            <select value={provider} onChange={(e) => choose(e.target.value)}>
+            <select disabled={!!rotate} value={provider} onChange={(e) => {rev.current++;choose(e.target.value);set(empty);warn("");hint("");}}>
               <option value="network-solutions">Network Solutions · Professional Email</option>
+              <option value="google">Gmail and Google Workspace</option>
+              <option value="microsoft">Outlook and Microsoft 365</option>
               <option value="generic">Other IMAP and SMTP provider</option>
             </select>
           </label>
@@ -120,22 +143,23 @@ export function Connect({ call, close, done }: Props) {
               required
               type="email"
               name="email"
-              autoComplete="username"
+              autoComplete="username" readOnly={!!rotate} defaultValue={rotate?.email}
               placeholder="name@company.com"
               onChange={() => {
                 rev.current++;
                 set(empty);
                 hint("");
               }}
-              onBlur={(e) => void suggest(e.target.value)}
+              onBlur={(e) => {if(!oauth && !rotate)void suggest(e.target.value);}}
             />
           </label>
+          {oauth?<p>Authorize access in the provider window. You can disconnect at any time.</p>:<>
           <label>
             Mailbox password
             <input required name="password" type="password" autoComplete="off" maxLength={1024} />
           </label>
           {tip && <p>{tip}</p>}
-          <details open={open} onToggle={(e) => expand(e.currentTarget.open)}>
+          {!rotate && <details open={open} onToggle={(e) => expand(e.currentTarget.open)}>
             <summary>Advanced server settings</summary>
             <label>
               Incoming IMAP · TLS 993
@@ -174,13 +198,13 @@ export function Connect({ call, close, done }: Props) {
               <input type="checkbox" name="saveSent" />
               Save a copy in Sent if the provider does not
             </label>
-          </details>
+          </details>}</>}
           {error && (
             <p className="err" role="alert">
               {error}
             </p>
           )}
-          <button className="primary" disabled={!servers.imap || !servers.smtp}>
+          <button className="primary" disabled={!oauth && (!servers.imap || !servers.smtp)}>
             <LockKeyhole />
             {busy ? "Checking IMAP and SMTP…" : "Verify and connect"}
           </button>

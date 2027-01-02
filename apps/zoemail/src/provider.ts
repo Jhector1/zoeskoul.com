@@ -1,3 +1,4 @@
+import {oauthProvider,reviewedProvider,selfService} from "./providerPolicy";
 import { ImapFlow } from "imapflow";
 import { createTransport, type SendMailOptions } from "nodemailer";
 import { convert } from "html-to-text";
@@ -24,7 +25,7 @@ export function displayError(e: unknown) {
     return "AUTHENTICATION_FAILED";
   if (
     x?.message &&
-    /^(MAIL_(DENIED|SESSION_EXPIRED|CAPACITY_REACHED|POLICY_UNAVAILABLE|INVALID_EMAIL|DISABLED)|INVALID_REQUEST|STALE_MESSAGE|RATE_LIMIT|BUSY|HOST_DENIED|HOST_NOT_APPROVED|UNSAFE_ATTACHMENT|SCANNER_UNAVAILABLE|KEY_UNAVAILABLE|DISCONNECTED|DUPLICATE|READ_ONLY|TOO_LARGE|NOT_AVAILABLE|SEND_DISABLED)$/.test(
+    /^(OAUTH_UNAVAILABLE|MAIL_(DENIED|SESSION_EXPIRED|CAPACITY_REACHED|POLICY_UNAVAILABLE|INVALID_EMAIL|DISABLED)|INVALID_REQUEST|STALE_MESSAGE|RATE_LIMIT|BUSY|HOST_DENIED|HOST_NOT_APPROVED|UNSAFE_ATTACHMENT|SCANNER_UNAVAILABLE|KEY_UNAVAILABLE|DISCONNECTED|DUPLICATE|READ_ONLY|TOO_LARGE|NOT_AVAILABLE|SEND_DISABLED)$/.test(
       x.message,
     )
   )
@@ -41,6 +42,11 @@ export function profile(domain: string) {
   return { imap: hostname(p.imap), smtp: hostname(p.smtp), port: p.port as number };
 }
 function approved(box: Box) {
+  if(selfService()){
+    need(mailProviderEnabled(box.tenantId) && reviewedProvider(box),"HOST_NOT_APPROVED");
+    return;
+  }
+  need(!oauthProvider(box.provider),"HOST_NOT_APPROVED");
   const hosts = profile(box.email.split("@")[1]);
   need(
     mailProviderEnabled(box.tenantId) &&
@@ -52,12 +58,19 @@ function approved(box: Box) {
     "HOST_NOT_APPROVED",
   );
 }
+function credentials(box:Box){
+  const raw=open(box,box.secret);
+  if(!oauthProvider(box.provider))return {user:box.email,pass:raw};
+  const token=JSON.parse(raw);
+  need(token.until>Date.now() && typeof token.access==="string","AUTHENTICATION_FAILED");
+  return {user:box.email,accessToken:token.access as string,type:"OAuth2" as const};
+}
 export async function imap<T>(box: Box, run: (client: ImapFlow) => Promise<T>) {
   approved(box);
   const client = new ImapFlow({
     ...(await endpoint(box.imap, 993)),
     secure: true,
-    auth: { user: box.email, pass: open(box, box.secret) },
+    auth: credentials(box),
     logger: false,
     logRaw: false,
     connectionTimeout: 10000,
@@ -89,7 +102,7 @@ async function smtp(box: Box) {
     connectionTimeout: 10000,
     greetingTimeout: 10000,
     socketTimeout: 25000,
-    auth: { user: box.email, pass: open(box, box.secret) },
+    auth: credentials(box),
     disableFileAccess: true,
     disableUrlAccess: true,
     logger: false,

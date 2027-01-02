@@ -152,6 +152,21 @@ describe.skipIf(!dir)("TLS IMAP and SMTP", () => {
       const boxId = result.id;
       const call = (action: string, data = {}) => execute(actor, { action, boxId, ...data });
       expect((await db().mailBox.findFirstOrThrow()).secret).not.toContain(connect.password);
+      const priorSecret=(await db().mailBox.findFirstOrThrow()).secret;
+      vi.stubEnv("ZOEMAIL_DIRECTORY_PEER","1");
+      vi.stubEnv("ZOEMAIL_SELF_SERVICE","1");
+      vi.stubEnv("ZOEMAIL_APPROVED_ACCOUNTS",undefined);
+      vi.stubEnv("ZOEMAIL_BUSINESS",actor.tenantId);
+      vi.stubEnv("ZOEMAIL_PROVIDER_CATALOG",JSON.stringify([settings]));
+      try {
+        await expect(execute(actor,{...connect,rotate:randomUUID()})).rejects.toThrow();
+        await expect(execute(actor,{...connect,rotate:boxId})).resolves.toEqual({id:boxId});
+        expect((await db().mailBox.findFirstOrThrow()).secret).not.toBe(priorSecret);
+      } finally {
+        vi.stubEnv("ZOEMAIL_SELF_SERVICE","0");
+        vi.stubEnv("ZOEMAIL_DIRECTORY_PEER","0");
+        vi.stubEnv("ZOEMAIL_APPROVED_ACCOUNTS",address+",second@example.org");
+      }
       await expect(execute({ ...actor, tenantId: "tenant-b" }, { action: "list" })).rejects.toThrow(
         "MAIL_DENIED",
       );

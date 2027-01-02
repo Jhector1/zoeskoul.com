@@ -17,7 +17,8 @@ import type { Principal } from "@zoeskoul/platform-server/access/business";
 import { contactEmail } from "@zoeskoul/platform-server/mail/contracts";
 import { need, verify, displayError } from "./provider";
 import { hostname } from "./network";
-import { seal } from "./vault";
+import {oauthProvider,oauthHosts} from "./providerPolicy";
+import { open,seal } from "./vault";
 
 export const db = getPrismaClient;
 export type Tx = Prisma.TransactionClient;
@@ -60,20 +61,23 @@ async function slots(tx: Tx, ctx: Context) {
 }
 export async function connectMailbox(actor: Actor, input: Record<string, unknown>) {
   await attestMailboxRuntime(actor.tenantId);
-  const { password, provider, port } = input;
+  const { password, provider } = input;
+  const oauth=oauthProvider(provider);
+  const fixed=oauth?oauthHosts[provider]:null;
+  const port=fixed?.port??input.port;
   need(
-    typeof password === "string" &&
+    oauth ? password===undefined : typeof password === "string" &&
       password.length &&
       password.length <= 1024 &&
       !/[\0\r\n]/.test(password),
   );
-  need(provider === "network-solutions" || provider === "generic");
+  need(oauth || provider === "network-solutions" || provider === "generic");
   need(port === 465 || port === 587);
   const tenantId = actor.tenantId,
     userId = actor.identity.userId,
     email = contactEmail(input.email);
-  const imap = hostname(input.imap),
-    smtp = hostname(input.smtp);
+  const imap = hostname(fixed?.imap??input.imap),
+    smtp = hostname(fixed?.smtp??input.smtp);
   const { id, attempt, old } = await db().$transaction(async (tx) => {
     await lock(tx, tenantId);
     const ctx = await access(tx, actor);
@@ -81,17 +85,20 @@ export async function connectMailbox(actor: Actor, input: Record<string, unknown
     const old = await tx.mailBox.findUnique({ where: { tenantId_email: { tenantId, email } } });
     if (old) {
       permit(ctx, "mail.manage", old.id);
-      need(old.userId === userId && !old.secret, "DUPLICATE");
+      need(old.userId === userId && (!old.secret || (input.rotate===old.id && old.provider===provider &&
+        old.imap===imap && old.smtp===smtp && old.port===port)), "DUPLICATE");
+      need(!old.leaseUntil || old.leaseUntil<=new Date(),"BUSY");
     }
+    if(input.rotate!==undefined)need(old?.secret && input.rotate===old.id,"MAIL_DENIED");
     const id = old?.id ?? randomUUID();
     const recent = await tx.mailAction.count({
       where: { tenantId, kind: "connect", createdAt: { gt: until(-600) } },
     });
     need(recent < 6, "RATE_LIMIT");
     await slots(tx, ctx);
-    growth(ctx, "mailboxes", await mailboxUsage(tx, tenantId), 1);
+    if(!old?.secret)growth(ctx, "mailboxes", await mailboxUsage(tx, tenantId), 1);
     const attempt = await audit(tx, ctx, id, "connect", "checking");
-    return { id, attempt, old: !!old };
+    return { id, attempt, old };
   });
   const data = {
     tenantId,
@@ -106,30 +113,36 @@ export async function connectMailbox(actor: Actor, input: Record<string, unknown
   };
   const where = { tenantId_id: { tenantId, id: attempt.id } };
   try {
+    const credential=oauth?await (await import("./oauth")).redeem(actor,input):password as string;
     const box = {
       ...data,
-      secret: seal(data, password),
+      secret: seal(data, credential),
       health: "queued",
       failures: 0,
       nextSync: new Date(),
       syncedAt: null,
     };
     await verify(box);
+    if(actor.identity.authority.browser){
+      const {browserActive}=await import("@zoeskoul/platform-server/auth/browserAuthority");
+      need(await browserActive(userId,actor.identity.authority),"MAIL_SESSION_EXPIRED");
+    }
     await db().$transaction(async (tx) => {
       await lock(tx, tenantId);
       const ctx = await access(tx, actor);
       permit(ctx, "mail.connect");
-      growth(ctx, "mailboxes", await mailboxUsage(tx, tenantId), 1);
+      if(!old?.secret)growth(ctx, "mailboxes", await mailboxUsage(tx, tenantId), 1);
       if (old) {
         permit(ctx, "mail.manage", id);
         need(
-          (await tx.mailBox.updateMany({ where: { tenantId, id, secret: null }, data: box })).count === 1,
+          (await tx.mailBox.updateMany({ where: { tenantId, id, userId, secret: old.secret, OR:[{lease:null},{leaseUntil:{lt:new Date()}}] }, data: box })).count === 1,
           "DUPLICATE",
         );
       } else {
         await tx.mailBox.create({ data: box });
         await tx.$executeRaw`SELECT public.mail_register(${tenantId},${userId},${id}::uuid)`;
       }
+      if(old?.secret)await audit(tx,ctx,id,"rotate","verified");
       await tx.mailAction.update({ where, data: { status: "verified" } });
     });
     return { id };
@@ -177,6 +190,21 @@ export async function withBox<T>(
       await tx.mailBox.update({ where, data: { lease, leaseUntil: until(100) } });
       return { box, ctx };
     });
+    if(!disconnecting && oauthProvider(box.provider)){
+      const raw=open(box,box.secret);
+      const renewed=await (await import("./oauth")).renew(box.provider,raw);
+      if(renewed!==raw){
+        const secret=seal(box,renewed);
+        await db().$transaction(async tx=>{
+          await owner.check();
+          await lock(tx,tenantId);
+          await authorized(tx,box);
+          const result=await tx.mailBox.updateMany({where:{tenantId,id,lease,secret:box.secret,leaseUntil:{gt:new Date()}},data:{secret}});
+          need(result.count===1,"BUSY");
+        });
+        box.secret=secret;
+      }
+    }
     return await work({
       box,
       ctx,

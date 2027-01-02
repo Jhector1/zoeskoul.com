@@ -39,7 +39,8 @@ const errors: Record<string, string> = {
   MAIL_SUBSCRIPTION_REQUIRED: "Your subscription needs active mailbox and storage allowances. Check your plan in ZoePayment.",
   MAIL_SERVICE_UNAVAILABLE: "ZoeMail is temporarily unavailable. Please retry in a moment.",
   AUTHENTICATION_FAILED: "Authentication failed. Check your full email address and mailbox password.",
-  HOST_NOT_APPROVED: "These servers or this mailbox are outside the approved test profile.",
+  OAUTH_UNAVAILABLE: "This provider is awaiting authorization. Use another supported account or try again later.",
+  HOST_NOT_APPROVED: "These servers are outside the supported provider profiles. Check both names in your provider’s setup guide.",
   HOST_DENIED: "Use a public mail server hostname without a port or URL.",
   PROVIDER_UNAVAILABLE: "The request could not be confirmed. Check connection status before retrying.",
   DISCONNECTED: "This mailbox is disconnected.",
@@ -105,7 +106,7 @@ function MailApp({projectId,endpoint="/api/mail",proposal,onProposalConsumed}:Ma
   const [selected, select] = useState<Letter>(),
     [drawer, setDrawer] = useState(false),
     [settings, showSettings] = useState(false);
-  const [connect, setConnect] = useState(false),
+  const [connect, setConnect] = useState<boolean|Box>(false),
     [compose, setCompose] = useState<Composition>(),
     [busy, working] = useState(false);
   const stamp = useRef(""),
@@ -569,8 +570,10 @@ function MailApp({projectId,endpoint="/api/mail",proposal,onProposalConsumed}:Ma
                   {b.saveSent ? "Save a copy in Sent" : "Provider manages Sent"}
                 </p>
                 {b.health === "authentication" && (
-                  <p>Disconnect and reconnect this address with the current password.</p>
+                  <p>Update the credentials for this address to resume synchronization.</p>
                 )}
+                {data.canConnect && b.health !== "disconnected" && b.permissions.includes("mail.manage") &&
+                  <button disabled={busy} onClick={()=>setConnect(b)}>Update credentials</button>}
                 {b.health !== "disconnected" && b.permissions.includes("mail.manage") && (
                   <form
                     onSubmit={(e) => {
@@ -845,7 +848,7 @@ function MailApp({projectId,endpoint="/api/mail",proposal,onProposalConsumed}:Ma
         )}
       </section>
       {connect && (
-        <Connect
+        <Connect rotate={typeof connect==="object"?connect:undefined}
           call={call}
           close={() => setConnect(false)}
           done={(id) => {
