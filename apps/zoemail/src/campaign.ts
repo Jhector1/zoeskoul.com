@@ -108,6 +108,20 @@ async function auditCampaign(tx: Tx, c: Campaign, status: string) {
     },
   });
 }
+// A one-shot authorization follows the immutable campaign approval. Record
+// the binding in the existing audit stream so pause/resume cannot drop it.
+async function automated(tx:Tx,c:Campaign){
+  return !!await tx.mailEvent.findFirst({where:{tenantId:c.tenantId,projectId:c.projectId,
+    source:"campaign",operation:"mail.campaign.automated",approvalRef:c.id},select:{id:true}});
+}
+async function automationSlot(tx:Tx,ctx:Context){
+  const [row]=await tx.$queryRaw<[{used:number}]>`SELECT count(*)::int AS used
+    FROM "MailCampaign" c WHERE c."tenantId"=${ctx.businessId}
+    AND c.status IN ('scheduled','queued','sending') AND EXISTS
+      (SELECT FROM "MailEvent" e WHERE e."tenantId"=c."tenantId" AND e."projectId"=c."projectId"
+        AND e.source='campaign' AND e.operation='mail.campaign.automated' AND e."approvalRef"=c.id::text)`;
+  growth(ctx,"automations",row.used,1);
+}
 export async function campaign(actor: Actor, input: Input) {
   const tenantId = actor.tenantId,
     projectId = identifier(input.projectId),
@@ -248,8 +262,15 @@ export async function campaign(actor: Actor, input: Input) {
       });
     }
     need(c.approval && input.approval === c.approval, "STALE_MESSAGE");
+    if (input.action === "automation.schedule" && state === "approved") {
+      need(input.confirm===true && input.artifact===c.artifact && c.scheduledAt.getTime()>Date.now(),"STALE_MESSAGE");
+      await automationSlot(tx,ctx);
+      await auditCampaign(tx,c,"automated");
+      return update("scheduled");
+    }
     if (input.action === "campaign.schedule" && state === "approved") return update("scheduled");
     if (input.action === "campaign.resume" && state === "paused") {
+      if(await automated(tx,c))await automationSlot(tx,ctx);
       if (c.eventId) {
         await capacity(tx, ctx);
         await tx.mailDelivery.updateMany({
@@ -286,6 +307,7 @@ export async function schedule(tenantId: string) {
     try {
       const ctx = await projectAuthority(tx, tenantId, c.projectId, c.owner);
       await capacity(tx, ctx);
+      if(await automated(tx,c))allowance(ctx,"automations");
       await scope(tx, c, ctx);
       need(c.approval);
     } catch (e) {
@@ -333,6 +355,7 @@ export async function marketingMail(
   const tenantId = ctx.businessId;
   const c = await tx.mailCampaign.findFirstOrThrow({ where: { tenantId, eventId } });
   need(c.approval && ["queued", "sending"].includes(c.status));
+  if(await automated(tx,c))allowance(ctx,"automations");
   const { design, sender } = await scope(tx, c, ctx);
   const member = await tx.mailMembership.findFirst({
     where: {

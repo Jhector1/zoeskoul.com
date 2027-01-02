@@ -454,6 +454,7 @@ export async function execute(actor: Actor, input: Input) {
     case "campaign.analytics":
     case "campaign.validate":
     case "campaign.approve":
+    case "automation.schedule":
     case "campaign.schedule":
     case "campaign.pause":
     case "campaign.resume":

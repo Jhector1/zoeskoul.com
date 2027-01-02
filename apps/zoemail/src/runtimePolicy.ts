@@ -16,7 +16,7 @@ const marketingActions=new Set(["sender.add","sender.list","sender.check","audie
   "subscribers.export","subscribers.unsubscribe","subscribers.block"]);
 const campaignReadAndStopActions=new Set(["campaign.list","campaign.analytics","campaign.pause","campaign.cancel"]);
 const campaignPreparationActions=new Set(["campaign.create","campaign.validate"]);
-const campaignDispatchActions=new Set(["campaign.approve","campaign.schedule","campaign.resume"]);
+const campaignDispatchActions=new Set(["campaign.approve","campaign.schedule","campaign.resume","automation.schedule"]);
 function campaignPreparationEnabled(env:Env) {
   return productionMarketingEnabled(env) && mailManualStudioEnabled(env) && env.ZOEMAIL_CAMPAIGNS_ENABLED==="1";
 }

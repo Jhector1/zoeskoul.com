@@ -29,6 +29,7 @@ import {
 } from "lucide-react";
 import { Workspace, sections, type Section, download } from "./Workspace";
 import { Body } from "./MessageFrame";
+import { replyRecipients } from "./replyRecipients";
 import { Compose, Connect, type Composition } from "./dialogs";
 import type {Box, Call, Data, Row, Letter, FileMeta, WireDate, Design} from "./types";
 import "./mail.css";
@@ -254,15 +255,7 @@ function MailApp({projectId,endpoint="/api/mail",proposal,onProposalConsumed}:Ma
         .split(",")
         .map((a) => a.trim())
         .filter((a) => a && !exclude.has(a));
-    const to =
-      m && !forward
-        ? [
-            ...new Set([
-              ...addresses(m.replyTo || m.sender),
-              ...(kind === "all" ? addresses(m.recipients) : []),
-            ]),
-          ].join(", ")
-        : "";
+    const to=m&&!forward?replyRecipients(m,active,kind==="all"):"";
     setCompose({
       boxId: m?.boxId || writable.find((b) => b.id === boxId)?.id || writable[0]?.id,
       to,

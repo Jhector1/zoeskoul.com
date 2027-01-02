@@ -1,11 +1,12 @@
 "use client";
 import { useEffect, useState } from "react";
-import type { Box, Call, ProjectChoice, WorkspaceCapabilities } from "./types";
+import type { Box, Call, ProjectChoice, WorkspaceCapabilities, Row, Letter, Data } from "./types";
 import type { Composition } from "./dialogs";
 import type { History, Campaign, Design } from "./types";
 
 import { Studio } from "./Studio";
 import { Marketing, Domains } from "./Marketing";
+import { replyRecipients } from "./replyRecipients";
 import { reviewProposal } from "@zoeskoul/platform-server/mail/sdk";
 import { Campaigns } from "./Campaigns";
 export const sections = [
@@ -78,7 +79,7 @@ export function Workspace({
       : section==="Administration" ? <Administration {...tools}/>
       : !projectId ? <div className="workspace-empty"><h2>Connect a website</h2><p>Open an owned website in ZoeBuild and connect its Mail workspace. Connected websites appear here automatically.</p></div>
       : <section key={projectId + section} aria-label={title??section}>
-          {section === "Assistant" && <Assistant {...tools} boxes={boxes} embedded={!!fixedProjectId} initialProposal={proposal} onProposalConsumed={onProposalConsumed} onDesignReview={onDesignReview} />}
+          {section === "Assistant" && <Assistant {...tools} compose={compose} boxes={boxes} embedded={!!fixedProjectId} initialProposal={proposal} onProposalConsumed={onProposalConsumed} onDesignReview={onDesignReview} />}
           {section === "Campaigns" && <Campaigns {...tools} />}
           {section === "Subscribers" && <Marketing {...tools} />}
           {section === "Domains" && <Domains {...tools} />}
@@ -300,12 +301,22 @@ function Administration({ busy, run, call }: Tools) {
     </>
   );
 }
-function Assistant({ projectId, call, run, busy, boxes, embedded, initialProposal, onProposalConsumed, onDesignReview }: Tools & { boxes: Box[];embedded?:boolean;initialProposal?:string;onProposalConsumed?:()=>void;onDesignReview:(design:Design)=>void }) {
+function Assistant({ projectId, call, run, busy, boxes, compose, capabilities, embedded, initialProposal, onProposalConsumed, onDesignReview }: Tools & { boxes: Box[];compose:(c:Composition)=>void;embedded?:boolean;initialProposal?:string;onProposalConsumed?:()=>void;onDesignReview:(design:Design)=>void }) {
   const [proposal, edit] = useState(initialProposal??""),
     [prompt, ask] = useState(""),
     [boxId, choose] = useState(""),
+    [query, setQuery] = useState(""),
+    [matches, setMatches] = useState<Row[]>([]),
+    [target, selectTarget] = useState(""),
     [result, show] = useState("");
   useEffect(()=>{if(initialProposal){edit(initialProposal);onProposalConsumed?.();}},[initialProposal]);
+  const search=async(q:string)=>{
+    if(!boxId || !q.trim())throw Error("Choose an inbox and enter a search.");
+    selectTarget(""); setMatches([]);
+    const data=await call<Data>("list",{q,boxId});
+    setMatches(data.letters.filter(row=>row.boxId===boxId && row.path!=="$local/drafts"));
+    show(data.more?"Showing the first 40 matches. Refine your search.":data.letters.length?"":"No matches.");
+  };
   const apply = async () => {
     const raw = JSON.parse(proposal);
     const { action, fields } = reviewProposal(raw.action, raw.fields);
@@ -316,13 +327,36 @@ function Assistant({ projectId, call, run, busy, boxes, embedded, initialProposa
       requestKey: crypto.randomUUID(),
     };
     let detail = JSON.stringify(fields, null, 2);
+    if(action.startsWith("mailbox.")){
+      const box=boxes.find(b=>b.id===boxId);
+      if(!box)throw Error("Select an inbox first.");
+      if(action==="mailbox.search"){
+        const q=String(fields.q);
+        if(!confirm("Search "+box.email+" for "+q+"?"))return;
+        setQuery(q); await search(q); edit(""); return;
+      }
+      if(!box.permissions.includes("mail.send"))throw Error("Choose a mailbox with sending permission.");
+      const draft:Composition={boxId,to:String(fields.to??""),cc:"",bcc:"",body:String(fields.body),
+        subject:String(fields.subject??""),agentReview:true};
+      if(action==="mailbox.reply"){
+        if(!matches.some(m=>m.boxId===boxId && m.id===target))throw Error("Search and choose the original message.");
+        const message=await call<Letter>("read",{boxId,id:target});
+        if(message.boxId!==boxId || message.id!==target)throw Error("Message changed. Search again.");
+        draft.to=replyRecipients(message,boxes,false);
+        draft.subject="Re: "+message.subject;
+        draft.replyId=target;
+      }
+      compose(draft); edit(""); show(""); return;
+    }
     if (action === "form.save") {
       const box = boxes.find((b) => b.id === boxId);
       if (!box) throw Error("Select a verified mailbox.");
       payload.boxId = boxId;
       detail += "\nTo " + box.email;
     }
-    if (action === "campaign.schedule") {
+    const automation=action==="automation.schedule";
+    if (action === "campaign.schedule" || automation) {
+      if(automation && !capabilities?.automation)throw Error("Automation requires an active allowance and campaign approval permission.");
       const { campaigns } = await call<{ campaigns: Campaign[] }>("campaign.list", {
         projectId,
       });
@@ -331,6 +365,11 @@ function Assistant({ projectId, call, run, busy, boxes, embedded, initialProposa
       detail +=
         "\n" + c.selected.length + " selected · " + c.scheduledAt + " · " + c.timezone + " · " + c.artifact;
       payload.approval = c.approval;
+      if(automation){
+        detail+="\nAuthorize one scheduled delivery to this approved audience. Cancel it in Campaigns.";
+        payload.confirm=true;
+        payload.artifact=c.artifact;
+      }
     }
     const designAction=action==="design.ai"||action==="design.preview"||action==="design.save";
     if (!confirm((designAction?"Preview ":"Apply ") + action + " for " + projectId + "?\n" + detail)) return;
@@ -379,18 +418,24 @@ function Assistant({ projectId, call, run, busy, boxes, embedded, initialProposa
           <textarea rows={8} value={proposal} onChange={(e) => edit(e.target.value)} />
         </label>
         <label>
-          Form inbox
-          <select value={boxId} onChange={(e) => choose(e.target.value)}>
-            <option value="">Choose for new forms</option>
+          Mailbox
+          <select value={boxId} onChange={(e) => {choose(e.target.value);setMatches([]);selectTarget("");show("");}}>
+            <option value="">Choose an inbox</option>
             {boxes
-              .filter((b) => b.permissions.includes("mail.manage"))
-              .map((b) => (
-                <option key={b.id} value={b.id}>
-                  {b.email}
-                </option>
-              ))}
+              .filter(b=>b.permissions.some(p=>["mail.manage","mail.read","mail.send"].includes(p)))
+              .map(b=><option key={b.id} value={b.id}>{b.email}</option>)}
           </select>
         </label>
+        {boxId && <><label>Find a message for a reply
+          <input maxLength={128} value={query} onChange={e=>{setQuery(e.target.value);setMatches([]);selectTarget("");}}/>
+        </label>
+        <button disabled={!query.trim()} onClick={()=>run(()=>search(query))}>Search inbox</button>
+        {matches.length>0 && <label>Original message
+          <select value={target} onChange={e=>selectTarget(e.target.value)}>
+            <option value="">Select a message</option>
+            {matches.map(row=><option key={row.id} value={row.id}>{row.sender} · {row.subject} · {row.date}</option>)}
+          </select></label>}
+        <p>Results stay in Mail. Review the recipient and content in the composer before saving or sending.</p></>}
         <button disabled={!proposal} onClick={() => run(apply)}>
           Review action
         </button>

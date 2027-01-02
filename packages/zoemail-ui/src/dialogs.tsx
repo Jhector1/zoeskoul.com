@@ -223,6 +223,7 @@ export type Composition = {
   body: string;
   draftId?: string;
   replyId?: string;
+  agentReview?: boolean;
 };
 export function Compose({
   call,
@@ -243,13 +244,17 @@ export function Compose({
   };
   async function submit(action: "draft" | "discard" | "send") {
     if (busy || locked || (action==="send" && !sendEnabled)) return;
+    const {agentReview,...message}=fields;
+    if(action==="send" && agentReview && !confirm("Send this reviewed message now?\nFrom "+boxes.find(b=>b.id===fields.boxId)?.email+
+      "\nTo "+fields.to+"\nCc "+fields.cc+"\nBcc "+fields.bcc+"\nSubject "+fields.subject+
+      (file?"\nAttachment "+file.name:"")+"\n\n"+fields.body))return;
     working(true);
     warn("");
     try {
       if (action !== "send") {
         if (file && action === "draft")
           throw Error("Local drafts support text only. Remove the file to save.");
-        await call(action, fields);
+        await call(action, message);
         return done(action === "draft" ? "Saved to local drafts." : "Draft discarded.");
       }
       let upload;
@@ -264,7 +269,7 @@ export function Compose({
         upload = { name: file.name, data };
       }
       const { status } = await call<{ status: string }>("send", {
-        ...fields,
+        ...message,
         requestId: key.current,
         file: upload,
       });

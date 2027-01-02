@@ -17,6 +17,7 @@ export function workspaceCapabilities(ctx:Context,env:Readonly<Record<string,str
     testSend:allowed("design.test","mail.studio"),
     campaigns:allowed("campaign.list","mail.marketing"),
     campaignDraft:allowed("campaign.create","mail.marketing","mail.studio","mail.contacts") && dispatchBudget,
+    automation:dispatchBudget && (ctx.limits.automations??0n)>0n && allowed("automation.schedule","mail.marketing","mail.studio","mail.contacts","mail.approve"),
     campaignDispatch:dispatchBudget && allowed("campaign.schedule","mail.marketing","mail.studio","mail.contacts","mail.approve"),
     subscribers:allowed("subscribers.list","mail.marketing","mail.contacts"),
     forms:allowed("form.list","mail.forms"),

@@ -815,7 +815,7 @@ describe.skipIf(!dir)("TLS IMAP and SMTP", () => {
       vi.stubEnv("ZOEMAIL_HOOK_SECRET", "y".repeat(50));
       const act = async (action: string, extra: Record<string, unknown> = {}) =>
         campaign(actor, { projectId, action: "campaign." + action, ...extra }) as Promise<Campaign>;
-      const create = async (stop = "scheduled") => {
+      const create = async (stop = "scheduled",delay=0) => {
         let c = await act("create", {
           senderId,
           designId: doc.id,
@@ -823,7 +823,7 @@ describe.skipIf(!dir)("TLS IMAP and SMTP", () => {
           filter: "",
           budget: 5,
           timezone: "UTC",
-          scheduledAt: new Date().toISOString(),
+          scheduledAt: new Date(Date.now()+delay).toISOString(),
         });
         const campaignId = c.id;
         c = await act("validate", { campaignId });
@@ -838,6 +838,16 @@ describe.skipIf(!dir)("TLS IMAP and SMTP", () => {
       };
       const pre = await create("validated"),
         post = await create("approved");
+      const later=await create("approved",600000),secondAutomation=await create("approved",600000);
+      const automate=(c:Campaign,confirm=true)=>campaign(actor,{action:"automation.schedule",projectId,
+        campaignId:c.id,approval:c.approval,artifact:c.artifact,confirm});
+      await expect(automate(later,false)).rejects.toThrow("STALE_MESSAGE");
+      await automate(later);
+      await expect(automate(later)).rejects.toThrow();
+      await expect(automate(secondAutomation)).rejects.toThrow("MAIL_CAPACITY_REACHED");
+      await act("cancel",{campaignId:later.id});
+      await automate(secondAutomation);
+      await act("cancel",{campaignId:secondAutomation.id});
       const mixed = await create();
       const outage = vi
         .spyOn(db(), "$transaction")

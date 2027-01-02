@@ -67,6 +67,13 @@ export ZOEMAIL_TEST_SOCKET="$scratch"
  ZOEMAIL_SITE_FIXTURE="$scratch" DATABASE_URL="postgresql://unused@127.0.0.1:1/zoemail_invalid" pnpm --filter @zoeskoul/zoebuild exec vitest run zoeMailAgent.test.ts)
 (unset PGUSER PGDATABASE PGHOST PGPORT
  pnpm exec vitest run packages/platform-server/src/mail/postgres.test.ts)
+# A synthetic slot only after the missing-policy regression has run.
+sql <<'SQL'
+INSERT INTO "PlatformResourceAccount" ("userId",resource,"meteredAt","updatedAt")
+VALUES ('owner-a','mail_v1_automations',now(),now());
+INSERT INTO "PlatformResourceGrant" (id,"businessId","userId",resource,"sourceKey",units,"startsAt","endsAt")
+VALUES (gen_random_uuid()::text,'tenant-a','owner-a','mail_v1_automations','fixture-automation',1,now(),now()+interval '1 hour');
+SQL
 openssl req -x509 -newkey rsa:2048 -nodes -keyout "$scratch/key.pem" -out "$scratch/mail.pem" -days 1 -subj '/CN=mail.example.org' -addext 'subjectAltName=DNS:mail.example.org' 2>/dev/null
 (while [[ -f "$scratch/db/postmaster.pid" ]]; do
  sql -Atc "SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND backend_type='client backend' AND pid<>pg_backend_pid()" || break

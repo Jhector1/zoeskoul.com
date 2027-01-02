@@ -59,6 +59,11 @@ export function parseMailAiRequest(value:unknown):MailAiRequest{
 
 // Shared, data-only proposal language. It has no authority to execute.
 export const mailProposals = {
+  "mailbox.search":["q"],
+  "mailbox.draft":["to","subject","body"],
+  "mailbox.reply":["body"],
+  "mailbox.send":["to","subject","body"],
+  "automation.schedule":["campaignId"],
   "profile":["domain"],
   "form.save":["title","template","reply","acknowledge","kind","formId"],
   "design.ai":["prompt","source","subject","preheader"],
@@ -75,10 +80,19 @@ export const mailProposals = {
   "campaign.analytics":["campaignId"],
 } as const;
 export function reviewProposal(action:string,fields:unknown){
- if(!Object.hasOwn(mailProposals,action)||!fields||typeof fields!=="object"||Array.isArray(fields))throw Error("INVALID_REQUEST");
+ if(typeof action!=="string"||!Object.hasOwn(mailProposals,action)||!fields||typeof fields!=="object"||Array.isArray(fields))throw Error("INVALID_REQUEST");
  const allowed:readonly string[]=mailProposals[action as keyof typeof mailProposals];
  const entries=Object.entries(fields);
  if(entries.some(([key,v])=>!allowed.includes(key)||!["boolean","number","string"].includes(typeof v)||String(v).length>30000))throw Error("INVALID_REQUEST");
+ if(action.startsWith("mailbox.") || action==="automation.schedule"){
+   if(entries.some(([key,v])=>typeof v!=="string" || v.includes("\0") ||
+      (key!=="body" && /[\r\n]/.test(v))))throw Error("INVALID_REQUEST");
+   const data=Object.fromEntries(entries);
+   if(action==="mailbox.search" && (!data.q?.trim() || data.q.length>128))throw Error("INVALID_REQUEST");
+   if(action==="automation.schedule" && !/^[a-f0-9-]{36}$/.test(data.campaignId??""))throw Error("INVALID_REQUEST");
+   if(action.startsWith("mailbox.") && action!=="mailbox.search" &&
+      (!data.body?.trim() || data.to?.length>1500 || data.subject?.length>512))throw Error("INVALID_REQUEST");
+ }
  return {action,fields:Object.fromEntries(entries) as Record<string,string|number|boolean>};
 }
 
