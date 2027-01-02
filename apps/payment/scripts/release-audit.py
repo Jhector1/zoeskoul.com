@@ -13,6 +13,8 @@ opt_in = re.compile(r"if\s*\(\s*!?process\.env\.PAYMENT_(?:STORE_)?DELEGATION\s*
 # Historical operator tools stay out of application images. The shared repository
 # implements the same upgrade journal as Payments. Every new match needs review.
 reviewed = {
+    # Mail entitlement acceptance uses a guarded disposable loopback database.
+    "apps/payment/acceptance/mailResources.ts",
     "apps/web/scripts/billing-acceptance/preflight.ts",
     "apps/web/scripts/zoebuild-v12k11e-stripe-evidence.mjs",
     "packages/platform-server/src/billing/platformBuilderUpgradeCommand.ts",
