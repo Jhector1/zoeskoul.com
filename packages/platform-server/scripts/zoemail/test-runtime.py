@@ -54,32 +54,101 @@ class Isolation(unittest.TestCase):
         with self.assertRaises(ValueError):
             env('web')
     def test_pinned_network(self):
+        with tempfile.TemporaryDirectory() as folder,patch('runtime.ROOT',Path(folder)),patch('runtime.read',lambda path:path.read_text()):
+            (Path(folder)/self.route).mkdir()
+            self.exercise_network()
+
+    def exercise_network(self):
         peers={key:str(i)*64 for i,key in enumerate([POSTGRES,'zoebuild-handoff-redis','zoestorage','zoebuild','web','zoemail-directory'])}
-        self.c['peers']=peers
+        self.c['peers']=peers.copy()
         name='zoemail-private-'+self.route
+        pin='example.org/service@sha256:'+'f'*64
         attached={}
+        aliases={}
+        unavailable=set()
+        interrupted=set()
+        changed=set()
         def docker(*args,**kwargs):
             if args[:2]==('network','connect'):
+                if args[-1] in interrupted:
+                    raise TimeoutError()
                 attached[args[-1]]={'Name':args[3]}
+                aliases[args[-1]]=[args[3]]
                 return ''
+            if args[:2]==('network','disconnect'):
+                del attached[args[-1]]
+                return ''
+            if args[:2]==('image','inspect'):
+                return json.dumps([dict(Id='image',RepoDigests=[pin])])
             if args[:2]==('container','inspect'):
-                aliases=[attached[args[2]]['Name']]
-                return json.dumps([dict(Id=args[2],State=dict(Running=True),NetworkSettings=dict(Networks={name:dict(Aliases=aliases)}))])
-            return json.dumps([dict(Internal=True,Labels={'zoemail.route':self.route},Containers=attached)])
+                ref=args[2]
+                if ref in unavailable:
+                    raise RuntimeError()
+                identity=peers.get(ref,ref)
+                return json.dumps([dict(Id=identity,Name='/'+ref,Config=dict(Image=pin if ref not in changed else 'unapproved'),
+                    Image='image',State=dict(Running=True),NetworkSettings=dict(Networks={name:dict(Aliases=aliases.get(identity,[]))}))])
+            return json.dumps([dict(Id='c'*64,Internal=True,Labels={'zoemail.route':self.route},Containers=attached)])
         with patch('runtime.docker',docker):
             for _ in range(2):
                 self.assertEqual(network(self.c,self.route),name)
             self.assertEqual(len(attached),6)
+            self.c.pop('peers')
+            self.c['peerServices']={k:dict(name=k,image=pin) for k in peers}
             before=fingerprint(self.c,{})
-            self.c['features'].append('publication')
-            self.assertNotEqual(before,fingerprint(self.c,{}))
+            old=peers['zoestorage']
+            peers['zoestorage']='7'*64
+            changed.add('zoestorage')
             with self.assertRaises(ValueError):
                 network(self.c,self.route)
-            peers['zoemail-ingress']='7'*64
+            changed.clear()
+            unavailable.add('web')
+            with self.assertRaises(RuntimeError):
+                network(self.c,self.route)
+            unavailable.clear()
+            self.assertIn(old,attached)
+            interrupted.add('7'*64)
+            with self.assertRaises(TimeoutError):
+                network(self.c,self.route)
+            interrupted.clear()
+            self.assertNotIn(old,attached)
             network(self.c,self.route)
+            self.assertEqual(before,fingerprint(self.c,{}))
+            self.assertEqual(set(attached),set(peers.values()))
+            aliases[peers['zoestorage']].append('web')
+            with self.assertRaises(ValueError):
+                network(self.c,self.route)
+            aliases[peers['zoestorage']]=['wrong']
+            with self.assertRaises(ValueError):
+                network(self.c,self.route)
+            aliases[peers['zoestorage']]=['zoestorage']
             attached['8'*64]={'Name':'other'}
             with self.assertRaises(ValueError):
                 network(self.c,self.route)
+            self.assertIn('8'*64,attached)
+            del attached['8'*64]
+            peers['zoebuild']=peers['web']
+            with self.assertRaises(ValueError):
+                network(self.c,self.route)
+    def test_refresh_preserves_identity(self):
+        from activation import refresh_peer
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder)
+            for route in ['a'*32,'b'*32]:
+                d=root/route
+                d.mkdir()
+                for f in ['active','database','vault-v1','web.env']:
+                    (d/f).write_text(f)
+            visits=[]
+            def visit(op,route,kind):
+                self.assertEqual(op,'reconcile')
+                visits.append(route)
+            for _ in range(3):
+                refresh_peer(root,visit)
+            self.assertEqual(visits,['a'*32,'b'*32,'a'*32])
+            for d in root.iterdir():
+                if d.is_dir():
+                    for f in d.iterdir():
+                        self.assertEqual(f.read_text(),f.name)
     def test_capacity(self):
         self.c['capacity']=dict(tenantSlots=1,networkSlots=1,reserveMemoryBytes=100,reserveDiskBytes=100,maxLoadPerCPU=1)
         with tempfile.TemporaryDirectory() as path,patch('runtime.os.getloadavg',return_value=(0,0,0)),patch('runtime.docker',return_value='') as docker:

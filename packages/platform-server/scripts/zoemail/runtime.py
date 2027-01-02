@@ -9,6 +9,7 @@ import re
 import stat
 import subprocess
 import sys
+import fcntl
 import shutil
 import tempfile
 
@@ -161,27 +162,95 @@ def docker(*args,optional=False):
         raise RuntimeError('private runtime unavailable')
     return r.stdout.decode().strip()
 
-def network(c,route):
-    name='zoemail-private-'+route
-    if not docker('network','inspect',name,optional=True):
-        docker('network','create','--internal','--label','zoemail.route='+route,name)
-    info=json.loads(docker('network','inspect',name))[0]
-    require(info['Internal'] and info['Labels']['zoemail.route']==route)
-    peers=c['peers']
+def required_peers(c):
     required={POSTGRES,'zoebuild-handoff-redis','zoestorage','zoebuild','web','zoemail-directory'}
     if 'publication' in c['features'] or c.get('deliveryPolicy')=='metered':
         required.add('zoemail-ingress')
-    require(set(peers)==required)
+    return required
+
+def inspect_container(reference):
+    state=json.loads(docker('container','inspect',reference))[0]
+    require(re.fullmatch(HEX,state['Id']) and state['State']['Running'])
+    return state
+
+def resolve_peers(c):
+    # A release may supply stable names with approved image pins, or the
+    # original exact ID map for the compatibility window. Never fall back.
+    if 'peerServices' not in c:
+        peers=c['peers']
+        require(set(peers)==required_peers(c))
+        require(all(re.fullmatch(HEX,identity) for identity in peers.values()))
+    else:
+        require('peers' not in c and set(c['peerServices'])==required_peers(c))
+        peers={}
+        for alias,pin in c['peerServices'].items():
+            require(set(pin)=={'name','image'} and re.fullmatch('[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}',pin['name']))
+            require(re.fullmatch('[a-z0-9./_-]+@sha256:'+HEX,pin['image']))
+            state=inspect_container(pin['name'])
+            require(state['Name']=='/'+pin['name'] and state['Config']['Image']==pin['image'])
+            image=json.loads(docker('image','inspect',pin['image']))[0]
+            require(image['Id']==state['Image'] and pin['image'] in image['RepoDigests'])
+            peers[alias]=state['Id']
     require(len(set(peers.values()))==len(peers))
-    require(all(identity in peers.values() or entry['Name']=='zoemail-'+route
-                for identity,entry in info['Containers'].items()))
+    return peers
+
+def save_receipt(path,network_id,peers):
+    with tempfile.NamedTemporaryFile(dir=path.parent,mode='w',delete=False) as f:
+        json.dump({'network':network_id,'peers':peers},f)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(f.name,path)
+
+def network(c,route):
+    require(re.fullmatch(ROUTE,route))
+    peers=resolve_peers(c)
+    name='zoemail-private-'+route
+    receipt=ROOT/route/'topology.json'
+    prior=json.loads(read(receipt)) if receipt.exists() else None
+    def inspect_net():
+        info=json.loads(docker('network','inspect',name))[0]
+        require(info['Internal'] and info['Labels']['zoemail.route']==route and re.fullmatch(HEX,info['Id']))
+        if prior:
+            require(prior['network']==info['Id'])
+        return info
+    if not docker('network','inspect',name,optional=True):
+        require(not prior)
+        docker('network','create','--internal','--label','zoemail.route='+route,name)
+    info=inspect_net()
+    old=prior['peers'] if prior else {}
+    owned=set()
+    stale=[]
+    for identity,entry in info['Containers'].items():
+        if identity in peers.values():
+            continue
+        if identity in old.values():
+            stale.append(identity)
+            continue
+        require(entry['Name'] in {'zoemail-'+route,'zoemail-'+route+'-worker','zoemail-'+route+'-probe'})
+        state=inspect_container(identity)
+        require(state['Config']['Image']==IMAGE+c['digest'] and state['Id']==identity and
+                state['Config']['Labels'].get('zoemail.route')==route)
+        owned.add(identity)
+    # Validate the complete desired roster before touching the old one.
     for alias,identity in peers.items():
-        require(re.fullmatch(HEX,identity))
+        state=inspect_container(identity)
+        require(state['Id']==identity)
+        if identity in info['Containers']:
+            aliases=set(state['NetworkSettings']['Networks'][name]['Aliases'] or [])
+            require(aliases.intersection(peers)=={alias} and 'zoemail-'+route not in aliases)
+    for identity in stale:
+        docker('network','disconnect',name,identity)
+    # Persist desired identities before connecting. A crash is replayable,
+    # including a subsequent approved replacement during the interrupted pass.
+    save_receipt(receipt,info['Id'],peers)
+    for alias,identity in peers.items():
         if identity not in info['Containers']:
             docker('network','connect','--alias',alias,name,identity)
-        state=json.loads(docker('container','inspect',identity))[0]
-        require(state['Id']==identity and state['State']['Running'] and
-                alias in state['NetworkSettings']['Networks'][name]['Aliases'])
+        state=inspect_container(identity)
+        aliases=set(state['NetworkSettings']['Networks'][name]['Aliases'] or [])
+        require(state['Id']==identity and aliases.intersection(peers)=={alias} and 'zoemail-'+route not in aliases)
+    final=inspect_net()
+    require(final['Id']==info['Id'] and set(peers.values())<=set(final['Containers'])<=set(peers.values())|owned)
     return name
 
 def isolated_engine(route,lane,grant):
@@ -200,7 +269,7 @@ def command(c,route,lane,probe=False,revision=''):
     name='zoemail-'+route
     worker=lane!='web'
     env=ROOT/route/(lane+'.env')
-    args=['run','--pull=never','--read-only','--cap-drop=ALL','--security-opt=no-new-privileges',
+    args=['run','--label','zoemail.route='+route,'--pull=never','--read-only','--cap-drop=ALL','--security-opt=no-new-privileges',
           '--user=1000:1000','--pids-limit=192','--memory=768m','--cpus=1','--tmpfs=/tmp:rw,noexec,nosuid,size=32m',
           '--network=zoemail-private-'+route,'--mount',f'type=bind,src={env},dst=/run/mail.env,readonly']
     if probe or worker:
@@ -224,7 +293,10 @@ def command(c,route,lane,probe=False,revision=''):
         ['node_modules/next/dist/bin/next','start','--hostname','0.0.0.0','--port','3006'])
 
 def fingerprint(c,grant):
-    return hashlib.sha256(json.dumps([c,grant],sort_keys=True,separators=(',',':')).encode()).hexdigest()
+    # Topology is re-attested separately. Replacing a pinned private peer
+    # never changes a tenant credential, route or storage namespace.
+    config={k:v for k,v in c.items() if k not in ('peers','peerServices','capacity')}
+    return hashlib.sha256(json.dumps([config,grant],sort_keys=True,separators=(',',':')).encode()).hexdigest()
 
 def capacity(c,route,root=ROOT,meminfo=Path('/proc/meminfo'),disk=None):
     # All limits are mandatory. A failed attempt retains its slot for recovery.
@@ -306,7 +378,14 @@ if __name__=='__main__':
         operation,route,value=sys.argv[1:]
         require(os.getuid()==0 and re.fullmatch(ROUTE,route))
         c=json.loads(read(CONFIG))
-        if operation=='capacity':
+        if operation in ('reconcile','prepare','run'):
+            guard=(ROOT/route/'network.lock').open('a')
+            fcntl.flock(guard,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        if operation=='reconcile':
+            d=ROOT/route
+            require((d/'active').is_file() and read(d/'active')==fingerprint(c,engine_grant(c,route)))
+            network(c,route)
+        elif operation=='capacity':
             capacity(c,route)
         elif operation=='prepare':
             prepare(c,route,value)
@@ -317,6 +396,7 @@ if __name__=='__main__':
             require((ROOT/route/(value+'.env')).is_file())
             require(value!='sync' or 'mailbox' in c['features'])
             require(value!='dns' or 'marketing' in c['features'])
+            network(c,route)
             if value in ENGINES:
                 require(value in grant)
                 isolated_engine(route,value,grant)

@@ -104,6 +104,17 @@ def claim(root,prepare,admit):
         raise ValueError('activation marker pending')
     return True
 
+def refresh_peer(root,invoke):
+    # Round robin also repairs quiet peers independently of mailbox activity.
+    cursor=root/'last-reconciled'
+    after=cursor.read_text() if cursor.exists() else ''
+    routes=sorted(d.parent.name for d in root.glob('*/active') if re.fullmatch('[0-9a-f]{32}',d.parent.name))
+    if not routes:
+        return
+    route=next((r for r in routes if r>after),routes[0])
+    cursor.write_text(route)
+    invoke('reconcile',route,'private')
+
 def runtime(operation,route,business):
     subprocess.run(['/usr/local/libexec/zoemail-runtime',operation,route,business],env={'PATH':'/usr/local/bin:/usr/bin:/bin'},
                    stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=90,check=True)
@@ -123,5 +134,6 @@ if __name__=='__main__':
                 raise ValueError()
         else:
             step(root,lambda *a: runtime('prepare',*a),lambda *a: runtime('capacity',*a))
+            refresh_peer(root,runtime)
     except Exception:
         raise SystemExit("Mail setup deferred")
