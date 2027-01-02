@@ -340,7 +340,7 @@ SQL
     redis_pid=""
     trap 'kill "$redis_pid" ${app_pid:+"$app_pid"} 2>/dev/null || true; wait || true' EXIT
     start_fixture_redis
-    pnpm exec vitest run tests/logoutFence.test.ts
+    pnpm exec vitest run tests/logoutFence.test.ts tests/oauthRedis.test.ts
     kill -TERM "$redis_pid"
     wait "$redis_pid"
     redis_pid=""

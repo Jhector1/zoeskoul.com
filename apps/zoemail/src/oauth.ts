@@ -47,15 +47,28 @@ export async function begin(actor:Actor,provider:unknown,value:unknown){
 export async function stageCode(state:string,code:string){
   if(!valid(state)||!code||code.length>8192||/[\r\n]/.test(code))throw Error();
   const store=await redis(),ticket=random();
-  if(!await store.exists(prefix+state)||!await store.set(prefix+state+":"+ticket,code,"EX",60,"NX"))throw Error();
+  // One callback per state, with no unbounded fan-out of tickets.
+  const key=prefix+state;
+  if(await store.eval(`
+    if redis.call('EXISTS',KEYS[1]) == 0 then return 0 end
+    if not redis.call('SET',KEYS[2],ARGV[1],'EX',60,'NX') then return 0 end
+    redis.call('EXPIRE',KEYS[1],60)
+    redis.call('SET',KEYS[3],ARGV[2],'EX',60)
+    return 1`,3,key,key+":ticket",key+":code",ticket,code)!==1)throw Error("MAIL_DENIED");
   return ticket;
 }
 export async function redeem(actor:Actor,input:Record<string,unknown>){
   const {provider,state,ticket}=input;
   if(!oauthProvider(provider)||!valid(state)||!valid(ticket))throw Error("MAIL_DENIED");
   const email=contactEmail(input.email),store=await redis();
-  const encrypted=await store.getdel(prefix+state),code=await store.getdel(prefix+state+":"+ticket);
-  if(!encrypted||!code)throw Error("MAIL_DENIED");
+  const key=prefix+state;
+  const pair=await store.eval(`
+    if redis.call('GET',KEYS[2]) ~= ARGV[1] then return nil end
+    local values=redis.call('MGET',KEYS[1],KEYS[3])
+    redis.call('DEL',KEYS[1],KEYS[2],KEYS[3])
+    return values`,3,key,key+":ticket",key+":code",ticket);
+  if(!Array.isArray(pair)||!pair[0]||!pair[1])throw Error("MAIL_DENIED");
+  const [encrypted,code]=pair;
   const verifier=open(binding(actor,state,provider,email),encrypted);
   return exchange(provider,{grant_type:"authorization_code",code,code_verifier:verifier,redirect_uri:callback});
 }
