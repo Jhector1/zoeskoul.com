@@ -1,0 +1,95 @@
+name: Build Mail Policy Operator
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: mail-policy-operator-build
+  cancel-in-progress: false
+
+jobs:
+  operator:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and qualify policy operator
+        env:
+          PAYMENT_NODE_IMAGE: ${{ vars.PAYMENT_NODE_IMAGE }}
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+
+          [[ "$PAYMENT_NODE_IMAGE" =~ @sha256:[a-f0-9]{64}$ ]]
+
+          repo="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/zoeskoul-payment-policy-operator"
+          tag="$repo:$GITHUB_SHA"
+
+          docker buildx build \
+            --platform linux/amd64 \
+            --target build \
+            --load \
+            -f apps/payment/Dockerfile \
+            --build-arg NODE_IMAGE="$PAYMENT_NODE_IMAGE" \
+            --build-arg VCS_REF="$GITHUB_SHA" \
+            --build-arg NEXT_PUBLIC_WEBSITE_ORIGIN=https://zoeskoul.com \
+            --build-arg NEXT_PUBLIC_ZOEBUILD_ORIGIN=https://build.zoeskoul.com \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+            -t "$tag" .
+
+          docker run --rm \
+            --network none \
+            --user 1000:1000 \
+            --entrypoint node \
+            "$tag" \
+            --conditions=react-server \
+            --import ./apps/zoemail/node_modules/tsx/dist/loader.mjs \
+            apps/payment/scripts/mail-policy.ts \
+            validate docs/zoemail/self-service-policy.json \
+            > policy-validation.json
+
+          python3 - <<'PY'
+          import json
+
+          result = json.load(open("policy-validation.json"))
+
+          assert result["sha256"] == \
+              "50f27461799015c7eb079f81e3e1e9e89afa47d19f50897a653266aa1975628c"
+
+          assert len(result["configuration"]["rules"]) == 6
+
+          print("EXACT_SIX_TIER_POLICY_IMAGE=PASS")
+          PY
+
+          docker push "$tag"
+
+          digest="$(docker buildx imagetools inspect "$tag" |
+            awk '/^Digest:/ {print $2}')"
+
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+
+          pin="$repo@$digest"
+
+          test "$(docker buildx imagetools inspect "$pin" |
+            awk '/^Digest:/ {print $2}')" = "$digest"
+
+          printf 'MAIL_POLICY_OPERATOR_IMAGE=%s\n' "$pin" |
+            tee -a "$GITHUB_STEP_SUMMARY"
+
+          echo MAIL_POLICY_OPERATOR_PUBLICATION=PASS
+          echo PRODUCTION_ACTIVATION=NOT_PERFORMED
