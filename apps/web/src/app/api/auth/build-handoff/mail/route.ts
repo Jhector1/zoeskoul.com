@@ -14,6 +14,13 @@ export async function POST(req:Request){
     const bytes=await readBoundedRequestBody(req,MAIL_WORKSPACE_MAX_BYTES+2048);if(!bytes)return workspaceUnavailable();
     const data=JSON.parse(Buffer.from(bytes).toString());
     if(!data||Object.keys(data).sort().join(",")!=="input,projectId,sessionHash"||!isSha256(data.sessionHash)||typeof data.projectId!=="string"||! /^[A-Za-z0-9_-]{1,128}$/.test(data.projectId)||!data.input||typeof data.input!=="object"||Array.isArray(data.input)||data.input.projectId!==data.projectId)return workspaceUnavailable(403);
+    if(process.env.ZOEMAIL_DIRECTORY_ENABLED==="1"){
+      const {forwardWorkspace,directoryEnabled}=await import("@zoeskoul/platform-server/mail/directory");
+      if(!directoryEnabled())return workspaceUnavailable();
+      const authority=await builderLogoutAuthority(data.sessionHash);
+      if(!authority?.proof||!await verifyAccountsSessionAuthority(authority.userId,authority.proof))return workspaceUnavailable(401);
+      return forwardWorkspace({userId:authority.userId,authority:authority.proof},data.projectId,data.input);
+    }
     let gateway=mailWorkspaceGateway(process.env,data.projectId);
     const ownerRouting=process.env.NODE_ENV==="production" && process.env.ZOEMAIL_PRODUCTION_ENABLED==="1" && process.env.ZOEMAIL_WORKSPACE_OWNER_ROUTING_ENABLED==="1";
     if(!gateway && !ownerRouting)return workspaceUnavailable();

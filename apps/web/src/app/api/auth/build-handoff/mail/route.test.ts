@@ -91,3 +91,24 @@ describe("owner-routed existing personal Mail workspaces",()=>{
     expect((await POST(request("new-project"))).status).toBe(503);expect(m.fetch).not.toHaveBeenCalled();
   });
 });
+
+describe("live directory",()=>{
+  it("does not default to static routing on directory failure",async()=>{
+    vi.stubEnv("ZOEMAIL_DIRECTORY_ENABLED","1");
+    m.verify.mockResolvedValue(false);
+    expect((await POST(request("a"))).status).toBe(401);
+    expect(m.fetch).not.toHaveBeenCalled();
+  });
+});
+
+it("derives separate private peer keys for every channel and business",async()=>{
+  const {directoryPeer}=await import("@zoeskoul/platform-server/mail/directory");
+  const env={...process.env,ZOEMAIL_DIRECTORY_ENABLED:"1",ZOEMAIL_DIRECTORY_WORKSPACE_KEY:"d".repeat(64),
+    ZOEMAIL_DIRECTORY_AI_KEY:"e".repeat(64),ZOEMAIL_AI_ENABLED:"1"};
+  const a=directoryPeer("WORKSPACE",rows[0].route,env);
+  expect(a.origin).toBe("http://zoemail-"+rows[0].route+":3006");
+  expect(a.secret).not.toBe(directoryPeer("WORKSPACE",rows[1].route,env).secret);
+  expect(a.secret).not.toBe(directoryPeer("AI",rows[0].route,env).secret);
+  expect(()=>directoryPeer("AI","https://example.org",env)).toThrow();
+  expect(()=>directoryPeer("AI",rows[0].route,{...env,ZOEMAIL_DIRECTORY_WORKSPACE_KEY:env.ZOEMAIL_DIRECTORY_AI_KEY})).toThrow();
+});

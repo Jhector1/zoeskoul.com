@@ -34,6 +34,10 @@ import type {Box, Call, Data, Row, Letter, FileMeta, WireDate, Design} from "./t
 import "./mail.css";
 import "grapesjs/dist/css/grapes.min.css";
 const errors: Record<string, string> = {
+  MAIL_PROVISIONING: "We’re preparing your private workspace. This page checks again automatically.",
+  MAIL_SETUP_FAILED: "Workspace setup needs attention. Contact support if retrying does not help.",
+  MAIL_SUBSCRIPTION_REQUIRED: "Your subscription needs active mailbox and storage allowances. Check your plan in ZoePayment.",
+  MAIL_SERVICE_UNAVAILABLE: "ZoeMail is temporarily unavailable. Please retry in a moment.",
   AUTHENTICATION_FAILED: "Authentication failed. Check your full email address and mailbox password.",
   HOST_NOT_APPROVED: "These servers or this mailbox are outside the approved test profile.",
   HOST_DENIED: "Use a public mail server hostname without a port or URL.",
@@ -114,11 +118,12 @@ function MailApp({projectId,endpoint="/api/mail",proposal,onProposalConsumed}:Ma
     current = active.find((b) => b.id === selected?.boxId);
   const call: Call = async <T,>(action: string, payload: Record<string, unknown> = {}) => {
     const version = generation.current;
+    const business=projectId?null:new URLSearchParams(location.search).get("business");
     const res = await fetch(endpoint, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       cache: "no-store",
-      body: JSON.stringify({ ...payload, ...(projectId?{projectId}:{}), action, stamp: stamp.current }),
+      body: JSON.stringify({ ...payload, ...(business?{business}:{}), ...(projectId?{projectId}:{}), action, stamp: stamp.current }),
     });
     if (version !== generation.current) throw Error("Session changed.");
     if (res.status === 401 || res.status === 403) {
@@ -151,6 +156,10 @@ function MailApp({projectId,endpoint="/api/mail",proposal,onProposalConsumed}:Ma
     }
     const json = await res.json();
     if (!res.ok) {
+      if(["MAIL_SUBSCRIPTION_REQUIRED","MAIL_PROVISIONING","MAIL_SETUP_FAILED"].includes(json.error)){
+        setData(undefined); setCompose(undefined); setConnect(false); select(undefined); setReviewDraft(undefined);
+        stamp.current="";
+      }
       if (action === "send" && (res.status>=500 || !errors[json.error])) throw new TypeError("Check delivery.");
       throw Error(errors[json.error] ?? "ZoeMail is unavailable in this environment. Check your business access and configuration.");
     }
@@ -170,6 +179,7 @@ function MailApp({projectId,endpoint="/api/mail",proposal,onProposalConsumed}:Ma
       if (n === serial.current) {
         setNeedsWorkspace(false);
         setData(next);
+        setError(previous=>previous===errors.MAIL_PROVISIONING || previous===errors.MAIL_SERVICE_UNAVAILABLE || previous===errors.MAIL_SUBSCRIPTION_REQUIRED ? "" : previous);
         if(!projectId && next.projects) selectProject(previous=>next.projects!.some(p=>p.id===previous)?previous:next.projects![0]?.id??"");
         setOfferEnrollment(false);
         setLogin(false);
@@ -349,7 +359,7 @@ function MailApp({projectId,endpoint="/api/mail",proposal,onProposalConsumed}:Ma
       <main className="sign">
         <section>
           {logo}
-          <h1>{login ? "Welcome to ZoeMail" : error ? "Mail unavailable" : "Opening your inbox…"}</h1>
+          <h1>{login ? "Welcome to ZoeMail" : error===errors.MAIL_PROVISIONING ? "Setting up ZoeMail" : error===errors.MAIL_SUBSCRIPTION_REQUIRED ? "Check your subscription" : error ? "Mail unavailable" : "Opening your inbox…"}</h1>
           {login && !projectId ? (
             <>
               <p>Use your Zoe Accounts identity to access business email.</p>

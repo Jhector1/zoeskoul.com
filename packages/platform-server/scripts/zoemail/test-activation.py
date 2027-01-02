@@ -49,6 +49,8 @@ assert sql(f"SELECT public.mail_finish_activation('{old[0]}','{old[1]}','',true)
 os.environ['PGUSER']='fixture'
 a=request('alpha',"'alpha'")
 b=request('beta',"'beta'")
+assert sql("SELECT public.mail_project_route('alpha')")==a.split('|')[1]
+assert sql("SELECT public.mail_directory_active('alpha','"+epochs['alpha']+"')")=='t'
 assert a.startswith('ready|') and b.startswith('ready|') and a!=b
 assert request('beta',"'alpha'")=='MAIL_DENIED|'
 assert request('beta','NULL',"'mail-alpha'")=='MAIL_DENIED|'
@@ -59,6 +61,7 @@ assert request('alpha')=='MAIL_SUBSCRIPTION_REQUIRED|'
 sql("""UPDATE "PlatformResourceGrant" SET "revokedAt"=NULL WHERE "userId"='alpha'""")
 assert request('alpha')==a
 sql("""UPDATE "CodeProject" SET "ownerId"='beta' WHERE id='alpha'""")
+assert sql("SELECT public.mail_project_route('alpha')")==""
 assert all(request(u,"'alpha'")=='MAIL_DENIED|' for u in epochs)
 sql("""UPDATE "ZoeBuildGenerationAccountAuthority" SET epoch=gen_random_uuid() WHERE "userId"='beta'""")
 assert request('beta')=='MAIL_DENIED|'

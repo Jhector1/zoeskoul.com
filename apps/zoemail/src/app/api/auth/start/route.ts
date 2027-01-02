@@ -1,6 +1,6 @@
 import { mailProductionRuntimeConfigured } from "@zoeskoul/app-config/accounts";
 import { NextResponse, type NextRequest } from "next/server";
-import { configuration, origin, headers } from "../../../../session";
+import { configuration, origin, headers, directoryShell } from "../../../../session";
 import { getAccountsExchangeStore } from "@zoeskoul/platform-server/auth/accountsExchangeStore";
 import {
   ACCOUNTS_START_PATH,
@@ -16,7 +16,7 @@ export async function POST(req: NextRequest) {
   try {
     const config = configuration(req);
     const query = req.nextUrl.searchParams;
-    const production = mailProductionRuntimeConfigured();
+    const production = mailProductionRuntimeConfigured() || directoryShell();
     // As on Web, the placeholder never selects an OAuth provider for silent
     // entry. Only Accounts may resume a verified identity or ask the user.
     const provider = production ? "keycloak" : query.get("provider");

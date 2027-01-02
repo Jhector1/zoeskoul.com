@@ -7,11 +7,18 @@ import {retryBrowserRevocation,type BrowserSessionRevoker} from "@zoeskoul/platf
 import {accountsClaims} from "@zoeskoul/platform-server/auth/accountsSessionAuthority";
 import {readPlatformToken} from "@zoeskoul/platform-auth";
 import {attestMailRuntime} from "../../../../runtime";
-import {configuration,session,headers,scope,auth} from "../../../../session";
+import {configuration,session,headers,scope,auth,directoryShell,attestDirectory} from "../../../../session";
 export async function POST(req:NextRequest) {
   try {
     const c=configuration(req);
     const revoke: BrowserSessionRevoker = async(userId,epoch,hashes)=>{
+        if(directoryShell()){
+          await attestDirectory();
+          const [row]=await getPrismaClient().$queryRaw<{ok:boolean}[]>
+            `SELECT public.mail_directory_logout(${userId},${epoch}::uuid,${JSON.stringify(hashes)}::jsonb) AS ok`;
+          if(!row?.ok)throw Error("MAIL_SESSION_REVOCATION_FAILED");
+          return;
+        }
         const [r]=await getPrismaClient().$queryRaw<{ok:boolean}[]>
           `SELECT public.mail_revoke_browser(${scope()},${userId},${epoch}::uuid,${JSON.stringify(hashes)}::jsonb) AS ok`;
         if(r?.ok!==true)throw Error("MAIL_SESSION_REVOCATION_FAILED");
@@ -19,7 +26,7 @@ export async function POST(req:NextRequest) {
     let actor;
     try { actor=await session(req); }
     catch {
-      await attestMailRuntime(scope());
+      if(directoryShell())await attestDirectory();else await attestMailRuntime(scope());
       const claims=accountsClaims(await readPlatformToken({req,secret:process.env.AUTH_SECRET!,secureCookie:accountsTokenSecureCookie(c)}),"zoemail");
       if(!claims || (accountsExchangeEnvironment(c)==="staging" && claims.provider!=="keycloak") || !await retryBrowserRevocation(claims.userId,claims.authority,revoke)) throw Error();
       await auth().signOut({redirect:false});

@@ -7,6 +7,17 @@ import {workspaceCommand,workspaceError} from "../../../workspaceCommand";
 export async function POST(req:NextRequest){
   try{
     const identity=await session(req);
+    if(process.env.ZOEMAIL_DIRECTORY_SHELL==="1"){
+      need(req.headers.get("content-type")==="application/json");
+      const body=await readBoundedRequestBody(req,MAIL_WORKSPACE_MAX_BYTES);
+      need(body,"TOO_LARGE");
+      const input=JSON.parse(Buffer.from(body).toString());
+      need(input && typeof input==="object" && !Array.isArray(input));
+      const {business,...command}=input;
+      need(business===undefined || (typeof business==="string" && /^[A-Za-z0-9_-]{1,128}$/.test(business)));
+      const {forwardWorkspace}=await import("@zoeskoul/platform-server/mail/directory");
+      return forwardWorkspace(identity,null,command,business??null);
+    }
     try {
       await authorizeWorkspace(identity.userId,identity.authority);
     } catch(error) {

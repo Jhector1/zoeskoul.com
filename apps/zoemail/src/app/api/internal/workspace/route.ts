@@ -16,9 +16,10 @@ export async function POST(req:Request){
     const envelope=JSON.parse(Buffer.from(bytes).toString());
     need(envelope && Object.keys(envelope).sort().join(",")==="identity,input,projectId");
     const {identity,projectId,input}=envelope;
-    need(typeof projectId==="string"&&/^[A-Za-z0-9_-]{1,128}$/.test(projectId));
+    need((projectId===null && process.env.ZOEMAIL_DIRECTORY_PEER==="1" && gateway.route) ||
+      (typeof projectId==="string"&&/^[A-Za-z0-9_-]{1,128}$/.test(projectId)));
     const proof=activeAccountsSessionProof(identity?.authority);
     need(proof?.browser && typeof identity.userId==="string" && await verify(identity.userId,proof),"MAIL_SESSION_EXPIRED");
-    return await workspaceCommand({tenantId:scope(),identity:{userId:identity.userId,authority:proof}},input,projectId);
+    return await workspaceCommand({tenantId:scope(),identity:{userId:identity.userId,authority:proof}},input,projectId??undefined);
   }catch(e){return workspaceError(e);}
 }
