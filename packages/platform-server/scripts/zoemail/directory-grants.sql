@@ -19,4 +19,5 @@ GRANT EXECUTE ON FUNCTION public.mail_request_workspace(text,uuid,text,text) TO 
 GRANT EXECUTE ON FUNCTION public.mail_directory_active(text,uuid),public.mail_directory_logout(text,uuid,jsonb) TO zoemail_directory;
 GRANT EXECUTE ON FUNCTION public.mail_project_route(text) TO :"build_login";
 GRANT EXECUTE ON FUNCTION public.mail_claim_activation(),public.mail_finish_activation(text,uuid,text,boolean) TO zoemail_activation;
+GRANT EXECUTE ON FUNCTION public.mail_defer_activation(text,uuid),public.mail_retry_activation(text),public.mail_active_runtime(text) TO zoemail_activation;
 COMMIT;

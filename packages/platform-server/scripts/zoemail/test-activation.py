@@ -2,7 +2,7 @@ import concurrent.futures
 import os
 from pathlib import Path
 import subprocess
-from activation import step, sql
+from activation import step, sql, publish
 
 assert sql('SELECT current_database(),session_user,inet_server_addr() IS NULL')=='zoe_fresh_mail_test|fixture|t'
 root=Path(os.environ['PGHOST'])
@@ -38,7 +38,21 @@ def prepare(route,b):
     assert subprocess.check_output(['psql','-XAtwc',"""SELECT row_security_active('"MailTenant"') AND (SELECT system_identifier>0 FROM pg_control_system())
     AND row_security_active('"MailBox"') AND has_function_privilege('public.mail_storage_issue(text,text,text,text,text,integer,text)','EXECUTE'),
     count(*) FROM "MailTenant" """],env=env,text=True).strip()=='t|0'
-os.environ['PGUSER']='activation_fixture'
+os.environ['PGUSER']='zoemail_activation'
+def exhausted(*args):
+    raise ValueError('capacity')
+assert not step(root,prepare,exhausted)
+assert not list(root.glob('*/database'))
+os.environ['PGUSER']='fixture'
+assert sql("""SELECT count(*) FROM "MailActivation" WHERE attempts=0 AND state='pending'""")=='2'
+sql("""UPDATE "MailActivation" SET due=now()-interval '1 second',state='starting',lease=gen_random_uuid(),attempts=6 WHERE business='mail-alpha'""")
+sql("""UPDATE "MailActivation" SET due=now()+interval '10 minutes' WHERE business='mail-beta'""")
+os.environ['PGUSER']='zoemail_activation'
+assert not step(root,prepare)
+with concurrent.futures.ThreadPoolExecutor(4) as pool:
+    assert sorted(pool.map(lambda _:sql("SELECT public.mail_retry_activation('mail-alpha')"),range(4)))==['f','f','f','t']
+assert sql("SELECT public.mail_retry_activation('mail-alpha')")=='f'
+print('capacity exhaustion, no credential growth, six-attempt repair and concurrent retry PASS')
 try:
     step(root,lambda *_: (_ for _ in ()).throw(InterruptedError()))
     raise AssertionError()
@@ -46,8 +60,20 @@ except InterruptedError:
     pass
 os.environ['PGUSER']='fixture'
 old=sql("""UPDATE "MailActivation" SET due=now()-interval '1 minute' WHERE state='starting' RETURNING business,lease""").split('|')
-os.environ['PGUSER']='activation_fixture'
-assert step(root,prepare) and step(root,prepare) and not step(root,prepare)
+sql("""UPDATE "MailActivation" SET due=now() WHERE business='mail-beta'""")
+os.environ['PGUSER']='zoemail_activation'
+def staged(route,b):
+    prepare(route,b)
+    (root/route/'prepared').write_text('synthetic')
+    assert not publish(root,route) and not (root/route/'active').exists()
+assert step(root,staged,lambda *_:True)
+active=next(root.glob("*/active"))
+active.rename(active.with_name('prepared')) # crash immediately after durable commit
+assert step(root,staged,lambda *_:True)
+assert active.is_file() and len(list(root.glob('*/active')))==2
+assert not step(root,prepare)
+assert sql("SELECT public.mail_retry_activation('mail-alpha')")=='f'
+print('no scheduling before commit and restart repairs interrupted publication PASS')
 assert sql(f"SELECT public.mail_finish_activation('{old[0]}','{old[1]}','',true)")=='f'
 os.environ['PGUSER']='fixture'
 a=request('alpha',"'alpha'")

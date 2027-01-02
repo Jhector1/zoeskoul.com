@@ -2,7 +2,9 @@ import hashlib
 import unittest
 import json
 from unittest.mock import patch
-from runtime import command,settings,network,fingerprint,POSTGRES
+from runtime import command,settings,network,fingerprint,POSTGRES,capacity
+from pathlib import Path
+import tempfile
 
 class Isolation(unittest.TestCase):
     def setUp(self):
@@ -78,6 +80,26 @@ class Isolation(unittest.TestCase):
             attached['8'*64]={'Name':'other'}
             with self.assertRaises(ValueError):
                 network(self.c,self.route)
+    def test_capacity(self):
+        self.c['capacity']=dict(tenantSlots=1,networkSlots=1,reserveMemoryBytes=100,reserveDiskBytes=100,maxLoadPerCPU=1)
+        with tempfile.TemporaryDirectory() as path,patch('runtime.os.getloadavg',return_value=(0,0,0)),patch('runtime.docker',return_value='') as docker:
+            root=Path(path)
+            mem=root/'mem'
+            mem.write_text('MemAvailable: 4000000 kB')
+            capacity(self.c,self.route,root,mem,101)
+            (root/self.route).mkdir()
+            capacity(self.c,self.route,root,mem,101)
+            with self.assertRaises(ValueError):
+                capacity(self.c,'a'*32,root,mem,101)
+            with self.assertRaises(ValueError):
+                capacity(self.c,self.route,root,mem,99)
+            docker.return_value='zoemail-private-'+'b'*32
+            with self.assertRaises(ValueError):
+                capacity(self.c,self.route,root,mem,101)
+            docker.return_value=''
+            mem.write_text('MemAvailable: 500 kB')
+            with self.assertRaises(ValueError):
+                capacity(self.c,self.route,root,mem,101)
     def test_drift(self):
         with self.assertRaises(ValueError):
             command(self.c,'../other','sync')

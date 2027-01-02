@@ -1,5 +1,7 @@
 """Private one-shot reconciliation. Run under a timer using a dedicated libpq service."""
 import base64
+import fcntl
+import sys
 import hashlib
 import hmac
 import os
@@ -48,7 +50,28 @@ def sql(query):
                           text=True,capture_output=True,timeout=20,check=True)
     return result.stdout.strip()
 
-def step(root, prepare):
+def publish(root,route):
+    if not re.fullmatch('[0-9a-f]{32}',route):
+        raise ValueError('invalid route')
+    directory=root/route
+    if directory.is_symlink() or not (directory/'prepared').is_file():
+        return False
+    business=sql(f"SELECT public.mail_active_runtime('{route}')")
+    if not business or hashlib.sha256(business.encode()).hexdigest()[:32]!=route:
+        return False
+    os.replace(directory/'prepared',directory/'active')
+    return True
+
+def step(root,prepare,admit=None):
+    # Serialize the capacity measurement with reservation and peer creation.
+    with (root/'activation.lock').open('a') as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX)
+        for directory in root.glob('*/prepared'):
+            if re.fullmatch('[0-9a-f]{32}',directory.parent.name):
+                publish(root,directory.parent.name)
+        return claim(root,prepare,admit)
+
+def claim(root,prepare,admit):
     row=sql('SELECT * FROM public.mail_claim_activation()')
     if not row:
         return False
@@ -56,6 +79,13 @@ def step(root, prepare):
     if not re.fullmatch(r'mail-[A-Za-z0-9_-]{1,123}',business) or not re.fullmatch(r'[a-f0-9-]{36}',token):
         raise ValueError("invalid claim")
     route=hashlib.sha256(business.encode()).hexdigest()[:32]
+    if admit:
+        try:
+            admit(route,business)
+        except (ValueError,OSError,subprocess.SubprocessError):
+            if sql(f"SELECT public.mail_defer_activation('{business}','{token}')")!='t':
+                raise ValueError('stale deferral')
+            return False
     directory=root / route
     directory.mkdir(mode=0o700,exist_ok=True)
     for folder in [root,directory]:
@@ -70,10 +100,12 @@ def step(root, prepare):
     finish(scram(password),'false')
     prepare(route,business)
     finish('','true')
+    if admit and not publish(root,route):
+        raise ValueError('activation marker pending')
     return True
 
-def prepare_runtime(route,business):
-    subprocess.run(['/usr/local/libexec/zoemail-runtime','prepare',route,business],env={'PATH':'/usr/local/bin:/usr/bin:/bin'},
+def runtime(operation,route,business):
+    subprocess.run(['/usr/local/libexec/zoemail-runtime',operation,route,business],env={'PATH':'/usr/local/bin:/usr/bin:/bin'},
                    stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=90,check=True)
 
 if __name__=='__main__':
@@ -82,6 +114,14 @@ if __name__=='__main__':
             raise ValueError()
         if sql("SELECT session_user,current_database(),system_identifier FROM pg_control_system()")!='zoemail_activation|zoeskoul|'+os.environ['ZOEMAIL_DB_SYSTEM_ID']:
             raise ValueError()
-        step(Path('/var/lib/zoemail/credentials'),prepare_runtime)
+        root=Path('/var/lib/zoemail/credentials')
+        if sys.argv[1:]:
+            if len(sys.argv)!=3 or sys.argv[1]!='retry' or not re.fullmatch('mail-[A-Za-z0-9_-]{1,123}',sys.argv[2]):
+                raise ValueError()
+            b=sys.argv[2]
+            if sql(f"SELECT public.mail_retry_activation('{b}')")!='t':
+                raise ValueError()
+        else:
+            step(root,lambda *a: runtime('prepare',*a),lambda *a: runtime('capacity',*a))
     except Exception:
         raise SystemExit("Mail setup deferred")

@@ -12,7 +12,7 @@ class Scheduling(unittest.TestCase):
         for name in 'abc':
             d=self.root/(name*32)
             d.mkdir()
-            for file in ('sync.env','archive.env','ready'):
+            for file in ('sync.env','archive.env','active'):
                 (d/file).touch()
     def test_fairness(self):
         records=[]
@@ -32,7 +32,7 @@ class Scheduling(unittest.TestCase):
         self.assertEqual(len(records),1)
         self.assertEqual(json.loads(records[0].read_text())[1],1)
     def test_disabled(self):
-        for f in self.root.glob('*/ready'):
+        for f in self.root.glob('*/active'):
             f.unlink()
         self.assertEqual(due(self.root,1e6),[])
 if __name__=='__main__':

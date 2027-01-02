@@ -235,9 +235,10 @@ MANIFEST = {
     '20270102050000_zoemail_activation/migration.sql': '2075011f445e481b52fc59ef5bc61582f484ec2e80aff8cf93ed8da49cc27916',
     '20270102060000_zoemail_directory/migration.sql': '96f4b86ad457d91922dc6666ee59716ed42877e5354400f034188372860649bf',
     '20270102070000_mail_plan_fence/migration.sql': '09dd1315ad7f228c4c64b76ae92b767b639870d17543b1f26d02292794181920',
+    '20270102080000_mail_runtime_order/migration.sql': 'aa74610ade1ec50fc04a5853d2ed8febd516de9d4a9b6f10d110f54dc41a7f84',
     'migration_lock.toml': '99836963713b4f5b269ad49af0ed3d7b0b2e336115c2f92dc9ac683d139d0900',
 }
-EXPECTED_MIGRATION_COUNT=227
+EXPECTED_MIGRATION_COUNT=228
 FAILED='20260724045456_production_hardeing'
 NEXT='20260724050000_tutoring_production_hardening'
 FIX='20260724050100_fix_tutoring_document_index_order'

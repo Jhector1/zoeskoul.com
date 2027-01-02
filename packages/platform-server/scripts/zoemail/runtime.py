@@ -9,6 +9,7 @@ import re
 import stat
 import subprocess
 import sys
+import shutil
 import tempfile
 
 ROOT=Path('/var/lib/zoemail/credentials')
@@ -225,6 +226,26 @@ def command(c,route,lane,probe=False,revision=''):
 def fingerprint(c,grant):
     return hashlib.sha256(json.dumps([c,grant],sort_keys=True,separators=(',',':')).encode()).hexdigest()
 
+def capacity(c,route,root=ROOT,meminfo=Path('/proc/meminfo'),disk=None):
+    # All limits are mandatory. A failed attempt retains its slot for recovery.
+    # Never evict a credential, a live container or a journal to free capacity.
+    limits=c['capacity']
+    require(set(limits)=={'tenantSlots','networkSlots','reserveMemoryBytes','reserveDiskBytes','maxLoadPerCPU'})
+    require(all(type(x) is int and x>0 for x in limits.values()))
+    require(re.fullmatch(ROUTE,route))
+    owned=[d.name for d in root.iterdir() if re.fullmatch(ROUTE,d.name)]
+    require(len(set(owned+[route]))<=limits['tenantSlots'])
+    networks=set(docker('network','ls','--format','{{.Name}}').splitlines())
+    allocated={x for x in networks if re.fullmatch('zoemail-(private|projection|marketing|transactional)-'+ROUTE,x)}
+    planned={'zoemail-private-'+route}
+    if c.get('deliveryPolicy')=='metered':
+        planned.update('zoemail-'+lane+'-'+route for lane in ENGINES if lane in engine_grant(c,route))
+    require(len(allocated|planned)<=limits['networkSlots'])
+    available=int(re.search(r'^MemAvailable:\s+(\d+) kB$',meminfo.read_text(),re.M)[1])*1024
+    require(available>=limits['reserveMemoryBytes']+2*768*1024**2)
+    require((shutil.disk_usage(root).free if disk is None else disk)>=limits['reserveDiskBytes'])
+    require(os.getloadavg()[0]<=limits['maxLoadPerCPU']*(os.cpu_count() or 1))
+
 def prepare(c,route,business):
     d=ROOT/route
     cursor=d/'archive-state'
@@ -278,19 +299,22 @@ def prepare(c,route,business):
         ready.write(fingerprint(c,grant))
         ready.flush()
         os.fsync(ready.fileno())
-    os.replace(ready.name,d/'ready')
+    os.replace(ready.name,d/'prepared')
 
 if __name__=='__main__':
     try:
         operation,route,value=sys.argv[1:]
         require(os.getuid()==0 and re.fullmatch(ROUTE,route))
         c=json.loads(read(CONFIG))
-        if operation=='prepare':
+        if operation=='capacity':
+            capacity(c,route)
+        elif operation=='prepare':
             prepare(c,route,value)
         else:
-            require(operation=='run' and value in LANES[1:] and (ROOT/route/'ready').is_file())
+            require(operation=='run' and value in LANES[1:] and (ROOT/route/'active').is_file())
             grant=engine_grant(c,route)
-            require(read(ROOT/route/'ready')==fingerprint(c,grant))
+            require(read(ROOT/route/'active')==fingerprint(c,grant))
+            require((ROOT/route/(value+'.env')).is_file())
             require(value!='sync' or 'mailbox' in c['features'])
             require(value!='dns' or 'marketing' in c['features'])
             if value in ENGINES:

@@ -54,6 +54,7 @@ def canonical():
         '20270102050000_zoemail_activation',
         '20270102060000_zoemail_directory',
         '20270102070000_mail_plan_fence',
+        '20270102080000_mail_runtime_order',
     ],
             'Review post-V1 migration boundary')
     names = names[:203]

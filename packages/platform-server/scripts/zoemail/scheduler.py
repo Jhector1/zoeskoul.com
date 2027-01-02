@@ -14,7 +14,7 @@ ROOT=Path('/var/lib/zoemail/credentials')
 def due(root,now):
     candidates=[]
     for d in root.iterdir():
-        if not re.fullmatch('[a-f0-9]{32}',d.name) or d.is_symlink() or not (d/'ready').is_file():
+        if not re.fullmatch('[a-f0-9]{32}',d.name) or d.is_symlink() or not (d/'active').is_file():
             continue
         choices=[]
         most_recent=0
